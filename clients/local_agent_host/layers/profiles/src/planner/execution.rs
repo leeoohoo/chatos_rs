@@ -89,6 +89,12 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     .to_string(),
                 ),
             ));
+        } else if self.profile_key == MAIN_CHAT_PROFILE_KEY && task_route_state.decided {
+            // The route is a Run-scoped decision. A confirmation continuation changes the
+            // workflow phase, not the user's request, so the model must not decide it again.
+            capabilities.tools.retain(|tool| {
+                tool_name(tool) != Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+            });
         }
         let configured_instructions = merge_instructions(
             capabilities.instructions,

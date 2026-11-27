@@ -283,7 +283,12 @@ pub(super) fn durable_step_input(
                 .and_then(Value::as_str)
                 .unwrap_or("resumed");
             let input = value.get("input").cloned().unwrap_or(Value::Null);
-            if reason == "ask_user_submitted"
+            if input.get("control_event").is_some() {
+                history.push(message_item(
+                    "system",
+                    Value::String(format!("Local Agent workflow control ({reason}): {input}")),
+                ));
+            } else if reason == "ask_user_submitted"
                 && input.get("source").and_then(Value::as_str) == Some("ask_user")
             {
                 history.push(ask_user_output_item(&response_items, &input)?);
@@ -293,7 +298,11 @@ pub(super) fn durable_step_input(
                     input
                 )));
             }
-            "user_resume".to_string()
+            if input.get("control_event").is_some() {
+                "workflow_resume".to_string()
+            } else {
+                "user_resume".to_string()
+            }
         }
         Some(value)
             if value.get("type").and_then(Value::as_str) == Some("requirement_survey_resolved") =>

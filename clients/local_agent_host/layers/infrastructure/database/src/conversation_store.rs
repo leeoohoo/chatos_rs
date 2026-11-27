@@ -362,6 +362,7 @@ impl LocalConversationStore for SqliteClientStorage {
                     &mut connection,
                     &turn.owner_user_id,
                     &resource.resource_id,
+                    &turn.conversation_id,
                 )
                 .await?
                 {

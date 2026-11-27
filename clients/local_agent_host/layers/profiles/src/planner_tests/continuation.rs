@@ -102,6 +102,30 @@ fn ask_user_resume_becomes_function_call_output_instead_of_a_new_user_message() 
 }
 
 #[test]
+fn workflow_control_resume_is_not_presented_as_user_input() {
+    let checkpoint = json!({
+        "response": {
+            "request_input_items": [{"role": "user", "content": "give me a plan"}],
+            "response_output_items": []
+        }
+    });
+    let continuation = json!({
+        "type": "resume",
+        "reason": "requirement_plan_confirmed",
+        "input": {
+            "control_event": {"type": "requirement_plan_confirmed"},
+            "requirement_plan": {"plan_id": "plan-1", "revision": 1}
+        }
+    });
+    let (items, reason) = durable_step_input(&claim(checkpoint, Some(continuation)), "message")
+        .expect("workflow continuation");
+    assert_eq!(reason, "workflow_resume");
+    let item = items.last().expect("control input");
+    assert_eq!(item["role"], "system");
+    assert!(item.to_string().contains("requirement_plan_confirmed"));
+}
+
+#[test]
 fn survey_answers_resume_the_matching_tool_call_for_main_chat_and_task() {
     for profile in [MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY] {
         let checkpoint = json!({"response": {

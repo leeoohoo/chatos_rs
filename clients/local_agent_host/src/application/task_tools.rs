@@ -847,6 +847,8 @@ impl TaskRoute {
 struct CreateTaskArgs {
     #[serde(default)]
     task_kind: TaskKind,
+    #[serde(default)]
+    after_plan_confirmation: AfterPlanConfirmation,
     requirements: Vec<TaskRequirement>,
     title: String,
     objective: String,
@@ -900,6 +902,14 @@ enum TaskKind {
     Planning,
     #[default]
     Execution,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AfterPlanConfirmation {
+    DeliverPlan,
+    #[default]
+    ExecutePlan,
 }
 
 impl CreateTaskArgs {

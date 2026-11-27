@@ -217,6 +217,7 @@ fn merge_resume_guidance(
 
 fn resume_guidance(resume: &Value) -> Option<Value> {
     let input = resume.get("input").cloned().unwrap_or(Value::Null);
+    let is_workflow_control = input.get("control_event").is_some();
     let message = input
         .get("message")
         .and_then(Value::as_str)
@@ -238,11 +239,15 @@ fn resume_guidance(resume: &Value) -> Option<Value> {
         .cloned()
         .unwrap_or_default();
     (message.is_some() || !attachments.is_empty()).then(|| {
-        json!({
+        let mut item = json!({
             "message": message,
             "attachments": attachments,
             "source": "run_resume"
-        })
+        });
+        if is_workflow_control {
+            item["role"] = Value::String("system".into());
+        }
+        item
     })
 }
 

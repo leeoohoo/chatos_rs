@@ -2,8 +2,8 @@ import ChatOSConnector
 import SwiftUI
 
 enum RequirementPlanConfirmationPresentation {
-    static let confirmedTitle = "方案已确认，原任务正在继续"
-    static let confirmedDetail = "系统已恢复生成本方案的原任务，并会按这个固定版本创建后续执行任务；无需再回聊天框发送消息。"
+    static let confirmedTitle = "方案已确认"
+    static let confirmedDetail = "系统已固定这个版本。若原请求包含后续执行会自动继续；若用户只要求方案，工作流会在这里结束。无需再回聊天框发送消息。"
     static let returnToConversationTitle = "查看原任务进度"
 }
 
@@ -42,11 +42,14 @@ struct RequirementSurveyFollowUpView: View {
                 }
                 MarkdownDocumentView(markdown: plan.markdown)
                 if plan.confirmedAtUnixMs == nil {
-                    Text("确认后会恢复原任务，并按这个固定版本继续创建后续执行任务；修改方案后需要重新确认。")
+                    Text("确认后会固定这个版本；只有原请求包含后续执行时才会继续创建执行任务。修改方案后需要重新确认。")
                         .foregroundStyle(.secondary)
-                    Button("确认并继续执行") { Task { await confirm(plan) } }
-                        .disabled(confirming || !planGenerationSucceeded)
-                    if !planGenerationSucceeded { statusMessage(planFollowUp) }
+                    Button("确认当前方案") { Task { await confirm(plan) } }
+                        .disabled(confirming)
+                    if !planGenerationSucceeded {
+                        Text("方案版本已经冻结，可以立即确认；原规划任务仍在完成收尾。")
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         Label(RequirementPlanConfirmationPresentation.confirmedTitle, systemImage: "checkmark.circle")

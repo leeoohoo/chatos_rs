@@ -552,8 +552,10 @@ public actor NativeLocalAgentConversationService:
                     conversationID: turn.conversationID
                 )
             }
-            let assistants = Self.coalescingTaskGraphTerminalMessages(
-                messages.filter { $0.role == "assistant" }
+            let assistants = Self.coalescingMainRunTerminalMessages(
+                Self.coalescingTaskGraphTerminalMessages(
+                    messages.filter { $0.role == "assistant" }
+                )
             )
             let userMessage = mapMessage(
                 user,
@@ -628,6 +630,23 @@ public actor NativeLocalAgentConversationService:
         return messages.filter { message in
             guard let graphID = message.taskGraphTerminalGraphID else { return true }
             return latestOrdinalByGraphID[graphID] == message.ordinal
+        }
+    }
+
+    /// A resumed Main Run may persist more than one terminal generation for audit. Only its
+    /// newest user-facing generation belongs in the chat timeline; Task callbacks remain
+    /// independent messages and are keyed by their own durable callback identity.
+    static func coalescingMainRunTerminalMessages(
+        _ messages: [LocalAgentConversationMessageRecord]
+    ) -> [LocalAgentConversationMessageRecord] {
+        var latestOrdinalByRunID: [String: UInt64] = [:]
+        for message in messages {
+            guard let runID = message.mainRunTerminalRunID else { continue }
+            latestOrdinalByRunID[runID] = max(latestOrdinalByRunID[runID] ?? 0, message.ordinal)
+        }
+        return messages.filter { message in
+            guard let runID = message.mainRunTerminalRunID else { return true }
+            return latestOrdinalByRunID[runID] == message.ordinal
         }
     }
 

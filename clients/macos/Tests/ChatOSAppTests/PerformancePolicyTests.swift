@@ -160,7 +160,7 @@ struct PerformancePolicyTests {
 
     @Test("confirmed requirement plans explain automatic continuation and offer progress navigation")
     func confirmedRequirementPlanHasExplicitNextStep() {
-        #expect(RequirementPlanConfirmationPresentation.confirmedTitle == "方案已确认，原任务正在继续")
+        #expect(RequirementPlanConfirmationPresentation.confirmedTitle == "方案已确认")
         #expect(RequirementPlanConfirmationPresentation.confirmedDetail.contains("无需再回聊天框发送消息"))
         #expect(RequirementPlanConfirmationPresentation.returnToConversationTitle == "查看原任务进度")
     }

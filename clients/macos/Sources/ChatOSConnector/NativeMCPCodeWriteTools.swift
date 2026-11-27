@@ -13,6 +13,13 @@ struct NativeMCPCodeWriteApprovalEvidence: Sendable, Equatable {
     let isComplete: Bool
 }
 
+struct NativeMCPCodeWriteAuthoritativePlan: Sendable, Equatable {
+    let planID: String
+    let revision: Int
+    let markdown: String
+    let sha256: String
+}
+
 protocol NativeMCPCodeWriteApprovalEvidenceProviding: Sendable {
     func approvalEvidence(
         arguments: [String: NativeJSONValue],
@@ -81,7 +88,7 @@ actor NativeMCPCodeWriteStore {
                             "properties": .object([
                                 "kind": .object([
                                     "type": .string("string"),
-                                    "enum": .array(["write", "replace_text", "append", "delete"].map(NativeJSONValue.string)),
+                                    "enum": .array(["write", "write_requirement_plan", "replace_text", "append", "delete"].map(NativeJSONValue.string)),
                                 ]),
                                 "path": .object(["type": .string("string")]),
                                 "content": .object(["type": .string("string")]),
@@ -125,7 +132,8 @@ actor NativeMCPCodeWriteStore {
         arguments: [String: NativeJSONValue],
         scope: NativeMCPCodeWriteScope,
         projectRoot: URL,
-        ownedPaths: [String] = []
+        ownedPaths: [String] = [],
+        authoritativePlan: NativeMCPCodeWriteAuthoritativePlan? = nil
     ) throws -> NativeJSONValue {
         let paths = try NativeMCPCodeWriteOwnership.validate(ownedPaths)
         if name != "open_edit_session", let id = arguments.string("session_id"),
@@ -139,7 +147,11 @@ actor NativeMCPCodeWriteStore {
         case "open_edit_session":
             return try open(arguments: arguments, scope: scope, projectRoot: projectRoot, ownedPaths: paths)
         case "stage_edit_batch":
-            return try stage(arguments: arguments, scope: scope)
+            return try stage(
+                arguments: arguments,
+                scope: scope,
+                authoritativePlan: authoritativePlan
+            )
         case "commit_edit_session":
             return try commit(arguments: arguments, scope: scope)
         case "abort_edit_session":
@@ -247,7 +259,8 @@ actor NativeMCPCodeWriteStore {
 
     private func stage(
         arguments: [String: NativeJSONValue],
-        scope: NativeMCPCodeWriteScope
+        scope: NativeMCPCodeWriteScope,
+        authoritativePlan: NativeMCPCodeWriteAuthoritativePlan?
     ) throws -> NativeJSONValue {
         let sessionID = try requiredString(arguments, "session_id")
         guard var session = sessions[sessionID], session.scope == scope else {
@@ -263,7 +276,11 @@ actor NativeMCPCodeWriteStore {
             guard case let .object(operation) = operationValue else {
                 throw NativeMCPCodeWriteError.invalidArguments("operations 中存在无效项")
             }
-            let result = try apply(operation: operation, session: &session)
+            let result = try apply(
+                operation: operation,
+                session: &session,
+                authoritativePlan: authoritativePlan
+            )
             if result.changed { changedPaths.insert(result.path) }
             if let match = result.match {
                 matches.append(.object(["path": .string(result.path), "match": match]))
@@ -336,10 +353,14 @@ actor NativeMCPCodeWriteStore {
                 "staged_operation_count": .number(Double(session.stagedOperationCount)),
             ]),
             "files": .array(changed.map { state in
-                .object([
+                let metrics = Self.contentMetrics(state.working.content)
+                return .object([
                     "path": .string(state.path),
                     "change_kind": .string(state.working.kind == .missing ? "delete" : state.base.kind == .missing ? "create" : "update"),
                     "deleted": .bool(state.working.kind == .missing),
+                    "sha256": state.working.sha256.map(NativeJSONValue.string) ?? .null,
+                    "byte_count": .number(Double(metrics.bytes)),
+                    "line_count": .number(Double(metrics.lines)),
                 ])
             }),
         ])
@@ -368,7 +389,8 @@ actor NativeMCPCodeWriteStore {
 
     private func apply(
         operation: [String: NativeJSONValue],
-        session: inout EditSession
+        session: inout EditSession,
+        authoritativePlan: NativeMCPCodeWriteAuthoritativePlan?
     ) throws -> StageResult {
         let kind = try requiredString(operation, "kind")
         let path = try normalizePath(requiredString(operation, "path"))
@@ -383,6 +405,17 @@ actor NativeMCPCodeWriteStore {
             try validateWriteSize(content)
             guard state.working.kind != .directory else { throw NativeMCPCodeWriteError.targetIsDirectory }
             state.working = .file(content)
+        case "write_requirement_plan":
+            guard let authoritativePlan else {
+                throw NativeMCPCodeWriteError.invalidArguments(
+                    "当前 Task 没有宿主绑定的确认方案"
+                )
+            }
+            guard state.working.kind != .directory else {
+                throw NativeMCPCodeWriteError.targetIsDirectory
+            }
+            try validateWriteSize(authoritativePlan.markdown)
+            state.working = .file(authoritativePlan.markdown)
         case "append":
             let content = try requiredRawString(operation, "content")
             guard state.working.kind != .directory else { throw NativeMCPCodeWriteError.targetIsDirectory }
@@ -669,10 +702,14 @@ actor NativeMCPCodeWriteStore {
     }
 
     private func pathSummary(_ state: FileState) -> NativeJSONValue {
-        .object([
+        let metrics = Self.contentMetrics(state.working.content)
+        return .object([
             "path": .string(state.path),
             "change_kind": .string(state.working.kind == .missing ? "delete" : state.base.kind == .missing ? "create" : "update"),
             "staged_operation_count": .number(Double(state.stagedOperations)),
+            "sha256": state.working.sha256.map(NativeJSONValue.string) ?? .null,
+            "byte_count": .number(Double(metrics.bytes)),
+            "line_count": .number(Double(metrics.lines)),
         ])
     }
 

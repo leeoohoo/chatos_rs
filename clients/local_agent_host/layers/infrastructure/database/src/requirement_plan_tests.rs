@@ -380,6 +380,50 @@ async fn confirmation_is_versioned_owner_scoped_and_resumes_the_source_workflow(
 }
 
 #[tokio::test]
+async fn confirming_a_plan_only_task_does_not_reopen_the_coordinator() {
+    let (storage, _) = fixture().await;
+    sqlx::query(
+        "INSERT INTO local_task_graphs(graph_id,owner_user_id,source_entity_type,source_entity_id,created_at_unix_ms) \
+         VALUES('graph-plan-only','user-1','conversation_turn','turn-proposal',4500)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_tasks(task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,\
+         capability_policy_revision,input_json,max_iterations,status,active_run_id,version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('task-plan-only','graph-plan-only','Plan only','task_execution','model-1','revision-1',\
+         'policy-1','{\"task_kind\":\"planning\",\"after_plan_confirmation\":\"deliver_plan\"}',8,\
+         'succeeded','run-proposal',1,4500,4500)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE local_agent_runs SET owner_entity_type='task', owner_entity_id='task-plan-only' \
+         WHERE run_id='run-proposal'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let confirmed = storage
+        .confirm_requirement_plan(&idempotency("confirm-plan-only"), &confirmation(1), 5_000)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.confirmed_at_unix_ms, Some(5_000));
+    let coordinator = storage.get_run("run-proposal").await.unwrap().unwrap();
+    assert_eq!(coordinator.status, LocalAgentRunStatus::Succeeded);
+    let dispatch_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_agent_events WHERE event_type='requirement_plan_dispatch_scheduled'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(dispatch_count, 0);
+}
+
+#[tokio::test]
 async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program_frozen() {
     let (storage, plan) = fixture().await;
     assert!(storage
@@ -462,7 +506,27 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
     )
     .await;
     let unrelated = start_project_turn(&storage, "project-chat", "unrelated", 14_000).await;
-    assert!(unrelated.run.input.get("requirement_plan").is_none());
+    assert_eq!(
+        unrelated.run.input["requirement_plan"]["plan_id"],
+        plan.plan_id
+    );
+    let mut second = graph(&unrelated.turn.turn_id, "second-bound");
+    let mut connection = storage.pool.acquire().await.unwrap();
+    crate::requirement_plan_store::freeze_for_graph(&mut connection, &mut second, 15_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        second.tasks[0].input["requirement_plan"]["snapshot"]["plan_id"],
+        plan.plan_id
+    );
+    drop(connection);
+    let binding_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
+            .bind(&plan.plan_id)
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(binding_count, 2);
 }
 
 #[tokio::test]
@@ -763,6 +827,10 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
 #[tokio::test]
 async fn project_isolation_unbound_snapshots_and_bound_input_limit_are_enforced() {
     let (storage, _) = fixture().await;
+    storage
+        .confirm_requirement_plan(&idempotency("confirm-size-plan"), &confirmation(1), 4_500)
+        .await
+        .unwrap();
     let mut other = conversation("other-project-chat");
     other.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Project,

@@ -12,6 +12,10 @@ For a request routed to `direct_response`, answer it normally.
 For any request that needs files, tools, changes, external research, or durable Tasks:
 
 1. Before creating execution work, create exactly one Task with `task_kind: planning`.
+   Set `after_plan_confirmation: deliver_plan` when the requested outcome is the plan itself.
+   Set `after_plan_confirmation: execute_plan` only when the user already requested durable work
+   after confirmation. Confirmation of a plan-only request must close the workflow, not create a
+   Task whose only purpose is to deliver the same plan again.
 2. Give it a concrete research objective, the user's requirements, evidence-based outputs, and acceptance criteria. The Host adds project-read and Requirement Survey capabilities.
    Use those native capabilities and `requirement_plan_save` as the planning record. Do not attach an optional authoring or persistence Plugin to the planning Task unless the user explicitly selected that Plugin as part of the requested deliverable.
 3. The planning Task reads the project and authorized sources. It uses Requirement Survey only when a missing human choice materially changes scope, safety, or acceptance; technical errors are not user questions.

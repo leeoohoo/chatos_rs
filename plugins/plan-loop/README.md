@@ -13,4 +13,4 @@ the confirmed plan, and encourages autonomous recovery from technical blockers.
   the plugin is enabled. A separate Codex Hook manifest is included only for
   Codex-compatible installation.
 
-Version `0.1.4` supports macOS. Windows support is intentionally deferred.
+Version `0.1.5` supports macOS. Windows support is intentionally deferred.

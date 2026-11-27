@@ -283,7 +283,7 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
             .iter()
             .filter_map(tool_name)
             .collect::<Vec<_>>(),
-        vec!["decide_task_route", "create_task"]
+        vec!["create_task"]
     );
 }
 

@@ -59,6 +59,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
             capability_policy_revision: parent.capability_policy_revision.clone(),
             input: json!({
                 "task_kind": args.task_kind,
+                "after_plan_confirmation": args.after_plan_confirmation,
                 "prompt": prompt,
                 "objective": args.objective,
                 "expected_outputs": args.expected_outputs,

@@ -26,6 +26,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
     let remoteConnectionID: String?
     let sourceProjectRootURL: URL?
     let usesIsolatedWorkspace: Bool
+    let requirementPlan: NativeMCPCodeWriteAuthoritativePlan?
 
     init(
         conversationID: String,
@@ -37,7 +38,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         toolAuthorization: NativeLocalAgentTaskToolAuthorization,
         remoteConnectionID: String? = nil,
         sourceProjectRootURL: URL? = nil,
-        usesIsolatedWorkspace: Bool = false
+        usesIsolatedWorkspace: Bool = false,
+        requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil
     ) {
         self.conversationID = conversationID
         self.projectID = projectID
@@ -49,6 +51,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         self.remoteConnectionID = remoteConnectionID
         self.sourceProjectRootURL = sourceProjectRootURL
         self.usesIsolatedWorkspace = usesIsolatedWorkspace
+        self.requirementPlan = requirementPlan
     }
 
     func requireProject() throws -> NativeResolvedProjectPath {
@@ -335,6 +338,7 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             throw NativeLocalAgentPlatformToolError.invalidRunContext
         }
         let authorization = try NativeLocalAgentTaskToolAuthorization.resolve(input)
+        let requirementPlan = try Self.requirementPlan(input)
         if detail.conversation.resource?.kind == .contact {
             let root = try await connector.taskExecutionConversationRoot(
                 ownerUserID: ownerUserID,
@@ -350,7 +354,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
                     ownerUserID + "\n" + conversationID
                 ),
                 toolAuthorization: authorization,
-                remoteConnectionID: Self.string("remote_connection_id", in: input)
+                remoteConnectionID: Self.string("remote_connection_id", in: input),
+                requirementPlan: requirementPlan
             )
         }
         let projectID: String
@@ -380,7 +385,31 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             executionRootURL: resolvedPath.absoluteURL,
             workspaceScopeID: resolvedPath.workspace.id,
             toolAuthorization: authorization,
-            remoteConnectionID: Self.string("remote_connection_id", in: input)
+            remoteConnectionID: Self.string("remote_connection_id", in: input),
+            requirementPlan: requirementPlan
+        )
+    }
+
+    private static func requirementPlan(
+        _ input: [String: LocalAgentJSONValue]
+    ) throws -> NativeMCPCodeWriteAuthoritativePlan? {
+        guard case let .object(binding)? = input["requirement_plan"] else { return nil }
+        guard case let .object(snapshot)? = binding["snapshot"],
+              case let .string(planID)? = snapshot["plan_id"],
+              case let .number(revisionNumber)? = snapshot["revision"],
+              case let .string(markdown)? = snapshot["markdown"],
+              case let .string(sha256)? = binding["markdown_sha256"],
+              revisionNumber.rounded() == revisionNumber,
+              revisionNumber >= 1,
+              revisionNumber <= Double(Int.max),
+              NativePluginManifestLoader.sha256(markdown) == sha256 else {
+            throw NativeLocalAgentPlatformToolError.invalidRunContext
+        }
+        return .init(
+            planID: planID,
+            revision: Int(revisionNumber),
+            markdown: markdown,
+            sha256: sha256
         )
     }
 
@@ -516,7 +545,8 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                         runID: invocation.runID
                     ),
                     projectRoot: context.executionRootURL,
-                    ownedPaths: context.toolAuthorization.ownedPaths
+                    ownedPaths: context.toolAuthorization.ownedPaths,
+                    authoritativePlan: context.requirementPlan
                 )
             } else if NativeLocalAgentPlatformToolCatalog.taskExecutionTerminalToolNames.contains(
                 invocation.toolName

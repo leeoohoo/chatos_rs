@@ -54,6 +54,29 @@ struct NativeLocalAgentExecutionWorkspaceStoreTests {
     }
 
     @Test
+    func isolatedWorkspacePreservesAuthoritativeRequirementPlan() async throws {
+        let fixture = try ExecutionWorkspaceFixture()
+        defer { fixture.dispose() }
+        let store = NativeLocalAgentExecutionWorkspaceStore(baseURL: fixture.leasesRoot)
+        let plan = NativeMCPCodeWriteAuthoritativePlan(
+            planID: "plan-1",
+            revision: 2,
+            markdown: "# Confirmed plan\n",
+            sha256: NativePluginManifestLoader.sha256("# Confirmed plan\n")
+        )
+
+        let isolated = try await store.bind(
+            context: fixture.context(
+                enabledKinds: ["TerminalController"],
+                requirementPlan: plan
+            ),
+            runID: "run-plan"
+        )
+
+        #expect(isolated.requirementPlan == plan)
+    }
+
+    @Test
     func explicitProjectWriteKeepsTheAuthorizedSourceWorkspace() async throws {
         let fixture = try ExecutionWorkspaceFixture()
         defer { fixture.dispose() }
@@ -128,7 +151,10 @@ private struct ExecutionWorkspaceFixture {
         )
     }
 
-    func context(enabledKinds: Set<String>) -> NativeLocalAgentTaskExecutionContext {
+    func context(
+        enabledKinds: Set<String>,
+        requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil
+    ) -> NativeLocalAgentTaskExecutionContext {
         let workspace = LocalConnectorWorkspace(
             id: "workspace-1",
             alias: "Fixture",
@@ -156,7 +182,8 @@ private struct ExecutionWorkspaceFixture {
                 enabledBuiltinKinds: enabledKinds,
                 pluginSelectionIDs: [],
                 ownedPaths: []
-            )
+            ),
+            requirementPlan: requirementPlan
         )
     }
 

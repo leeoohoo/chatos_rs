@@ -452,6 +452,89 @@ struct NativeMCPCodeWriteToolsTests {
     private static func sha256(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
+
+    @Test
+    func materializesBoundRequirementPlanWithoutModelSuppliedContent() async throws {
+        let fixture = try WriteFixture()
+        defer { fixture.dispose() }
+        let markdown = "# Confirmed plan\n\nAuthoritative body.\n"
+        let plan = NativeMCPCodeWriteAuthoritativePlan(
+            planID: "plan-1",
+            revision: 3,
+            markdown: markdown,
+            sha256: Self.sha256(markdown)
+        )
+        let store = NativeMCPCodeWriteStore()
+        let opened = try await store.call(
+            name: "open_edit_session",
+            arguments: [:],
+            scope: fixture.scope,
+            projectRoot: fixture.root,
+            ownedPaths: ["docs/plan.md"],
+            authoritativePlan: plan
+        )
+        let sessionID = try opened.string(at: ["result", "session_id"])
+        _ = try await store.call(
+            name: "stage_edit_batch",
+            arguments: [
+                "session_id": .string(sessionID),
+                "operations": .array([.object([
+                    "kind": .string("write_requirement_plan"),
+                    "path": .string("docs/plan.md"),
+                    "expected_sha256": .null,
+                ])]),
+            ],
+            scope: fixture.scope,
+            projectRoot: fixture.root,
+            ownedPaths: ["docs/plan.md"],
+            authoritativePlan: plan
+        )
+        _ = try await store.call(
+            name: "commit_edit_session",
+            arguments: ["session_id": .string(sessionID)],
+            scope: fixture.scope,
+            projectRoot: fixture.root,
+            ownedPaths: ["docs/plan.md"],
+            authoritativePlan: plan
+        )
+        #expect(try String(
+            contentsOf: fixture.root.appendingPathComponent("docs/plan.md"),
+            encoding: .utf8
+        ) == markdown)
+    }
+
+    @Test
+    func rejectsRequirementPlanWriteWithoutHostBinding() async throws {
+        let fixture = try WriteFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPCodeWriteStore()
+        let opened = try await store.call(
+            name: "open_edit_session",
+            arguments: [:],
+            scope: fixture.scope,
+            projectRoot: fixture.root
+        )
+        let sessionID = try opened.string(at: ["result", "session_id"])
+
+        await #expect(throws: NativeMCPCodeWriteError.self) {
+            _ = try await store.call(
+                name: "stage_edit_batch",
+                arguments: [
+                    "session_id": .string(sessionID),
+                    "operations": .array([.object([
+                        "kind": .string("write_requirement_plan"),
+                        "path": .string("docs/plan.md"),
+                        "expected_sha256": .null,
+                    ])]),
+                ],
+                scope: fixture.scope,
+                projectRoot: fixture.root
+            )
+        }
+        #expect(!FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("docs/plan.md").path
+        ))
+    }
 }
 
 private struct WriteFixture {

@@ -612,6 +612,34 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         XCTAssertEqual(value.conversationDisplayText, "旧汇总")
     }
 
+    func testResumedMainRunShowsOnlyItsNewestTerminalGeneration() {
+        func message(id: String, ordinal: UInt64, runID: String?, callback: Bool = false)
+            -> LocalAgentConversationMessageRecord {
+            var metadata: [String: LocalAgentJSONValue] = [:]
+            if let runID { metadata["run_id"] = .string(runID) }
+            if callback {
+                metadata["task_runner_async"] = .object(["task_id": .string("task-1")])
+            }
+            return .init(
+                messageID: id,
+                conversationID: "conversation-1",
+                turnID: "turn-1",
+                ordinal: ordinal,
+                role: "assistant",
+                content: .string(id),
+                metadata: .object(metadata),
+                createdAtUnixMs: Int64(ordinal) * 1_000
+            )
+        }
+
+        let visible = NativeLocalAgentConversationService.coalescingMainRunTerminalMessages([
+            message(id: "old-handoff", ordinal: 2, runID: "run-1"),
+            message(id: "callback", ordinal: 3, runID: "task-run", callback: true),
+            message(id: "new-handoff", ordinal: 4, runID: "run-1"),
+        ])
+        XCTAssertEqual(visible.map(\.messageID), ["callback", "new-handoff"])
+    }
+
     func testMainChatReplyPrecedesCallbacksAndUserCancellationRemainsVisible() {
         let date = Date(timeIntervalSince1970: 1)
         let callback: (String, String) -> ConversationAssistantReply = { id, status in

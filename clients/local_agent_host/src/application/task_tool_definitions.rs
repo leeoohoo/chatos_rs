@@ -120,6 +120,12 @@ pub fn task_model_tools() -> Vec<Value> {
                         "default": "execution",
                         "description": "Use planning when an active Plugin task policy requires the first research-and-plan Task. The Host applies that Plugin's declared planning template. Use execution only after the required Host-bound plan is confirmed."
                     },
+                    "after_plan_confirmation": {
+                        "type": "string",
+                        "enum": ["deliver_plan", "execute_plan"],
+                        "default": "execute_plan",
+                        "description": "For task_kind=planning, use deliver_plan when the user's requested outcome is the plan itself; confirmation then closes the workflow without creating a delivery Task. Use execute_plan only when the user already requested implementation or another durable action after confirmation. Ignored for execution Tasks."
+                    },
                     "requirements": task_requirements_schema(),
                     "title": {"type": "string", "minLength": 1},
                     "objective": {"type": "string", "minLength": 1},

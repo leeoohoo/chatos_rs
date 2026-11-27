@@ -192,6 +192,12 @@ struct LocalAgentConversationReplyProjection: Sendable, Equatable {
 }
 
 extension LocalAgentConversationMessageRecord {
+    var mainRunTerminalRunID: String? {
+        guard let metadataObject = metadata.objectValue,
+              metadataObject["task_runner_async"] == nil else { return nil }
+        return metadataObject["run_id"]?.trimmedString
+    }
+
     var taskGraphTerminalGraphID: String? {
         guard let contentObject = content.objectValue,
               contentObject["type"]?.stringValue == "task_graph_terminal" else { return nil }

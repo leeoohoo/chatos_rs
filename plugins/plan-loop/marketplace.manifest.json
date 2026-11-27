@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "name": "plan-loop",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Plan-first task orchestration with requirement discovery and autonomous blocker recovery.",
   "author": {
     "name": "Chatos"
