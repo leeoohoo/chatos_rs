@@ -1,10 +1,25 @@
 import Foundation
+import LocalAuthentication
 import Security
 import Testing
 @testable import ChatOSCore
 
 @Suite("Keychain Secret Store")
 struct KeychainSecretStoreTests {
+    @Test("legacy login-keychain reads cannot launch SecurityAgent")
+    func disablesAuthenticationUI() {
+        let query = KeychainSecretStore.nonInteractiveSelector(
+            service: "com.chatos.tests.noninteractive",
+            account: "credential"
+        )
+
+        #expect(query["u_AuthUI"] as? String == "u_AuthUIF")
+        #expect(
+            (query[kSecUseAuthenticationContext as String] as? LAContext)?.interactionNotAllowed
+                == true
+        )
+    }
+
     @Test("saves, updates, loads, and deletes a generic password")
     func roundTripsSecret() throws {
         let service = "com.chatos.tests.\(UUID().uuidString)"

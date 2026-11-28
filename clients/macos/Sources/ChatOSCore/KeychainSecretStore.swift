@@ -41,6 +41,8 @@ public struct KeychainSecretStore: Sendable {
     private static let maximumEntryBytes = 64 * 1_024
     private static let maximumVaultBytes = 2 * 1_024 * 1_024
     private static let maximumVaultEntries = 4_096
+    private static let authenticationUIQueryKey = "u_AuthUI"
+    private static let authenticationUIFailValue = "u_AuthUIF"
     private static let cache = KeychainVaultCache()
 
     private let service: String
@@ -96,7 +98,7 @@ public struct KeychainSecretStore: Sendable {
             var vault = try loadVaultLocked()
             vault.entries[try vaultKey(account: account)] = legacy
             try saveVaultLocked(vault)
-            let status = SecItemDelete(legacyQuery(account: account) as CFDictionary)
+            let status = SecItemDelete(nonInteractiveLegacyQuery(account: account) as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw KeychainSecretStoreError(status: status)
             }
@@ -111,7 +113,7 @@ public struct KeychainSecretStore: Sendable {
                 try saveVaultLocked(vault)
             }
             guard legacyItemPolicy.allows(account) else { return }
-            let status = SecItemDelete(legacyQuery(account: account) as CFDictionary)
+            let status = SecItemDelete(nonInteractiveLegacyQuery(account: account) as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw KeychainSecretStoreError(status: status)
             }
@@ -120,17 +122,14 @@ public struct KeychainSecretStore: Sendable {
 
     private func loadVaultLocked() throws -> KeychainVault {
         if let cached = Self.cache.vaults[vaultService] { return cached }
-        let context = LAContext()
-        context.interactionNotAllowed = true
         var result: CFTypeRef?
-        let status = SecItemCopyMatching([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: vaultService,
-            kSecAttrAccount as String: Self.vaultAccount,
+        let status = SecItemCopyMatching(Self.nonInteractiveSelector(
+            service: vaultService,
+            account: Self.vaultAccount
+        ).merging([
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationContext as String: context,
-        ] as CFDictionary, &result)
+        ]) { _, value in value } as CFDictionary, &result)
         if status == errSecItemNotFound {
             let vault = KeychainVault()
             Self.cache.vaults[vaultService] = vault
@@ -161,15 +160,12 @@ public struct KeychainSecretStore: Sendable {
             kSecAttrService as String: vaultService,
             kSecAttrAccount as String: Self.vaultAccount,
         ]
-        let context = LAContext()
-        context.interactionNotAllowed = true
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         var status = SecItemUpdate(
-            query.merging([kSecUseAuthenticationContext as String: context]) { _, value in value }
-                as CFDictionary,
+            query.merging(Self.nonInteractiveAuthentication) { _, value in value } as CFDictionary,
             attributes as CFDictionary
         )
         if status == errSecItemNotFound {
@@ -185,14 +181,11 @@ public struct KeychainSecretStore: Sendable {
     }
 
     private func loadLegacy(account: String) throws -> Data? {
-        let context = LAContext()
-        context.interactionNotAllowed = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(
-            legacyQuery(account: account).merging([
+            nonInteractiveLegacyQuery(account: account).merging([
                 kSecReturnData as String: true,
                 kSecMatchLimit as String: kSecMatchLimitOne,
-                kSecUseAuthenticationContext as String: context,
             ]) { _, value in value } as CFDictionary,
             &result
         )
@@ -208,6 +201,28 @@ public struct KeychainSecretStore: Sendable {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+        ]
+    }
+
+    private func nonInteractiveLegacyQuery(account: String) -> [String: Any] {
+        legacyQuery(account: account).merging(Self.nonInteractiveAuthentication) { _, value in value }
+    }
+
+    static func nonInteractiveSelector(service: String, account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ].merging(nonInteractiveAuthentication) { _, value in value }
+    }
+
+    private static var nonInteractiveAuthentication: [String: Any] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return [
+            kSecUseAuthenticationContext as String: context,
+            // Legacy login-keychain ACLs can ignore LAContext.interactionNotAllowed.
+            authenticationUIQueryKey: authenticationUIFailValue,
         ]
     }
 
