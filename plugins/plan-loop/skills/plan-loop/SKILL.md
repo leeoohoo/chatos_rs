@@ -5,11 +5,13 @@ description: Plan-first orchestration for requests that require Tasks. Use while
 
 # Plan Loop
 
-Before Main Chat finishes, call `decide_task_route` exactly once. Choose `direct_response` only when the request can be fully answered without durable Task work; choose `durable_task` for plans, project investigation, files, commands, implementation, Plugins, or tracked execution. Decide from the requested outcome, never by matching words or phrases. Follow the Host-provided `next_action`.
+Before Main Chat finishes, call `decide_task_route` exactly once. Choose `direct_response` only when the request can be fully answered without a durable Task. Choose `durable_investigation` when the requested outcome itself is one read-only evidence report that needs project inspection and no mutation, command execution, Plugin, external MCP, or follow-up implementation. Choose `durable_task` for plans, changes, commands, Plugins, multi-stage work, or any outcome that must continue into execution. Decide from the requested outcome, never by matching words or phrases. Follow the Host-provided `next_action`.
 
 For a request routed to `direct_response`, answer it normally.
 
-For any request that needs files, tools, changes, external research, or durable Tasks:
+For `durable_investigation`, create exactly one `task_kind: execution` Task with `requires_execution: false`, `CodeMaintainerRead` as its only built-in capability, no owned paths, and no Plugin or external MCP. Its evidence-backed report is the final requested outcome. Do not create a planning Task, Requirement Survey, or confirmed plan for this route. If investigation reveals that changes are needed, report that finding; a later user request to make changes starts a new `durable_task` workflow.
+
+For a request routed to `durable_task`:
 
 1. Before creating execution work, create exactly one Task with `task_kind: planning`.
    Set `after_plan_confirmation: deliver_plan` when the requested outcome is the plan itself.

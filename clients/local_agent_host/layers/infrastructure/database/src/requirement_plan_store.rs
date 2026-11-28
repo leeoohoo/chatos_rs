@@ -5,7 +5,8 @@ use super::{ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteRe
 use chatos_local_agent_protocol::{
     ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentRunRecord,
     LocalAgentRunStatus, LocalPluginTaskPolicy, LocalRequirementPlan, SaveRequirementPlanCommand,
-    LOCAL_AGENT_MAX_INPUT_BYTES, LOCAL_REQUIREMENT_PLAN_MAX_BYTES,
+    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME, LOCAL_AGENT_MAX_INPUT_BYTES,
+    LOCAL_REQUIREMENT_PLAN_MAX_BYTES,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -593,6 +594,28 @@ pub(super) async fn freeze_for_graph(
     let source_run_id: String = row.try_get("run_id").db()?;
     let plugin_task_policies =
         active_plugin_task_policies(connection, &graph.owner_user_id).await?;
+    let route: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(arguments_json, '$.route') \
+         FROM local_agent_tool_invocations \
+         WHERE run_id = ? AND tool_name = ? AND status = 'succeeded' \
+           AND COALESCE(json_extract(result_json, '$.is_error'), 0) = 0 \
+           AND COALESCE(json_extract(result_json, '$.isError'), 0) = 0 \
+         ORDER BY updated_at_unix_ms, created_at_unix_ms, invocation_id LIMIT 1",
+    )
+    .bind(&source_run_id)
+    .bind(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    if route.as_deref() == Some("direct_response") {
+        return Err(ClientStorageError::InvalidState(
+            "direct_response cannot create a Task Graph".into(),
+        ));
+    }
+    if route.as_deref() == Some("durable_investigation") {
+        validate_read_only_investigation_graph(graph)?;
+        return reject_unbound_snapshot(graph);
+    }
     let requires_confirmed_plan = plugin_task_policies
         .iter()
         .any(|policy| policy.require_confirmed_plan_before_execution);
@@ -817,6 +840,71 @@ fn validate_planning_graph(
                 "the active Plugin planning template requires {required}"
             )));
         }
+    }
+    Ok(())
+}
+
+fn validate_read_only_investigation_graph(
+    graph: &CreateTaskGraphCommand,
+) -> Result<(), ClientStorageError> {
+    if graph.tasks.len() != 1 {
+        return Err(ClientStorageError::InvalidState(
+            "durable_investigation must contain exactly one Task".into(),
+        ));
+    }
+    let task = &graph.tasks[0];
+    if task.input.get("task_kind").and_then(Value::as_str) != Some("execution")
+        || task
+            .input
+            .get("owned_paths")
+            .and_then(Value::as_array)
+            .is_some_and(|values| !values.is_empty())
+    {
+        return Err(ClientStorageError::InvalidState(
+            "durable_investigation cannot plan or own writable paths".into(),
+        ));
+    }
+    let options = task
+        .input
+        .get("tool_options")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            ClientStorageError::InvalidState(
+                "durable_investigation requires frozen tool_options".into(),
+            )
+        })?;
+    let enabled = options
+        .get("enabled_builtin_kinds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ClientStorageError::InvalidState(
+                "durable_investigation requires enabled_builtin_kinds".into(),
+            )
+        })?;
+    let unsafe_option = options.get("requires_execution").and_then(Value::as_bool) != Some(false)
+        || !enabled
+            .iter()
+            .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
+        || enabled
+            .iter()
+            .any(|kind| kind.as_str() != Some("CodeMaintainerRead"))
+        || [
+            "external_mcp_config_ids",
+            "plugin_hints",
+            "plugin_release_snapshots",
+        ]
+        .iter()
+        .any(|key| {
+            options
+                .get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(|values| !values.is_empty())
+        });
+    if unsafe_option {
+        return Err(ClientStorageError::InvalidState(
+            "durable_investigation is project-read only; commands, writes, Plugins and external MCP require a confirmed plan"
+                .into(),
+        ));
     }
     Ok(())
 }

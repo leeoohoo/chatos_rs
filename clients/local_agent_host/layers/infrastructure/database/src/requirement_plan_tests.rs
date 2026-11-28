@@ -317,6 +317,93 @@ async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstr
 }
 
 #[tokio::test]
+async fn durable_investigation_cannot_bypass_database_read_only_enforcement() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut project = conversation("investigation-chat");
+    project.resource = Some(LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Project,
+        resource_id: "project-1".into(),
+    });
+    storage
+        .create_conversation(&idempotency("create-investigation-chat"), &project, 1_000)
+        .await
+        .unwrap();
+    let started = start_project_turn(&storage, "investigation-chat", "investigation", 2_000).await;
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+         invocation_id,run_id,batch_id,call_id,tool_name,execution_route,arguments_json,\
+         side_effecting,requires_approval,approval_status,status,result_json,error_text,\
+         version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('route-investigation',?,'batch-route','call-route',?,'shared',?,\
+         0,0,'not_required','succeeded','{\"recorded\":true}',NULL,2,2100,2100)",
+    )
+    .bind(&started.run.run_id)
+    .bind(chatos_local_agent_protocol::LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+    .bind(json!({"route":"durable_investigation","reason":"inspect evidence"}).to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let mut valid = graph(&started.turn.turn_id, "read-only-investigation");
+    valid.tasks[0]
+        .input
+        .as_object_mut()
+        .unwrap()
+        .remove("requirement_plan");
+    valid.tasks[0].input["task_kind"] = json!("execution");
+    valid.tasks[0].input["owned_paths"] = json!([]);
+    valid.tasks[0].input["tool_options"] = json!({
+        "requires_execution":false,
+        "enabled_builtin_kinds":["CodeMaintainerRead"],
+        "external_mcp_config_ids":[],
+        "plugin_hints":[],
+        "plugin_release_snapshots":[]
+    });
+
+    let mut writable = valid.clone();
+    writable.graph_id = "graph-writable-investigation".into();
+    writable.tasks[0].task_id = "task-writable-investigation".into();
+    writable.tasks[0].input["tool_options"]["enabled_builtin_kinds"] =
+        json!(["CodeMaintainerRead", "CodeMaintainerWrite"]);
+    let error = storage
+        .create_task_graph(&idempotency("writable-investigation"), &writable, 3_000)
+        .await
+        .expect_err("database must reject writable investigation capabilities");
+    assert!(error.to_string().contains("project-read only"));
+
+    let mut plugin_backed = valid.clone();
+    plugin_backed.graph_id = "graph-plugin-investigation".into();
+    plugin_backed.tasks[0].task_id = "task-plugin-investigation".into();
+    plugin_backed.tasks[0].input["tool_options"]["plugin_hints"] = json!([{
+        "plugin_key":"plugin-1",
+        "component_key":"component-1"
+    }]);
+    let error = storage
+        .create_task_graph(&idempotency("plugin-investigation"), &plugin_backed, 3_050)
+        .await
+        .expect_err("database must reject Plugin-backed investigation capabilities");
+    assert!(error.to_string().contains("project-read only"));
+
+    let mut multiple = valid.clone();
+    multiple.graph_id = "graph-multiple-investigation".into();
+    let mut second = multiple.tasks[0].clone();
+    second.task_id = "task-second-investigation".into();
+    multiple.tasks.push(second);
+    let error = storage
+        .create_task_graph(&idempotency("multiple-investigation"), &multiple, 3_100)
+        .await
+        .expect_err("database must reject multi-Task investigations");
+    assert!(error.to_string().contains("exactly one Task"));
+
+    let created = storage
+        .create_task_graph(&idempotency("read-only-investigation"), &valid, 3_200)
+        .await
+        .expect("strictly read-only investigation");
+    assert_eq!(created.tasks.len(), 1);
+    assert!(created.tasks[0].input.get("requirement_plan").is_none());
+}
+
+#[tokio::test]
 async fn confirmation_is_versioned_owner_scoped_and_resumes_the_source_workflow() {
     let (storage, plan) = fixture().await;
     assert_eq!(plan.revision, 1);

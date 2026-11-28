@@ -140,6 +140,36 @@ impl LocalTaskToolExecutor {
         }
         Ok(chain)
     }
+
+    async fn recorded_task_route(
+        &self,
+        parent: &LocalAgentRunRecord,
+    ) -> Result<Option<TaskRoute>, String> {
+        let records = self
+            .runtime
+            .successful_tool_invocations_for_run_for_host_worker(
+                &parent.owner_user_id,
+                &parent.run_id,
+                DECIDE_TASK_ROUTE_TOOL,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut route = None;
+        for record in records {
+            let current = record
+                .arguments
+                .get("route")
+                .cloned()
+                .ok_or_else(|| "recorded Task route is missing route".to_string())?;
+            let current: TaskRoute = serde_json::from_value(current)
+                .map_err(|error| format!("invalid recorded Task route: {error}"))?;
+            if route.is_some_and(|existing| existing != current) {
+                return Err("recorded Task route changed within the same Run".to_string());
+            }
+            route = Some(current);
+        }
+        Ok(route)
+    }
 }
 
 #[async_trait]
@@ -237,6 +267,7 @@ impl LocalTaskToolExecutor {
                     "reason": reason,
                     "next_action": match args.route {
                         TaskRoute::DirectResponse => "answer_in_main_chat",
+                        TaskRoute::DurableInvestigation => "create_one_read_only_investigation_task",
                         TaskRoute::DurableTask if parent
                             .input
                             .pointer("/requirement_plan/confirmed_at_unix_ms")
@@ -328,6 +359,35 @@ impl LocalTaskToolExecutor {
                 let mut args: CreateTaskArgs = serde_json::from_value(invocation.arguments.clone())
                     .map_err(|error| format!("invalid create_task input: {error}"))?;
                 let plugin_task_policies = self.active_plugin_task_policies(&parent).await?;
+                let requires_route = plugin_task_policies
+                    .iter()
+                    .any(|policy| policy.require_main_chat_task_route);
+                let route = self.recorded_task_route(&parent).await?;
+                if requires_route {
+                    match route {
+                        None => {
+                            return Err(
+                                "Call decide_task_route before creating a Task under the active workflow policy"
+                                    .to_string(),
+                            )
+                        }
+                        Some(TaskRoute::DirectResponse) => {
+                            return Err(
+                                "direct_response cannot create a durable Task; record the correct route before continuing"
+                                    .to_string(),
+                            )
+                        }
+                        Some(TaskRoute::DurableInvestigation)
+                            if args.task_kind != TaskKind::Execution =>
+                        {
+                            return Err(
+                                "durable_investigation requires one execution Task, not a planning Task"
+                                    .to_string(),
+                            )
+                        }
+                        Some(TaskRoute::DurableTask) | Some(TaskRoute::DurableInvestigation) => {}
+                    }
+                }
                 let requires_confirmed_plan = plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution);
@@ -338,6 +398,7 @@ impl LocalTaskToolExecutor {
                 if requires_confirmed_plan
                     && !has_confirmed_plan
                     && args.task_kind != TaskKind::Planning
+                    && route != Some(TaskRoute::DurableInvestigation)
                 {
                     return Err(
                         "An active Plugin task policy requires a planning Task before execution work. Create one Task with task_kind=planning; the Host will apply the declared planning template."
@@ -361,6 +422,9 @@ impl LocalTaskToolExecutor {
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_single(&mut args)?;
+                if route == Some(TaskRoute::DurableInvestigation) {
+                    args.validate_read_only_investigation()?;
+                }
                 let requirement_refs = args
                     .requirements
                     .iter()
@@ -455,9 +519,19 @@ impl LocalTaskToolExecutor {
                     serde_json::from_value(invocation.arguments.clone()).map_err(|error| {
                         format!("invalid create_tasks_with_prerequisites input: {error}")
                     })?;
-                if self
-                    .active_plugin_task_policies(&parent)
-                    .await?
+                let plugin_task_policies = self.active_plugin_task_policies(&parent).await?;
+                let route = self.recorded_task_route(&parent).await?;
+                if plugin_task_policies
+                    .iter()
+                    .any(|policy| policy.require_main_chat_task_route)
+                    && route != Some(TaskRoute::DurableTask)
+                {
+                    return Err(
+                        "A multi-Task graph requires the durable_task route; read-only investigations are exactly one Task"
+                            .to_string(),
+                    );
+                }
+                if plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution)
                     && parent
@@ -830,6 +904,7 @@ struct DecideTaskRouteArgs {
 #[serde(rename_all = "snake_case")]
 enum TaskRoute {
     DirectResponse,
+    DurableInvestigation,
     DurableTask,
 }
 
@@ -837,6 +912,7 @@ impl TaskRoute {
     const fn as_str(self) -> &'static str {
         match self {
             Self::DirectResponse => "direct_response",
+            Self::DurableInvestigation => "durable_investigation",
             Self::DurableTask => "durable_task",
         }
     }
@@ -925,6 +1001,29 @@ impl CreateTaskArgs {
                 }
             }
         }
+    }
+
+    fn validate_read_only_investigation(&self) -> Result<(), String> {
+        if self.task_kind != TaskKind::Execution
+            || self.requires_execution
+            || !self.external_mcp_config_ids.is_empty()
+            || !self.plugin_hints.is_empty()
+            || !self.owned_paths.is_empty()
+            || !self
+                .enabled_builtin_kinds
+                .iter()
+                .any(|kind| kind == "CodeMaintainerRead")
+            || self
+                .enabled_builtin_kinds
+                .iter()
+                .any(|kind| kind != "CodeMaintainerRead")
+        {
+            return Err(
+                "durable_investigation permits exactly one execution Task with project-read capability only; commands, writes, owned paths, Plugins and external MCP require durable_task planning"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 }
 

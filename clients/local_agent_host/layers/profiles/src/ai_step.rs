@@ -324,11 +324,20 @@ fn reduce_ai_step_outcome_for_claim(
             .and_then(Value::as_u64)
             == Some(1)
     {
-        if let (AiSingleStepOutcome::Final(response), Some(report)) =
-            (&outcome, task_acceptance_report_for_run(&claim.run))
-        {
+        if let Some(report) = task_acceptance_report_for_run(&claim.run) {
             validate_task_acceptance_report(&claim.run.input, report)?;
-            if !task_acceptance_report_is_terminal(&claim.run.input, report)? {
+            if task_acceptance_report_is_terminal(&claim.run.input, report)? {
+                // The Host-validated report already contains the exact final response.
+                // A later relay-model timeout or oversized response cannot undo it.
+                let mut output = match &outcome {
+                    AiSingleStepOutcome::Final(response) => response_value(response.clone()),
+                    _ => json!({"delivery_recovered_from_terminal_report": true}),
+                };
+                output["content"] = report["final_response"].clone();
+                output["task_acceptance"] = report.clone();
+                return Ok(LocalAgentStepOutcome::Succeed { output });
+            }
+            if let AiSingleStepOutcome::Final(response) = &outcome {
                 return Ok(LocalAgentStepOutcome::Continue {
                     checkpoint: response_checkpoint(
                         response.clone(),
@@ -342,11 +351,6 @@ fn reduce_ai_step_outcome_for_claim(
                     ),
                 });
             }
-            // Do not let a second model response rewrite an already-checked deliverable.
-            let mut output = response_value(response.clone());
-            output["content"] = report["final_response"].clone();
-            output["task_acceptance"] = report.clone();
-            return Ok(LocalAgentStepOutcome::Succeed { output });
         }
     }
     if selected_plugin_task_handoff_required(claim) {

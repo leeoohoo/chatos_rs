@@ -5,7 +5,7 @@ use crate::LocalToolExecutor;
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     validate_task_acceptance_report, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
-    LocalAgentToolOutcome,
+    LocalAgentToolOutcome, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde::{Deserialize, Serialize};

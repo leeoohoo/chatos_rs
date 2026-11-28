@@ -203,6 +203,47 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
 }
 
 #[tokio::test]
+async fn planning_task_cannot_report_success_before_publishing_its_plan() {
+    let executor = LocalTaskProcessToolExecutor::new(
+        runtime_with_input(
+            "task_execution",
+            "task",
+            json!({
+                "task_kind":"planning",
+                "acceptance_report_version":1,
+                "acceptance_criteria":["Publish the complete proposal"],
+                "expected_outputs":["A saved requirement plan"]
+            }),
+        )
+        .await,
+        "user-1",
+    )
+    .unwrap();
+
+    let LocalAgentToolOutcome::Failed { error, detail } = executor
+        .execute_tool(&invocation(
+            TASK_OUTCOME_REPORT_TOOL,
+            json!({
+                "result_status":"succeeded",
+                "reason":"The proposal is complete",
+                "final_response":"The proposal is ready.",
+                "acceptance_checks":[{
+                    "criterion_index":0,
+                    "status":"passed",
+                    "evidence":"The proposal text was drafted"
+                }]
+            }),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("an unsaved planning result must be rejected")
+    };
+    assert!(error.contains("requirement_plan_save"));
+    assert_eq!(detail["reported"], false);
+}
+
+#[tokio::test]
 async fn incomplete_outcome_report_can_be_corrected_through_the_real_scheduler() {
     use crate::{LocalToolRegistry, LocalToolScheduler, ToolSchedulerTick};
     use chatos_local_agent_protocol::{

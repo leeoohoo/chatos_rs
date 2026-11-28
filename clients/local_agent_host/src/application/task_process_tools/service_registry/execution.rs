@@ -104,6 +104,24 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                             ))
                         }
                     };
+                if matches!(args.result_status, ReportedResultStatus::Succeeded)
+                    && run.input.get("task_kind").and_then(Value::as_str) == Some("planning")
+                    && self
+                        .runtime
+                        .successful_tool_invocation_count_for_host_worker(
+                            &run.run_id,
+                            LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?
+                        == 0
+                {
+                    return Ok(rejected_outcome_report(
+                        "A planning Task cannot report success before requirement_plan_save publishes its complete proposal"
+                            .to_string(),
+                        &run.input,
+                    ));
+                }
                 // A successful Plugin call is neither necessary (an authorized fallback
                 // may satisfy research) nor sufficient (opening a session is not delivery).
                 // Validate the frozen acceptance contract instead of inventing a global

@@ -88,13 +88,13 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": DECIDE_TASK_ROUTE_TOOL,
-            "description": "Make the Host-auditable routing decision required by an active workflow Plugin before Main Chat completes. Choose durable_task for plans, project investigation, file or command work, implementation, plugins, or tracked execution. Choose direct_response only for work that can be fully answered in Main Chat without a durable Task. This decision is semantic and must never be based on keyword matching. The Host tells you whether durable_task must begin with planning or may execute the confirmed plan.",
+            "description": "Make the Host-auditable routing decision required by an active workflow Plugin before Main Chat completes. Choose durable_investigation only when the requested outcome is a read-only evidence report that needs project inspection but no mutation, command execution, Plugin, external MCP, or follow-up implementation. Choose durable_task for plans, changes, commands, Plugins, multi-stage work, or tracked execution that must follow the confirmed-plan workflow. Choose direct_response only when Main Chat can fully answer without a Task. Decide semantically, never by keyword matching. Follow the Host-provided next_action.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "route": {
                         "type": "string",
-                        "enum": ["direct_response", "durable_task"]
+                        "enum": ["direct_response", "durable_investigation", "durable_task"]
                     },
                     "reason": {
                         "type": "string",
@@ -118,7 +118,7 @@ pub fn task_model_tools() -> Vec<Value> {
                         "type": "string",
                         "enum": ["planning", "execution"],
                         "default": "execution",
-                        "description": "Use planning when an active Plugin task policy requires the first research-and-plan Task. The Host applies that Plugin's declared planning template. Use execution only after the required Host-bound plan is confirmed."
+                        "description": "Use planning when an active Plugin task policy requires the first research-and-plan Task. The Host applies that Plugin's declared planning template. Use execution after the required Host-bound plan is confirmed, or for the single strictly read-only Task requested by a durable_investigation route."
                     },
                     "after_plan_confirmation": {
                         "type": "string",

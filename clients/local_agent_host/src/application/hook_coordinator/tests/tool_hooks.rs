@@ -430,6 +430,89 @@ async fn plan_first_policy_allows_an_audited_direct_response() {
 }
 
 #[tokio::test]
+async fn read_only_investigation_task_satisfies_the_workflow_gate_without_a_plan() {
+    let (storage, runtime, runner) = fixture().await;
+    activate_bundle_with_policy(
+        &storage,
+        "bundle-read-only-investigation",
+        vec![hook("session", "SessionStart", "context")],
+        Some(plan_first_policy()),
+    )
+    .await;
+    run_with_successful_tool(
+        &runtime,
+        "run-read-only-investigation",
+        DECIDE_TASK_ROUTE_TOOL,
+        json!({"route":"durable_investigation","reason":"inspect project evidence"}),
+    )
+    .await;
+    let routed = continue_with_successful_tool(
+        &runtime,
+        "run-read-only-investigation",
+        CREATE_TASK_TOOL,
+        json!({
+            "task_kind":"execution",
+            "requires_execution":false,
+            "enabled_builtin_kinds":["CodeMaintainerRead"]
+        }),
+    )
+    .await;
+    let coordinator =
+        LocalHookCoordinator::new(runtime, runner, None).expect("workflow coordinator");
+    let output = json!({"content":"Task arranged","response_output_items":[]});
+
+    let gated = coordinator
+        .gate_success_outcome(
+            &claim(routed),
+            LocalAgentStepOutcome::Succeed {
+                output: output.clone(),
+            },
+        )
+        .await
+        .expect("read-only workflow gate");
+
+    assert_eq!(gated, LocalAgentStepOutcome::Succeed { output });
+}
+
+#[test]
+fn workflow_replay_omits_oversized_tool_outputs() {
+    let output = json!({
+        "content":"continue",
+        "request_input_items":[{
+            "type":"function_call_output",
+            "call_id":"call-large",
+            "output":"x".repeat(OUTPUT_SPILL_THRESHOLD_BYTES + 1)
+        }],
+        "response_output_items":[]
+    });
+
+    let LocalAgentStepOutcome::Continue { checkpoint } = workflow_completion_outcome(
+        &run("run-large-workflow-output"),
+        &output,
+        "task_route_decision_required",
+        "choose a route",
+    ) else {
+        panic!("workflow gate must continue")
+    };
+    let compact = checkpoint["response"]["request_input_items"][0]["output"]
+        .as_str()
+        .expect("compacted output");
+    let compact: Value = serde_json::from_str(compact).expect("compaction metadata");
+    assert_eq!(compact["_chatos_workflow_replay"]["omitted"], true);
+    assert_eq!(
+        compact["_chatos_workflow_replay"]["original_bytes"],
+        OUTPUT_SPILL_THRESHOLD_BYTES + 1
+    );
+    assert_eq!(
+        compact["_chatos_workflow_replay"]["sha256"]
+            .as_str()
+            .expect("sha256")
+            .len(),
+        64
+    );
+}
+
+#[tokio::test]
 async fn planning_task_cannot_replace_survey_or_plan_save_with_plain_text() {
     let (_storage, runtime, runner) = fixture().await;
     let coordinator = LocalHookCoordinator::new(runtime, runner, None).expect("hooks");

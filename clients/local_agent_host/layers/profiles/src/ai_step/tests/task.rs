@@ -247,3 +247,47 @@ fn structured_final_delivers_checked_text_not_a_later_model_rewrite() {
         error.contains("acceptance check status must be passed, failed, not_verified, or blocked")
     );
 }
+
+#[test]
+fn accepted_terminal_report_survives_a_later_model_failure() {
+    let mut claim = task_claim();
+    claim.run.input = json!({
+        "acceptance_report_version":1,
+        "acceptance_criteria":["Evidence-based review"],
+        "final_response_max_chars":100
+    });
+    let report = json!({
+        "reported":true,
+        "result_status":"succeeded",
+        "reason":"Review completed",
+        "final_response":"Review complete with cited evidence.",
+        "acceptance_checks":[{
+            "criterion_index":0,
+            "status":"passed",
+            "evidence":"Inspected the requested project files"
+        }]
+    });
+    claim.run.continuation_input = Some(json!({
+        "invocations":[{
+            "tool_name":"task_run_process_report_outcome",
+            "status":"succeeded",
+            "result":report
+        }]
+    }));
+
+    let LocalAgentStepOutcome::Succeed { output } = reduce_ai_step_outcome_for_claim(
+        AiSingleStepOutcome::Failed {
+            error: "max_output_tokens".into(),
+        },
+        &claim,
+        10_000,
+        &ConservativeToolSafetyPolicy,
+    )
+    .expect("accepted terminal report must be authoritative")
+    else {
+        panic!("the relay-model failure must not overwrite accepted success")
+    };
+    assert_eq!(output["content"], report["final_response"]);
+    assert_eq!(output["task_acceptance"], report);
+    assert_eq!(output["delivery_recovered_from_terminal_report"], true);
+}

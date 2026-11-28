@@ -42,11 +42,14 @@ extension NativeLocalAgentPlatformToolCatalog {
     taskTool(
       name: decideTaskRouteToolName,
       description:
-        "Make the Host-auditable semantic routing decision required by an active workflow Plugin before Main Chat completes. Choose direct_response only when no durable Task work is needed; otherwise choose durable_task and follow the Host-provided next action.",
+        "Make the Host-auditable semantic routing decision required by an active workflow Plugin before Main Chat completes. Choose direct_response when Main Chat can finish without a Task, durable_investigation for one strictly read-only project evidence report, or durable_task for plans, changes, commands, Plugins, and multi-stage work. Follow the Host-provided next action.",
       properties: [
         "route": .object([
           "type": .string("string"),
-          "enum": .array([.string("direct_response"), .string("durable_task")]),
+          "enum": .array([
+            .string("direct_response"), .string("durable_investigation"),
+            .string("durable_task"),
+          ]),
         ]),
         "reason": .object([
           "type": .string("string"), "minLength": .number(1), "maxLength": .number(2_000),

@@ -1,11 +1,12 @@
 use super::*;
 use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_protocol::{
-    CreateRunCommand, LocalAgentToolStatus, LocalCapabilityPolicySnapshot,
-    LocalModelConfigSnapshot, LocalPluginHookBundleSpec, LocalPluginHookDefinition,
-    LocalPluginPlanningTaskTemplate, LocalPluginTaskPolicy, LocalTaskStatus,
-    PutCapabilityPolicySnapshotCommand, PutModelConfigSnapshotCommand, PutPluginHookBundleCommand,
-    SetActivePluginHookBundlesCommand,
+    ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
+    CreateRunCommand, HostCommand, HostResult, LocalAgentStepOutcome, LocalAgentToolCall,
+    LocalAgentToolStatus, LocalCapabilityPolicySnapshot, LocalModelConfigSnapshot,
+    LocalPluginHookBundleSpec, LocalPluginHookDefinition, LocalPluginPlanningTaskTemplate,
+    LocalPluginTaskPolicy, LocalTaskStatus, PutCapabilityPolicySnapshotCommand,
+    PutModelConfigSnapshotCommand, PutPluginHookBundleCommand, SetActivePluginHookBundlesCommand,
 };
 
 pub(super) async fn runtime_with_parent() -> Arc<LocalAgentRuntime> {
@@ -136,6 +137,80 @@ async fn install_plan_first_policy(runtime: &LocalAgentRuntime, activate: bool) 
     }
 }
 
+async fn record_task_route(runtime: &LocalAgentRuntime, route: &str) {
+    let HostResult::Claim { claim: Some(claim) } = runtime
+        .try_handle(envelope(
+            format!("claim-route-{route}"),
+            HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "model-worker".into(),
+                lease_duration_ms: 30_000,
+            }),
+        ))
+        .await
+        .expect("claim parent Run")
+    else {
+        panic!("expected parent Run claim")
+    };
+    runtime
+        .try_handle(envelope(
+            format!("queue-route-{route}"),
+            HostCommand::CommitStep(CommitStepCommand {
+                owner_user_id: "user-1".into(),
+                run_id: claim.run.run_id,
+                claim_token: claim.claim_token,
+                expected_version: claim.run.version,
+                outcome: LocalAgentStepOutcome::WaitForTool {
+                    batch_id: format!("batch-route-{route}"),
+                    tool_calls: vec![LocalAgentToolCall {
+                        call_id: format!("call-route-{route}"),
+                        tool_name: DECIDE_TASK_ROUTE_TOOL.into(),
+                        arguments: json!({"route":route,"reason":"test route"}),
+                        side_effecting: false,
+                        requires_approval: false,
+                    }],
+                    checkpoint: json!({"response":{"response_output_items":[]}}),
+                },
+            }),
+        ))
+        .await
+        .expect("queue Task route");
+    let HostResult::ToolClaim {
+        claim: Some(tool_claim),
+    } = runtime
+        .try_handle(envelope(
+            format!("claim-route-tool-{route}"),
+            HostCommand::ClaimNextTool(ClaimNextToolCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "tool-worker".into(),
+                lease_duration_ms: 30_000,
+                include_tool_names: Some(vec![DECIDE_TASK_ROUTE_TOOL.into()]),
+                exclude_tool_names: Vec::new(),
+                execution_route: None,
+            }),
+        ))
+        .await
+        .expect("claim Task route tool")
+    else {
+        panic!("expected Task route tool claim")
+    };
+    runtime
+        .try_handle(envelope(
+            format!("commit-route-tool-{route}"),
+            HostCommand::CommitTool(CommitToolCommand {
+                owner_user_id: "user-1".into(),
+                invocation_id: tool_claim.invocation.invocation_id,
+                claim_token: tool_claim.claim_token,
+                expected_version: tool_claim.invocation.version,
+                outcome: LocalAgentToolOutcome::Succeeded {
+                    output: json!({"route":route,"recorded":true}),
+                },
+            }),
+        ))
+        .await
+        .expect("commit Task route tool");
+}
+
 pub(super) fn invocation(mut arguments: Value) -> LocalAgentToolInvocationRecord {
     if arguments.get("tasks").is_some() || arguments.get("objective").is_some() {
         arguments
@@ -226,7 +301,9 @@ async fn manifest_task_policy_requires_planning_first_and_applies_declared_templ
     let mut call = invocation(execution);
     call.tool_name = CREATE_TASK_TOOL.into();
     let error = preparation_error(executor.execute_tool(&call).await.unwrap());
-    assert!(error.contains("requires a planning Task"));
+    assert!(error.contains("decide_task_route"));
+
+    record_task_route(&runtime, "durable_task").await;
 
     let planning = json!({
         "task_kind": "planning",
@@ -262,6 +339,86 @@ async fn manifest_task_policy_requires_planning_first_and_applies_declared_templ
         assert!(kinds.iter().any(|kind| kind == required));
     }
     assert!(!kinds.iter().any(|kind| kind == "AskUser"));
+}
+
+#[tokio::test]
+async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
+    let runtime = runtime_with_parent().await;
+    install_plan_first_policy(&runtime, true).await;
+    record_task_route(&runtime, "durable_investigation").await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let valid = json!({
+        "task_kind": "execution",
+        "title": "Inspect project evidence",
+        "objective": "Inspect the project and report evidence without changing it",
+        "expected_outputs": ["Evidence report"],
+        "acceptance_criteria": ["The report cites project evidence"],
+        "requires_execution": false,
+        "enabled_builtin_kinds": ["CodeMaintainerRead"]
+    });
+    for invalid in [
+        {
+            let mut value = valid.clone();
+            value["requires_execution"] = json!(true);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["enabled_builtin_kinds"] = json!(["CodeMaintainerRead", "CodeMaintainerWrite"]);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["plugin_hints"] = json!([{
+                "plugin_key":"plugin-1",
+                "component_key":"component-1",
+                "reason":"inspect external data"
+            }]);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["external_mcp_config_ids"] = json!(["mcp-1"]);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["owned_paths"] = json!(["src"]);
+            value
+        },
+    ] {
+        let mut call = invocation(invalid);
+        call.tool_name = CREATE_TASK_TOOL.into();
+        let error = preparation_error(executor.execute_tool(&call).await.unwrap());
+        assert!(
+            error.contains("durable_investigation")
+                || error.contains("read capability only")
+                || error.contains("plugin_release_snapshots"),
+            "unexpected error: {error}"
+        );
+    }
+
+    let mut call = invocation(valid);
+    call.tool_name = CREATE_TASK_TOOL.into();
+    assert!(matches!(
+        executor.execute_tool(&call).await.unwrap(),
+        LocalAgentToolOutcome::Succeeded { .. }
+    ));
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(graph.tasks.len(), 1);
+    assert_eq!(graph.tasks[0].input["task_kind"], "execution");
+    assert_eq!(
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead"])
+    );
+    assert_eq!(
+        graph.tasks[0].input["tool_options"]["requires_execution"],
+        false
+    );
 }
 
 #[tokio::test]
@@ -1341,7 +1498,7 @@ fn task_model_definitions_are_host_owned_and_closed() {
         .expect("route definition");
     assert_eq!(
         route["parameters"]["properties"]["route"]["enum"],
-        json!(["direct_response", "durable_task"])
+        json!(["direct_response", "durable_investigation", "durable_task"])
     );
     assert_eq!(
         create_many["parameters"]["properties"]["tasks"]["maxItems"],

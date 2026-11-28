@@ -361,7 +361,11 @@ impl LocalHookCoordinator {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            if saved == 0 {
+            let reported_status = output
+                .pointer("/task_acceptance/result_status")
+                .or_else(|| output.pointer("/task_acceptance/status"))
+                .and_then(Value::as_str);
+            if saved == 0 && reported_status.is_none_or(|status| status == "succeeded") {
                 return Ok(Some(workflow_completion_outcome(
                     &claim.run,
                     output,
@@ -402,6 +406,22 @@ impl LocalHookCoordinator {
             && policies
                 .iter()
                 .any(|policy| policy.require_confirmed_plan_before_execution);
+        let routes = self
+            .runtime
+            .successful_tool_invocations_for_run_for_host_worker(
+                &claim.run.owner_user_id,
+                &claim.run.run_id,
+                DECIDE_TASK_ROUTE_TOOL,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let route = routes
+            .first()
+            .and_then(|record| record.arguments.get("route"))
+            .and_then(Value::as_str);
+        if route == Some("direct_response") {
+            return Ok(None);
+        }
         let single_tasks = self
             .runtime
             .successful_tool_invocations_for_run_for_host_worker(
@@ -411,7 +431,11 @@ impl LocalHookCoordinator {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let created_expected_task = if requires_planning {
+        let created_expected_task = if route == Some("durable_investigation") {
+            single_tasks.iter().any(|record| {
+                record.arguments.get("task_kind").and_then(Value::as_str) != Some("planning")
+            })
+        } else if requires_planning {
             single_tasks.iter().any(|record| {
                 record.arguments.get("task_kind").and_then(Value::as_str) == Some("planning")
             })
@@ -434,23 +458,6 @@ impl LocalHookCoordinator {
             return Ok(None);
         }
 
-        let routes = self
-            .runtime
-            .successful_tool_invocations_for_run_for_host_worker(
-                &claim.run.owner_user_id,
-                &claim.run.run_id,
-                DECIDE_TASK_ROUTE_TOOL,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let route = routes
-            .first()
-            .and_then(|record| record.arguments.get("route"))
-            .and_then(Value::as_str);
-        if route == Some("direct_response") {
-            return Ok(None);
-        }
-
         let (reason, guidance) = if route == Some("durable_task") {
             if requires_planning {
                 (
@@ -463,10 +470,15 @@ impl LocalHookCoordinator {
                     "The Run declared durable_task and already has a confirmed requirement plan. Activate the task orchestration Skill and create the execution Task or Task graph bound to that plan before finishing.",
                 )
             }
+        } else if route == Some("durable_investigation") {
+            (
+                "investigation_task_creation_required",
+                "The Run declared durable_investigation. Activate the Task orchestration Skill, then create exactly one execution Task with requires_execution=false, CodeMaintainerRead as its only built-in capability, and no Plugins, external MCP, or owned paths. Its evidence report is the final requested outcome and must not enter Requirement Survey or plan confirmation.",
+            )
         } else {
             (
                 "task_route_decision_required",
-                "An active workflow Plugin requires an auditable semantic route before Main Chat can finish. Call decide_task_route exactly once. Choose direct_response only when the request can be fully answered without durable Task work; choose durable_task for plans, project investigation, files, commands, implementation, plugins, or tracked execution. Never decide by keyword matching. If durable_task is selected, follow the Host-provided next_action before finishing.",
+                "An active workflow Plugin requires an auditable semantic route before Main Chat can finish. Call decide_task_route exactly once. Choose direct_response when Main Chat can fully answer without a Task; durable_investigation for one strictly read-only project evidence report; durable_task for plans, changes, commands, Plugins, or multi-stage execution. Never decide by keyword matching. Follow the Host-provided next_action.",
             )
         };
         Ok(Some(workflow_completion_outcome(
@@ -605,7 +617,7 @@ fn workflow_completion_outcome(
     }
     LocalAgentStepOutcome::Continue {
         checkpoint: json!({
-            "response": output,
+            "response": bounded_workflow_response(output),
             "continuation": {
                 "reason": reason,
                 "error_fingerprint": format!("workflow_completion:{reason}"),
@@ -620,4 +632,34 @@ fn workflow_completion_outcome(
             }
         }),
     }
+}
+
+fn bounded_workflow_response(output: &Value) -> Value {
+    let mut bounded = output.clone();
+    for key in ["request_input_items", "response_output_items"] {
+        let Some(items) = bounded.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for item in items {
+            if item.get("type").and_then(Value::as_str) != Some("function_call_output") {
+                continue;
+            }
+            let Some(raw) = item.get("output").and_then(Value::as_str) else {
+                continue;
+            };
+            if raw.len() <= OUTPUT_SPILL_THRESHOLD_BYTES {
+                continue;
+            }
+            let summary = json!({
+                "_chatos_workflow_replay": {
+                    "omitted": true,
+                    "reason": "tool output exceeded the workflow replay limit; call the read tool again only if the omitted evidence is still needed",
+                    "original_bytes": raw.len(),
+                    "sha256": sha256(raw.as_bytes()),
+                }
+            });
+            item["output"] = Value::String(summary.to_string());
+        }
+    }
+    bounded
 }

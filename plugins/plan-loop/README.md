@@ -1,8 +1,9 @@
 # Plan Loop
 
-Plan Loop is a persistent ChatOS workflow plugin for macOS. It requires a
-requirement-aware planning task before execution work, binds execution tasks to
-the confirmed plan, and encourages autonomous recovery from technical blockers.
+Plan Loop is a persistent ChatOS workflow plugin for macOS. It routes simple
+read-only project investigations to one constrained evidence Task, requires a
+requirement-aware planning Task before mutable execution work, binds execution
+Tasks to the confirmed plan, and recovers technical blockers autonomously.
 
 ## Included components
 
@@ -13,4 +14,4 @@ the confirmed plan, and encourages autonomous recovery from technical blockers.
   the plugin is enabled. A separate Codex Hook manifest is included only for
   Codex-compatible installation.
 
-Version `0.1.5` supports macOS. Windows support is intentionally deferred.
+Version `0.1.6` supports macOS. Windows support is intentionally deferred.

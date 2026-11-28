@@ -1,6 +1,6 @@
 {
   "name": "@chatos/plan-loop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Plan-first task orchestration with requirement discovery and autonomous blocker recovery.",
   "license": "Apache-2.0",
   "files": [
