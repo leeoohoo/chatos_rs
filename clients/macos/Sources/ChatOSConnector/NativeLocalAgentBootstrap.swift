@@ -119,6 +119,7 @@ extension NativeLocalConnectorService {
             ownerUserID: ownerUserID,
             mainCapabilitiesByModel: capabilitiesByModel
         )
+        await syncTrustedPluginHookBundles()
         return .init(
             modelSnapshots: snapshots,
             modelOptions: modelOptions,
@@ -328,6 +329,7 @@ extension NativeLocalConnectorService {
                 ownerUserID: ownerUserID,
                 mainCapabilitiesByModel: capabilitiesByModel
             )
+            await syncTrustedPluginHookBundles()
             return .init(
                 modelSnapshots: snapshots,
                 modelOptions: modelOptions,
@@ -531,6 +533,7 @@ extension NativeLocalConnectorService {
             ownerUserID: ownerUserID,
             mainCapabilitiesByModel: capabilitiesByModel
         )
+        await syncTrustedPluginHookBundles()
         return .init(
             modelSnapshots: snapshots,
             modelOptions: modelOptions,

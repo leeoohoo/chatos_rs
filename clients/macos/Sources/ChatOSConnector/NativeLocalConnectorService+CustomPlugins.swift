@@ -312,45 +312,73 @@ extension NativeLocalConnectorService {
     }
 
     func syncTrustedPluginHookBundles() async {
+        pluginHookSyncGeneration &+= 1
+        if let pluginHookSyncTask {
+            await pluginHookSyncTask.value
+            return
+        }
+        let task = Task { await self.runTrustedPluginHookSyncLoop() }
+        pluginHookSyncTask = task
+        await task.value
+    }
+
+    private func runTrustedPluginHookSyncLoop() async {
+        var failedAttempts = 0
+        while true {
+            let generation = pluginHookSyncGeneration
+            let succeeded = await reconcileTrustedPluginHookBundles(generation: generation)
+            if generation != pluginHookSyncGeneration {
+                failedAttempts = 0
+                continue
+            }
+            if succeeded || failedAttempts == 2 {
+                pluginHookSyncTask = nil
+                return
+            }
+            failedAttempts += 1
+            try? await Task.sleep(for: .milliseconds(100 * failedAttempts))
+        }
+    }
+
+    private func reconcileTrustedPluginHookBundles(generation: UInt64) async -> Bool {
         guard let host = localAgentHostClient,
-              let ownerUserID = state.user?.id else { return }
+              let ownerUserID = state.user?.id else { return true }
         do {
             try backfillPluginHookTrustRecords(ownerUserID: ownerUserID)
         } catch {
             Self.logger.error(
                 "Failed to reconcile trusted plugin hook records: \(error.localizedDescription, privacy: .public)"
             )
-            return
+            return false
         }
-        pluginHookSyncGeneration &+= 1
-        let generation = pluginHookSyncGeneration
         let client = NativeLocalAgentHookBundleClient(host: host)
         let trusted = (state.pluginHookTrustRecords ?? [:]).values.filter {
             (state.pluginPreferences[$0.pluginID] ?? true)
                 && Self.isCurrentHookTrustRecord($0, state: state)
         }.sorted { $0.bundleID < $1.bundleID }
-        var publishedBundleIDs: [String] = []
         for trust in trusted {
             do {
                 try await client.publish(trust)
-                guard generation == pluginHookSyncGeneration else { return }
-                publishedBundleIDs.append(trust.bundleID)
+                guard generation == pluginHookSyncGeneration else { return false }
             } catch {
                 Self.logger.error(
                     "Failed to publish trusted plugin hook bundle \(trust.bundleID, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
+                return false
             }
         }
         do {
-            guard generation == pluginHookSyncGeneration else { return }
+            guard generation == pluginHookSyncGeneration else { return false }
             try await client.setActive(
                 ownerUserID: ownerUserID,
-                bundleIDs: publishedBundleIDs
+                bundleIDs: trusted.map(\.bundleID)
             )
+            return true
         } catch {
             Self.logger.error(
                 "Failed to reconcile active plugin hook bundles: \(error.localizedDescription, privacy: .public)"
             )
+            return false
         }
     }
 

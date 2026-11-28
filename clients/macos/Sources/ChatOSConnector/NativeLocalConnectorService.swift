@@ -60,6 +60,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     var companionConversationClient: NativeLocalAgentConversationClient?
     var localAgentHostClient: (any LocalAgentHostClientServicing)?
     var pluginHookSyncGeneration: UInt64 = 0
+    var pluginHookSyncTask: Task<Void, Never>?
     var companionConversationService: NativeLocalAgentConversationService?
     var companionMessageTaskService: NativeLocalAgentMessageTaskGraphService?
     var companionAskUserService: NativeLocalAgentAskUserPromptService?

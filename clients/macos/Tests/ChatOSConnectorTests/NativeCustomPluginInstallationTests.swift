@@ -849,6 +849,52 @@ struct NativeCustomPluginInstallationTests {
         #expect(await uninstallHost.activeBundleIDs().isEmpty)
     }
 
+    @Test("Hook sync retries the complete desired set instead of activating a partial set")
+    func hookSyncDoesNotActivatePartialSetAfterTransientPublishFailure() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HookAtomicSync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stateURL = root.appendingPathComponent("state.json")
+        try Self.writeInitialState(to: stateURL, ownerUserID: "owner-hook-atomic-sync")
+        let service = try NativeLocalConnectorService(
+            configuration: .init(
+                gatewayBaseURL: URL(string: "https://connector.example.test")!,
+                stateURL: stateURL
+            ),
+            ticketProvider: CustomPluginRejectingTicketProvider()
+        )
+        for index in 1...2 {
+            let source = root.appendingPathComponent("source-\(index)", isDirectory: true)
+            try Self.writeNativeHookFixture(
+                at: source,
+                name: "hook-atomic-sync-\(index)",
+                version: "1.0.0",
+                command: "node hooks/hook-\(index).js",
+                permissions: ["workspace.read"]
+            )
+            let inspection = try await service.inspectLocalPlugin(atPath: source.path)
+            try await service.installLocalPlugin(
+                atPath: source.path,
+                expectedFingerprint: inspection.fingerprint
+            )
+        }
+        let expected = try #require(
+            NativeConnectorStateStore(stateURL: stateURL).load().pluginHookTrustRecords
+        ).keys.sorted()
+        #expect(expected.count == 2)
+
+        let host = HookBundleHostStub(failFirstPutRequests: 1)
+        await service.setLocalAgentCompanionServices(
+            host: host,
+            conversation: nil,
+            messageTasks: nil,
+            askUser: nil
+        )
+
+        #expect(await host.activeBundleIDs() == expected)
+        #expect(await host.activationHistory() == [expected])
+    }
+
     @Test("Marketplace Hook upgrades repair a stale previous-Release trust binding")
     func marketplaceHookUpgradeRepairsStaleReleaseTrust() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -1491,6 +1537,7 @@ struct NativeCustomPluginInstallationTests {
 
     private static func writeNativeHookFixture(
         at source: URL,
+        name: String = "hook-upgrade-fixture",
         version: String,
         command: String,
         permissions: [String]
@@ -1509,7 +1556,7 @@ struct NativeCustomPluginInstallationTests {
         }
         let manifest: [String: Any] = [
             "schemaVersion": 3,
-            "name": "hook-upgrade-fixture",
+            "name": name,
             "version": version,
             "description": "Hook upgrade transaction fixture",
             "hooks": [[
@@ -1564,7 +1611,13 @@ private struct CustomPluginRejectingTicketProvider: LocalConnectorPairingTicketP
 private actor HookBundleHostStub: LocalAgentHostClientServicing {
     private var bundles: [[String: String]] = []
     private var activeIDs: [String] = []
+    private var activations: [[String]] = []
     private var asyncFlags: [Bool] = []
+    private var remainingPutFailures: Int
+
+    init(failFirstPutRequests: Int = 0) {
+        remainingPutFailures = failFirstPutRequests
+    }
 
     func start(ownerUserID: String) async throws {}
     func stop() async {}
@@ -1576,6 +1629,7 @@ private actor HookBundleHostStub: LocalAgentHostClientServicing {
         if object["type"] as? String == "set_active_plugin_hook_bundles" {
             let bundleIDs = object["bundle_ids"] as? [String] ?? []
             activeIDs = bundleIDs.sorted()
+            activations.append(activeIDs)
             return try JSONSerialization.data(withJSONObject: [
                 "type": "active_plugin_hook_bundles_updated",
                 "active_bundle_ids": activeIDs,
@@ -1585,6 +1639,10 @@ private actor HookBundleHostStub: LocalAgentHostClientServicing {
               let bundle = object["bundle"] as? [String: Any],
               let bundleID = bundle["bundle_id"] as? String else {
             throw NativeConnectorError.pluginInstallation("unexpected Hook Host command")
+        }
+        if remainingPutFailures > 0 {
+            remainingPutFailures -= 1
+            throw NativeConnectorError.pluginInstallation("transient Hook Host write failure")
         }
         bundles.append([
             "bundle_id": bundleID,
@@ -1601,5 +1659,6 @@ private actor HookBundleHostStub: LocalAgentHostClientServicing {
 
     func publishedBundles() -> [[String: String]] { bundles }
     func activeBundleIDs() -> [String] { activeIDs }
+    func activationHistory() -> [[String]] { activations }
     func publishedAsyncFlags() -> [Bool] { asyncFlags }
 }
