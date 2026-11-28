@@ -6,8 +6,8 @@ import Testing
 
 @Suite("Keychain Secret Store")
 struct KeychainSecretStoreTests {
-    @Test("legacy login-keychain reads cannot launch SecurityAgent")
-    func disablesAuthenticationUI() {
+    @Test("keychain queries request non-interactive authentication")
+    func requestsNonInteractiveAuthentication() {
         let query = KeychainSecretStore.nonInteractiveSelector(
             service: "com.chatos.tests.noninteractive",
             account: "credential"
@@ -18,6 +18,67 @@ struct KeychainSecretStoreTests {
             (query[kSecUseAuthenticationContext as String] as? LAContext)?.interactionNotAllowed
                 == true
         )
+    }
+
+    @Test("locked keychains fail before reading secret data")
+    func rejectsLockedKeychain() {
+        #expect(KeychainSecretStore.keychainAccessError(
+            status: SecKeychainStatus(kSecReadPermStatus),
+            requiresWriteAccess: false
+        ) == errSecInteractionNotAllowed)
+        #expect(KeychainSecretStore.keychainAccessError(
+            status: SecKeychainStatus(kSecUnlockStateStatus | kSecReadPermStatus),
+            requiresWriteAccess: false
+        ) == nil)
+        #expect(KeychainSecretStore.keychainAccessError(
+            status: SecKeychainStatus(kSecUnlockStateStatus | kSecReadPermStatus),
+            requiresWriteAccess: true
+        ) == errSecReadOnly)
+    }
+
+    @Test("new vault items survive application rebuilds without a cdhash partition")
+    func createsStableVaultAccess() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chatos-keychain-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let keychainURL = directory.appendingPathComponent("test.keychain-db")
+        let password = Array("test-password".utf8)
+        var keychain: SecKeychain?
+        let createStatus = password.withUnsafeBytes { buffer in
+            SecKeychainCreate(
+                keychainURL.path,
+                UInt32(buffer.count),
+                buffer.baseAddress,
+                false,
+                nil,
+                &keychain
+            )
+        }
+        #expect(createStatus == errSecSuccess)
+        guard let keychain else { return }
+        defer {
+            SecKeychainDelete(keychain)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        var item: SecKeychainItem?
+        let status = KeychainSecretStore.addVaultItem(
+            Data("vault".utf8),
+            service: "com.chatos.tests.stable-vault",
+            keychain: keychain
+        ) { item = $0 }
+        #expect(status == errSecSuccess)
+        guard let item else { return }
+
+        var access: SecAccess?
+        #expect(SecKeychainItemCopyAccess(item, &access) == errSecSuccess)
+        guard let access else { return }
+        var aclList: CFArray?
+        #expect(SecAccessCopyACLList(access, &aclList) == errSecSuccess)
+        let authorizations = (aclList as? [SecACL] ?? []).flatMap {
+            SecACLCopyAuthorizations($0) as? [String] ?? []
+        }
+        #expect(!authorizations.contains("ACLAuthorizationPartitionID"))
     }
 
     @Test("saves, updates, loads, and deletes a generic password")
