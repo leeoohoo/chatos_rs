@@ -23,6 +23,16 @@ enum RequirementSurveyMonitoringPolicy {
     }
 }
 
+enum RequirementSurveyNavigationPolicy {
+    static func destinationHeading(
+        projectResourceID: String,
+        fallbackSurveyTitle: String?,
+        projects: [ResourceItem]
+    ) -> String? {
+        projects.first(where: { $0.id == projectResourceID })?.title ?? fallbackSurveyTitle
+    }
+}
+
 @MainActor
 private final class RequirementSurveyCenterViewModel: ObservableObject {
     @Published var surveys: [LocalAgentHostRequirementSurvey] = []
@@ -259,19 +269,26 @@ struct RequirementSurveyCenterView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .navigationDestination(for: String.self) { projectID in
-                    if let project = projects.first(where: { $0.id == projectID }) {
+                    let surveys = viewModel.surveys(projectID: projectID)
+                    let fallbackTitle = surveys.first(where: { $0.id == focusedSurveyID })?.title
+                        ?? surveys.first?.title
+                    if let heading = RequirementSurveyNavigationPolicy.destinationHeading(
+                        projectResourceID: projectID,
+                        fallbackSurveyTitle: fallbackTitle,
+                        projects: projects
+                    ) {
                         ProjectRequirementSurveysView(
-                            surveys: viewModel.surveys(projectID: projectID),
+                            surveys: surveys,
                             submittingSurveyIDs: viewModel.submittingSurveyIDs,
                             showsNavigationBackButton: true,
-                            heading: project.title,
+                            heading: heading,
                             explanation: "填写调研，帮助 AI 理解你的目标、偏好和限制。提交后，AI 会根据你的回答整理需求与后续方案。",
                             requestedSurveyID: focusedSurveyID,
                             followUpClient: client,
                             eventHub: eventHub,
                             onSubmit: viewModel.submit
                         )
-                        .navigationTitle(project.title)
+                        .navigationTitle(heading)
                     }
                 }
             }
@@ -392,9 +409,6 @@ struct RequirementSurveyCenterView: View {
         do {
             let survey = try await client.get(ownerUserID: ownerUserID, surveyID: target.surveyID)
             guard !Task.isCancelled, navigationTarget == target else { return }
-            guard projects.contains(where: { $0.id == survey.projectResourceID }) else {
-                throw CocoaError(.fileReadNoSuchFile)
-            }
             viewModel.includeOpenedSurvey(survey)
             focusedSurveyID = survey.id
             projectPath = [survey.projectResourceID]

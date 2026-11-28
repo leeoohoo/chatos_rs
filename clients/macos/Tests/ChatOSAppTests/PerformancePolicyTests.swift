@@ -158,6 +158,27 @@ struct PerformancePolicyTests {
         #expect(!RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["tool_invocation_claimed"]))
     }
 
+    @Test("requirement survey deep links support project and conversation scopes")
+    func requirementSurveyNavigationSupportsConversationScopes() {
+        let projects = [ResourceItem(
+            id: "project-1",
+            title: "Project One",
+            subtitle: nil,
+            conversationID: "conversation-1",
+            contactName: nil
+        )]
+        #expect(RequirementSurveyNavigationPolicy.destinationHeading(
+            projectResourceID: "project-1",
+            fallbackSurveyTitle: "Survey",
+            projects: projects
+        ) == "Project One")
+        #expect(RequirementSurveyNavigationPolicy.destinationHeading(
+            projectResourceID: "conversation:contact-chat",
+            fallbackSurveyTitle: "确认股票行情查询范围",
+            projects: projects
+        ) == "确认股票行情查询范围")
+    }
+
     @Test("confirmed requirement plans explain automatic continuation and offer progress navigation")
     func confirmedRequirementPlanHasExplicitNextStep() {
         #expect(RequirementPlanConfirmationPresentation.confirmedTitle == "方案已确认")

@@ -346,6 +346,28 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, true).await;
     record_task_route(&runtime, "durable_investigation").await;
+    runtime
+        .try_handle(envelope(
+            "publish-read-only-investigation-policy".to_string(),
+            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
+                snapshot: LocalCapabilityPolicySnapshot {
+                    owner_user_id: "user-1".to_string(),
+                    profile_key: "task_policy_internal".to_string(),
+                    capability_policy_revision: "policy-1".to_string(),
+                    instructions: Some(
+                        json!({
+                            "enabled_builtin_kinds": ["AskUser"],
+                            "plugin_release_snapshots": []
+                        })
+                        .to_string(),
+                    ),
+                    prefixed_input_items: Vec::new(),
+                    tools: Vec::new(),
+                },
+            }),
+        ))
+        .await
+        .expect("publish required Task policy");
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let valid = json!({
         "task_kind": "execution",
@@ -393,7 +415,8 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
         assert!(
             error.contains("durable_investigation")
                 || error.contains("read capability only")
-                || error.contains("plugin_release_snapshots"),
+                || error.contains("plugin_release_snapshots")
+                || error.contains("Plugin component is not frozen"),
             "unexpected error: {error}"
         );
     }
@@ -413,7 +436,11 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
     assert_eq!(graph.tasks[0].input["task_kind"], "execution");
     assert_eq!(
         graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
-        json!(["CodeMaintainerRead"])
+        json!(["CodeMaintainerRead", "AskUser"])
+    );
+    assert_eq!(
+        graph.tasks[0].input["tool_options"]["plugin_release_snapshots"],
+        json!([])
     );
     assert_eq!(
         graph.tasks[0].input["tool_options"]["requires_execution"],

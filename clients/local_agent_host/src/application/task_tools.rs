@@ -1016,7 +1016,7 @@ impl CreateTaskArgs {
             || self
                 .enabled_builtin_kinds
                 .iter()
-                .any(|kind| kind != "CodeMaintainerRead")
+                .any(|kind| !matches!(kind.as_str(), "CodeMaintainerRead" | "AskUser"))
         {
             return Err(
                 "durable_investigation permits exactly one execution Task with project-read capability only; commands, writes, owned paths, Plugins and external MCP require durable_task planning"

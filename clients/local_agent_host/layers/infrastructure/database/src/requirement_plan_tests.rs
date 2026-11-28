@@ -354,7 +354,7 @@ async fn durable_investigation_cannot_bypass_database_read_only_enforcement() {
     valid.tasks[0].input["owned_paths"] = json!([]);
     valid.tasks[0].input["tool_options"] = json!({
         "requires_execution":false,
-        "enabled_builtin_kinds":["CodeMaintainerRead"],
+        "enabled_builtin_kinds":["CodeMaintainerRead", "AskUser"],
         "external_mcp_config_ids":[],
         "plugin_hints":[],
         "plugin_release_snapshots":[]

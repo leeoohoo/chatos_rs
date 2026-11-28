@@ -887,7 +887,7 @@ fn validate_read_only_investigation_graph(
             .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
         || enabled
             .iter()
-            .any(|kind| kind.as_str() != Some("CodeMaintainerRead"))
+            .any(|kind| !matches!(kind.as_str(), Some("CodeMaintainerRead" | "AskUser")))
         || [
             "external_mcp_config_ids",
             "plugin_hints",
