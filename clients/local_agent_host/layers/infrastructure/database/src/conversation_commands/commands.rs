@@ -218,6 +218,12 @@ pub(super) async fn guide_conversation_turn(
                 current.run_id
             )));
         }
+        if current.iteration >= current.max_iterations {
+            return Err(ClientStorageError::Conflict(format!(
+                "iteration-exhausted Run cannot accept guidance: {}",
+                current.run_id
+            )));
+        }
         if turn
             .expected_run_version
             .is_some_and(|version| version != current.version)

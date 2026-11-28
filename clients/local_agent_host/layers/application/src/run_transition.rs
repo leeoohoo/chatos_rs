@@ -16,12 +16,21 @@ pub(super) fn transition_for_outcome(
     now: i64,
 ) -> Result<RunTransition, LocalAgentRuntimeError> {
     requirement_survey_runtime::validate_tool_batch(&outcome)?;
+    let needs_another_model_step = matches!(
+        &outcome,
+        LocalAgentStepOutcome::Continue { .. }
+            | LocalAgentStepOutcome::WaitForTool { .. }
+            | LocalAgentStepOutcome::WaitForUser { .. }
+            | LocalAgentStepOutcome::Retry { .. }
+            | LocalAgentStepOutcome::Pause { .. }
+    );
+    let iteration_exhausted = needs_another_model_step && run.iteration >= run.max_iterations;
     let tool_batch = match &outcome {
         LocalAgentStepOutcome::WaitForTool {
             batch_id,
             tool_calls,
             ..
-        } => Some(LocalAgentToolBatch {
+        } if !iteration_exhausted => Some(LocalAgentToolBatch {
             batch_id: batch_id.clone(),
             calls: tool_calls.clone(),
         }),
@@ -51,7 +60,7 @@ pub(super) fn transition_for_outcome(
     );
     let (next_status, next_attempt, pending_tool_batch, terminal_outcome, event_type, payload) =
         match outcome {
-            LocalAgentStepOutcome::Continue { .. } if run.iteration >= run.max_iterations => (
+            _ if iteration_exhausted => (
                 LocalAgentRunStatus::NeedsReview,
                 None,
                 None,
@@ -293,5 +302,43 @@ mod tests {
 
         assert_eq!(transition.checkpoint, Some(checkpoint));
         assert_eq!(transition.event_payload, json!({}));
+    }
+
+    #[test]
+    fn final_iteration_never_enters_a_state_that_requires_another_model_step() {
+        let mut run = run_with_tool_results();
+        run.iteration = run.max_iterations;
+        let outcomes = [
+            LocalAgentStepOutcome::Continue {
+                checkpoint: json!({}),
+            },
+            LocalAgentStepOutcome::WaitForTool {
+                batch_id: "batch-1".into(),
+                tool_calls: Vec::new(),
+                checkpoint: json!({}),
+            },
+            LocalAgentStepOutcome::WaitForUser {
+                prompt: json!({"question":"continue?"}),
+                checkpoint: json!({}),
+            },
+            LocalAgentStepOutcome::Retry {
+                resume_at_unix_ms: 4_000,
+                next_model_attempt: 2,
+                reason: "provider busy".into(),
+            },
+            LocalAgentStepOutcome::Pause {
+                reason: "interrupted".into(),
+            },
+        ];
+
+        for outcome in outcomes {
+            let transition =
+                transition_for_outcome(&run, "claim-1".into(), run.version, outcome, 3_000)
+                    .expect("transition");
+            assert_eq!(transition.next_status, LocalAgentRunStatus::NeedsReview);
+            assert!(transition.pending_tool_batch.is_none());
+            assert!(transition.tool_batch.is_none());
+            assert_eq!(transition.event_type, "iteration_limit_reached");
+        }
     }
 }

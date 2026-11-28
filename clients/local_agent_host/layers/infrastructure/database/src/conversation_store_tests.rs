@@ -1227,6 +1227,87 @@ async fn guidance_interrupts_an_active_claim_and_is_delivered_once() {
 }
 
 #[tokio::test]
+async fn guidance_rejects_an_iteration_exhausted_run_without_appending_the_message() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    create(&storage, "conversation-exhausted-guidance").await;
+    let initial = turn("conversation-exhausted-guidance", 1, "exhausted-guidance");
+    start(&storage, &initial, 2_000).await.unwrap();
+    sqlx::query(
+        "UPDATE local_agent_runs SET status = 'continuation_ready', \
+         iteration = max_iterations WHERE run_id = ?",
+    )
+    .bind(&initial.run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let error = storage
+        .guide_conversation_turn(
+            &idempotency("guide-exhausted-run"),
+            &GuideConversationTurnCommand {
+                owner_user_id: "user-1".into(),
+                conversation_id: initial.conversation_id.clone(),
+                expected_conversation_version: 2,
+                turn_id: initial.turn_id,
+                expected_run_version: None,
+                message_id: "message-must-not-be-appended".into(),
+                message: "start this as a new turn".into(),
+                message_metadata: json!({}),
+                attachments: Vec::new(),
+            },
+            "event-guide-exhausted-run",
+            3_000,
+        )
+        .await
+        .expect_err("exhausted Run must reject guidance");
+    assert!(matches!(error, ClientStorageError::Conflict(_)));
+    let detail = storage
+        .get_conversation("user-1", &initial.conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.conversation.version, 2);
+    assert_eq!(detail.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn recovery_closes_legacy_iteration_exhausted_conversation_runs() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    create(&storage, "conversation-exhausted-recovery").await;
+    let initial = turn("conversation-exhausted-recovery", 1, "exhausted-recovery");
+    start(&storage, &initial, 2_000).await.unwrap();
+    sqlx::query(
+        "UPDATE local_agent_runs SET status = 'continuation_ready', \
+         iteration = max_iterations, continuation_input_json = ? WHERE run_id = ?",
+    )
+    .bind(serde_json::to_string(&json!({"type":"tool_results"})).unwrap())
+    .bind(&initial.run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_000)
+            .await
+            .unwrap(),
+        1
+    );
+    let recovered = storage.get_run(&initial.run_id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, LocalAgentRunStatus::NeedsReview);
+    assert_eq!(
+        recovered.terminal_outcome.as_ref().unwrap()["reason_code"],
+        "iteration_exhausted"
+    );
+    let detail = storage
+        .get_conversation("user-1", &initial.conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.turns[0].status, LocalConversationTurnStatus::Failed);
+}
+
+#[tokio::test]
 async fn large_tool_result_continuation_does_not_block_guidance() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     create(&storage, "conversation-large-tool-guidance").await;

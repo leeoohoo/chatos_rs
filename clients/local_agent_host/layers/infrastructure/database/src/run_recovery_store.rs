@@ -15,11 +15,85 @@ fn interrupted_outcome() -> serde_json::Value {
     })
 }
 
+fn iteration_exhausted_outcome() -> serde_json::Value {
+    serde_json::json!({
+        "status": "needs_review",
+        "reason_code": "iteration_exhausted",
+        "classification": "iteration_exhausted",
+        "error": "maximum model iterations reached",
+        "reason": "maximum model iterations reached"
+    })
+}
+
 pub(super) async fn recover_expired_claims(
     connection: &mut SqliteConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
+    // Older Hosts allowed the last model iteration to request another tool/user/model
+    // step. Its result could be persisted as continuation_ready even though the claim
+    // query can never lease a Run whose iteration budget is exhausted. Close those
+    // proven-unclaimable Runs and reconcile their owning Task/Turn instead of leaving
+    // them visibly running forever.
+    let exhausted_rows = sqlx::query(
+        "SELECT run_id, version FROM local_agent_runs \
+         WHERE owner_user_id = ? AND iteration >= max_iterations \
+           AND status IN ('queued','model_ready','continuation_ready',\
+             'waiting_user','retry_scheduled','paused') \
+         ORDER BY run_id",
+    )
+    .bind(owner_user_id)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    let exhausted_outcome_json = serde_json::to_string(&iteration_exhausted_outcome())?;
+    for row in &exhausted_rows {
+        let run_id: String = row.try_get("run_id").db()?;
+        let version: i64 = row.try_get("version").db()?;
+        let updated = sqlx::query(
+            "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
+             claim_token = NULL, claim_until_unix_ms = NULL, \
+             next_attempt_at_unix_ms = NULL, pending_tool_batch_json = NULL, \
+             terminal_outcome_json = COALESCE(terminal_outcome_json, ?), \
+             updated_at_unix_ms = ? \
+             WHERE run_id = ? AND owner_user_id = ? AND version = ? \
+               AND iteration >= max_iterations \
+               AND status IN ('queued','model_ready','continuation_ready',\
+                 'waiting_user','retry_scheduled','paused')",
+        )
+        .bind(&exhausted_outcome_json)
+        .bind(now_unix_ms)
+        .bind(&run_id)
+        .bind(owner_user_id)
+        .bind(version)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        if updated.rows_affected() != 1 {
+            return Err(ClientStorageError::Conflict(format!(
+                "iteration-exhausted Run changed during recovery: {run_id}"
+            )));
+        }
+        SqliteClientStorage::insert_event(
+            connection,
+            &format!("iteration-exhausted-recovered:{run_id}:{}", version + 1),
+            &run_id,
+            "iteration_limit_reached",
+            &serde_json::json!({"reason":"maximum model iterations reached"}),
+            now_unix_ms,
+        )
+        .await
+        .db()?;
+        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+            .await?
+            .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+        task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
+        task_conversation_writeback::write_back_terminal_task_run(connection, &run, now_unix_ms)
+            .await?;
+        conversation_lifecycle::reconcile_conversation_after_run(connection, &run, now_unix_ms)
+            .await?;
+    }
+
     // Hosts that failed a Main Chat turn after the model omitted
     // resolve_task_followup left every affected Task permanently gated. This
     // failure is replay-safe: no follow-up decision or Task mutation occurred.
@@ -488,7 +562,8 @@ pub(super) async fn recover_expired_claims(
         conversation_lifecycle::reconcile_conversation_after_run(connection, &run, now_unix_ms)
             .await?;
     }
-    Ok((stranded_followup_rows.len()
+    Ok((exhausted_rows.len()
+        + stranded_followup_rows.len()
         + recovered_missing_tool_outputs
         + replayable_rows.len()
         + rows.len()
