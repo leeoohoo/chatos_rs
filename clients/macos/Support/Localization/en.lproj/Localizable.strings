@@ -685,6 +685,7 @@
 "创建项目后，可以在这里查看任务发起的需求调研。" = "Create a project to view requirement surveys started by tasks.";
 "选择项目查看任务的调研记录" = "Choose a project to view its task survey history";
 "创建项目后，可以在这里查看主聊天或任务发起的需求调研。" = "Create a project to view requirement surveys started by Main Chat or tasks.";
+"主聊天或任务发起需求调研后，可以在这里统一查看。" = "Requirement surveys started by Main Chat or tasks will appear here.";
 "选择项目查看主聊天与任务的调研记录" = "Choose a project to view surveys from Main Chat and tasks";
 "主聊天或任务需要你补充信息时会在这里暂停。提交答案后，Local Agent Host 会原子保存答案并恢复原对话或任务。" = "Main Chat or a task pauses here when it needs your input. Submitting saves your answers atomically and resumes the original conversation or task.";
 "由 Local Agent Host 持久化；答案提交后直接恢复对应的任务" = "Persisted by Local Agent Host; submitting answers resumes the corresponding task.";

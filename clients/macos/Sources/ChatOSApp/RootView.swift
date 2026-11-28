@@ -100,6 +100,7 @@ struct RootView: View {
                     RequirementSurveyCenterView(
                         ownerUserID: ownerUserID,
                         projects: model.projects,
+                        contacts: model.contacts,
                         client: requirementSurveyClient,
                         eventHub: localAgentEventHub,
                         navigationTarget: $model.requestedRequirementSurvey

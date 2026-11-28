@@ -170,13 +170,61 @@ struct PerformancePolicyTests {
         #expect(RequirementSurveyNavigationPolicy.destinationHeading(
             projectResourceID: "project-1",
             fallbackSurveyTitle: "Survey",
-            projects: projects
+            projects: projects,
+            contacts: []
         ) == "Project One")
+        let contacts = [ResourceItem(
+            id: "jiguli",
+            title: "叽咕狸",
+            subtitle: nil,
+            conversationID: "contact-chat",
+            contactName: "叽咕狸"
+        )]
         #expect(RequirementSurveyNavigationPolicy.destinationHeading(
             projectResourceID: "conversation:contact-chat",
             fallbackSurveyTitle: "确认股票行情查询范围",
-            projects: projects
-        ) == "确认股票行情查询范围")
+            projects: projects,
+            contacts: contacts
+        ) == "叽咕狸")
+    }
+
+    @Test("requirement survey center exposes project, conversation, and orphaned scopes")
+    func requirementSurveyCenterExposesEverySurveyScope() {
+        let projects = [ResourceItem(
+            id: "project-1",
+            title: "Project One",
+            subtitle: nil,
+            conversationID: "project-chat",
+            contactName: nil
+        )]
+        let contacts = [ResourceItem(
+            id: "jiguli",
+            title: "叽咕狸",
+            subtitle: nil,
+            conversationID: "contact-chat",
+            contactName: "叽咕狸"
+        )]
+        let scopes = RequirementSurveyScopePolicy.descriptors(
+            projects: projects,
+            contacts: contacts,
+            surveys: [
+                .init(
+                    projectResourceID: "conversation:contact-chat",
+                    sourceConversationID: "contact-chat",
+                    fallbackTitle: "确认股票行情查询范围"
+                ),
+                .init(
+                    projectResourceID: "removed-project",
+                    sourceConversationID: "removed-project-chat",
+                    fallbackTitle: "历史项目调研"
+                ),
+            ]
+        )
+        #expect(scopes == [
+            .init(id: "project-1", title: "Project One", kind: .project),
+            .init(id: "conversation:contact-chat", title: "叽咕狸", kind: .conversation),
+            .init(id: "removed-project", title: "历史项目调研", kind: .unavailable),
+        ])
     }
 
     @Test("confirmed requirement plans explain automatic continuation and offer progress navigation")

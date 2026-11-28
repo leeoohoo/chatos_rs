@@ -27,9 +27,63 @@ enum RequirementSurveyNavigationPolicy {
     static func destinationHeading(
         projectResourceID: String,
         fallbackSurveyTitle: String?,
-        projects: [ResourceItem]
+        projects: [ResourceItem],
+        contacts: [ResourceItem]
     ) -> String? {
-        projects.first(where: { $0.id == projectResourceID })?.title ?? fallbackSurveyTitle
+        if let project = projects.first(where: { $0.id == projectResourceID }) {
+            return project.title
+        }
+        if projectResourceID.hasPrefix("conversation:"),
+           let conversationID = projectResourceID.split(separator: ":", maxSplits: 1).last,
+           let contact = contacts.first(where: { $0.conversationID == String(conversationID) }) {
+            return contact.title
+        }
+        return fallbackSurveyTitle
+    }
+}
+
+enum RequirementSurveyScopeKind: Equatable {
+    case project
+    case conversation
+    case unavailable
+}
+
+struct RequirementSurveyScopeDescriptor: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let kind: RequirementSurveyScopeKind
+}
+
+struct RequirementSurveyScopeReference: Equatable {
+    let projectResourceID: String
+    let sourceConversationID: String
+    let fallbackTitle: String
+}
+
+enum RequirementSurveyScopePolicy {
+    static func descriptors(
+        projects: [ResourceItem],
+        contacts: [ResourceItem],
+        surveys: [RequirementSurveyScopeReference]
+    ) -> [RequirementSurveyScopeDescriptor] {
+        var descriptors = projects.map {
+            RequirementSurveyScopeDescriptor(id: $0.id, title: $0.title, kind: .project)
+        }
+        var knownIDs = Set(descriptors.map(\.id))
+
+        for survey in surveys where knownIDs.insert(survey.projectResourceID).inserted {
+            let isConversation = survey.projectResourceID.hasPrefix("conversation:")
+            let contact = contacts.first {
+                $0.conversationID == survey.sourceConversationID
+                    || $0.conversationID.map { "conversation:\($0)" } == survey.projectResourceID
+            }
+            descriptors.append(RequirementSurveyScopeDescriptor(
+                id: survey.projectResourceID,
+                title: contact?.title ?? survey.fallbackTitle,
+                kind: isConversation ? .conversation : .unavailable
+            ))
+        }
+        return descriptors
     }
 }
 
@@ -190,6 +244,7 @@ struct RequirementSurveyCenterView: View {
     private let client: NativeLocalAgentRequirementSurveyClient
     private let eventHub: NativeLocalAgentEventHub
     let projects: [ResourceItem]
+    let contacts: [ResourceItem]
     @Binding private var navigationTarget: RequirementSurveyNavigationTarget?
     @State private var projectPath: [String] = []
     @State private var focusedSurveyID: String?
@@ -197,15 +252,21 @@ struct RequirementSurveyCenterView: View {
     @StateObject private var viewModel: RequirementSurveyCenterViewModel
     @State private var projectPage = 0
     @State private var projectPageSize = 20
+    @State private var conversationPage = 0
+    @State private var conversationPageSize = 20
+    @State private var unavailablePage = 0
+    @State private var unavailablePageSize = 20
 
     init(
         ownerUserID: String,
         projects: [ResourceItem],
+        contacts: [ResourceItem],
         client: NativeLocalAgentRequirementSurveyClient,
         eventHub: NativeLocalAgentEventHub,
         navigationTarget: Binding<RequirementSurveyNavigationTarget?> = .constant(nil)
     ) {
         self.projects = projects
+        self.contacts = contacts
         self.ownerUserID = ownerUserID
         self.client = client
         self.eventHub = eventHub
@@ -231,36 +292,35 @@ struct RequirementSurveyCenterView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         overviewHeader
 
-                        if projects.isEmpty {
+                        if surveyScopes.isEmpty {
                             ContentUnavailableView {
-                                Label("暂无项目", systemImage: "folder")
+                                Label("暂无需求调研", systemImage: "list.clipboard")
                             } description: {
-                                Text("创建项目后，可以在这里查看主聊天或任务发起的需求调研。")
+                                Text("主聊天或任务发起需求调研后，可以在这里统一查看。")
                             }
                             .frame(maxWidth: .infinity, minHeight: 360)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                         } else {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("项目").appFont(.title2.weight(.semibold))
-                                Text("选择项目查看主聊天与任务的调研记录")
-                                    .appFont(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                            }
-
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 310, maximum: 480), spacing: 16)],
-                                spacing: 16
-                            ) {
-                                ForEach(projects.agentPage(index: projectPage, size: projectPageSize)) { project in
-                                    NavigationLink(value: project.id) { projectCard(project) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                            AgentListPaginationBar(
-                                totalCount: projects.count,
+                            scopeSection(
+                                title: "项目",
+                                subtitle: "选择项目查看主聊天与任务的调研记录",
+                                scopes: surveyScopes.filter { $0.kind == .project },
                                 page: $projectPage,
                                 pageSize: $projectPageSize
+                            )
+                            scopeSection(
+                                title: "会话",
+                                subtitle: "查看联系人会话中发起的需求调研",
+                                scopes: surveyScopes.filter { $0.kind == .conversation },
+                                page: $conversationPage,
+                                pageSize: $conversationPageSize
+                            )
+                            scopeSection(
+                                title: "其他调研",
+                                subtitle: "查看来源项目已不在当前列表中的历史调研",
+                                scopes: surveyScopes.filter { $0.kind == .unavailable },
+                                page: $unavailablePage,
+                                pageSize: $unavailablePageSize
                             )
                         }
                     }
@@ -275,7 +335,8 @@ struct RequirementSurveyCenterView: View {
                     if let heading = RequirementSurveyNavigationPolicy.destinationHeading(
                         projectResourceID: projectID,
                         fallbackSurveyTitle: fallbackTitle,
-                        projects: projects
+                        projects: projects,
+                        contacts: contacts
                     ) {
                         ProjectRequirementSurveysView(
                             surveys: surveys,
@@ -349,6 +410,52 @@ struct RequirementSurveyCenterView: View {
         .shadow(color: .black.opacity(0.035), radius: 14, y: 5)
     }
 
+    private var surveyScopes: [RequirementSurveyScopeDescriptor] {
+        RequirementSurveyScopePolicy.descriptors(
+            projects: projects,
+            contacts: contacts,
+            surveys: viewModel.surveys.map {
+                RequirementSurveyScopeReference(
+                    projectResourceID: $0.projectResourceID,
+                    sourceConversationID: $0.sourceConversationID,
+                    fallbackTitle: $0.title
+                )
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func scopeSection(
+        title: String,
+        subtitle: String,
+        scopes: [RequirementSurveyScopeDescriptor],
+        page: Binding<Int>,
+        pageSize: Binding<Int>
+    ) -> some View {
+        if !scopes.isEmpty {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).appFont(.title2.weight(.semibold))
+                Text(subtitle).appFont(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 310, maximum: 480), spacing: 16)],
+                spacing: 16
+            ) {
+                ForEach(scopes.agentPage(index: page.wrappedValue, size: pageSize.wrappedValue)) { scope in
+                    NavigationLink(value: scope.id) { scopeCard(scope) }
+                        .buttonStyle(.plain)
+                }
+            }
+            AgentListPaginationBar(
+                totalCount: scopes.count,
+                page: page,
+                pageSize: pageSize
+            )
+        }
+    }
+
     private func surveyMetric(value: Int, title: String, color: Color) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text("\(value)")
@@ -360,8 +467,8 @@ struct RequirementSurveyCenterView: View {
         .frame(minWidth: 54, alignment: .trailing)
     }
 
-    private func projectCard(_ project: ResourceItem) -> some View {
-        let surveys = viewModel.surveys(projectID: project.id)
+    private func scopeCard(_ scope: RequirementSurveyScopeDescriptor) -> some View {
+        let surveys = viewModel.surveys(projectID: scope.id)
         let open = surveys.filter { $0.status == .open }.count
         let resolved = surveys.filter { $0.status == .resolved }.count
         let accent: Color = open > 0 ? AppPalette.ai : .green
@@ -369,11 +476,12 @@ struct RequirementSurveyCenterView: View {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11).fill(accent.opacity(0.11))
-                    Image(systemName: "folder.fill").foregroundStyle(accent)
+                    Image(systemName: scope.kind == .conversation ? "bubble.left.and.bubble.right.fill" : "folder.fill")
+                        .foregroundStyle(accent)
                 }
                 .frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(project.title).appFont(.headline).lineLimit(1)
+                    Text(scope.title).appFont(.headline).lineLimit(1)
                     Text(surveys.isEmpty ? "暂无需求调研" : "共 \(surveys.count) 张调研单")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
