@@ -261,7 +261,14 @@ fn initial_user_record(
     message_mode: &str,
     metadata: Value,
 ) -> Option<SaveRecordInput> {
-    if !claim.run.checkpoint.is_null() || claim.run.model_attempt != 1 || claim.run.iteration > 1 {
+    // Main Chat user messages are already projected transactionally when the Turn is
+    // created. Rewriting the same immutable message from the model step gives it a
+    // second owner and can drift from the conversation projection metadata.
+    if claim.run.profile_key == MAIN_CHAT_PROFILE_KEY
+        || !claim.run.checkpoint.is_null()
+        || claim.run.model_attempt != 1
+        || claim.run.iteration > 1
+    {
         return None;
     }
     let content =

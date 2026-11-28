@@ -49,7 +49,7 @@ fn claim(profile_key: &str, mut input: Value) -> LocalAgentRunClaim {
 }
 
 #[test]
-fn main_chat_memory_uses_stable_agent_thread_and_stable_message_ids() {
+fn main_chat_memory_uses_stable_thread_and_leaves_user_projection_to_conversation_store() {
     let claim = claim(
         MAIN_CHAT_PROFILE_KEY,
         json!({
@@ -85,14 +85,15 @@ fn main_chat_memory_uses_stable_agent_thread_and_stable_message_ids() {
         plan.scope.context_project_subject_id.as_deref(),
         Some("project:project-1")
     );
-    let user = plan.user_record.expect("user record");
-    assert_eq!(user.message_id.as_deref(), Some("message-1"));
-    assert_eq!(user.conversation_id, "client-agent:agent:jiguli");
+    assert!(plan.user_record.is_none());
     assert_eq!(
         plan.record_options.assistant_message_id.as_deref(),
         Some("run-1:assistant:1")
     );
-    assert_eq!(user.metadata.expect("metadata")["tenant_id"], "user-1");
+    assert_eq!(
+        plan.record_options.assistant_metadata.as_ref().unwrap()["tenant_id"],
+        "user-1"
+    );
     assert_eq!(
         plan.record_options.assistant_metadata.as_ref().unwrap()["conversation_title"],
         "红果会话"
@@ -243,17 +244,23 @@ fn agent_conversation_uses_real_agent_identity_even_on_main_chat_profile() {
 }
 
 #[test]
-fn retries_and_checkpointed_steps_do_not_resave_initial_user_record() {
-    let mut retry = claim(MAIN_CHAT_PROFILE_KEY, json!({"message": "hello"}));
+fn task_retries_and_checkpointed_steps_do_not_resave_initial_user_record() {
+    let initial = claim(TASK_EXECUTION_PROFILE_KEY, json!({"prompt": "hello"}));
+    assert!(memory_plan(&initial, "local_agent", "prompt")
+        .expect("initial plan")
+        .user_record
+        .is_some());
+
+    let mut retry = claim(TASK_EXECUTION_PROFILE_KEY, json!({"prompt": "hello"}));
     retry.run.model_attempt = 2;
-    assert!(memory_plan(&retry, "local_agent", "message")
+    assert!(memory_plan(&retry, "local_agent", "prompt")
         .expect("retry plan")
         .user_record
         .is_none());
 
-    let mut continued = claim(MAIN_CHAT_PROFILE_KEY, json!({"message": "hello"}));
+    let mut continued = claim(TASK_EXECUTION_PROFILE_KEY, json!({"prompt": "hello"}));
     continued.run.checkpoint = json!({"response": {}});
-    assert!(memory_plan(&continued, "local_agent", "message")
+    assert!(memory_plan(&continued, "local_agent", "prompt")
         .expect("continued plan")
         .user_record
         .is_none());
