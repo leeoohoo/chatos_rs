@@ -80,8 +80,14 @@ pub(super) async fn link_replacements(
         };
         for old_task_id in superseded.iter().filter_map(serde_json::Value::as_str) {
             let row = sqlx::query(
-                "SELECT t.replacement_task_ids_json FROM local_tasks t \
+                "SELECT t.replacement_task_ids_json, \
+                        COALESCE(json_extract(t.input_json, '$.source_conversation_id'), \
+                                 source_turn.conversation_id) AS source_conversation_id \
+                 FROM local_tasks t \
                  JOIN local_task_graphs g ON g.graph_id = t.graph_id \
+                 LEFT JOIN local_conversation_turns source_turn \
+                   ON g.source_entity_type = 'conversation_turn' \
+                  AND source_turn.turn_id = g.source_entity_id \
                  WHERE t.task_id = ? AND g.owner_user_id = ?",
             )
             .bind(old_task_id)
@@ -106,6 +112,34 @@ pub(super) async fn link_replacements(
                 .execute(&mut *connection)
                 .await
                 .db()?;
+            }
+            if let Some(conversation_id) = row
+                .try_get::<Option<String>, _>("source_conversation_id")
+                .db()?
+            {
+                let deleted = sqlx::query(
+                    "DELETE FROM local_conversation_messages \
+                     WHERE conversation_id = ? \
+                       AND json_extract(metadata_json, '$.kind') = 'task_execution_callback' \
+                       AND json_extract(metadata_json, '$.task_runner_async.event') = 'task.cancelled' \
+                       AND json_extract(metadata_json, '$.task_runner_async.task_id') = ?",
+                )
+                .bind(&conversation_id)
+                .bind(old_task_id)
+                .execute(&mut *connection)
+                .await
+                .db()?;
+                if deleted.rows_affected() > 0 {
+                    sqlx::query(
+                        "UPDATE local_conversations SET version = version + 1, \
+                         updated_at_unix_ms = ? WHERE conversation_id = ?",
+                    )
+                    .bind(now_unix_ms)
+                    .bind(conversation_id)
+                    .execute(&mut *connection)
+                    .await
+                    .db()?;
+                }
             }
         }
     }

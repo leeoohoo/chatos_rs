@@ -306,7 +306,6 @@ async fn manifest_task_policy_requires_planning_first_and_applies_declared_templ
     record_task_route(&runtime, "durable_task").await;
 
     let planning = json!({
-        "task_kind": "planning",
         "title": "Research and plan",
         "objective": "Inspect the project and publish an implementation plan",
         "expected_outputs": ["Evidence-backed plan"],
@@ -464,7 +463,69 @@ async fn task_route_is_a_structured_policy_decision_not_a_keyword_match() {
         panic!("route decision should succeed")
     };
     assert_eq!(output["route"], "durable_task");
+    assert_eq!(output["creation_mode"], "planning");
+    assert_eq!(output["task_kind"], "planning");
     assert_eq!(output["next_action"], "create_exactly_one_planning_task");
+}
+
+#[tokio::test]
+async fn confirmed_plan_route_defaults_to_execution_and_rejects_a_planning_override() {
+    let runtime = runtime_with_parent_requirement_plan(Some(json!({
+        "plan_id": "plan-1",
+        "revision": 1,
+        "markdown": "## Confirmed plan\nDeliver the requested files.",
+        "confirmed_at_unix_ms": 42
+    })))
+    .await;
+    install_plan_first_policy(&runtime, true).await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+
+    let mut route = invocation(json!({
+        "route": "durable_task",
+        "reason": "The confirmed plan must now be delivered"
+    }));
+    route.tool_name = DECIDE_TASK_ROUTE_TOOL.into();
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&route).await.unwrap()
+    else {
+        panic!("route decision should succeed")
+    };
+    assert_eq!(output["creation_mode"], "execution");
+    assert_eq!(output["task_kind"], "execution");
+    assert_eq!(output["next_action"], "create_execution_task");
+
+    record_task_route(&runtime, "durable_task").await;
+    let execution = json!({
+        "title": "Deliver files",
+        "objective": "Deliver the files required by the confirmed plan",
+        "expected_outputs": ["Delivered files"],
+        "acceptance_criteria": ["The delivered files can be read back"],
+        "requires_execution": true,
+        "enabled_builtin_kinds": ["CodeMaintainerWrite"]
+    });
+    let mut conflicting = execution.clone();
+    conflicting["task_kind"] = json!("planning");
+    let mut conflicting_call = invocation(conflicting);
+    conflicting_call.tool_name = CREATE_TASK_TOOL.into();
+    let error = preparation_error(executor.execute_tool(&conflicting_call).await.unwrap());
+    assert!(error.contains("expected execution"));
+    assert!(runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .is_none());
+
+    let mut call = invocation(execution);
+    call.tool_name = CREATE_TASK_TOOL.into();
+    assert!(matches!(
+        executor.execute_tool(&call).await.unwrap(),
+        LocalAgentToolOutcome::Succeeded { .. }
+    ));
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(graph.tasks[0].input["task_kind"], "execution");
 }
 
 #[tokio::test]

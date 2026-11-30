@@ -262,18 +262,13 @@ impl LocalTaskToolExecutor {
                         "decide_task_route cannot change after the Run recorded its route".into(),
                     );
                 }
+                let directive = TaskCreationDirective::for_run(&parent, args.route);
                 json!({
                     "route": args.route,
                     "reason": reason,
-                    "next_action": match args.route {
-                        TaskRoute::DirectResponse => "answer_in_main_chat",
-                        TaskRoute::DurableInvestigation => "create_one_read_only_investigation_task",
-                        TaskRoute::DurableTask if parent
-                            .input
-                            .pointer("/requirement_plan/confirmed_at_unix_ms")
-                            .is_some_and(|value| !value.is_null()) => "create_execution_task",
-                        TaskRoute::DurableTask => "create_exactly_one_planning_task",
-                    }
+                    "creation_mode": directive.as_str(),
+                    "task_kind": directive.task_kind(),
+                    "next_action": directive.next_action(),
                 })
             }
             LIST_TASKS_TOOL => {
@@ -364,29 +359,26 @@ impl LocalTaskToolExecutor {
                     .any(|policy| policy.require_main_chat_task_route);
                 let route = self.recorded_task_route(&parent).await?;
                 if requires_route {
-                    match route {
+                    let directive = match route {
                         None => {
                             return Err(
                                 "Call decide_task_route before creating a Task under the active workflow policy"
                                     .to_string(),
                             )
                         }
-                        Some(TaskRoute::DirectResponse) => {
+                        Some(route) => TaskCreationDirective::for_run(&parent, route),
+                    };
+                    match directive {
+                        TaskCreationDirective::DirectResponse => {
                             return Err(
                                 "direct_response cannot create a durable Task; record the correct route before continuing"
                                     .to_string(),
                             )
                         }
-                        Some(TaskRoute::DurableInvestigation)
-                            if args.task_kind != TaskKind::Execution =>
-                        {
-                            return Err(
-                                "durable_investigation requires one execution Task, not a planning Task"
-                                    .to_string(),
-                            )
-                        }
-                        Some(TaskRoute::DurableTask) | Some(TaskRoute::DurableInvestigation) => {}
+                        directive => args.apply_creation_directive(directive)?,
                     }
+                } else {
+                    args.task_kind = args.requested_task_kind.unwrap_or_default();
                 }
                 let requires_confirmed_plan = plugin_task_policies
                     .iter()
@@ -521,15 +513,18 @@ impl LocalTaskToolExecutor {
                     })?;
                 let plugin_task_policies = self.active_plugin_task_policies(&parent).await?;
                 let route = self.recorded_task_route(&parent).await?;
-                if plugin_task_policies
+                let requires_route = plugin_task_policies
                     .iter()
-                    .any(|policy| policy.require_main_chat_task_route)
-                    && route != Some(TaskRoute::DurableTask)
-                {
-                    return Err(
-                        "A multi-Task graph requires the durable_task route; read-only investigations are exactly one Task"
-                            .to_string(),
-                    );
+                    .any(|policy| policy.require_main_chat_task_route);
+                if requires_route {
+                    let directive =
+                        route.map(|route| TaskCreationDirective::for_run(&parent, route));
+                    if directive != Some(TaskCreationDirective::Execution) {
+                        return Err(match directive {
+                            Some(TaskCreationDirective::Planning) => "An active Plugin task policy requires one planning Task before a multi-Task execution graph. Call create_task without task_kind first.".to_string(),
+                            _ => "A multi-Task graph requires the durable_task execution route; read-only investigations are exactly one Task".to_string(),
+                        });
+                    }
                 }
                 if plugin_task_policies
                     .iter()
@@ -908,6 +903,58 @@ enum TaskRoute {
     DurableTask,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskCreationDirective {
+    DirectResponse,
+    ReadOnlyExecution,
+    Planning,
+    Execution,
+}
+
+impl TaskCreationDirective {
+    fn for_run(parent: &LocalAgentRunRecord, route: TaskRoute) -> Self {
+        match route {
+            TaskRoute::DirectResponse => Self::DirectResponse,
+            TaskRoute::DurableInvestigation => Self::ReadOnlyExecution,
+            TaskRoute::DurableTask
+                if parent
+                    .input
+                    .pointer("/requirement_plan/confirmed_at_unix_ms")
+                    .is_some_and(|value| !value.is_null()) =>
+            {
+                Self::Execution
+            }
+            TaskRoute::DurableTask => Self::Planning,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectResponse => "direct_response",
+            Self::ReadOnlyExecution => "read_only_execution",
+            Self::Planning => "planning",
+            Self::Execution => "execution",
+        }
+    }
+
+    const fn task_kind(self) -> Option<TaskKind> {
+        match self {
+            Self::DirectResponse => None,
+            Self::ReadOnlyExecution | Self::Execution => Some(TaskKind::Execution),
+            Self::Planning => Some(TaskKind::Planning),
+        }
+    }
+
+    const fn next_action(self) -> &'static str {
+        match self {
+            Self::DirectResponse => "answer_in_main_chat",
+            Self::ReadOnlyExecution => "create_one_read_only_investigation_task",
+            Self::Planning => "create_exactly_one_planning_task",
+            Self::Execution => "create_execution_task",
+        }
+    }
+}
+
 impl TaskRoute {
     const fn as_str(self) -> &'static str {
         match self {
@@ -921,7 +968,9 @@ impl TaskRoute {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateTaskArgs {
-    #[serde(default)]
+    #[serde(default, rename = "task_kind")]
+    requested_task_kind: Option<TaskKind>,
+    #[serde(skip)]
     task_kind: TaskKind,
     #[serde(default)]
     after_plan_confirmation: AfterPlanConfirmation,
@@ -989,6 +1038,25 @@ enum AfterPlanConfirmation {
 }
 
 impl CreateTaskArgs {
+    fn apply_creation_directive(&mut self, directive: TaskCreationDirective) -> Result<(), String> {
+        let expected = directive
+            .task_kind()
+            .ok_or_else(|| "direct_response cannot create a durable Task".to_string())?;
+        if self
+            .requested_task_kind
+            .is_some_and(|requested| requested != expected)
+        {
+            return Err(format!(
+                "task_kind conflicts with decide_task_route: expected {} for {}; retry create_task without task_kind and describe the actual {} work",
+                expected.as_str(),
+                directive.as_str(),
+                directive.as_str()
+            ));
+        }
+        self.task_kind = expected;
+        Ok(())
+    }
+
     fn apply_planning_templates(
         &mut self,
         policies: &[chatos_local_agent_protocol::LocalPluginTaskPolicy],
@@ -1024,6 +1092,15 @@ impl CreateTaskArgs {
             );
         }
         Ok(())
+    }
+}
+
+impl TaskKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planning => "planning",
+            Self::Execution => "execution",
+        }
     }
 }
 

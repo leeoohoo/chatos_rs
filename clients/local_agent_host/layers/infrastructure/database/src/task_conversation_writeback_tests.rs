@@ -2428,6 +2428,158 @@ async fn task_runs_write_back_original_task_callback_protocol() {
 }
 
 #[tokio::test]
+async fn late_replacement_link_retracts_the_internal_cancellation_callback() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    storage
+        .create_conversation(
+            &command("create-late-replacement-conversation"),
+            &CreateConversationCommand {
+                conversation_id: "conversation-late-replacement".to_string(),
+                owner_user_id: "user-1".to_string(),
+                title: "Late replacement".to_string(),
+                resource: None,
+            },
+            1_000,
+        )
+        .await
+        .expect("create Conversation");
+    let turn = StartConversationTurnCommand {
+        owner_user_id: "user-1".to_string(),
+        conversation_id: "conversation-late-replacement".to_string(),
+        expected_conversation_version: 1,
+        conversation_if_missing: None,
+        turn_id: "turn-late-replacement".to_string(),
+        message_id: "message-late-replacement".to_string(),
+        run_id: "conversation-run-late-replacement".to_string(),
+        message: "Deliver the confirmed plan".to_string(),
+        message_metadata: json!({}),
+        attachments: Vec::new(),
+        model_config_ref: "model-1".to_string(),
+        model_config_revision: "revision-1".to_string(),
+        capability_policy_revision: "policy-1".to_string(),
+        max_iterations: 8,
+    };
+    storage
+        .start_conversation_turn(
+            &command("start-late-replacement-turn"),
+            &turn,
+            &conversation_run(&turn),
+            "start-late-replacement-event",
+            2_000,
+        )
+        .await
+        .expect("start Turn");
+    storage
+        .cancel_run(
+            &command("close-late-replacement-main"),
+            &turn.run_id,
+            Some(1),
+            "main response completed elsewhere",
+            "close-late-replacement-event",
+            3_000,
+        )
+        .await
+        .expect("close source Turn");
+    storage
+        .create_task_graph(
+            &command("create-late-replacement-old"),
+            &CreateTaskGraphCommand {
+                graph_id: "graph-late-replacement-old".to_string(),
+                owner_user_id: "user-1".to_string(),
+                source_entity_type: "conversation_turn".to_string(),
+                source_entity_id: turn.turn_id.clone(),
+                tasks: vec![LocalTaskSpec {
+                    task_id: "task-late-replacement-old".to_string(),
+                    title: "Duplicate planning task".to_string(),
+                    profile_key: "task_execution".to_string(),
+                    model_config_ref: "model-1".to_string(),
+                    model_config_revision: "revision-1".to_string(),
+                    capability_policy_revision: "policy-1".to_string(),
+                    input: json!({"prompt": "plan again"}),
+                    max_iterations: 8,
+                }],
+                dependencies: Vec::new(),
+            },
+            4_000,
+        )
+        .await
+        .expect("create old Task");
+    storage
+        .cancel_task(
+            &command("cancel-late-replacement-old"),
+            "user-1",
+            "task-late-replacement-old",
+            Some(1),
+            "replace duplicate planning work",
+            &[],
+            "cancel-late-replacement-event",
+            5_000,
+        )
+        .await
+        .expect("cancel old Task");
+    let before = storage
+        .get_conversation("user-1", &turn.conversation_id)
+        .await
+        .expect("load Conversation")
+        .expect("Conversation");
+    assert!(before.messages.iter().any(|message| {
+        message.metadata["task_runner_async"]["event"] == "task.cancelled"
+            && message.metadata["task_runner_async"]["task_id"] == "task-late-replacement-old"
+    }));
+
+    storage
+        .create_task_graph(
+            &command("create-late-replacement-new"),
+            &CreateTaskGraphCommand {
+                graph_id: "graph-late-replacement-new".to_string(),
+                owner_user_id: "user-1".to_string(),
+                source_entity_type: "conversation_turn".to_string(),
+                source_entity_id: turn.turn_id.clone(),
+                tasks: vec![LocalTaskSpec {
+                    task_id: "task-late-replacement-new".to_string(),
+                    title: "Execute confirmed plan".to_string(),
+                    profile_key: "task_execution".to_string(),
+                    model_config_ref: "model-1".to_string(),
+                    model_config_revision: "revision-1".to_string(),
+                    capability_policy_revision: "policy-1".to_string(),
+                    input: json!({
+                        "prompt": "deliver files",
+                        "source_conversation_id": turn.conversation_id.clone(),
+                        "supersedes_task_ids": ["task-late-replacement-old"]
+                    }),
+                    max_iterations: 8,
+                }],
+                dependencies: Vec::new(),
+            },
+            6_000,
+        )
+        .await
+        .expect("create replacement Task");
+
+    let after = storage
+        .get_conversation("user-1", &turn.conversation_id)
+        .await
+        .expect("load Conversation")
+        .expect("Conversation");
+    assert!(after.messages.iter().all(|message| {
+        message.metadata["task_runner_async"]["task_id"] != "task-late-replacement-old"
+            || message.metadata["task_runner_async"]["event"] != "task.cancelled"
+    }));
+    assert!(after.conversation.version > before.conversation.version);
+    let old = storage
+        .get_task_graph("user-1", "graph-late-replacement-old")
+        .await
+        .expect("load old Task Graph")
+        .expect("old Task Graph");
+    assert_eq!(
+        old.tasks[0].replacement_task_ids,
+        vec!["task-late-replacement-new"]
+    );
+}
+
+#[tokio::test]
 async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
     let storage = SqliteClientStorage::connect_memory()
         .await

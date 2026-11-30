@@ -117,8 +117,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "task_kind": {
                         "type": "string",
                         "enum": ["planning", "execution"],
-                        "default": "execution",
-                        "description": "Use planning when an active Plugin task policy requires the first research-and-plan Task. The Host applies that Plugin's declared planning template. Use execution after the required Host-bound plan is confirmed, or for the single strictly read-only Task requested by a durable_investigation route."
+                        "description": "Optional compatibility hint. After decide_task_route, the Host derives the authoritative Task kind from the recorded route and confirmed-plan state. Omit this field normally; an explicit conflicting value is rejected before any Task is created."
                     },
                     "after_plan_confirmation": {
                         "type": "string",
