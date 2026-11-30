@@ -49,6 +49,9 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar(removing: .sidebarToggle)
+        .toolbar {
+            WorkspaceToolbar(model: model)
+        }
         .tint(.accentColor)
         .sheet(isPresented: $model.isNotepadPresented) {
             NotepadSheet(
@@ -153,33 +156,14 @@ struct RootView: View {
     }
 }
 
-struct WorkspaceTitlebarActionsView: View {
+struct WorkspaceToolbar: ToolbarContent {
     @ObservedObject var model: AppModel
-    @ObservedObject private var authentication: AuthenticationViewModel
 
-    init(model: AppModel) {
-        self.model = model
-        _authentication = ObservedObject(wrappedValue: model.authentication)
-    }
-
-    var body: some View {
-        Group {
-            if case .authenticated = authentication.phase {
-                controls
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 36)
-    }
-
-    private var controls: some View {
-        HStack(spacing: 8) {
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
             Button { model.isNotepadPresented = true } label: {
                 Image(systemName: "note.text")
-                    .frame(width: 28, height: 28)
-                    .background(Color(nsColor: .controlBackgroundColor), in: Circle())
             }
-            .buttonStyle(.plain)
             .help(model.localized("打开记事本", english: "Open Notepad"))
 
             Menu {
@@ -197,11 +181,7 @@ struct WorkspaceTitlebarActionsView: View {
                 }
             } label: {
                 Image(systemName: "person.crop.circle")
-                    .frame(width: 28, height: 28)
-                    .background(Color(nsColor: .controlBackgroundColor), in: Circle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
             .help(model.localized("账号", english: "Account"))
         }
     }

@@ -559,8 +559,20 @@ enum MarkdownAttributedRenderer {
         loadedImages: [String: NSImage] = [:]
     ) -> NSAttributedString {
         let result = NSMutableAttributedString()
+        var renderedSVGCount = 0
         for (index, block) in blocks.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n\n")) }
+            if case let .svg(content) = block {
+                renderedSVGCount += 1
+                if renderedSVGCount > MarkdownInlineSVGRenderer.maximumImagesPerDocument {
+                    append(
+                        .code(language: "svg", content: content),
+                        loadedImages: loadedImages,
+                        to: result
+                    )
+                    continue
+                }
+            }
             append(block, loadedImages: loadedImages, to: result)
         }
         return result
@@ -634,6 +646,17 @@ enum MarkdownAttributedRenderer {
                     range: NSRange(location: 0, length: placeholder.length)
                 )
                 result.append(placeholder)
+            }
+
+        case let .svg(content):
+            if let image = MarkdownInlineSVGRenderer.image(from: content) {
+                result.append(imageAttachment(image))
+            } else {
+                append(
+                    .code(language: "svg", content: content),
+                    loadedImages: loadedImages,
+                    to: result
+                )
             }
 
         case let .code(language, content):
@@ -753,6 +776,64 @@ enum MarkdownAttributedRenderer {
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return NSColor(calibratedWhite: isDark ? dark : light, alpha: 1)
         }
+    }
+}
+
+@MainActor
+enum MarkdownInlineSVGRenderer {
+    static let maximumSourceBytes = 512 * 1_024
+    static let maximumImagesPerDocument = 16
+    static let maximumDisplaySize = NSSize(width: 720, height: 520)
+
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = maximumImagesPerDocument
+        cache.totalCostLimit = 8 * 1_024 * 1_024
+        return cache
+    }()
+
+    static func image(from source: String) -> NSImage? {
+        let key = source as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maximumSourceBytes,
+              trimmed.range(of: "<svg", options: [.caseInsensitive, .anchored]) != nil,
+              trimmed.range(of: "</svg>", options: [.caseInsensitive, .backwards]) != nil,
+              isPassiveStandaloneSVG(trimmed),
+              let image = NSImage(data: Data(trimmed.utf8)),
+              let displaySize = boundedDisplaySize(image.size) else { return nil }
+
+        image.size = displaySize
+        cache.setObject(image, forKey: key, cost: max(trimmed.utf8.count, 1))
+        return image
+    }
+
+    static func boundedDisplaySize(_ sourceSize: NSSize) -> NSSize? {
+        guard sourceSize.width.isFinite, sourceSize.height.isFinite,
+              sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        let scale = min(
+            1,
+            min(
+                maximumDisplaySize.width / sourceSize.width,
+                maximumDisplaySize.height / sourceSize.height
+            )
+        )
+        return NSSize(
+            width: max(1, sourceSize.width * scale),
+            height: max(1, sourceSize.height * scale)
+        )
+    }
+
+    private static func isPassiveStandaloneSVG(_ source: String) -> Bool {
+        let lowercased = source.lowercased()
+        let forbiddenFragments = [
+            "<!doctype", "<!entity", "<script", "<foreignobject",
+            "javascript:", "onload=", "onerror=", "href=\"http",
+            "href='http", "href=\"file:", "href='file:", "url(http",
+        ]
+        return !forbiddenFragments.contains(where: lowercased.contains)
     }
 }
 extension View {

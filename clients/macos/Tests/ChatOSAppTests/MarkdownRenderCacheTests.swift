@@ -130,6 +130,50 @@ struct MarkdownRenderCacheTests {
     }
 
     @Test
+    func fencedSVGIsParsedAsRenderableContentInsteadOfCode() {
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"><rect width="1000" height="500"/></svg>"#
+
+        #expect(MarkdownBlockParser.parse("```SVG\n\(svg)\n```") == [.svg(svg)])
+        #expect(MarkdownBlockParser.parse("```swift\nlet value = 1\n```") == [
+            .code(language: "swift", content: "let value = 1"),
+        ])
+    }
+
+    @Test @MainActor
+    func passiveFencedSVGUsesABoundedNativeImageAttachment() {
+        let svg = ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"><rect width="1000" height="500" fill="#fff"/></svg>"##
+
+        let image = MarkdownInlineSVGRenderer.image(from: svg)
+        let rendered = MarkdownAttributedRenderer.render([.svg(svg)])
+        var hasAttachment = false
+        rendered.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: rendered.length)
+        ) { value, _, _ in
+            hasAttachment = hasAttachment || value is NSTextAttachment
+        }
+
+        #expect(image?.size == NSSize(width: 720, height: 360))
+        #expect(hasAttachment)
+        #expect(!rendered.string.contains("<svg"))
+    }
+
+    @Test @MainActor
+    func activeOrOversizedSVGRemainsVisibleAsCode() {
+        let active = #"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#
+        let oversized = "<svg>" + String(
+            repeating: " ",
+            count: MarkdownInlineSVGRenderer.maximumSourceBytes
+        ) + "</svg>"
+
+        #expect(MarkdownInlineSVGRenderer.image(from: active) == nil)
+        #expect(MarkdownInlineSVGRenderer.image(from: oversized) == nil)
+        let rendered = MarkdownAttributedRenderer.render([.svg(active)])
+        #expect(rendered.string.contains("SVG\n"))
+        #expect(rendered.string.contains("<script>"))
+    }
+
+    @Test
     func repeatedInlineMarkdownUsesCachedAttributedString() {
         let cache = MarkdownRenderCache(totalCostLimit: 1_024 * 1_024, countLimit: 16)
         let source = "**重点** 与 `代码`"

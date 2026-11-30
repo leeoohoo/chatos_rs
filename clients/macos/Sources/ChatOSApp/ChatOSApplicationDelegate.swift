@@ -313,7 +313,6 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
         window.hidesOnDeactivate = false
         window.tabbingMode = .disallowed
         window.startPresentationDiagnostics()
-        installTitlebarActions(in: window)
         window.setFrameAutosaveName("ChatOSMainWindow")
         if !window.setFrameUsingName("ChatOSMainWindow") {
             window.center()
@@ -385,17 +384,4 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
         return NSWindowController(window: window)
     }
 
-    private func installTitlebarActions(in window: NSWindow) {
-        let actions = WorkspaceTitlebarActionsView(model: model)
-            .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
-        let hostingView = NSHostingView(rootView: actions)
-        hostingView.frame = NSRect(x: 0, y: 0, width: 96, height: 36)
-
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .right
-        accessory.view = hostingView
-        window.addTitlebarAccessoryViewController(accessory)
-    }
 }

@@ -113,7 +113,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
                         _ = attributedInline(for: cell)
                     }
                 }
-            case .image, .code, .divider:
+            case .image, .svg, .code, .divider:
                 break
             }
         }

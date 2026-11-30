@@ -6,6 +6,7 @@ enum MarkdownBlock: Equatable, Sendable {
     case list([MarkdownListItem])
     case quote(String)
     case image(altText: String, url: String)
+    case svg(String)
     case code(language: String?, content: String)
     case divider
     case table(headers: [String], rows: [[String]])
@@ -80,7 +81,12 @@ enum MarkdownBlockParser {
                     index += 1
                 }
                 if index < lines.count { index += 1 }
-                blocks.append(.code(language: language, content: codeLines.joined(separator: "\n")))
+                let content = codeLines.joined(separator: "\n")
+                if language?.lowercased() == "svg" {
+                    blocks.append(.svg(content))
+                } else {
+                    blocks.append(.code(language: language, content: content))
+                }
                 continue
             }
 
