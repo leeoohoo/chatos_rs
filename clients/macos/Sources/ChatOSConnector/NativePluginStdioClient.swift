@@ -62,6 +62,7 @@ actor NativePluginStdioClient {
     private let childErrorOutput: FileHandle
     private var processID: pid_t?
     private var processExitSource: DispatchSourceProcess?
+    private var processExitSignal: NativeProcessExitSignal?
     private var terminationEscalationTask: Task<Void, Never>?
     private var outputReaderTask: Task<Void, Never>?
     private var errorReaderTask: Task<Void, Never>?
@@ -175,6 +176,8 @@ actor NativePluginStdioClient {
         }
         processID = spawnedPID
         let launchedPID = spawnedPID
+        let exitSignal = NativeProcessExitSignal()
+        processExitSignal = exitSignal
         childInput.closeFile()
         childOutput.closeFile()
         childErrorOutput.closeFile()
@@ -186,6 +189,7 @@ actor NativePluginStdioClient {
         source.setEventHandler { [weak self] in
             var exitCode: Int32 = 1
             _ = chatos_reap_process(launchedPID, &exitCode)
+            exitSignal.complete(exitCode: exitCode)
             Task { await self?.processEnded(processID: launchedPID, exitCode: exitCode) }
         }
         processExitSource = source
@@ -251,8 +255,8 @@ actor NativePluginStdioClient {
         )
     }
 
-    func terminate() {
-        stop(with: NativePluginRuntimeError.cancelled, terminateProcess: true)
+    func terminate() async {
+        await stop(with: NativePluginRuntimeError.cancelled, terminateProcess: true)
     }
 
     private func request(
@@ -330,7 +334,7 @@ actor NativePluginStdioClient {
             readBuffer.removeSubrange(...newline)
             guard !line.isEmpty else { continue }
             guard line.count <= maximumMessageBytes else {
-                stop(
+                await stop(
                     with: NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 响应超过大小限制"),
                     terminateProcess: true
                 )
@@ -340,7 +344,7 @@ actor NativePluginStdioClient {
             do {
                 value = try JSONDecoder().decode(NativeJSONValue.self, from: Data(line))
             } catch {
-                stop(
+                await stop(
                     with: NativePluginRuntimeError.invalidMCPResponse(
                         "Plugin MCP 返回了无法解析的 JSON 响应"
                     ),
@@ -365,7 +369,7 @@ actor NativePluginStdioClient {
             guard object["id"] != nil else { continue }
             guard let idNumber = object["id"]?.jsonNumber,
                   let id = Int(exactly: idNumber) else {
-                stop(
+                await stop(
                     with: NativePluginRuntimeError.invalidMCPResponse(
                         "Plugin MCP 返回了无效的响应 ID"
                     ),
@@ -383,7 +387,7 @@ actor NativePluginStdioClient {
             }
         }
         guard readBuffer.count <= maximumMessageBytes else {
-            stop(
+            await stop(
                 with: NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 响应超过大小限制"),
                 terminateProcess: true
             )
@@ -399,7 +403,7 @@ actor NativePluginStdioClient {
         }
     }
 
-    private func timeoutRequest(_ requestID: Int) {
+    private func timeoutRequest(_ requestID: Int) async {
         timeoutTasks.removeValue(forKey: requestID)
         guard let request = pending[requestID] else { return }
         if request.timeoutBehavior == .cancelRequest {
@@ -414,10 +418,10 @@ actor NativePluginStdioClient {
         // failed process session and terminate the child so it cannot leave a
         // task execution looking active for hours.
         logPluginDiagnostics(reason: "request \(requestID) timed out")
-        stop(with: NativePluginRuntimeError.timeout, terminateProcess: true)
+        await stop(with: NativePluginRuntimeError.timeout, terminateProcess: true)
     }
 
-    private func cancelRequest(_ requestID: Int) {
+    private func cancelRequest(_ requestID: Int) async {
         guard let request = pending[requestID] else { return }
         timeoutTasks.removeValue(forKey: requestID)?.cancel()
         if request.timeoutBehavior == .cancelRequest {
@@ -431,7 +435,7 @@ actor NativePluginStdioClient {
         // continuation would leave the child blocked and make every later
         // request queue behind it. Cancellation therefore invalidates this
         // process session just like a hard timeout.
-        stop(with: NativePluginRuntimeError.cancelled, terminateProcess: true)
+        await stop(with: NativePluginRuntimeError.cancelled, terminateProcess: true)
     }
 
     private func sendCancellationNotification(requestID: Int) {
@@ -441,16 +445,17 @@ actor NativePluginStdioClient {
         )
     }
 
-    private func processEnded(processID: pid_t, exitCode: Int32) {
+    private func processEnded(processID: pid_t, exitCode: Int32) async {
         guard self.processID == processID else { return }
         self.processID = nil
+        processExitSignal = nil
         processExitSource?.cancel()
         processExitSource = nil
         let diagnostic = Self.redactedErrorTail(errorBuffer)
         if exitCode != 0 {
             logPluginDiagnostics(reason: "process exited with code \(exitCode)")
         }
-        stop(with: NativePluginRuntimeError.processExited(
+        await stop(with: NativePluginRuntimeError.processExited(
             exitCode,
             diagnostic.isEmpty ? nil : diagnostic
         ))
@@ -488,8 +493,13 @@ actor NativePluginStdioClient {
         return String(value.trimmingCharacters(in: .whitespacesAndNewlines).suffix(2_000))
     }
 
-    private func stop(with error: any Error, terminateProcess: Bool = false) {
-        guard !stopped else { return }
+    private func stop(with error: any Error, terminateProcess: Bool = false) async {
+        guard !stopped else {
+            if let terminationEscalationTask {
+                await terminationEscalationTask.value
+            }
+            return
+        }
         stopped = true
         output.readabilityHandler = nil
         errorOutput.readabilityHandler = nil
@@ -507,35 +517,56 @@ actor NativePluginStdioClient {
         output.closeFile()
         errorOutput.closeFile()
         input.closeFile()
-        if terminateProcess, let processID {
-            _ = chatos_signal_process_group(processID, SIGTERM)
-            terminationEscalationTask?.cancel()
-            // Retain the client until escalation completes. A weak capture let
-            // short-lived callers (notably tests and failed plugin starts)
-            // deallocate the client before SIGKILL, leaving a hot orphaned
-            // process group behind.
-            terminationEscalationTask = Task { [self] in
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                forceKillProcessGroup(processID)
-            }
-        }
         let requests = pending.values
         pending.removeAll()
         let timers = timeoutTasks.values
         timeoutTasks.removeAll()
         for timer in timers { timer.cancel() }
+        if terminateProcess, let processID {
+            let exitSignal = processExitSignal
+            let task = Task {
+                await Self.terminateProcessGroup(processID, exitSignal: exitSignal)
+            }
+            terminationEscalationTask = task
+            await task.value
+            terminationEscalationTask = nil
+        }
         for request in requests {
             request.continuation.resume(throwing: error)
         }
     }
 
-    private func forceKillProcessGroup(_ expectedProcessID: pid_t) {
-        // The group leader can exit on SIGTERM while a descendant ignores the
-        // signal. The process group remains valid until its last member exits,
-        // so escalation must not depend on the leader still being our child.
-        _ = chatos_signal_process_group(expectedProcessID, SIGKILL)
-        terminationEscalationTask = nil
+    nonisolated private static func terminateProcessGroup(
+        _ processID: pid_t,
+        exitSignal: NativeProcessExitSignal?
+    ) async {
+        _ = chatos_signal_process_group(processID, SIGTERM)
+        let exitCode = await exitSignal?.waitAsync(timeout: 2)
+        if exitCode != nil, processGroupExists(processID) {
+            // The leader exited but a descendant may still be cleaning up.
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        if processGroupExists(processID) {
+            _ = chatos_signal_process_group(processID, SIGKILL)
+        }
+        if exitCode == nil {
+            _ = await exitSignal?.waitAsync(timeout: 2)
+        }
+
+        let deadline = ContinuousClock.now + .seconds(1)
+        while processGroupExists(processID), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        if processGroupExists(processID) {
+            Self.logger.error(
+                "Plugin MCP process group did not exit after SIGKILL: \(processID, privacy: .public)"
+            )
+        }
+    }
+
+    nonisolated private static func processGroupExists(_ processID: pid_t) -> Bool {
+        guard Darwin.kill(-processID, 0) != 0 else { return true }
+        return errno != ESRCH
     }
 
     private static func withCStringArray<Result>(

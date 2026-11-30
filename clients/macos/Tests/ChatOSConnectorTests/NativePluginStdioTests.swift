@@ -464,12 +464,17 @@ extension NativePluginRuntimeTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let script = root.appendingPathComponent("fixture.zsh")
+        let runtime = root.appendingPathComponent("runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        let pluginPIDFile = runtime.appendingPathComponent("plugin.pid")
         try """
+        echo $$ > '\(pluginPIDFile.path)'
         while IFS= read -r line; do
           if [[ "$line" == *'tools/list'* ]]; then
             echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"hang","description":"Hang","inputSchema":{"type":"object"}}]}}'
           elif [[ "$line" == *'tools/call'* ]]; then
-            while true; do :; done
+            trap '' TERM
+            while true; do /bin/sleep 1; done
           elif [[ "$line" == *'initialize'* ]]; then
             echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}}'
           fi
@@ -488,7 +493,7 @@ extension NativePluginRuntimeTests {
             server: manifest.mcpServers["fixture"]!,
             executableURL: URL(fileURLWithPath: "/bin/zsh"),
             arguments: [script.path],
-            environment: [:],
+            environment: ["CHATOS_PLUGIN_DATA_DIR": runtime.path],
             installationURL: root,
             visualSessionURL: root.appendingPathComponent("visual"),
             artifactURL: root.appendingPathComponent("artifacts"),
@@ -497,6 +502,11 @@ extension NativePluginRuntimeTests {
         let client = NativePluginStdioClient(launch: launch)
         try await client.start()
         _ = try await client.initialize()
+        let pluginPID = try #require(pid_t(
+            String(contentsOf: pluginPIDFile, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        ))
+        defer { _ = Darwin.kill(-pluginPID, SIGKILL) }
 
         do {
             _ = try await client.callTool(
@@ -519,6 +529,10 @@ extension NativePluginRuntimeTests {
         } catch let error as NativePluginRuntimeError {
             #expect(error.errorDescription == NativePluginRuntimeError.processUnavailable.errorDescription)
         }
+        let result = Darwin.kill(pluginPID, 0)
+        let killError = errno
+        #expect(result == -1)
+        #expect(killError == ESRCH)
     }
 
 }
