@@ -27,9 +27,6 @@ const agent = {
   agent_subject_id: 'agent:jiguli',
   agent_id: 'jiguli',
   display_name: '叽咕狸',
-  thread_count: 1,
-  project_count: 1,
-  memory_count: 1,
   updated_at: '2026-11-04T00:00:00Z',
 };
 

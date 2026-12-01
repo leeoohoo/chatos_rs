@@ -273,9 +273,6 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].agent_id, agent_id);
     assert_eq!(agents[0].display_name.as_deref(), Some("Contract Agent"));
-    assert_eq!(agents[0].thread_count, 2);
-    assert_eq!(agents[0].project_count, 2);
-    assert_eq!(agents[0].memory_count, 1);
 
     let agent_threads = crate::repositories::threads::list_threads(
         &pool,

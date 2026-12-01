@@ -7,9 +7,6 @@ export interface EngineAgentDirectoryItem {
   agent_subject_id: string;
   agent_id: string;
   display_name?: string | null;
-  thread_count: number;
-  project_count: number;
-  memory_count: number;
   updated_at: string;
 }
 

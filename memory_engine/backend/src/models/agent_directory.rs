@@ -10,9 +10,6 @@ pub struct AgentDirectoryItem {
     pub agent_subject_id: String,
     pub agent_id: String,
     pub display_name: Option<String>,
-    pub thread_count: i64,
-    pub project_count: i64,
-    pub memory_count: i64,
     pub updated_at: String,
 }
 

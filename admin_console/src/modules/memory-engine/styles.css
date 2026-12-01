@@ -256,18 +256,79 @@ body,
   gap: 12px;
 }
 
-.engine-agent-statistics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+.engine-agent-summary {
   padding: 12px 16px;
   border: 1px solid #e2e9ee;
   border-radius: 12px;
   background: #f8fbfc;
 }
 
-.engine-agent-statistics .ant-statistic-content {
-  font-size: 20px;
+.engine-memory-detail {
+  display: flex;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px 20px;
+  overflow: hidden;
+  background: #fbfcfd;
+}
+
+.engine-memory-goal-card .ant-typography,
+.engine-memory-fact-card .ant-typography {
+  margin-bottom: 0;
+}
+
+.engine-memory-fact-section > .ant-typography {
+  margin: 0 0 10px;
+}
+
+.engine-memory-fact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 10px;
+}
+
+.engine-memory-fact-card {
+  border-color: #e2e9ee;
+  background: #fff;
+}
+
+.engine-memory-fact-card .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.engine-memory-fact-value,
+.engine-memory-plain-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.engine-memory-source-refs {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e9ee;
+}
+
+.engine-memory-source-refs .ant-typography {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.engine-memory-technical {
+  border-top: 1px solid #e2e9ee;
+}
+
+.engine-memory-technical .engine-record-modal-pre {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .engine-agent-detail-tabs {
@@ -498,10 +559,6 @@ body,
 }
 
 @media (max-width: 1200px) {
-  .engine-agent-statistics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .engine-data-workspace {
     grid-template-columns: 1fr;
   }
@@ -520,8 +577,15 @@ body,
 }
 
 @media (max-width: 768px) {
-  .engine-agent-filter-grid,
-  .engine-agent-statistics {
+  .engine-agent-filter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .engine-memory-detail {
+    padding: 12px;
+  }
+
+  .engine-memory-fact-grid {
     grid-template-columns: 1fr;
   }
 

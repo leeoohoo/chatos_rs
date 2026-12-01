@@ -38,6 +38,8 @@ export interface EngineSubjectMemory {
   confidence?: number | null;
   last_seen_at?: string | null;
   metadata?: Record<string, unknown> | null;
+  payload_schema?: string | null;
+  structured_payload?: Record<string, unknown> | null;
   status: string;
   rollup_status: string;
   rollup_memory_key?: string | null;

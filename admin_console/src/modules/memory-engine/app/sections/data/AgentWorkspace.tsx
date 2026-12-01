@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 import { ArrowLeftOutlined } from '@ant-design/icons';
-import { Button, Card, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Descriptions, Space, Table, Tabs, Tag, Typography } from 'antd';
 import type { TableColumnsType, TabsProps } from 'antd';
 import { useEffect, useState } from 'react';
 
@@ -12,7 +12,8 @@ import type {
   EngineAgentProject,
   EngineSubjectMemory,
 } from '../../../types';
-import { formatStructuredText, statusColor, toLocal } from '../../utils';
+import { statusColor, toLocal } from '../../utils';
+import { MemoryDetail } from './MemoryDetail';
 import { ThreadDetailWorkspace } from './ThreadWorkspace';
 import type { AgentWorkspaceProps, UserLabelMap } from './types';
 
@@ -106,9 +107,7 @@ function MemoryTable(props: {
         columnTitle: '详情',
         columnWidth: 64,
         expandRowByClick: true,
-        expandedRowRender: (memory) => (
-          <pre className="engine-record-modal-pre">{formatStructuredText(memory)}</pre>
-        ),
+        expandedRowRender: (memory) => <MemoryDetail memory={memory} />,
       }}
     />
   );
@@ -138,16 +137,6 @@ function agentColumns(
           <Text>{tenantDisplayText(agent.tenant_id, labels)}</Text>
           <Text type="secondary">{agent.source_id}</Text>
         </Space>
-      ),
-    },
-    {
-      title: '记忆 / 项目 / 原始线程',
-      key: 'counts',
-      width: 160,
-      render: (_value, agent) => (
-        <Text type="secondary">
-          {agent.memory_count} / {agent.project_count} / {agent.thread_count}
-        </Text>
       ),
     },
     {
@@ -332,7 +321,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
   const detailItems: TabsProps['items'] = [
         {
           key: 'memories',
-          label: `Agent 记忆 (${agent.memory_count})`,
+          label: 'Agent 记忆',
           children: (
             <div className="engine-data-tab-pane">
               <MemoryTable
@@ -349,7 +338,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
         },
         {
           key: 'projects',
-          label: `项目 (${agent.project_count})`,
+          label: '项目',
           children: (
             <div className="engine-agent-project-pane">
               <Table<EngineAgentProject>
@@ -387,7 +376,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
         },
         {
           key: 'threads',
-          label: `线程 (${agent.thread_count})`,
+          label: '线程',
           children: (
             <div className="engine-agent-thread-pane">
               {props.selectedConversation ? (
@@ -450,12 +439,13 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
           </Space>
         )}
       >
-        <div className="engine-agent-statistics">
-          <Statistic title="长期记忆" value={agent.memory_count} />
-          <Statistic title="参与项目" value={agent.project_count} />
-          <Statistic title="原始线程" value={agent.thread_count} />
-          <Statistic title="最近活动" value={toLocal(agent.updated_at)} />
-        </div>
+        <Descriptions className="engine-agent-summary" size="small" column={{ xs: 1, sm: 2, lg: 3 }}>
+          <Descriptions.Item label="用户">
+            {tenantDisplayText(agent.tenant_id, props.tenantLabelsById ?? {})}
+          </Descriptions.Item>
+          <Descriptions.Item label="来源">{agent.source_id}</Descriptions.Item>
+          <Descriptions.Item label="最近活动">{toLocal(agent.updated_at)}</Descriptions.Item>
+        </Descriptions>
         <Tabs
           className="engine-data-detail-tabs engine-agent-detail-tabs"
           activeKey={activeTab}

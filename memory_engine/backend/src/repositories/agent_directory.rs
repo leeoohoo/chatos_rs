@@ -13,9 +13,6 @@ struct AgentDirectoryRow {
     source_id: String,
     agent_subject_id: String,
     display_name: Option<String>,
-    thread_count: i64,
-    project_count: i64,
-    memory_count: i64,
     updated_at: DateTime<Utc>,
 }
 
@@ -55,88 +52,33 @@ pub async fn list_agents(
     offset: i64,
 ) -> Result<Vec<AgentDirectoryItem>, String> {
     let rows = sqlx::query_as::<_, AgentDirectoryRow>(
-        "WITH thread_identities AS ( \
-           SELECT thread.id,thread.tenant_id,thread.source_id,thread.updated_at, \
-                  thread.subject_id AS agent_subject_id,labels.project_subject_id, \
+        "WITH agent_threads AS ( \
+           SELECT thread.tenant_id,thread.source_id,thread.updated_at, \
+                  thread.subject_id AS agent_subject_id, \
                   COALESCE(NULLIF(BTRIM(thread.data #>> '{metadata,agent_name}'),''), \
                            NULLIF(BTRIM(subject.data->>'display_name'),'')) AS display_name \
              FROM engine_threads thread \
              LEFT JOIN engine_subjects subject \
                ON subject.tenant_id=thread.tenant_id AND subject.source_id=thread.source_id \
               AND subject.subject_id=thread.subject_id \
-             LEFT JOIN LATERAL ( \
-               SELECT MAX(label) FILTER (WHERE label LIKE 'project:%') AS project_subject_id \
-                 FROM jsonb_array_elements_text( \
-                   CASE WHEN jsonb_typeof(thread.data->'labels')='array' \
-                        THEN thread.data->'labels' ELSE '[]'::jsonb END \
-                 ) AS labels(label) \
-             ) labels ON TRUE \
             WHERE ($1::text IS NULL OR thread.tenant_id=$1) \
               AND ($2::text IS NULL OR thread.source_id=$2) \
+              AND ($3::text IS NULL OR thread.subject_id=$3) \
               AND thread.subject_id LIKE 'agent:%' \
               AND thread.subject_id NOT IN ('agent:main-chat','agent:main_chat','agent:task-execution','agent:task_execution') \
               AND thread.data->'labels' ? 'memory-schema:v2' \
               AND thread.data->'labels' ? thread.subject_id \
-         ), project_identities AS ( \
-           SELECT tenant_id,source_id,agent_subject_id,project_subject_id,updated_at \
-             FROM thread_identities \
-            WHERE agent_subject_id IS NOT NULL AND project_subject_id IS NOT NULL \
-           UNION \
-           SELECT thread.tenant_id,thread.source_id,thread.agent_subject_id, \
-                  CASE WHEN BTRIM(record.data #>> '{metadata,memory_project_id}') LIKE 'project:%' \
-                       THEN BTRIM(record.data #>> '{metadata,memory_project_id}') \
-                       ELSE 'project:' || BTRIM(record.data #>> '{metadata,memory_project_id}') END, \
-                  record.created_at \
-             FROM engine_records record \
-             JOIN thread_identities thread \
-               ON thread.tenant_id=record.tenant_id AND thread.source_id=record.source_id \
-              AND thread.id=record.thread_id \
-            WHERE thread.agent_subject_id IS NOT NULL \
-              AND NULLIF(BTRIM(COALESCE( \
-                    record.data #>> '{metadata,memory_project_id}', '')), '') IS NOT NULL \
-         ), agent_identities AS ( \
-           SELECT tenant_id,source_id,agent_subject_id,display_name,updated_at \
-             FROM thread_identities \
          ), agents AS ( \
            SELECT tenant_id,source_id,agent_subject_id, \
                   (ARRAY_AGG(display_name ORDER BY updated_at DESC) \
                     FILTER (WHERE display_name IS NOT NULL))[1] AS display_name, \
-                  MAX(updated_at) AS identity_updated_at \
-             FROM agent_identities \
-            WHERE ($1::text IS NULL OR tenant_id=$1) \
-              AND ($2::text IS NULL OR source_id=$2) \
-              AND ($3::text IS NULL OR agent_subject_id=$3) \
+                  MAX(updated_at) AS updated_at \
+             FROM agent_threads \
             GROUP BY tenant_id,source_id,agent_subject_id \
-         ), thread_stats AS ( \
-           SELECT a.tenant_id,a.source_id,a.agent_subject_id,COUNT(DISTINCT t.id)::bigint AS thread_count, \
-                  MAX(t.updated_at) AS latest_thread_at \
-             FROM agents a LEFT JOIN thread_identities t \
-               ON t.tenant_id=a.tenant_id AND t.source_id=a.source_id \
-              AND t.agent_subject_id=a.agent_subject_id \
-            GROUP BY a.tenant_id,a.source_id,a.agent_subject_id \
-         ), project_stats AS ( \
-           SELECT a.tenant_id,a.source_id,a.agent_subject_id, \
-                  COUNT(DISTINCT t.project_subject_id)::bigint AS project_count \
-             FROM agents a LEFT JOIN project_identities t \
-               ON t.tenant_id=a.tenant_id AND t.source_id=a.source_id \
-              AND t.agent_subject_id=a.agent_subject_id \
-            GROUP BY a.tenant_id,a.source_id,a.agent_subject_id \
-         ), memory_stats AS ( \
-           SELECT a.tenant_id,a.source_id,a.agent_subject_id,COUNT(m.id)::bigint AS memory_count, \
-                  MAX(m.updated_at) AS latest_memory_at \
-             FROM agents a LEFT JOIN engine_subject_memories m \
-               ON m.tenant_id=a.tenant_id AND m.source_id=a.source_id \
-              AND m.subject_id=a.agent_subject_id AND m.memory_type='agent_memory' AND m.status='active' \
-            GROUP BY a.tenant_id,a.source_id,a.agent_subject_id \
          ) \
-         SELECT a.tenant_id,a.source_id,a.agent_subject_id,a.display_name, \
-                ts.thread_count,ps.project_count,ms.memory_count, \
-                GREATEST(a.identity_updated_at,ts.latest_thread_at,ms.latest_memory_at) AS updated_at \
-           FROM agents a \
-           JOIN thread_stats ts USING (tenant_id,source_id,agent_subject_id) \
-           JOIN project_stats ps USING (tenant_id,source_id,agent_subject_id) \
-           JOIN memory_stats ms USING (tenant_id,source_id,agent_subject_id) \
-          ORDER BY updated_at DESC,a.agent_subject_id ASC LIMIT $4 OFFSET $5",
+         SELECT tenant_id,source_id,agent_subject_id,display_name,updated_at \
+           FROM agents \
+          ORDER BY updated_at DESC,agent_subject_id ASC LIMIT $4 OFFSET $5",
     )
     .bind(normalized(tenant_id))
     .bind(normalized(source_id))
@@ -159,9 +101,6 @@ pub async fn list_agents(
             source_id: row.source_id,
             agent_subject_id: row.agent_subject_id,
             display_name: row.display_name,
-            thread_count: row.thread_count,
-            project_count: row.project_count,
-            memory_count: row.memory_count,
             updated_at: row.updated_at.to_rfc3339(),
         })
         .collect())
