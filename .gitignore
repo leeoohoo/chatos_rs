@@ -13,6 +13,7 @@ target-*-test/
 data/
 logs/
 *.log
+*.tgz
 .env
 .env.*
 **/.env
