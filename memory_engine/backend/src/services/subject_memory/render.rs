@@ -22,6 +22,14 @@ pub(crate) fn summary_to_subject_memory_block(item: &PendingSourceSummary) -> St
         item.level,
         item.summary_text
     );
+    if let Some(lineages) = item
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("terminal_lineages"))
+        .filter(|value| value.as_array().is_some_and(|items| !items.is_empty()))
+    {
+        rendered.push_str(format!("\n[terminal_lineages]\n{lineages}").as_str());
+    }
     if let Some(payload) = item.structured_payload.as_ref() {
         rendered.push_str(format!("\n[structured_payload]\n{payload}").as_str());
     }
@@ -133,5 +141,28 @@ mod tests {
             Some("project:alpha")
         );
         assert!(summary_to_subject_memory_block(&item).starts_with("[project_id=project:alpha]"));
+    }
+
+    #[test]
+    fn terminal_lineage_is_rendered_for_project_deduplication() {
+        let item = PendingSourceSummary {
+            id: "summary-1".to_string(),
+            tenant_id: "tenant-1".to_string(),
+            source_id: "chatos".to_string(),
+            thread_id: "thread-1".to_string(),
+            summary_type: "thread_incremental".to_string(),
+            level: 0,
+            summary_text: "task completed".to_string(),
+            structured_payload: None,
+            metadata: Some(json!({
+                "project_subject_id": "project:alpha",
+                "terminal_lineages": [{"lineage_key":"task:t1","source_kind":"task_thread_final"}]
+            })),
+            created_at: "2026-11-05T00:00:00Z".to_string(),
+        };
+
+        let rendered = summary_to_subject_memory_block(&item);
+        assert!(rendered.contains("[terminal_lineages]"));
+        assert!(rendered.contains("task:t1"));
     }
 }

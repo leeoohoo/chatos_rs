@@ -73,9 +73,6 @@ async fn oversized_thread_record_uses_splitter_without_pending_decrement_on_fail
             content: "x".repeat(20_000),
             structured_payload: None,
             metadata: Some(json!({"conversation_turn_id": format!("turn-{suffix}")})),
-            summary_status: None,
-            summary_id: None,
-            summarized_at: None,
             created_at: "2026-11-09T00:00:00Z".to_string(),
         }],
     };

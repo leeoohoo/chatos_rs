@@ -159,12 +159,10 @@ fn runtime_record_options_builders_configure_persistence() {
     .with_assistant_metadata(json!({"kind": "assistant"}))
     .with_tool_message_mode("task_tool")
     .with_tool_message_source("task_execution")
-    .with_tool_metadata(json!({"kind": "tool"}))
-    .with_summary_on_final_response(true);
+    .with_tool_metadata(json!({"kind": "tool"}));
 
     assert!(options.persist_assistant_records);
     assert!(options.persist_tool_records);
-    assert!(options.request_summary_on_final_response);
     assert_eq!(
         options.assistant_message_id.as_deref(),
         Some("cloud-run:1:assistant")
@@ -319,9 +317,6 @@ fn assistant_record_input_preserves_structured_payload_and_tool_calls() {
         response_status: Some("tool_calls".to_string()),
         message_mode: Some("task_run".to_string()),
         message_source: Some("task_execution".to_string()),
-        summary_status: None,
-        summary_id: None,
-        summarized_at: None,
         created_at: None,
     }
     .into();

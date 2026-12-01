@@ -32,7 +32,6 @@ pub struct MemoryRecordScope {
     pub tenant_metadata_key: Option<String>,
     pub thread_id: Option<String>,
     pub record_type: String,
-    pub default_summary_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,7 +49,6 @@ impl MemoryRecordScope {
             tenant_metadata_key: Some(metadata_key.into()),
             thread_id: None,
             record_type: "message".to_string(),
-            default_summary_status: Some("pending".to_string()),
             agent_id: None,
             project_aggregation_id: None,
             thread_kind: None,
@@ -398,11 +396,6 @@ impl MemoryEngineRecordWriter {
             content: input.content,
             structured_payload: input.structured_payload,
             metadata,
-            summary_status: input
-                .summary_status
-                .or_else(|| self.scope.default_summary_status.clone()),
-            summary_id: input.summary_id,
-            summarized_at: input.summarized_at,
             created_at: input
                 .created_at
                 .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),

@@ -61,6 +61,8 @@ pub(crate) struct PendingRecordSelection {
     pub(crate) selected_token_count: i64,
     pub(crate) oversized_token_count: i64,
     pub(crate) project_subject_id: Option<String>,
+    pub(crate) terminal_boundary_record_id: Option<String>,
+    pub(crate) terminal_boundary_selected: bool,
 }
 
 mod active_summary;

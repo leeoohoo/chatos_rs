@@ -114,7 +114,6 @@ pub(super) async fn reconcile_conversation_after_run(
                 &metadata,
                 &[],
                 "conversation_terminal_projection",
-                "pending",
                 true,
                 false,
                 now_unix_ms,

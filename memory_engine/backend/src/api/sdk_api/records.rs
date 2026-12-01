@@ -96,9 +96,6 @@ pub async fn batch_sync_records(
                 content: record.content,
                 structured_payload: record.structured_payload,
                 metadata: record.metadata,
-                summary_status: record.summary_status,
-                summary_id: record.summary_id,
-                summarized_at: record.summarized_at,
                 created_at: record.created_at,
             })
             .collect(),

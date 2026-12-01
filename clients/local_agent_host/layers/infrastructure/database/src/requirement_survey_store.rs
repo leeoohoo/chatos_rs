@@ -379,7 +379,6 @@ pub(crate) async fn write_back_main_chat_survey_status(
         &metadata,
         &[],
         "requirement_survey_projection",
-        "ignored",
         true,
         true,
         now_unix_ms,

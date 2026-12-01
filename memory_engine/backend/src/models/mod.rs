@@ -6,6 +6,8 @@ mod common;
 mod compose;
 mod control_plane;
 mod records;
+#[path = "../services/record_summary_policy.rs"]
+pub(crate) mod record_summary_policy;
 mod sources;
 #[path = "../services/structured_payload.rs"]
 pub(crate) mod structured_payload;

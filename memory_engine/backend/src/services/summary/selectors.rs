@@ -5,6 +5,7 @@ use crate::db::Db;
 use crate::models::{EngineRecord, EngineSummary};
 use crate::repositories::summaries;
 use crate::services::ai_pipeline::estimate_tokens_text;
+use crate::models::record_summary_policy::{classify_record, RecordSummaryDisposition};
 
 use super::render::{record_to_summary_block, summary_to_rollup_block};
 use super::PendingRecordSelection;
@@ -12,6 +13,37 @@ use super::PendingRecordSelection;
 pub(crate) fn select_pending_records_for_summary(
     records: Vec<EngineRecord>,
     token_limit: i64,
+) -> PendingRecordSelection {
+    select_pending_records(records, token_limit, None)
+}
+
+pub(crate) fn select_pending_records_for_forced_summary(
+    records: Vec<EngineRecord>,
+    token_limit: i64,
+) -> PendingRecordSelection {
+    let terminal = records.iter().enumerate().find_map(|(index, record)| {
+        match classify_record(record) {
+            RecordSummaryDisposition::Terminal {
+                conversation_id, ..
+            } => Some((index, record.id.clone(), conversation_id)),
+            _ => None,
+        }
+    });
+    let Some((terminal_index, terminal_record_id, conversation_id)) = terminal else {
+        return select_pending_records(records, token_limit, None);
+    };
+    let records = records
+        .into_iter()
+        .take(terminal_index + 1)
+        .filter(|record| record_conversation_id(record) == Some(conversation_id.as_str()))
+        .collect();
+    select_pending_records(records, token_limit, Some(terminal_record_id))
+}
+
+fn select_pending_records(
+    records: Vec<EngineRecord>,
+    token_limit: i64,
+    terminal_boundary_record_id: Option<String>,
 ) -> PendingRecordSelection {
     let effective_limit = token_limit;
     let mut selected = Vec::new();
@@ -63,13 +95,28 @@ pub(crate) fn select_pending_records_for_summary(
         selected.extend(unit);
     }
 
+    let terminal_boundary_selected = terminal_boundary_record_id.as_ref().is_some_and(|id| {
+        selected.iter().any(|record| &record.id == id)
+    });
     PendingRecordSelection {
         selected,
         oversized,
         selected_token_count,
         oversized_token_count,
         project_subject_id,
+        terminal_boundary_record_id,
+        terminal_boundary_selected,
     }
+}
+
+fn record_conversation_id(record: &EngineRecord) -> Option<&str> {
+    record
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("conversation_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 fn record_conversation_turn_id(record: &EngineRecord) -> Option<&str> {
@@ -166,7 +213,8 @@ mod tests {
     use crate::models::{EngineRecord, EngineSummary};
 
     use super::{
-        select_bounded_rollup_candidates, select_pending_records_for_summary, select_rollup_batch,
+        select_bounded_rollup_candidates, select_pending_records_for_forced_summary,
+        select_pending_records_for_summary, select_rollup_batch,
     };
 
     fn record(id: &str, content: &str) -> EngineRecord {
@@ -197,6 +245,26 @@ mod tests {
     fn turn_record(id: &str, turn_id: &str, content: &str) -> EngineRecord {
         let mut value = record(id, content);
         value.metadata = Some(serde_json::json!({"conversation_turn_id": turn_id}));
+        value
+    }
+
+    fn conversation_record(id: &str, conversation_id: &str, content: &str) -> EngineRecord {
+        let mut value = record(id, content);
+        value.metadata = Some(serde_json::json!({"conversation_id": conversation_id}));
+        value
+    }
+
+    fn terminal_graph_record(id: &str, conversation_id: &str, graph_id: &str) -> EngineRecord {
+        let mut value = record(id, "graph complete");
+        value.metadata = Some(serde_json::json!({
+            "conversation_id": conversation_id,
+            "kind": "task_graph_terminal",
+            "graph_id": graph_id,
+        }));
+        value.structured_payload = Some(serde_json::json!({
+            "type": "task_graph_terminal",
+            "graph_id": graph_id,
+        }));
         value
     }
 
@@ -272,6 +340,51 @@ mod tests {
 
         assert_eq!(selection.selected.len(), 2);
         assert!(selection.selected_token_count > token_limit);
+    }
+
+    #[test]
+    fn forced_selector_isolates_the_terminal_conversation_on_a_shared_thread() {
+        let selection = select_pending_records_for_forced_summary(
+            vec![
+                conversation_record("a-1", "conversation-a", "a"),
+                conversation_record("b-1", "conversation-b", "b"),
+                conversation_record("a-2", "conversation-a", "a2"),
+                terminal_graph_record("a-terminal", "conversation-a", "graph-a"),
+                conversation_record("b-2", "conversation-b", "b2"),
+            ],
+            10_000,
+        );
+
+        assert_eq!(
+            selection
+                .selected
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a-1", "a-2", "a-terminal"]
+        );
+        assert_eq!(
+            selection.terminal_boundary_record_id.as_deref(),
+            Some("a-terminal")
+        );
+        assert!(selection.terminal_boundary_selected);
+    }
+
+    #[test]
+    fn forced_selector_reports_when_capacity_requires_another_batch() {
+        let first = conversation_record("a-1", "conversation-a", &"x".repeat(2_000));
+        let terminal = terminal_graph_record("a-terminal", "conversation-a", "graph-a");
+        let token_limit = record_tokens(&first);
+        let selection =
+            select_pending_records_for_forced_summary(vec![first, terminal], token_limit);
+
+        assert_eq!(selection.selected.len(), 1);
+        assert_eq!(selection.selected[0].id, "a-1");
+        assert!(!selection.terminal_boundary_selected);
+        assert_eq!(
+            selection.terminal_boundary_record_id.as_deref(),
+            Some("a-terminal")
+        );
     }
 
     #[test]

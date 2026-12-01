@@ -124,6 +124,7 @@ async fn process_partition_summary_event(
         thread,
         event.project_partition_key.as_str(),
         SUMMARY_QUEUE_TRIGGER,
+        event.forced(),
     )
     .await;
     match result {

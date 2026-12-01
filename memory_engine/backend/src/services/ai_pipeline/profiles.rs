@@ -15,9 +15,9 @@ pub(crate) struct MemoryPipelineProfile {
 
 pub(crate) const THREAD_SUMMARY_PIPELINE_REVISION: &str = "thread-summary-pipeline-v3";
 pub(crate) const THREAD_ROLLUP_PIPELINE_REVISION: &str = "thread-rollup-pipeline-v3";
-pub(crate) const SUBJECT_MEMORY_L0_PIPELINE_REVISION: &str = "subject-memory-l0-pipeline-v3";
+pub(crate) const SUBJECT_MEMORY_L0_PIPELINE_REVISION: &str = "subject-memory-l0-pipeline-v4";
 pub(crate) const SUBJECT_MEMORY_ROLLUP_PIPELINE_REVISION: &str =
-    "subject-memory-rollup-pipeline-v3";
+    "subject-memory-rollup-pipeline-v4";
 
 pub(crate) fn thread_summary() -> MemoryPipelineProfile {
     MemoryPipelineProfile {
@@ -56,8 +56,8 @@ pub(crate) fn subject_memory(
             "Merge the partial Agent memories into one concise durable Agent memory. Keep only cross-project stable preferences, reusable Agent knowledge, stable relationships, and unresolved cross-session commitments. Remove project-specific technical detail, temporary task state, test noise, duplication, and superseded facts; never turn historical approvals into current permission.".to_string(),
         ),
         "project_summary" => (
-            format!("{action} for one Project. Preserve only shareable project facts: goals, scope, confirmed decisions, current status, deliverables, interfaces, risks, blockers, and next steps. Exclude private Agent details, raw conversations, credentials, unrelated personal preferences, and any implication that a historical approval authorizes a current action."),
-            "Merge the partial Project summaries into one concise shared project state. Resolve superseded facts by recency, retain provenance-aware uncertainty, remove private Agent content and credentials, and keep decisions, status, risks, and next steps.".to_string(),
+            format!("{action} for one Project. Preserve only shareable project facts: goals, scope, confirmed decisions, current status, deliverables, interfaces, risks, blockers, and next steps. Inputs carrying the same terminal_lineage describe the same Task or Task Graph through different threads; merge them as one event and never duplicate their facts. Prefer task_thread_final evidence over task_callback display text when they conflict. Exclude private Agent details, raw conversations, credentials, unrelated personal preferences, and any implication that a historical approval authorizes a current action."),
+            "Merge the partial Project summaries into one concise shared project state. Treat matching terminal_lineage values as one event, collapse duplicate Task facts across Main Chat and Task threads, prefer richer direct Task evidence over callback display text, resolve superseded facts by recency, retain provenance-aware uncertainty, remove private Agent content and credentials, and keep decisions, status, risks, and next steps.".to_string(),
         ),
         unsupported => {
             return Err(format!(

@@ -63,6 +63,7 @@ async fn main() -> Result<(), String> {
     .await;
     let pool = db::init_pool(&config).await?;
     db::init_schema(&pool).await?;
+    repositories::records::reconcile_server_summary_policy(&pool).await?;
     repositories::memory_facts::verify_memory_pipeline_ready(&pool).await?;
     let user_service_http = build_http_client(HttpClientTimeouts::new(Duration::from_millis(
         config.user_service_request_timeout_ms.max(300),

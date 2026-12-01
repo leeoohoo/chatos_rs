@@ -229,6 +229,78 @@ pub async fn list_pending_records_for_partition(
     decode_records(rows)
 }
 
+pub(crate) async fn find_first_pending_terminal_record(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+) -> Result<Option<EngineRecord>, String> {
+    const PAGE_SIZE: i64 = 1_000;
+    let mut offset = 0_i64;
+    loop {
+        let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+            "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+             AND project_partition_key=$4 AND summary_status='pending' AND recall_eligible \
+             ORDER BY created_at,id LIMIT $5 OFFSET $6",
+        )
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(thread_id)
+        .bind(project_partition_key)
+        .bind(PAGE_SIZE)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|error| error.to_string())?;
+        let row_count = rows.len();
+        for record in decode_records(rows)? {
+            if crate::models::record_summary_policy::classify_record(&record).is_terminal() {
+                return Ok(Some(record));
+            }
+        }
+        if row_count < PAGE_SIZE as usize {
+            return Ok(None);
+        }
+        offset = offset.saturating_add(PAGE_SIZE);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn list_pending_records_for_partition_conversation_through_record(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+    conversation_id: &str,
+    boundary_record_id: &str,
+    limit: i64,
+) -> Result<Vec<EngineRecord>, String> {
+    let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+        "SELECT record.data FROM engine_records record \
+         JOIN engine_records boundary ON boundary.tenant_id=record.tenant_id \
+          AND boundary.source_id=record.source_id AND boundary.thread_id=record.thread_id \
+          AND boundary.project_partition_key=record.project_partition_key AND boundary.id=$6 \
+         WHERE record.tenant_id=$1 AND record.source_id=$2 AND record.thread_id=$3 \
+          AND record.project_partition_key=$4 AND record.summary_status='pending' \
+          AND record.recall_eligible AND NULLIF(BTRIM(record.data #>> '{metadata,conversation_id}'),'')=$5 \
+          AND (record.created_at,record.id)<=(boundary.created_at,boundary.id) \
+         ORDER BY record.created_at,record.id LIMIT $7",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(project_partition_key)
+    .bind(conversation_id)
+    .bind(boundary_record_id)
+    .bind(limit.max(1))
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    decode_records(rows)
+}
+
 pub async fn list_context_records(
     db: &Db,
     tenant_id: &str,

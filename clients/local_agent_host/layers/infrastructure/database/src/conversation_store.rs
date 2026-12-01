@@ -475,7 +475,6 @@ impl LocalConversationStore for SqliteClientStorage {
                 &turn.message_metadata,
                 &turn.attachments,
                 "conversation_start",
-                "pending",
                 false,
                 false,
                 now_unix_ms,

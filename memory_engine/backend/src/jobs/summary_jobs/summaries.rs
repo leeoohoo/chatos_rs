@@ -106,6 +106,7 @@ async fn run_pending_thread_summaries_internal(
                     thread,
                     partition.project_partition_key.as_str(),
                     summary::SCHEDULER_TRIGGER,
+                    false,
                 )
                 .await {
                     Ok(result) if result.generated => SummaryExecutionOutcome::Generated {

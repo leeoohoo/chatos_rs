@@ -134,9 +134,6 @@ impl AiRuntime {
                 response_status: response_status.or_else(|| response.finish_reason.clone()),
                 message_mode: options.record_options.assistant_message_mode.clone(),
                 message_source: options.record_options.assistant_message_source.clone(),
-                summary_status: None,
-                summary_id: None,
-                summarized_at: None,
                 created_at: None,
             })
             .await

@@ -55,6 +55,10 @@ impl<'a> ListRecordsQuery<'a> {
 
 pub(crate) use common::estimate_pending_record_tokens;
 pub(crate) use queries::list_records_by_ids;
+pub(crate) use queries::{
+    find_first_pending_terminal_record,
+    list_pending_records_for_partition_conversation_through_record,
+};
 #[allow(unused_imports)]
 pub use queries::{
     count_records, get_record_by_id, list_compact_turn_slices, list_context_records,
@@ -76,6 +80,7 @@ pub use writes::batch_sync_records;
 pub(crate) use writes::upsert_record_row;
 #[allow(unused_imports)]
 pub use writes::{batch_sync_records_with_thread, delete_record_by_id, delete_records_by_thread};
+pub(crate) use writes::reconcile_server_summary_policy;
 
 #[cfg(test)]
 mod tests {

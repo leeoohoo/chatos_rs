@@ -21,10 +21,6 @@ pub struct RuntimeRecordOptions {
     pub tool_message_mode: Option<String>,
     pub tool_message_source: Option<String>,
     pub tool_metadata: Option<Value>,
-    /// Marks only a final assistant response for a durable post-sync Thread Summary.
-    /// Tool-call and continuation records never receive the marker.
-    #[serde(default)]
-    pub request_summary_on_final_response: bool,
 }
 
 impl RuntimeRecordOptions {
@@ -75,11 +71,6 @@ impl RuntimeRecordOptions {
         self.tool_metadata = Some(metadata);
         self
     }
-
-    pub fn with_summary_on_final_response(mut self, request: bool) -> Self {
-        self.request_summary_on_final_response = request;
-        self
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -98,9 +89,6 @@ pub struct SaveRecordInput {
     pub reasoning: Option<String>,
     pub response_id: Option<String>,
     pub response_status: Option<String>,
-    pub summary_status: Option<String>,
-    pub summary_id: Option<String>,
-    pub summarized_at: Option<String>,
     pub created_at: Option<String>,
 }
 
@@ -191,9 +179,6 @@ pub struct SaveAssistantRecordInput {
     pub response_status: Option<String>,
     pub message_mode: Option<String>,
     pub message_source: Option<String>,
-    pub summary_status: Option<String>,
-    pub summary_id: Option<String>,
-    pub summarized_at: Option<String>,
     pub created_at: Option<String>,
 }
 
@@ -214,9 +199,6 @@ impl From<SaveAssistantRecordInput> for SaveRecordInput {
             reasoning: input.reasoning,
             response_id: input.response_id,
             response_status: input.response_status,
-            summary_status: input.summary_status,
-            summary_id: input.summary_id,
-            summarized_at: input.summarized_at,
             created_at: input.created_at,
         }
     }
@@ -237,9 +219,6 @@ pub struct SaveToolRecordInput {
     pub metadata: Option<Value>,
     pub message_mode: Option<String>,
     pub message_source: Option<String>,
-    pub summary_status: Option<String>,
-    pub summary_id: Option<String>,
-    pub summarized_at: Option<String>,
     pub created_at: Option<String>,
 }
 
@@ -263,9 +242,6 @@ impl SaveToolRecordInput {
             metadata: None,
             message_mode: None,
             message_source: None,
-            summary_status: None,
-            summary_id: None,
-            summarized_at: None,
             created_at: None,
         }
     }
@@ -300,9 +276,6 @@ impl From<SaveToolRecordInput> for SaveRecordInput {
             reasoning: None,
             response_id: None,
             response_status: None,
-            summary_status: input.summary_status,
-            summary_id: input.summary_id,
-            summarized_at: input.summarized_at,
             created_at: input.created_at,
         }
     }

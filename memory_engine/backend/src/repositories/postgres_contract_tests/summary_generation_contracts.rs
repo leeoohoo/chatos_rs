@@ -453,9 +453,6 @@ async fn thread_l0_noop_final_commit_covers_records_without_false_facts_or_downs
                     "conversation_turn_id": format!("turn-{suffix}"),
                     "memory_project_id": "alpha"
                 })),
-                summary_status: None,
-                summary_id: None,
-                summarized_at: None,
                 created_at: "2026-11-09T00:00:00Z".to_string(),
             }],
         },
@@ -717,9 +714,6 @@ async fn covered_range_resummarization_atomically_swaps_active_coverage_without_
                     "conversation_turn_id": format!("turn-{suffix}"),
                     "memory_project_id": "alpha"
                 })),
-                summary_status: None,
-                summary_id: None,
-                summarized_at: None,
                 created_at: "2026-11-09T00:00:00Z".to_string(),
             }],
         },

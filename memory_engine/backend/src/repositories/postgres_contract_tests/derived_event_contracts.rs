@@ -8,18 +8,17 @@ fn terminal_record(id: &str) -> UpsertRecordInput {
     UpsertRecordInput {
         id: id.to_string(),
         external_record_id: None,
-        role: "user".to_string(),
+        role: "assistant".to_string(),
         record_type: "message".to_string(),
         content: format!("content-{id}"),
-        structured_payload: None,
+        structured_payload: Some(json!({"type":"task_graph_terminal","graph_id":format!("graph-{id}")})),
         metadata: Some(json!({
+            "conversation_id": format!("conversation-{id}"),
             "conversation_turn_id": format!("turn-{id}"),
             "memory_project_id": "alpha",
-            "memory_terminal_summary_requested": true
+            "kind": "task_graph_terminal",
+            "graph_id": format!("graph-{id}")
         })),
-        summary_status: None,
-        summary_id: None,
-        summarized_at: None,
         created_at: "2026-11-09T00:00:00Z".to_string(),
     }
 }

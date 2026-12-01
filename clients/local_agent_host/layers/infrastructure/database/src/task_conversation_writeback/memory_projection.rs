@@ -91,7 +91,6 @@ async fn project_program_message_to_memory(
         "metadata": remote_metadata,
         "message_mode": "main_chat",
         "message_source": "program_projection",
-        "summary_status": "ignored",
         "created_at": created_at,
     });
     memory_outbox_store::enqueue_on(

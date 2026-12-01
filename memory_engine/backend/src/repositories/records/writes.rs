@@ -13,6 +13,7 @@ use crate::models::{
 };
 use crate::repositories::postgres::{decode, json, timestamp};
 use crate::repositories::{subject_memory_scopes, subjects, threads};
+use crate::models::record_summary_policy::classify_record;
 
 use super::common::{
     estimate_pending_record_tokens, estimate_record_summary_tokens, summary_status_is_pending,
@@ -32,6 +33,168 @@ struct CompactTurnKey {
     source_id: String,
     record_type: String,
     turn_id: String,
+}
+
+const SERVER_SUMMARY_POLICY_REVISION: &str = "server_authoritative_v1";
+
+pub(crate) async fn reconcile_server_summary_policy(db: &Db) -> Result<(), String> {
+    let mut tx = db.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO engine_record_summary_policy_migrations(policy_revision,status) \
+         VALUES($1,'running') ON CONFLICT(policy_revision) DO NOTHING",
+    )
+    .bind(SERVER_SUMMARY_POLICY_REVISION)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let status = sqlx::query_scalar::<_, String>(
+        "SELECT status FROM engine_record_summary_policy_migrations \
+         WHERE policy_revision=$1 FOR UPDATE",
+    )
+    .bind(SERVER_SUMMARY_POLICY_REVISION)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if status == "completed" {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    let rows = sqlx::query_as::<_, (Json<serde_json::Value>, Option<String>)>(
+        "SELECT data,project_partition_key FROM engine_records \
+         WHERE recall_eligible AND summary_status IN ('pending','ignored') FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut changed = 0_i64;
+    let mut affected_partitions = HashSet::<(String, String, String, String)>::new();
+    let mut terminal_partitions = HashSet::<(String, String, String, String)>::new();
+    for (data, partition) in rows {
+        let mut record = decode::<EngineRecord>(data)?;
+        let policy = classify_record(&record);
+        let desired = policy.summary_status();
+        let should_change = (record.summary_status == "ignored" && policy.is_terminal())
+            || (record.summary_status == "pending" && desired == "ignored");
+        let partition_key = partition.map(|partition| {
+            (
+                record.tenant_id.clone(),
+                record.source_id.clone(),
+                record.thread_id.clone(),
+                partition,
+            )
+        });
+        if policy.is_terminal() && (record.summary_status == "pending" || should_change) {
+            if let Some(partition_key) = partition_key.clone() {
+                terminal_partitions.insert(partition_key);
+            }
+        }
+        if !should_change {
+            continue;
+        }
+        record.summary_status = desired.to_string();
+        record.summary_id = None;
+        record.summarized_at = None;
+        sqlx::query(
+            "UPDATE engine_records SET summary_status=$4,summary_id=NULL, \
+             summary_job_run_id=NULL,summary_started_at=NULL,data=$5 \
+             WHERE tenant_id=$1 AND source_id=$2 AND id=$3",
+        )
+        .bind(&record.tenant_id)
+        .bind(&record.source_id)
+        .bind(&record.id)
+        .bind(&record.summary_status)
+        .bind(json(&record)?)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(partition_key) = partition_key {
+            affected_partitions.insert(partition_key);
+        }
+        changed += 1;
+    }
+    affected_partitions.extend(terminal_partitions.iter().cloned());
+
+    for (tenant_id, source_id, thread_id, partition) in &affected_partitions {
+        crate::repositories::thread_partitions::lock_or_create(
+            &mut tx,
+            tenant_id,
+            source_id,
+            thread_id,
+            partition,
+        )
+        .await?;
+        let pending_rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+            "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 \
+             AND thread_id=$3 AND project_partition_key=$4 AND summary_status='pending' \
+             AND recall_eligible",
+        )
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(thread_id)
+        .bind(partition)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let pending_count = pending_rows.len() as i64;
+        let pending_tokens = pending_rows
+            .into_iter()
+            .map(decode::<EngineRecord>)
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .map(estimate_pending_record_tokens)
+            .sum::<i64>();
+        sqlx::query(
+            "UPDATE engine_thread_summary_partitions SET pending_record_count=$5, \
+             pending_summary_tokens=$6,summary_status=CASE WHEN summary_status='running' \
+               THEN summary_status WHEN $5>0 THEN 'pending' ELSE 'idle' END,updated_at=now() \
+             WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4",
+        )
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(thread_id)
+        .bind(partition)
+        .bind(pending_count)
+        .bind(pending_tokens.max(0))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+
+    for (tenant_id, source_id, thread_id, partition) in &terminal_partitions {
+        if let Some(version) = crate::repositories::thread_partitions::apply_ingest_delta(
+            &mut tx,
+            tenant_id,
+            source_id,
+            thread_id,
+            partition,
+            0,
+            0,
+            true,
+        )
+        .await?
+        {
+            crate::repositories::derived_events::enqueue_thread_summary_request(
+                &mut tx,
+                tenant_id,
+                source_id,
+                thread_id,
+                partition,
+                version,
+            )
+            .await?;
+        }
+    }
+    sqlx::query(
+        "UPDATE engine_record_summary_policy_migrations SET status='completed', \
+         changed_record_count=$2,completed_at=now() WHERE policy_revision=$1",
+    )
+    .bind(SERVER_SUMMARY_POLICY_REVISION)
+    .bind(changed)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())
 }
 
 impl CompactTurnKey {
@@ -137,6 +300,8 @@ async fn batch_sync_records_inner(
             None => (None, None),
         };
         let mut record = make_record(thread_id, &req.tenant_id, &req.source_id, input.clone());
+        let summary_policy = classify_record(&record);
+        record.summary_status = summary_policy.summary_status().to_string();
         if let Some(previous) = previous.as_ref() {
             // A durable client may replay a committed batch after losing the HTTP response.
             // Summary lifecycle belongs to Memory Engine and must never be reset by that replay.
@@ -157,7 +322,7 @@ async fn batch_sync_records_inner(
             }
         }
         inserted += usize::from(previous.is_none());
-        inserted_terminal |= previous.is_none() && terminal_summary_requested(input);
+        inserted_terminal |= previous.is_none() && summary_policy.is_terminal();
         merge_delta(&mut delta, previous.as_ref(), &record);
         if let Some(key) = CompactTurnKey::from_record(&record) {
             keys.insert(key);
@@ -296,15 +461,6 @@ fn ensure_idempotent_record_replay(
     Ok(())
 }
 
-fn terminal_summary_requested(input: &UpsertRecordInput) -> bool {
-    input
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("memory_terminal_summary_requested"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-}
-
 fn record_project_identity(
     record: &EngineRecord,
 ) -> Result<Option<(String, Option<String>)>, String> {
@@ -408,11 +564,9 @@ fn make_record(
         content: input.content,
         structured_payload: input.structured_payload,
         metadata: input.metadata,
-        summary_status: input
-            .summary_status
-            .unwrap_or_else(|| "pending".to_string()),
-        summary_id: input.summary_id,
-        summarized_at: input.summarized_at,
+        summary_status: "pending".to_string(),
+        summary_id: None,
+        summarized_at: None,
         created_at: input.created_at,
     }
 }
@@ -640,8 +794,8 @@ pub async fn delete_record_by_id(
 
 #[cfg(test)]
 mod project_identity_tests {
-    use super::{record_project_identity, terminal_summary_requested};
-    use crate::models::{EngineRecord, UpsertRecordInput};
+    use super::record_project_identity;
+    use crate::models::EngineRecord;
 
     fn record(metadata: serde_json::Value) -> EngineRecord {
         EngineRecord {
@@ -684,32 +838,4 @@ mod project_identity_tests {
         .is_err());
     }
 
-    #[test]
-    fn only_explicit_true_terminal_marker_requests_a_forced_summary() {
-        let input = |metadata| UpsertRecordInput {
-            id: "record-1".to_string(),
-            external_record_id: None,
-            role: "assistant".to_string(),
-            record_type: "message".to_string(),
-            content: "done".to_string(),
-            structured_payload: None,
-            metadata,
-            summary_status: None,
-            summary_id: None,
-            summarized_at: None,
-            created_at: "2026-11-05T00:00:00Z".to_string(),
-        };
-
-        assert!(terminal_summary_requested(&input(Some(
-            serde_json::json!({
-                "memory_terminal_summary_requested": true
-            })
-        ))));
-        assert!(!terminal_summary_requested(&input(Some(
-            serde_json::json!({
-                "memory_terminal_summary_requested": false
-            })
-        ))));
-        assert!(!terminal_summary_requested(&input(None)));
-    }
 }

@@ -18,6 +18,10 @@ pub(super) struct FrozenThreadSummarySelection {
     pub(super) oversized_token_count: i64,
     #[serde(default)]
     pub(super) project_subject_id: Option<String>,
+    #[serde(default)]
+    pub(super) terminal_boundary_record_id: Option<String>,
+    #[serde(default)]
+    pub(super) terminal_boundary_selected: bool,
 }
 
 impl FrozenThreadSummarySelection {
@@ -36,6 +40,8 @@ impl FrozenThreadSummarySelection {
             selected_token_count: selection.selected_token_count,
             oversized_token_count: selection.oversized_token_count,
             project_subject_id: selection.project_subject_id.clone(),
+            terminal_boundary_record_id: selection.terminal_boundary_record_id.clone(),
+            terminal_boundary_selected: selection.terminal_boundary_selected,
         }
     }
 
@@ -194,6 +200,8 @@ mod tests {
             selected_token_count: 321,
             oversized_token_count: 654,
             project_subject_id: Some("project:p-1".to_string()),
+            terminal_boundary_record_id: Some("selected-2".to_string()),
+            terminal_boundary_selected: true,
         };
         let settings = SummaryJobSettings {
             token_limit: 12_345,
@@ -210,5 +218,10 @@ mod tests {
         assert_eq!(frozen.selected_token_count, 321);
         assert_eq!(frozen.oversized_token_count, 654);
         assert_eq!(frozen.project_subject_id.as_deref(), Some("project:p-1"));
+        assert_eq!(
+            frozen.terminal_boundary_record_id.as_deref(),
+            Some("selected-2")
+        );
+        assert!(frozen.terminal_boundary_selected);
     }
 }

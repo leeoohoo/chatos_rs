@@ -16,9 +16,6 @@ fn record(id: &str, project: &str) -> UpsertRecordInput {
             "conversation_turn_id": format!("turn-{id}"),
             "memory_project_id": project
         })),
-        summary_status: None,
-        summary_id: None,
-        summarized_at: None,
         created_at: "2026-11-09T00:00:00Z".to_string(),
     }
 }

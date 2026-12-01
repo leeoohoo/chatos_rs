@@ -21,7 +21,6 @@ async fn project_user_message_to_memory(
         message_metadata,
         attachments,
         "conversation_continuation",
-        "pending",
         false,
         false,
         created_at_unix_ms,
@@ -41,7 +40,6 @@ pub(crate) async fn project_conversation_message_to_memory(
     message_metadata: &Value,
     attachments: &[LocalConversationAttachmentSpec],
     message_source: &str,
-    summary_status: &str,
     structured_content: bool,
     mutable: bool,
     created_at_unix_ms: i64,
@@ -154,7 +152,6 @@ pub(crate) async fn project_conversation_message_to_memory(
         "metadata": metadata,
         "message_mode": if run.profile_key == "task_execution" { "task_run" } else { "main_chat" },
         "message_source": message_source,
-        "summary_status": summary_status,
         "created_at": created_at,
     });
     memory_outbox_store::enqueue_on(

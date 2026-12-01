@@ -2751,7 +2751,7 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
         "conversation-run-summary"
     );
     assert_eq!(projected_payload["metadata"]["ui_structured_content"], true);
-    assert_eq!(projected_payload["summary_status"], "ignored");
+    assert!(projected_payload.get("summary_status").is_none());
     let events = storage
         .list_events(0, 100, None)
         .await

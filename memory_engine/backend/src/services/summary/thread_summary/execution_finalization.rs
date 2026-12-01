@@ -96,14 +96,36 @@ pub(crate) async fn execute_prepared_thread_summary_job(
     let durable_fact_count =
         crate::models::structured_payload::durable_fact_count(&structured_payload)?;
     let no_durable_memory = durable_fact_count == 0;
-    let terminal_memory_merge_requested = selection.selected.iter().any(|record| {
-        record
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("memory_terminal_summary_requested"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    });
+    let terminal_lineages = selection
+        .selected
+        .iter()
+        .filter_map(|record| {
+            match crate::models::record_summary_policy::classify_record(record) {
+                crate::models::record_summary_policy::RecordSummaryDisposition::Terminal {
+                    conversation_id,
+                    lineage_key,
+                    source_kind,
+                } => {
+                    let (entity_kind, entity_id) = lineage_key
+                        .as_deref()
+                        .and_then(|value| value.split_once(':'))
+                        .map(|(kind, id)| (Some(kind), Some(id)))
+                        .unwrap_or((None, None));
+                    Some(serde_json::json!({
+                        "lineage_key": lineage_key,
+                        "entity_kind": entity_kind,
+                        "entity_id": entity_id,
+                        "source_kind": source_kind,
+                        "source_thread_id": record.thread_id,
+                        "conversation_id": conversation_id,
+                        "record_id": record.id,
+                    }))
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let terminal_memory_merge_requested = !terminal_lineages.is_empty();
     let summary_text = if no_durable_memory {
         "No durable memory extracted from the covered source records.".to_string()
     } else {
@@ -151,6 +173,7 @@ pub(crate) async fn execute_prepared_thread_summary_job(
                 "no_durable_memory": no_durable_memory,
                 "durable_fact_count": durable_fact_count,
                 "terminal_memory_merge_requested": terminal_memory_merge_requested,
+                "terminal_lineages": terminal_lineages,
             })),
             generation_reason: "pending_records",
             generation_profile: THREAD_SUMMARY_GENERATION_PROFILE,
@@ -165,6 +188,26 @@ pub(crate) async fn execute_prepared_thread_summary_job(
         },
     )
     .await?;
+
+    if let Some(record) = records::find_first_pending_terminal_record(
+        db,
+        tenant_id,
+        source_id,
+        thread_id,
+        project_partition_key.as_str(),
+    )
+    .await?
+    {
+        thread_partitions::force_summary_dispatch_for_pending_record(
+            db,
+            tenant_id,
+            source_id,
+            thread_id,
+            project_partition_key.as_str(),
+            record.id.as_str(),
+        )
+        .await?;
+    }
 
     if let Err(error) = crate::rollup_queue::publish_pending_rollup_for_summary(
         config,

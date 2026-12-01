@@ -396,6 +396,62 @@ pub(crate) async fn apply_ingest_delta(
     Ok(version)
 }
 
+pub(crate) async fn force_summary_dispatch_for_pending_record(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+    record_id: &str,
+) -> Result<bool, String> {
+    let mut tx = db.begin().await.map_err(|error| error.to_string())?;
+    let pending = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM engine_records WHERE tenant_id=$1 AND source_id=$2 \
+         AND thread_id=$3 AND project_partition_key=$4 AND id=$5 \
+         AND summary_status='pending' AND recall_eligible)",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(project_partition_key)
+    .bind(record_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if !pending {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    let version = sqlx::query_scalar::<_, i64>(
+        "UPDATE engine_thread_summary_partitions SET \
+         summary_dispatch_version=summary_dispatch_version+1, \
+         summary_dispatch_force_version=summary_dispatch_version+1, \
+         summary_dispatch_pending=true,summary_dispatch_requested_at=now(), \
+         summary_dispatch_last_error=NULL,updated_at=now() \
+         WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4 \
+         AND pending_record_count>0 RETURNING summary_dispatch_version",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(project_partition_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "pending terminal record has no summary partition backlog".to_string())?;
+    crate::repositories::derived_events::enqueue_thread_summary_request(
+        &mut tx,
+        tenant_id,
+        source_id,
+        thread_id,
+        project_partition_key,
+        version,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn try_claim_summary(
     db: &Db,

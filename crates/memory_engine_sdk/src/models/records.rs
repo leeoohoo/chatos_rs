@@ -26,6 +26,7 @@ pub struct EngineRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertRecordInput {
     pub id: String,
     pub external_record_id: Option<String>,
@@ -34,9 +35,6 @@ pub struct UpsertRecordInput {
     pub content: String,
     pub structured_payload: Option<Value>,
     pub metadata: Option<Value>,
-    pub summary_status: Option<String>,
-    pub summary_id: Option<String>,
-    pub summarized_at: Option<String>,
     pub created_at: String,
 }
 
@@ -150,7 +148,7 @@ pub struct TurnProcessRecordsResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineRecord, SdkBatchSyncRecordsRequest};
+    use super::{EngineRecord, SdkBatchSyncRecordsRequest, UpsertRecordInput};
 
     #[test]
     fn engine_record_defaults_summary_status_to_pending() {
@@ -204,5 +202,23 @@ mod tests {
                 .map(|thread| thread.subject_id.as_str()),
             Some("agent:agent-1")
         );
+    }
+
+    #[test]
+    fn record_write_contract_rejects_client_owned_summary_lifecycle() {
+        let error = serde_json::from_value::<UpsertRecordInput>(serde_json::json!({
+            "id": "rec-1",
+            "external_record_id": null,
+            "role": "assistant",
+            "record_type": "message",
+            "content": "done",
+            "structured_payload": null,
+            "metadata": null,
+            "summary_status": "ignored",
+            "created_at": "2026-11-05T00:00:00Z"
+        }))
+        .expect_err("summary lifecycle is server-owned");
+
+        assert!(error.to_string().contains("summary_status"));
     }
 }

@@ -14,7 +14,9 @@ use crate::repositories::{
 use super::super::builders::{
     build_summary_text, THREAD_SUMMARY_GENERATION_PROFILE, THREAD_SUMMARY_PIPELINE_REVISION,
 };
-use super::super::selectors::select_pending_records_for_summary;
+use super::super::selectors::{
+    select_pending_records_for_forced_summary, select_pending_records_for_summary,
+};
 use super::super::settings::load_summary_job_settings;
 use super::super::{PendingRecordSelection, SummaryJobSettings, DEFAULT_PENDING_RECORD_SCAN_LIMIT};
 use super::job::{
@@ -49,20 +51,64 @@ async fn build_thread_summary_execution_context(
     thread: EngineThread,
     settings: SummaryJobSettings,
     requested_partition: Option<&str>,
+    forced: bool,
 ) -> Result<ThreadSummaryExecutionContext, String> {
     let thread_id = thread.id.clone();
     let tenant_id = thread.tenant_id.clone();
     let source_id = thread.source_id.clone();
     let pending_records = if let Some(partition) = requested_partition {
-        records::list_pending_records_for_partition(
-            db,
-            tenant_id.as_str(),
-            source_id.as_str(),
-            thread_id.as_str(),
-            partition,
-            DEFAULT_PENDING_RECORD_SCAN_LIMIT,
-        )
-        .await?
+        if forced {
+            if let Some(terminal) = records::find_first_pending_terminal_record(
+                db,
+                tenant_id.as_str(),
+                source_id.as_str(),
+                thread_id.as_str(),
+                partition,
+            )
+            .await?
+            {
+                let conversation_id = match crate::models::record_summary_policy::classify_record(
+                    &terminal,
+                ) {
+                    crate::models::record_summary_policy::RecordSummaryDisposition::Terminal {
+                        conversation_id,
+                        ..
+                    } => conversation_id,
+                    _ => return Err("forced terminal selection changed classification".to_string()),
+                };
+                records::list_pending_records_for_partition_conversation_through_record(
+                    db,
+                    tenant_id.as_str(),
+                    source_id.as_str(),
+                    thread_id.as_str(),
+                    partition,
+                    conversation_id.as_str(),
+                    terminal.id.as_str(),
+                    DEFAULT_PENDING_RECORD_SCAN_LIMIT,
+                )
+                .await?
+            } else {
+                records::list_pending_records_for_partition(
+                    db,
+                    tenant_id.as_str(),
+                    source_id.as_str(),
+                    thread_id.as_str(),
+                    partition,
+                    DEFAULT_PENDING_RECORD_SCAN_LIMIT,
+                )
+                .await?
+            }
+        } else {
+            records::list_pending_records_for_partition(
+                db,
+                tenant_id.as_str(),
+                source_id.as_str(),
+                thread_id.as_str(),
+                partition,
+                DEFAULT_PENDING_RECORD_SCAN_LIMIT,
+            )
+            .await?
+        }
     } else {
         records::list_pending_records(
             db,
@@ -74,8 +120,14 @@ async fn build_thread_summary_execution_context(
         .await?
     };
     let pending_before_count = pending_records.len() as i64;
-    let selection =
-        select_pending_records_for_summary(pending_records, settings.source_batch_token_limit);
+    let selection = if forced {
+        select_pending_records_for_forced_summary(
+            pending_records,
+            settings.source_batch_token_limit,
+        )
+    } else {
+        select_pending_records_for_summary(pending_records, settings.source_batch_token_limit)
+    };
 
     Ok(ThreadSummaryExecutionContext {
         thread,
@@ -91,10 +143,17 @@ pub(crate) async fn run_thread_summary_partition_with_thread(
     thread: EngineThread,
     requested_partition: &str,
     trigger_type: &str,
+    forced: bool,
 ) -> Result<RunThreadSummaryResponse, String> {
     let settings = load_summary_job_settings(config)?;
     let mut ctx =
-        build_thread_summary_execution_context(db, thread, settings, Some(requested_partition))
+        build_thread_summary_execution_context(
+            db,
+            thread,
+            settings,
+            Some(requested_partition),
+            forced,
+        )
             .await?;
     ctx.settings.cloud_resume_kind =
         Some(crate::services::memory_cloud_agent::THREAD_SUMMARY_JOB_RESUME_KIND.to_string());
@@ -145,6 +204,7 @@ pub async fn run_thread_summary(
         thread,
         project_partition_key,
         THREAD_DIRECT_TRIGGER,
+        false,
     )
     .await
 }
@@ -161,7 +221,14 @@ pub(crate) async fn load_thread_summary_execution_context_for_partition(
         .await?
         .ok_or_else(|| "thread not found".to_string())?;
     let settings = load_summary_job_settings(config)?;
-    build_thread_summary_execution_context(db, thread, settings, Some(project_partition_key)).await
+    build_thread_summary_execution_context(
+        db,
+        thread,
+        settings,
+        Some(project_partition_key),
+        false,
+    )
+    .await
 }
 
 pub(crate) async fn start_thread_summary_job(
@@ -445,6 +512,8 @@ pub(crate) async fn resume_cloud_summary_job(
             selected_token_count: frozen.selected_token_count,
             oversized_token_count: frozen.oversized_token_count,
             project_subject_id: frozen.project_subject_id,
+            terminal_boundary_record_id: frozen.terminal_boundary_record_id,
+            terminal_boundary_selected: frozen.terminal_boundary_selected,
         },
     };
     let result = execute_prepared_thread_summary_job(
