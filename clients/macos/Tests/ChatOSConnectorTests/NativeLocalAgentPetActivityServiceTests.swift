@@ -151,6 +151,19 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         }
     }
 
+    func testPlanWaitingActivityRoutesToResolvedSurveyConfirmation() async throws {
+        let host = PetActivityHostStub(hasSurvey: true, resolvedSurvey: true)
+        let service = NativeLocalAgentPetActivityService(host: host)
+        await service.configure(ownerUserID: "user-1")
+
+        let activities = try await service.fetchOpenActivities()
+        let waiting = try XCTUnwrap(activities.first(where: { $0.kind == .waitingForUser }))
+
+        XCTAssertEqual(waiting.route.requirementSurveyID, "survey-1")
+        XCTAssertNil(waiting.route.promptID)
+        XCTAssertEqual(waiting.detail, "方案已生成，请查看并确认当前版本后继续。")
+    }
+
     func testTeamExecutorActivityUsesSpecificTitleAndTeamTodoRoute() async throws {
         let service = NativeLocalAgentPetActivityService(
             host: PetActivityHostStub(includesTeamExecutorRun: true)
@@ -197,6 +210,7 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
     private var commands: [Data] = []
     private let hasSurvey: Bool
     private let taskSurvey: Bool
+    private let resolvedSurvey: Bool
     private let interruptedTask: Bool
     private let terminalRunVersion: Int
     private let includesTeamExecutorRun: Bool
@@ -204,12 +218,14 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
     init(
         hasSurvey: Bool = false,
         taskSurvey: Bool = false,
+        resolvedSurvey: Bool = false,
         interruptedTask: Bool = false,
         terminalRunVersion: Int = 4,
         includesTeamExecutorRun: Bool = false
     ) {
         self.hasSurvey = hasSurvey
         self.taskSurvey = taskSurvey
+        self.resolvedSurvey = resolvedSurvey
         self.interruptedTask = interruptedTask
         self.terminalRunVersion = terminalRunVersion
         self.includesTeamExecutorRun = includesTeamExecutorRun
@@ -227,10 +243,26 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
                 "survey_id": "survey-1", "owner_user_id": "user-1",
                 "project_resource_id": "project-1", "source_conversation_id": "conversation-1",
                 "source_run_id": "run-chat", "source_task_id": taskSurvey ? "task-survey" : NSNull(),
-                "title": "明确项目目标", "questions": [], "status": "open", "version": 1,
+                "title": "明确项目目标", "questions": [],
+                "answers": resolvedSurvey ? [:] : NSNull(),
+                "status": resolvedSurvey ? "resolved" : "open", "version": 1,
                 "created_at_unix_ms": Self.now, "updated_at_unix_ms": Self.now,
+                "resolved_at_unix_ms": resolvedSurvey ? Self.now : NSNull(),
             ]] : []
             return try JSONSerialization.data(withJSONObject: ["type": "requirement_surveys", "surveys": surveys])
+        }
+        if type == "get_requirement_plan" {
+            return try JSONSerialization.data(withJSONObject: [
+                "type": "requirement_plan",
+                "plan": [
+                    "plan_id": "requirement-plan:survey-1", "revision": 1,
+                    "owner_user_id": "user-1", "project_resource_id": "project-1",
+                    "source_conversation_id": "conversation-1",
+                    "source_survey_id": "survey-1", "source_run_id": "run-chat",
+                    "title": "明确项目目标", "markdown": "## 当前方案",
+                    "created_at_unix_ms": Self.now, "confirmed_at_unix_ms": NSNull(),
+                ],
+            ])
         }
         if type == "get_event_cursor" {
             return try JSONSerialization.data(withJSONObject: [

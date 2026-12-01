@@ -324,6 +324,61 @@ pub(super) async fn advance_run_after_tool(
         }
         return Ok(());
     }
+    let waiting_plan = sqlx::query(
+        "SELECT json_extract(invocation.result_json, '$.plan.source_survey_id') AS survey_id, \
+                json_extract(invocation.result_json, '$.plan.revision') AS revision \
+         FROM local_agent_tool_invocations invocation \
+         JOIN local_agent_runs run ON run.run_id = invocation.run_id \
+         WHERE invocation.run_id = ? AND invocation.batch_id = ? \
+           AND invocation.tool_name = 'requirement_plan_save' \
+           AND invocation.status = 'succeeded' \
+           AND run.profile_key = 'main_chat' AND run.owner_entity_type = 'conversation_turn' \
+         ORDER BY invocation.created_at_unix_ms, invocation.invocation_id LIMIT 1",
+    )
+    .bind(run_id)
+    .bind(batch_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    if let Some(plan) = waiting_plan {
+        let survey_id: String = plan.try_get("survey_id").db()?;
+        let revision: i64 = plan.try_get("revision").db()?;
+        let updated = sqlx::query(
+            "UPDATE local_agent_runs SET status = 'waiting_user', version = version + 1, \
+             pending_tool_batch_json = NULL, continuation_input_json = NULL, \
+             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
+             WHERE run_id = ? AND status = 'waiting_tool_result'",
+        )
+        .bind(now_unix_ms)
+        .bind(run_id)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        if updated.rows_affected() == 1 {
+            SqliteClientStorage::insert_event(
+                connection,
+                event_id,
+                run_id,
+                "requirement_plan_waiting",
+                &json!({
+                    "survey_id": survey_id,
+                    "revision": revision,
+                    "batch_id": batch_id
+                }),
+                now_unix_ms,
+            )
+            .await
+            .db()?;
+            super::requirement_survey_store::write_back_main_chat_survey_status(
+                connection,
+                &survey_id,
+                "plan_waiting",
+                now_unix_ms,
+            )
+            .await?;
+        }
+        return Ok(());
+    }
     let continuation = tool_batch_continuation(connection, run_id, batch_id).await?;
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \

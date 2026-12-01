@@ -84,6 +84,9 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let skillToolNames: NativeAgentCapabilityBrokerToolCatalog.SkillToolNames
     private let options: [CapabilityOption]
     private var registries: [String: AgentToolProviderRegistry] = [:]
+    private var pluginProvidersByOption: [String: [NativeAgentPluginToolProvider]] = [:]
+    private var pluginCatalogRevisionByOption: [String: UInt64] = [:]
+    private var changedPluginCatalogOptions: Set<String> = []
     private var toolNamesByOption: [String: [String: String]] = [:]
     private var describedToolsByOption: [String: Set<String>] = [:]
     private var disclosedSkillNamesByOption: [String: Set<String>] = [:]
@@ -473,7 +476,8 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         for option: CapabilityOption,
         registry: AgentToolProviderRegistry
     ) throws {
-        guard case .plugin = option.kind else { return }
+        guard case .plugin = option.kind,
+              !changedPluginCatalogOptions.contains(option.token) else { return }
         let providerID = providerID(for: option)
         let definitions = visibleDefinitions(in: registry, for: option)
         var names: [String: String] = [:]
@@ -499,6 +503,24 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     }
 
     private func registry(for option: CapabilityOption) async throws -> AgentToolProviderRegistry {
+        if case .plugin = option.kind,
+           let providers = pluginProvidersByOption[option.token] {
+            let revision = try await providers.asyncCatalogRevision()
+            if let existing = registries[option.token],
+               pluginCatalogRevisionByOption[option.token] == revision {
+                return existing
+            }
+            let registry = try await AgentToolProviderRegistry(
+                providers: providers.map { $0 as any AgentToolProvider }
+            )
+            pluginCatalogRevisionByOption[option.token] = revision
+            changedPluginCatalogOptions.insert(option.token)
+            toolNamesByOption[option.token] = nil
+            describedToolsByOption[option.token] = nil
+            disclosedSkillNamesByOption[option.token] = nil
+            registries[option.token] = registry
+            return registry
+        }
         if let existing = registries[option.token] { return existing }
         let providers: [any AgentToolProvider]
         switch option.kind {
@@ -536,6 +558,9 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             for skillName in activatedSkillNamesByOption[option.token, default: []].sorted() {
                 _ = try await first.pluginSkillSession.activate(named: skillName)
             }
+            pluginProvidersByOption[option.token] = pluginProviders
+            pluginCatalogRevisionByOption[option.token] =
+                try await pluginProviders.asyncCatalogRevision()
             providers = pluginProviders.map { $0 as any AgentToolProvider }
         case let .unavailablePlugin(reason):
             throw CapabilityUnavailable(message: reason)
@@ -881,5 +906,15 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
 
     private func redact(_ value: String) -> String {
         value.replacingOccurrences(of: runContext.projectID, with: "[internal-project]")
+    }
+}
+
+private extension Array where Element == NativeAgentPluginToolProvider {
+    func asyncCatalogRevision() async throws -> UInt64 {
+        var revision: UInt64 = 0
+        for provider in self {
+            revision &+= try await provider.catalogRevision()
+        }
+        return revision
     }
 }

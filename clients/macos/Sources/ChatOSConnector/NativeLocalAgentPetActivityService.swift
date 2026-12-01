@@ -50,12 +50,24 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         )
         let pages = try await (active, terminal)
         let waitingRunIDs = Set(pages.0.runs.filter { $0.status == "waiting_user" }.map(\.runID))
-        let openSurveys = waitingRunIDs.isEmpty ? [] : try await surveyClient.list(
-            ownerUserID: ownerUserID, status: .open
+        let surveys = waitingRunIDs.isEmpty ? [] : try await surveyClient.list(
+            ownerUserID: ownerUserID
         )
-        let surveysByRun = Dictionary(openSurveys.filter {
-            $0.ownerUserID == ownerUserID && waitingRunIDs.contains($0.sourceRunID)
-        }.map { ($0.sourceRunID, $0) }, uniquingKeysWith: { first, _ in first })
+        var actionableSurveys: [LocalAgentHostRequirementSurvey] = []
+        for survey in surveys
+        where survey.ownerUserID == ownerUserID && waitingRunIDs.contains(survey.sourceRunID) {
+            if survey.status == .open {
+                actionableSurveys.append(survey)
+            } else if let plan = try? await surveyClient.planClient.get(
+                ownerUserID: ownerUserID,
+                survey: survey
+            ), plan.confirmedAtUnixMs == nil {
+                actionableSurveys.append(survey)
+            }
+        }
+        let surveysByRun = Dictionary(actionableSurveys.map {
+            ($0.sourceRunID, $0)
+        }, uniquingKeysWith: { first, _ in first })
         let activities = (pages.0.runs + pages.1.runs)
             .filter { run in
                 !Self.isTerminal(run.status)
@@ -141,7 +153,11 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             source: source,
             kind: kind,
             title: survey?.title ?? activityTitle(run, source: source),
-            detail: survey == nil ? detail(run) : "请填写需求调研，帮助我理解你的目标和想法。",
+            detail: survey.map {
+                $0.status == .open
+                    ? "请填写需求调研，帮助我理解你的目标和想法。"
+                    : "方案已生成，请查看并确认当前版本后继续。"
+            } ?? detail(run),
             route: .init(
                 projectID: survey?.projectResourceID,
                 conversationID: conversationID,

@@ -332,7 +332,7 @@ pub fn requirement_survey_model_tools() -> Vec<Value> {
         }),
         json!({
             "type": "function", "name": LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
-            "description": "Publish or revise a versioned proposal from a Plugin-authorized planning Task, submitted Requirement Survey answers, or the program-bound current plan. The Host binds every internal ID, owner, project and source Run. Submit only expected_revision and markdown. Use expected_revision 0 only for the initial draft, otherwise the current revision. Never confirm for the user. Finish with the same proposal and ask the user to review and confirm its exact version before execution.",
+            "description": "Publish or revise a versioned proposal from a Plugin-authorized planning Task, submitted Requirement Survey answers, or the program-bound current plan. The Host binds every internal ID, owner, project and source Run. Submit only expected_revision and markdown. Use expected_revision 0 only for the initial draft, otherwise the current revision. Never confirm for the user. In Main Chat, make this the final tool call: the Host suspends that Run, presents the exact version in Requirement Survey, and resumes it after human confirmation. In a planning Task, after this succeeds, finish the Task with the same proposal; the UI still owns confirmation and the user never needs to reply in ordinary chat.",
             "parameters": {"type": "object", "properties": {
                 "expected_revision": {"type": "integer", "minimum": 0},
                 "markdown": {"type": "string", "minLength": 1, "maxLength": 65536}

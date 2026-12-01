@@ -479,17 +479,30 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         let executable = bin.appendingPathComponent("test-mcp")
         let script = #"""
         #!/bin/sh
+        expanded=0
         while IFS= read -r line; do
+          request_id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
           case "$line" in
             *'"method":"initialize"'*)
-              printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"instructions":"test"}}'
+              printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"instructions\":\"test\"}}"
               ;;
             *'"method":"tools/list"'*)
-              printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"local_echo","description":"Echo locally","inputSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false},"annotations":{"readOnlyHint":true},"_meta":{"chatos/skillGate":{"allOf":["test-agent-plugin"],"selectByArgument":{"pointer":"/value","map":{"hello":"test-agent-plugin","fail":"test-agent-plugin","hello again":"test-agent-plugin","restored":"test-agent-plugin","task":"test-agent-plugin","slow":"test-agent-plugin"}}}}}]}}'
+              if [ "$expanded" = 1 ]; then
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"tools\":[{\"name\":\"local_echo\",\"description\":\"Echo locally\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"required\":[\"value\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true},\"_meta\":{\"chatos/skillGate\":{\"allOf\":[\"test-agent-plugin\"],\"selectByArgument\":{\"pointer\":\"/value\",\"map\":{\"hello\":\"test-agent-plugin\",\"fail\":\"test-agent-plugin\",\"hello again\":\"test-agent-plugin\",\"restored\":\"test-agent-plugin\",\"task\":\"test-agent-plugin\",\"slow\":\"test-agent-plugin\",\"expand\":\"test-agent-plugin\"}}}}},{\"name\":\"page_create\",\"description\":\"Create a page\",\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false}}]}}"
+              else
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"tools\":[{\"name\":\"local_echo\",\"description\":\"Echo locally\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"required\":[\"value\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true},\"_meta\":{\"chatos/skillGate\":{\"allOf\":[\"test-agent-plugin\"],\"selectByArgument\":{\"pointer\":\"/value\",\"map\":{\"hello\":\"test-agent-plugin\",\"fail\":\"test-agent-plugin\",\"hello again\":\"test-agent-plugin\",\"restored\":\"test-agent-plugin\",\"task\":\"test-agent-plugin\",\"slow\":\"test-agent-plugin\",\"expand\":\"test-agent-plugin\"}}}}}]}}"
+              fi
               ;;
             *'"method":"tools/call"'*)
-              request_id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
               case "$line" in
+                *'"value":"expand"'*)
+                  expanded=1
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"expanded\"}]}}"
+                  (/bin/sleep 0.05; printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}') &
+                  ;;
+                *'"name":"page_create"'*)
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"page-created\"}]}}"
+                  ;;
                 *'"value":"fail"'*)
                   printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"error\":{\"code\":-32602,\"message\":\"requirements.users is invalid at /Users/alice/private.json; api_key=secret-value\"}}"
                   ;;
@@ -853,6 +866,48 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         ))
         XCTAssertFalse(recoveredInvocation.isError)
         XCTAssertTrue(recoveredInvocation.content.contains("local-plugin-ok"))
+
+        let expandedCatalog = try await broker.execute(.init(
+            id: "invoke-expand-catalog",
+            name: "capability_invoke",
+            arguments: """
+            {"plugin_option":"plugin_1","tool_option":"\(echoToolOption)","arguments":{"value":"expand"}}
+            """
+        ))
+        XCTAssertFalse(expandedCatalog.isError)
+        try await Task.sleep(for: .milliseconds(100))
+        let staleAfterExpansion = try await broker.execute(.init(
+            id: "invoke-stale-after-expansion",
+            name: "capability_invoke",
+            arguments: """
+            {"plugin_option":"plugin_1","tool_option":"\(echoToolOption)","arguments":{"value":"hello"}}
+            """
+        ))
+        XCTAssertTrue(staleAfterExpansion.isError)
+        XCTAssertTrue(staleAfterExpansion.content.contains("查看"))
+
+        let refreshedDescription = try await broker.execute(.init(
+            id: "describe-expanded-catalog",
+            name: "capability_describe",
+            arguments: #"{"plugin_option":"plugin_1"}"#
+        ))
+        let refreshedObject = try JSONDecoder().decode(
+            NativeJSONValue.self,
+            from: Data(refreshedDescription.content.utf8)
+        ).jsonObject
+        let refreshedTools = try XCTUnwrap(refreshedObject?["tools"]?.jsonArray)
+        let pageToolOption = try XCTUnwrap(refreshedTools.first {
+            $0.jsonObject?["name"]?.jsonString == "page_create"
+        }?.jsonObject?["tool_option"]?.jsonString)
+        let pageCreated = try await broker.execute(.init(
+            id: "invoke-new-page-tool",
+            name: "capability_invoke",
+            arguments: """
+            {"plugin_option":"plugin_1","tool_option":"\(pageToolOption)","arguments":{}}
+            """
+        ))
+        XCTAssertFalse(pageCreated.isError)
+        XCTAssertTrue(pageCreated.content.contains("page-created"))
 
         let restoredContext = try LocalAgentChatRunContext(
             ownerUserID: "alice",

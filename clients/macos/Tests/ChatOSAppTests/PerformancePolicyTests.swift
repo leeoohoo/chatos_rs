@@ -154,6 +154,7 @@ struct PerformancePolicyTests {
         ]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["run_failed"]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_saved"]))
+        #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_waiting"]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_confirmed"]))
         #expect(!RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["tool_invocation_claimed"]))
     }

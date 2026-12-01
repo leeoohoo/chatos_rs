@@ -201,6 +201,10 @@ struct PetAskUserInlineView: View {
             selection = Set(loaded.choice?.defaultSelection ?? [])
         } catch {
             guard !Task.isCancelled else { return }
+            if case .promptResolved = error as? PetActivityActionError {
+                onResolved()
+                return
+            }
             prompt = nil
             errorMessage = error.localizedDescription
         }

@@ -370,7 +370,7 @@ impl LocalHookCoordinator {
                     &claim.run,
                     output,
                     "planning_task_requires_plan",
-                    "This planning Task cannot finish with questions or prose alone. If a missing human product decision materially changes the plan, call requirement_survey_create and let the same Run resume after submission. Otherwise publish the complete proposal with requirement_plan_save, then finish with that same proposal. Never ask the user to reply in ordinary chat.",
+                    "This planning Task cannot finish with questions or prose alone. If a missing human product decision materially changes the plan, call requirement_survey_create and let the same Run resume after submission. Otherwise publish the complete proposal with requirement_plan_save, then finish the Task with that same proposal. Requirement Survey presents the exact saved version for human confirmation; never ask the user to reply in ordinary chat.",
                 )));
             }
             return Ok(None);

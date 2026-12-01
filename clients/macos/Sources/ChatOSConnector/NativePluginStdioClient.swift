@@ -71,6 +71,7 @@ actor NativePluginStdioClient {
     private var pending: [Int: PendingRequest] = [:]
     private var readBuffer = Data()
     private var errorBuffer = Data()
+    private var toolListChanged = false
     private var stopped = false
     private let maximumMessageBytes = 8 * 1_024 * 1_024
     private let maximumErrorBytes = 16 * 1_024
@@ -255,6 +256,27 @@ actor NativePluginStdioClient {
         )
     }
 
+    func refreshedToolsIfChanged() async throws -> [NativeJSONValue]? {
+        guard toolListChanged else { return nil }
+        toolListChanged = false
+        do {
+            let list = try await request(
+                method: "tools/list",
+                params: .object([:]),
+                timeout: .seconds(30)
+            )
+            guard let tools = list.jsonObject?["tools"]?.jsonArray, !tools.isEmpty else {
+                throw NativePluginRuntimeError.invalidMCPResponse(
+                    "Plugin MCP 没有发布任何工具"
+                )
+            }
+            return tools
+        } catch {
+            toolListChanged = true
+            throw error
+        }
+    }
+
     func terminate() async {
         await stop(with: NativePluginRuntimeError.cancelled, terminateProcess: true)
     }
@@ -353,6 +375,10 @@ actor NativePluginStdioClient {
                 return
             }
             guard let object = value.jsonObject else { continue }
+            if object["method"]?.jsonString == "notifications/tools/list_changed" {
+                toolListChanged = true
+                continue
+            }
             if object["method"]?.jsonString == "notifications/progress",
                let params = object["params"]?.jsonObject,
                let token = params["progressToken"]?.jsonString,

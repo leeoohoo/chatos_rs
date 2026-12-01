@@ -363,9 +363,8 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
     private let service: NativeLocalConnectorService
     private let runtimeStore: NativePluginRuntimeStore
     private let identity: NativePluginRuntimeStore.Identity
-    private let nativeToolsByName: [String: NativeJSONValue]
-    private let agentDefinitions: [AgentToolDefinition]
-    private let pluginSkillGatesByName: [String: PluginToolSkillGate]
+    private let displayName: String
+    private let isSkillsOnly: Bool
     private let ownerUserID: String
     private let projectRootURL: URL
     private let workspaceID: String
@@ -397,79 +396,42 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         self.workspaceID = workspaceID
         self.permissionSnapshot = permissionSnapshot
         self.executionPresentation = executionPresentation
+        self.displayName = displayName
+        self.isSkillsOnly = tools.isEmpty
         self.pluginSkillSnapshot = pluginSkillSnapshot
         self.pluginSkillSession = pluginSkillSession
         self.lease = .init(runtimeStore: runtimeStore, adapterSessionID: identity.adapterSessionID)
 
-        var nativeToolsByName: [String: NativeJSONValue] = [:]
-        var pluginSkillGatesByName: [String: PluginToolSkillGate] = [:]
-        var definitions: [AgentToolDefinition] = []
         for tool in tools {
-            guard let object = tool.jsonObject,
-                  let name = object["name"]?.jsonString,
-                  let schemaValue = object["inputSchema"] else {
-                throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具定义无效")
-            }
-            let schema = try JSONEncoder().encode(schemaValue)
-            guard schema.count <= 512 * 1_024 else {
-                throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具 Schema 过大")
-            }
-            let description = object["description"]?.jsonString?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let pluginSkillGate: Data?
-            if let rawGate = object["_meta"]?.jsonObject?["chatos/skillGate"] {
-                let data = try JSONEncoder().encode(rawGate)
-                let gate = try PluginToolSkillGate.decode(data)
-                let unknown = Set(gate.catalogSkillNames)
-                    .subtracting(pluginSkillSnapshot.skillNames)
-                guard unknown.isEmpty else {
-                    throw NativePluginRuntimeError.invalidMCPResponse(
-                        "Plugin MCP 工具引用了不在固定快照中的 Skill："
-                            + unknown.sorted().joined(separator: ", ")
-                    )
-                }
-                pluginSkillGatesByName[name] = gate
-                pluginSkillGate = data
-            } else if pluginSkillSnapshot.skillNames.count == 1,
-                      let skillName = pluginSkillSnapshot.skillNames.first {
-                // Portable npm MCP packages commonly ship one authoritative Skill but
-                // older generated manifests/tools did not publish a skillGate. Requiring
-                // that sole Skill is safer than exposing hundreds of tools without their
-                // usage constraints, and keeps multi-Skill packages explicit.
-                let data = try JSONEncoder().encode(NativeJSONValue.object([
-                    "allOf": .array([.string(skillName)]),
-                ]))
-                let gate = try PluginToolSkillGate.decode(data)
-                pluginSkillGatesByName[name] = gate
-                pluginSkillGate = data
-            } else {
-                pluginSkillGate = nil
-            }
-            nativeToolsByName[name] = tool
-            definitions.append(.init(
-                name: name,
-                description: "[\(displayName)] " + (description?.isEmpty == false
-                    ? description!
-                    : "本地已安装 Plugin 提供的工具"),
-                schema: schema,
-                effect: Self.effect(for: tool),
-                pluginSkillGate: pluginSkillGate
-            ))
+            _ = try metadata(for: tool)
         }
-        self.nativeToolsByName = nativeToolsByName
-        self.pluginSkillGatesByName = pluginSkillGatesByName
-        self.agentDefinitions = definitions
     }
 
     func definitions() async throws -> [AgentToolDefinition] {
         _ = lease
-        return agentDefinitions
+        if isSkillsOnly { return [] }
+        guard let catalog = try await runtimeStore.toolCatalog(
+            adapterSessionID: identity.adapterSessionID
+        ) else {
+            throw NativePluginRuntimeError.sessionNotFound
+        }
+        return try catalog.tools.map { try metadata(for: $0).definition }
+    }
+
+    func catalogRevision() async throws -> UInt64 {
+        if isSkillsOnly { return 0 }
+        return try await runtimeStore.toolCatalog(
+            adapterSessionID: identity.adapterSessionID
+        )?.revision ?? 0
     }
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         do {
             try Task.checkCancellation()
-            guard let definition = nativeToolsByName[call.name],
+            guard let definition = await runtimeStore.toolDefinition(
+                name: call.name,
+                adapterSessionID: identity.adapterSessionID
+            ),
                   let data = call.arguments.data(using: .utf8) else {
                 return .failure("Plugin 工具不可用：\(call.name)")
             }
@@ -477,7 +439,7 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             guard arguments.jsonObject != nil else {
                 return .failure("Plugin 工具参数必须是 JSON 对象。")
             }
-            if let gate = pluginSkillGatesByName[call.name] {
+            if let gate = try metadata(for: definition).skillGate {
                 let missing = try await pluginSkillSession.missingSkills(
                     for: gate,
                     arguments: data
@@ -579,6 +541,60 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             }
             return .write
         }
+    }
+
+    private func metadata(
+        for tool: NativeJSONValue
+    ) throws -> (definition: AgentToolDefinition, skillGate: PluginToolSkillGate?) {
+        guard let object = tool.jsonObject,
+              let name = object["name"]?.jsonString,
+              let schemaValue = object["inputSchema"] else {
+            throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具定义无效")
+        }
+        let schema = try JSONEncoder().encode(schemaValue)
+        guard schema.count <= 512 * 1_024 else {
+            throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具 Schema 过大")
+        }
+        let description = object["description"]?.jsonString?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let gateData: Data?
+        let gate: PluginToolSkillGate?
+        if let rawGate = object["_meta"]?.jsonObject?["chatos/skillGate"] {
+            let data = try JSONEncoder().encode(rawGate)
+            let decoded = try PluginToolSkillGate.decode(data)
+            let unknown = Set(decoded.catalogSkillNames)
+                .subtracting(pluginSkillSnapshot.skillNames)
+            guard unknown.isEmpty else {
+                throw NativePluginRuntimeError.invalidMCPResponse(
+                    "Plugin MCP 工具引用了不在固定快照中的 Skill："
+                        + unknown.sorted().joined(separator: ", ")
+                )
+            }
+            gateData = data
+            gate = decoded
+        } else if pluginSkillSnapshot.skillNames.count == 1,
+                  let skillName = pluginSkillSnapshot.skillNames.first {
+            let data = try JSONEncoder().encode(NativeJSONValue.object([
+                "allOf": .array([.string(skillName)]),
+            ]))
+            gateData = data
+            gate = try PluginToolSkillGate.decode(data)
+        } else {
+            gateData = nil
+            gate = nil
+        }
+        return (
+            .init(
+                name: name,
+                description: "[\(displayName)] " + (description?.isEmpty == false
+                    ? description!
+                    : "本地已安装 Plugin 提供的工具"),
+                schema: schema,
+                effect: Self.effect(for: tool),
+                pluginSkillGate: gateData
+            ),
+            gate
+        )
     }
 }
 

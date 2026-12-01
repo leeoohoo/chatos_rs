@@ -20,7 +20,8 @@ struct RequirementSurveyFollowUpView: View {
     @State private var planFollowUp: RequirementSurveyFollowUp?
     @State private var sourceTeamRoute: LocalAgentRequirementSurveyTeamRoute?
     @State private var confirming = false
-    @State private var confirmationFailed = false
+    @State private var refreshing = false
+    @State private var confirmationError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -44,8 +45,14 @@ struct RequirementSurveyFollowUpView: View {
                 if plan.confirmedAtUnixMs == nil {
                     Text("确认后会固定这个版本；只有原请求包含后续执行时才会继续创建执行任务。修改方案后需要重新确认。")
                         .foregroundStyle(.secondary)
-                    Button("确认当前方案") { Task { await confirm(plan) } }
-                        .disabled(confirming)
+                    Button { Task { await confirm(plan) } } label: {
+                        if confirming {
+                            Label("确认中…", systemImage: "arrow.triangle.2.circlepath")
+                        } else {
+                            Text("确认当前方案")
+                        }
+                    }
+                    .disabled(confirming || refreshing)
                     if !planGenerationSucceeded {
                         Text("方案版本已经冻结，可以立即确认；原规划任务仍在完成收尾。")
                             .foregroundStyle(.secondary)
@@ -75,10 +82,11 @@ struct RequirementSurveyFollowUpView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 }
-                if confirmationFailed {
-                    Text("确认未完成，方案可能已更新。请重新查看当前版本后再确认。")
+                if let confirmationError {
+                    Text(confirmationError)
                         .foregroundStyle(.secondary)
-                    Button("刷新") { Task { await refresh() } }
+                    Button(refreshing ? "刷新中…" : "刷新") { Task { await refresh() } }
+                        .disabled(refreshing || confirming)
                 }
             } else {
                 statusMessage(followUp)
@@ -86,10 +94,11 @@ struct RequirementSurveyFollowUpView: View {
                     Text("这份历史回复尚未保存为方案版本。保存并确认后会恢复原任务继续执行。")
                         .foregroundStyle(.secondary)
                     Button("保存、确认并继续") { Task { await adoptAndConfirm(markdown) } }
-                        .disabled(confirming)
-                    if confirmationFailed {
-                        Text("保存或确认未完成，请刷新后查看当前方案。")
-                        Button("刷新") { Task { await refresh() } }
+                        .disabled(confirming || refreshing)
+                    if let confirmationError {
+                        Text(confirmationError)
+                        Button(refreshing ? "刷新中…" : "刷新") { Task { await refresh() } }
+                            .disabled(refreshing || confirming)
                     }
                 }
             }
@@ -150,6 +159,9 @@ struct RequirementSurveyFollowUpView: View {
 
     @MainActor
     private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         do {
             let result = try await client.followUp(ownerUserID: survey.ownerUserID, survey: survey)
             let teamRoute = try await client.sourceTeamRoute(
@@ -167,6 +179,7 @@ struct RequirementSurveyFollowUpView: View {
             plan = currentPlan
             planFollowUp = currentPlanFollowUp
             loadFailed = false
+            confirmationError = nil
         } catch {
             guard !Task.isCancelled else { return }
             loadFailed = true
@@ -179,9 +192,11 @@ struct RequirementSurveyFollowUpView: View {
         confirming = true
         defer { confirming = false }
         do {
-            plan = try await client.planClient.confirm(ownerUserID: survey.ownerUserID, survey: survey, plan: currentPlan)
-            confirmationFailed = false
-        } catch { confirmationFailed = true }
+            plan = try await client.planClient.confirmReconciled(ownerUserID: survey.ownerUserID, survey: survey, plan: currentPlan)
+            confirmationError = nil
+        } catch {
+            await reconcileConfirmationFailure(currentPlan)
+        }
     }
 
     @MainActor
@@ -191,9 +206,36 @@ struct RequirementSurveyFollowUpView: View {
         defer { confirming = false }
         do {
             let saved = try await client.planClient.saveSourceReply(ownerUserID: survey.ownerUserID, survey: survey, markdown: markdown)
-            plan = try await client.planClient.confirm(ownerUserID: survey.ownerUserID, survey: survey, plan: saved)
-            confirmationFailed = false
-        } catch { confirmationFailed = true }
+            plan = saved
+            plan = try await client.planClient.confirmReconciled(ownerUserID: survey.ownerUserID, survey: survey, plan: saved)
+            confirmationError = nil
+        } catch {
+            if let currentPlan = plan {
+                await reconcileConfirmationFailure(currentPlan)
+            } else {
+                confirmationError = "保存或确认尚未完成，请刷新后查看当前方案。"
+            }
+        }
         await refresh()
+    }
+
+    @MainActor
+    private func reconcileConfirmationFailure(_ attempted: LocalAgentHostRequirementPlan) async {
+        do {
+            let current = try await client.planClient.get(ownerUserID: survey.ownerUserID, survey: survey)
+            plan = current
+            loadFailed = false
+            if let current, current.planID == attempted.planID,
+               current.revision == attempted.revision,
+               current.confirmedAtUnixMs != nil {
+                confirmationError = nil
+            } else if let current, current.planID != attempted.planID || current.revision != attempted.revision {
+                confirmationError = "方案已经更新，请审阅当前版本后再确认。"
+            } else {
+                confirmationError = "确认尚未完成，可以重试。"
+            }
+        } catch {
+            confirmationError = "暂时无法核对确认结果，请刷新后重试。"
+        }
     }
 }

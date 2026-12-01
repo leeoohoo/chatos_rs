@@ -26,6 +26,19 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
             "status": .string("resolved"),
         ])
         XCTAssertTrue(resolved.conversationDisplayText.contains("已提交"))
+        let planWaiting = LocalAgentJSONValue.object([
+            "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
+            "status": .string("plan_waiting"),
+        ])
+        XCTAssertTrue(planWaiting.conversationDisplayText.contains("方案已生成"))
+        XCTAssertTrue(planWaiting.conversationDisplayText.contains("审阅并确认"))
+        XCTAssertTrue(planWaiting.conversationDisplayText.contains("自动继续"))
+        let planConfirmed = LocalAgentJSONValue.object([
+            "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
+            "status": .string("plan_confirmed"),
+        ])
+        XCTAssertTrue(planConfirmed.conversationDisplayText.contains("方案已确认"))
+        XCTAssertTrue(planConfirmed.conversationDisplayText.contains("正在自动继续"))
         let cancelled = LocalAgentJSONValue.object([
             "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
             "status": .string("cancelled"),

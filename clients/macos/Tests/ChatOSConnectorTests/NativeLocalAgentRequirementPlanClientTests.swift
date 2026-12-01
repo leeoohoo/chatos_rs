@@ -28,6 +28,20 @@ final class NativeLocalAgentRequirementPlanClientTests: XCTestCase {
         XCTAssertEqual(commands.last?["owner_user_id"] as? String, "user-1")
     }
 
+    func testConfirmationReconcilesACommittedWriteWhenItsResponseIsLost() async throws {
+        let host = RequirementPlanHostStub(dropConfirmationResponse: true)
+        let client = NativeLocalAgentRequirementPlanClient(host: host)
+        let fetched = try await client.get(ownerUserID: "user-1", survey: survey())
+        let plan = try XCTUnwrap(fetched)
+
+        let confirmed = try await client.confirmReconciled(ownerUserID: "user-1", survey: survey(), plan: plan)
+
+        XCTAssertNotNil(confirmed.confirmedAtUnixMs)
+        let recorded = try await host.recorded()
+        let commands = try JSONSerialization.jsonObject(with: Data(recorded.utf8)) as! [[String: Any]]
+        XCTAssertEqual(commands.map { $0["type"] as? String }, ["get_requirement_plan", "confirm_requirement_plan", "get_requirement_plan"])
+    }
+
     func testRejectsWrongOwnerProjectRevisionAndConfirmationBody() async throws {
         for field in ["owner_user_id", "project_resource_id", "revision", "markdown", "source_run_id"] {
             let host = RequirementPlanHostStub(corruptConfirmation: field)
@@ -80,8 +94,11 @@ private actor RequirementPlanHostStub: LocalAgentHostClientServicing {
     private let corruptConfirmation: String?
     private let missingPlan: Bool
     private let runStatus: String
-    init(corruptConfirmation: String? = nil, missingPlan: Bool = false, runStatus: String = "succeeded") {
+    private let dropConfirmationResponse: Bool
+    private var confirmed = false
+    init(corruptConfirmation: String? = nil, missingPlan: Bool = false, runStatus: String = "succeeded", dropConfirmationResponse: Bool = false) {
         self.corruptConfirmation = corruptConfirmation; self.missingPlan = missingPlan; self.runStatus = runStatus
+        self.dropConfirmationResponse = dropConfirmationResponse
     }
     func start(ownerUserID: String) async throws {}
     func stop() async {}
@@ -108,8 +125,12 @@ private actor RequirementPlanHostStub: LocalAgentHostClientServicing {
             "title": "Fictional finance", "markdown": "Fictional proposal", "created_at_unix_ms": 2,
         ]
         if type == "confirm_requirement_plan" {
+            confirmed = true
             plan["confirmed_at_unix_ms"] = 3
             if let field = corruptConfirmation { plan[field] = field == "revision" ? 2 : "wrong" }
+            if dropConfirmationResponse { throw NativeLocalAgentHostError.requestTimedOut }
+        } else if confirmed {
+            plan["confirmed_at_unix_ms"] = 3
         }
         return try JSONSerialization.data(withJSONObject: ["type": "requirement_plan", "plan": plan])
     }

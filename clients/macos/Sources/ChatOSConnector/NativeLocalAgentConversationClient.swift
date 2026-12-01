@@ -110,6 +110,12 @@ extension LocalAgentJSONValue {
         case let .object(values):
             if case .string("requirement_survey_status")? = values["type"],
                let title = values["survey_title"]?.trimmedString {
+                if values["status"] == .string("plan_waiting") {
+                    return "方案已生成：\(title)。请在左侧“需求调研”审阅并确认当前版本；确认后原任务会自动继续。"
+                }
+                if values["status"] == .string("plan_confirmed") {
+                    return "方案已确认：\(title)。原任务正在自动继续。"
+                }
                 if values["status"] == .string("resolved") {
                     return "需求调研已提交：\(title)。将根据你的回答整理需求与后续方案。"
                 }

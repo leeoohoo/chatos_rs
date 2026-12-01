@@ -375,6 +375,12 @@ impl LocalTaskToolExecutor {
                                     .to_string(),
                             )
                         }
+                        TaskCreationDirective::AwaitingConfirmation => {
+                            return Err(
+                                "The current Requirement Survey owns a newer plan that is not confirmed. Wait for the user to confirm that exact plan before creating Tasks."
+                                    .to_string(),
+                            )
+                        }
                         directive => args.apply_creation_directive(directive)?,
                     }
                 } else {
@@ -383,10 +389,8 @@ impl LocalTaskToolExecutor {
                 let requires_confirmed_plan = plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution);
-                let has_confirmed_plan = parent
-                    .input
-                    .pointer("/requirement_plan/confirmed_at_unix_ms")
-                    .is_some_and(|value| !value.is_null());
+                let has_confirmed_plan =
+                    TaskCreationDirective::has_authoritative_confirmed_plan(&parent);
                 if requires_confirmed_plan
                     && !has_confirmed_plan
                     && args.task_kind != TaskKind::Planning
@@ -522,6 +526,7 @@ impl LocalTaskToolExecutor {
                     if directive != Some(TaskCreationDirective::Execution) {
                         return Err(match directive {
                             Some(TaskCreationDirective::Planning) => "An active Plugin task policy requires one planning Task before a multi-Task execution graph. Call create_task without task_kind first.".to_string(),
+                            Some(TaskCreationDirective::AwaitingConfirmation) => "The current Requirement Survey owns a newer plan that is not confirmed. Wait for the user to confirm that exact plan before creating a multi-Task graph.".to_string(),
                             _ => "A multi-Task graph requires the durable_task execution route; read-only investigations are exactly one Task".to_string(),
                         });
                     }
@@ -529,10 +534,7 @@ impl LocalTaskToolExecutor {
                 if plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution)
-                    && parent
-                        .input
-                        .pointer("/requirement_plan/confirmed_at_unix_ms")
-                        .is_none_or(Value::is_null)
+                    && !TaskCreationDirective::has_authoritative_confirmed_plan(&parent)
                 {
                     return Err(
                         "An active Plugin task policy requires one planning Task before a multi-Task execution graph. Call create_task with task_kind=planning first."
@@ -908,6 +910,7 @@ enum TaskCreationDirective {
     DirectResponse,
     ReadOnlyExecution,
     Planning,
+    AwaitingConfirmation,
     Execution,
 }
 
@@ -916,16 +919,54 @@ impl TaskCreationDirective {
         match route {
             TaskRoute::DirectResponse => Self::DirectResponse,
             TaskRoute::DurableInvestigation => Self::ReadOnlyExecution,
+            TaskRoute::DurableTask if Self::replan_required(parent) => Self::Planning,
+            TaskRoute::DurableTask if Self::has_authoritative_confirmed_plan(parent) => {
+                Self::Execution
+            }
             TaskRoute::DurableTask
                 if parent
                     .input
-                    .pointer("/requirement_plan/confirmed_at_unix_ms")
-                    .is_some_and(|value| !value.is_null()) =>
+                    .pointer("/requirement_plan_binding/source_survey_id")
+                    .and_then(Value::as_str)
+                    .is_some() =>
             {
-                Self::Execution
+                Self::AwaitingConfirmation
             }
             TaskRoute::DurableTask => Self::Planning,
         }
+    }
+
+    fn replan_required(parent: &LocalAgentRunRecord) -> bool {
+        parent
+            .input
+            .pointer("/task_graph_recovery/tasks")
+            .and_then(Value::as_array)
+            .is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    task.pointer("/blocker/classification")
+                        .and_then(Value::as_str)
+                        == Some("replan_required")
+                })
+            })
+    }
+
+    fn has_authoritative_confirmed_plan(parent: &LocalAgentRunRecord) -> bool {
+        let plan = parent.input.get("requirement_plan");
+        let confirmed = plan
+            .and_then(|plan| plan.get("confirmed_at_unix_ms"))
+            .is_some_and(|value| !value.is_null());
+        if !confirmed {
+            return false;
+        }
+        let current_survey = parent
+            .input
+            .pointer("/requirement_plan_binding/source_survey_id")
+            .and_then(Value::as_str);
+        current_survey.is_none()
+            || current_survey
+                == plan
+                    .and_then(|plan| plan.get("source_survey_id"))
+                    .and_then(Value::as_str)
     }
 
     const fn as_str(self) -> &'static str {
@@ -933,13 +974,14 @@ impl TaskCreationDirective {
             Self::DirectResponse => "direct_response",
             Self::ReadOnlyExecution => "read_only_execution",
             Self::Planning => "planning",
+            Self::AwaitingConfirmation => "awaiting_confirmation",
             Self::Execution => "execution",
         }
     }
 
     const fn task_kind(self) -> Option<TaskKind> {
         match self {
-            Self::DirectResponse => None,
+            Self::DirectResponse | Self::AwaitingConfirmation => None,
             Self::ReadOnlyExecution | Self::Execution => Some(TaskKind::Execution),
             Self::Planning => Some(TaskKind::Planning),
         }
@@ -950,6 +992,7 @@ impl TaskCreationDirective {
             Self::DirectResponse => "answer_in_main_chat",
             Self::ReadOnlyExecution => "create_one_read_only_investigation_task",
             Self::Planning => "create_exactly_one_planning_task",
+            Self::AwaitingConfirmation => "wait_for_current_plan_confirmation",
             Self::Execution => "create_execution_task",
         }
     }

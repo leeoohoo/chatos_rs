@@ -315,7 +315,10 @@ pub(crate) async fn write_back_main_chat_survey_status(
     status: &str,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
-    if !matches!(status, "open" | "resolved" | "cancelled") {
+    if !matches!(
+        status,
+        "open" | "resolved" | "plan_waiting" | "plan_confirmed" | "cancelled"
+    ) {
         return Err(ClientStorageError::InvalidState(
             "requirement survey UI status is invalid".to_string(),
         ));

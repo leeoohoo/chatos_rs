@@ -30,7 +30,7 @@ extension NativeLocalAgentPlatformToolCatalog {
     ),
     taskTool(
       name: requirementPlanSaveToolName,
-      description: "Publish or revise a versioned proposal from a Plugin-authorized planning Task, submitted Requirement Survey answers, or the program-bound current plan. Every internal ID, owner, project and source Run is program-bound. Submit only expected_revision and markdown. Use expected_revision 0 for the initial draft, otherwise the current revision. Never confirm for the user; ask them to review and confirm the exact version before execution.",
+      description: "Publish or revise a versioned proposal from a Plugin-authorized planning Task, submitted Requirement Survey answers, or the program-bound current plan. Every internal ID, owner, project and source Run is program-bound. Submit only expected_revision and markdown. Use expected_revision 0 for the initial draft, otherwise the current revision. Never confirm for the user. In Main Chat, make this the final tool call; the Host suspends and resumes that Run around UI confirmation. In a planning Task, finish the Task with the same saved proposal. Never ask for an ordinary chat reply.",
       properties: [
         "expected_revision": .object(["type": .string("integer"), "minimum": .number(0)]),
         "markdown": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(65536)]),

@@ -55,18 +55,18 @@ pub(super) async fn latest_for_scope(
     scope_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalRequirementPlan>, ClientStorageError> {
-    // A Task binding consumes neither the user's decision nor the confirmed plan. Keep the
-    // latest confirmed revision available to later turns in the same conversation; execution
-    // bindings independently record every graph that froze it.
+    // A newer draft fences every older confirmation in this conversation. Otherwise a new
+    // requirement can accidentally inherit execution authority from an unrelated old plan.
     let query = format!("{SELECT} WHERE owner_user_id = ? AND project_resource_id = ? \
         AND source_conversation_id = ? AND confirmed_at_unix_ms IS NOT NULL \
-        AND lifecycle_status = 'confirmed' \
-        AND revision = (SELECT MAX(p.revision) FROM local_requirement_plans p \
-            WHERE p.owner_user_id = local_requirement_plans.owner_user_id \
-              AND p.plan_id = local_requirement_plans.plan_id \
-              AND p.confirmed_at_unix_ms IS NOT NULL \
-              AND p.lifecycle_status = 'confirmed') \
-        ORDER BY confirmed_at_unix_ms DESC, created_at_unix_ms DESC, revision DESC, plan_id DESC LIMIT 1");
+        AND lifecycle_status = 'confirmed' AND rowid = (\
+            SELECT candidate.rowid FROM local_requirement_plans candidate \
+            WHERE candidate.owner_user_id = local_requirement_plans.owner_user_id \
+              AND candidate.project_resource_id = local_requirement_plans.project_resource_id \
+              AND candidate.source_conversation_id = local_requirement_plans.source_conversation_id \
+              AND candidate.lifecycle_status IN ('draft','confirmed') \
+            ORDER BY candidate.created_at_unix_ms DESC, candidate.revision DESC, \
+                     candidate.plan_id DESC LIMIT 1) LIMIT 1");
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(owner)
         .bind(scope_id)
@@ -163,6 +163,16 @@ pub(super) async fn save(
             source_run_id: run.run_id, title: survey.try_get("title").db()?,
             markdown: save.markdown.trim().to_owned(), created_at_unix_ms: now, confirmed_at_unix_ms: None,
         };
+        if let Some(previous) = current.as_ref() {
+            sqlx::query("UPDATE local_requirement_plans SET lifecycle_status = 'superseded' \
+                WHERE owner_user_id = ? AND plan_id = ? AND revision <= ?")
+                .bind(&plan.owner_user_id)
+                .bind(&previous.plan_id)
+                .bind(previous.revision as i64)
+                .execute(&mut *connection)
+                .await
+                .db()?;
+        }
         insert(&mut connection, &plan).await?;
         attach_evidence(&mut connection, &plan.owner_user_id, &plan.source_survey_id,
             &plan.plan_id, &plan.plan_id, now).await?;
@@ -283,7 +293,9 @@ pub(super) async fn confirm(
                 coordinator_for_plan(&mut connection, &plan, &source).await?;
             if !matches!(
                 coordinator.status,
-                LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::Failed
+                LocalAgentRunStatus::WaitingUser
+                    | LocalAgentRunStatus::Succeeded
+                    | LocalAgentRunStatus::Failed
             ) {
                 return Err(ClientStorageError::Conflict(
                     "the plan coordinator is not ready to resume".into(),
@@ -311,6 +323,13 @@ pub(super) async fn confirm(
             plan.confirmed_at_unix_ms = Some(now);
             SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
                 "requirement_plan_confirmed", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
+            super::requirement_survey_store::write_back_main_chat_survey_status(
+                &mut connection,
+                &plan.source_survey_id,
+                "plan_confirmed",
+                now,
+            )
+            .await?;
             if plan_confirmation_resumes(&mut connection, &source).await? {
                 let plan_value = serde_json::to_value(&plan)?;
                 coordinator
@@ -346,7 +365,8 @@ pub(super) async fn confirm(
                  version = version + 1, continuation_input_json = ?, \
                  terminal_outcome_json = NULL, claim_token = NULL, claim_until_unix_ms = NULL, \
                  updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND version = ? AND status IN ('succeeded','failed')",
+                 WHERE run_id = ? AND version = ? \
+                   AND status IN ('waiting_user','succeeded','failed')",
             )
             .bind(serde_json::to_string(&coordinator.input)?)
             .bind(serde_json::to_string(&continuation)?)
@@ -363,7 +383,7 @@ pub(super) async fn confirm(
                 }
                 let reopened = sqlx::query(
                 "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-                 WHERE turn_id = ? AND run_id = ? AND status IN ('succeeded','failed')",
+                 WHERE turn_id = ? AND run_id = ? AND status IN ('running','succeeded','failed')",
             )
             .bind(now)
             .bind(&coordinator_turn_id)
@@ -635,33 +655,57 @@ pub(super) async fn freeze_for_graph(
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(source_run_id.clone()))?;
     let bound = source.input.get("requirement_plan");
+    let bound_survey_id = source
+        .input
+        .pointer("/requirement_plan_binding/source_survey_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
     let bound_plan_id = bound
         .and_then(|value| value.get("plan_id"))
         .and_then(Value::as_str);
     let bound_revision = bound
         .and_then(|value| value.get("revision"))
         .and_then(Value::as_u64);
-    let plan = match (bound_plan_id, bound_revision) {
-        (Some(plan_id), Some(revision)) => {
-            get_by_identity(connection, &graph.owner_user_id, plan_id, revision).await?
-        }
-        _ => None,
+    let plan = match bound_survey_id {
+        Some(survey_id) => get(connection, &graph.owner_user_id, survey_id, None).await?,
+        None => match (bound_plan_id, bound_revision) {
+            (Some(plan_id), Some(revision)) => {
+                get_by_identity(connection, &graph.owner_user_id, plan_id, revision).await?
+            }
+            _ => None,
+        },
     };
     if let Some(plan) = plan {
+        if bound_survey_id.is_some_and(|survey_id| survey_id != plan.source_survey_id) {
+            return Err(ClientStorageError::Conflict(
+                "the current Requirement Survey no longer matches its plan; reload the workflow before creating Tasks".into(),
+            ));
+        }
         if plan.confirmed_at_unix_ms.is_none() {
             return Err(ClientStorageError::Conflict("requirement plan is not confirmed; ask the user to review and confirm its current revision in Requirement Survey before creating Tasks".into()));
         }
-        let latest_confirmed_revision: Option<i64> = sqlx::query_scalar(
+        let latest_revision: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(revision) FROM local_requirement_plans \
-             WHERE owner_user_id = ? AND plan_id = ? \
-               AND confirmed_at_unix_ms IS NOT NULL AND lifecycle_status = 'confirmed'",
+             WHERE owner_user_id = ? AND plan_id = ?",
         )
         .bind(&plan.owner_user_id)
         .bind(&plan.plan_id)
         .fetch_one(&mut *connection)
         .await
         .db()?;
-        if latest_confirmed_revision.is_some_and(|revision| revision > plan.revision as i64) {
+        let lifecycle_status: Option<String> = sqlx::query_scalar(
+            "SELECT lifecycle_status FROM local_requirement_plans \
+             WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
+        )
+        .bind(&plan.owner_user_id)
+        .bind(&plan.plan_id)
+        .bind(plan.revision as i64)
+        .fetch_optional(&mut *connection)
+        .await
+        .db()?;
+        if latest_revision != Some(plan.revision as i64)
+            || lifecycle_status.as_deref() != Some("confirmed")
+        {
             return Err(ClientStorageError::Conflict(
                 "requirement plan changed since this Main Chat started; review the current plan in a new turn before creating Tasks".into(),
             ));
@@ -732,6 +776,11 @@ pub(super) async fn freeze_for_graph(
         .await
         .db()?;
     } else {
+        if bound_survey_id.is_some() {
+            return Err(ClientStorageError::Conflict(
+                "publish the plan bound to the current Requirement Survey and wait for its confirmation before creating Tasks".into(),
+            ));
+        }
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM local_requirement_surveys \
             WHERE owner_user_id = ? AND source_run_id = ? AND status = 'resolved'",

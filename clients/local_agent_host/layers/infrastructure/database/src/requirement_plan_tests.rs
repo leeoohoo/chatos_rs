@@ -2,11 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_local_agent_ports::{LocalAgentTaskStore, LocalRequirementSurveyStore};
+use chatos_local_agent_ports::{
+    LocalAgentTaskStore, LocalAgentToolStore, LocalRequirementSurveyStore,
+};
 use chatos_local_agent_protocol::{
-    ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalConversationResourceBinding,
+    ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentToolBatch, LocalAgentToolCall,
+    LocalAgentToolExecutionRoute, LocalAgentToolOutcome, LocalConversationResourceBinding,
     LocalConversationResourceKind, LocalRequirementPlan, LocalRequirementSurveyStatus,
-    LocalTaskSpec, SaveRequirementPlanCommand,
+    LocalTaskSpec, SaveRequirementPlanCommand, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
 };
 
 async fn start_project_turn(
@@ -142,6 +145,167 @@ fn confirmation(revision: u64) -> ConfirmRequirementPlanCommand {
         survey_id: "survey-1".into(),
         expected_revision: revision,
     }
+}
+
+#[tokio::test]
+async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the_same_run() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut project = conversation("plan-tool-chat");
+    project.resource = Some(LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Project,
+        resource_id: "project-1".into(),
+    });
+    storage
+        .create_conversation(&idempotency("create-plan-tool-chat"), &project, 1_000)
+        .await
+        .unwrap();
+    let started = start_project_turn(&storage, "plan-tool-chat", "plan-tool", 2_000).await;
+    sqlx::query(
+        "INSERT INTO local_requirement_surveys(\
+         owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,\
+         source_task_id,title,questions_json,answers_json,status,version,created_at_unix_ms,\
+         updated_at_unix_ms,resolved_at_unix_ms) VALUES(\
+         'user-1','survey-plan-tool','project-1','plan-tool-chat',?,NULL,\
+         'Plan tool proposal','[]','{}','resolved',2,2000,2000,2000)",
+    )
+    .bind(&started.run.run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let model = claim(&storage, &started.run.run_id, "plan-tool", 3_000).await;
+    let markdown =
+        "## Confirm before dispatch\nCreate Tasks only after this revision is confirmed.";
+    storage
+        .apply_transition(
+            &idempotency("request-plan-tool"),
+            &RunTransition {
+                run_id: model.run.run_id.clone(),
+                claim_token: model.claim_token,
+                expected_version: model.run.version,
+                expected_status: LocalAgentRunStatus::ModelRunning,
+                next_status: LocalAgentRunStatus::WaitingToolResult,
+                next_model_attempt: model.run.model_attempt,
+                next_attempt_at_unix_ms: None,
+                pending_tool_batch: Some(json!({"batch_id": "plan-tool-batch"})),
+                tool_batch: Some(LocalAgentToolBatch {
+                    batch_id: "plan-tool-batch".into(),
+                    calls: vec![LocalAgentToolCall {
+                        call_id: "save-plan".into(),
+                        tool_name: LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME.into(),
+                        arguments: json!({"expected_revision": 0, "markdown": markdown}),
+                        side_effecting: true,
+                        requires_approval: false,
+                    }],
+                }),
+                checkpoint: None,
+                clear_continuation_input: true,
+                terminal_outcome: None,
+                event_id: "plan-tool-requested".into(),
+                event_type: "model_requested_tools".into(),
+                event_payload: json!({}),
+                occurred_at_unix_ms: 3_100,
+            },
+        )
+        .await
+        .unwrap();
+    let tool = storage
+        .claim_next_tool(
+            &idempotency("claim-plan-save-tool"),
+            "user-1",
+            "tool-worker",
+            "plan-tool-claim",
+            3_200,
+            13_200,
+            "plan-tool-claimed",
+            Some(&[LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME.into()]),
+            &[],
+            Some(LocalAgentToolExecutionRoute::Shared),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let plan = storage
+        .save_requirement_plan(
+            &idempotency("save-plan-tool"),
+            &SaveRequirementPlanCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: "survey-plan-tool".into(),
+                source_run_id: started.run.run_id.clone(),
+                expected_revision: 0,
+                markdown: markdown.into(),
+            },
+            3_300,
+        )
+        .await
+        .unwrap();
+    let committed = storage
+        .commit_tool(
+            &idempotency("commit-plan-tool"),
+            "user-1",
+            &tool.invocation.invocation_id,
+            &tool.claim_token,
+            tool.invocation.version,
+            &LocalAgentToolOutcome::Succeeded {
+                output: json!({
+                    "plan": plan,
+                    "requires_user_confirmation": true,
+                    "tasks_started": false
+                }),
+            },
+            "plan-tool-completed",
+            "plan-tool-batch-completed",
+            3_400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(committed.run.status, LocalAgentRunStatus::WaitingUser);
+    assert!(committed.run.continuation_input.is_none());
+    let waiting_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_agent_events \
+         WHERE run_id = ? AND event_type = 'requirement_plan_waiting'",
+    )
+    .bind(&started.run.run_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting_events, 1);
+    let visible_status: String = sqlx::query_scalar(
+        "SELECT json_extract(content_json, '$.status') \
+         FROM local_conversation_messages WHERE message_id = 'survey-status:survey-plan-tool'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(visible_status, "plan_waiting");
+
+    let confirmed = storage
+        .confirm_requirement_plan(
+            &idempotency("confirm-plan-tool"),
+            &ConfirmRequirementPlanCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: "survey-plan-tool".into(),
+                expected_revision: 1,
+            },
+            3_500,
+        )
+        .await
+        .unwrap();
+    assert_eq!(confirmed.confirmed_at_unix_ms, Some(3_500));
+    let confirmed_status: String = sqlx::query_scalar(
+        "SELECT json_extract(content_json, '$.status') \
+         FROM local_conversation_messages WHERE message_id = 'survey-status:survey-plan-tool'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(confirmed_status, "plan_confirmed");
+    let resumed = storage.get_run(&started.run.run_id).await.unwrap().unwrap();
+    assert_eq!(resumed.status, LocalAgentRunStatus::ContinuationReady);
+    assert_eq!(
+        resumed.continuation_input.as_ref().unwrap()["reason"],
+        "requirement_plan_confirmed"
+    );
 }
 
 fn graph(turn_id: &str, suffix: &str) -> CreateTaskGraphCommand {
@@ -614,6 +778,72 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
             .await
             .unwrap();
     assert_eq!(binding_count, 2);
+}
+
+#[tokio::test]
+async fn current_survey_binding_fences_an_inherited_confirmed_plan() {
+    let (storage, old_plan) = fixture().await;
+    storage
+        .confirm_requirement_plan(&idempotency("confirm-old"), &confirmation(1), 5_000)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO local_requirement_surveys(\
+         owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,\
+         source_task_id,title,questions_json,answers_json,status,version,created_at_unix_ms,\
+         updated_at_unix_ms,resolved_at_unix_ms) VALUES(\
+         'user-1','survey-current','project-1','project-chat','run-proposal',NULL,\
+         'Current proposal','[]','{}','resolved',2,6000,6000,6000)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_requirement_plans(\
+         owner_user_id,plan_id,revision,project_resource_id,source_conversation_id,\
+         source_survey_id,source_run_id,title,markdown,created_at_unix_ms,confirmed_at_unix_ms,\
+         consumed_at_unix_ms,workflow_id,lifecycle_status,markdown_sha256) VALUES(\
+         'user-1','requirement-plan:survey-current',1,'project-1','project-chat',\
+         'survey-current','run-proposal','Current proposal','## Current draft',6100,NULL,NULL,\
+         'requirement-plan:survey-current','draft',NULL)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_plan_evidence(\
+         owner_user_id,survey_id,plan_id,workflow_id,created_at_unix_ms) VALUES(\
+         'user-1','survey-current','requirement-plan:survey-current',\
+         'requirement-plan:survey-current',6100)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE local_agent_runs SET input_json = json_set(input_json,\
+         '$.requirement_plan_binding',json_object('source_survey_id','survey-current'))\
+         WHERE run_id='run-proposal'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let error = storage
+        .create_task_graph(
+            &idempotency("must-use-current-plan"),
+            &graph("turn-proposal", "must-use-current-plan"),
+            7_000,
+        )
+        .await
+        .expect_err("an inherited confirmation must not bypass the current draft");
+    assert!(error.to_string().contains("not confirmed"));
+    let bindings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
+            .bind(old_plan.plan_id)
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(bindings, 0);
 }
 
 #[tokio::test]

@@ -529,6 +529,66 @@ async fn confirmed_plan_route_defaults_to_execution_and_rejects_a_planning_overr
 }
 
 #[tokio::test]
+async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_creation() {
+    let runtime = runtime_with_parent_requirement_plan(Some(json!({
+        "plan_id": "old-plan",
+        "revision": 1,
+        "source_survey_id": "old-survey",
+        "confirmed_at_unix_ms": 42
+    })))
+    .await;
+    let mut parent = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
+    parent.input["requirement_plan_binding"] = json!({
+        "source_survey_id": "current-survey"
+    });
+
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+
+    assert_eq!(directive, TaskCreationDirective::AwaitingConfirmation);
+    assert_eq!(directive.task_kind(), None);
+    assert_eq!(
+        directive.next_action(),
+        "wait_for_current_plan_confirmation"
+    );
+}
+
+#[tokio::test]
+async fn replan_recovery_overrides_an_old_confirmed_plan() {
+    let runtime = runtime_with_parent_requirement_plan(Some(json!({
+        "plan_id": "confirmed-plan",
+        "revision": 1,
+        "source_survey_id": "confirmed-survey",
+        "confirmed_at_unix_ms": 42
+    })))
+    .await;
+    let mut parent = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
+    parent.input["task_graph_recovery"] = json!({
+        "type": "task_graph_recovery",
+        "tasks": [{
+            "task_id": "blocked-execution",
+            "blocker": {
+                "classification": "replan_required",
+                "affected_task_ids": ["blocked-execution"]
+            }
+        }]
+    });
+
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+
+    assert_eq!(directive, TaskCreationDirective::Planning);
+    assert_eq!(directive.task_kind(), Some(TaskKind::Planning));
+    assert_eq!(directive.next_action(), "create_exactly_one_planning_task");
+}
+
+#[tokio::test]
 async fn installed_but_inactive_plugin_task_policy_does_not_change_task_creation() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, false).await;

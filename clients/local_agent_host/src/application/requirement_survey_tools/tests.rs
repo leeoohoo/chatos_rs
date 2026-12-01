@@ -99,6 +99,10 @@ fn plan_save_identity_is_only_resolved_from_program_bound_run_context() {
         .find(|tool| tool["name"] == LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME)
         .unwrap();
     assert!(tool["parameters"]["properties"].get("survey_id").is_none());
+    let description = tool["description"].as_str().expect("tool description");
+    assert!(description.contains("In Main Chat, make this the final tool call"));
+    assert!(description.contains("In a planning Task"));
+    assert!(description.contains("finish the Task with the same proposal"));
 }
 
 #[tokio::test]
@@ -545,6 +549,6 @@ async fn survey_flow(
             3,
             "submission updates the original notice, generation adds one final reply"
         );
-        assert_eq!(conversation.messages[1].content["status"], "resolved");
+        assert_eq!(conversation.messages[1].content["status"], "plan_confirmed");
     }
 }

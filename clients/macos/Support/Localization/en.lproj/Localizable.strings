@@ -3,6 +3,7 @@
 "方案已确认" = "Plan Confirmed";
 "等待确认" = "Awaiting Confirmation";
 "确认当前方案" = "Confirm Current Plan";
+"确认中…" = "Confirming…";
 "保存并确认此方案" = "Save and Confirm This Plan";
 "确认并继续执行" = "Confirm and Continue";
 "保存、确认并继续" = "Save, Confirm, and Continue";
@@ -65,6 +66,7 @@
 "删除远程" = "Delete Remote";
 "删除连接" = "Delete Connection";
 "刷新" = "Refresh";
+"刷新中…" = "Refreshing…";
 "刷新 Git 状态" = "Refresh Git Status";
 "刷新目录" = "Refresh Folder";
 "加载运行详情" = "Load Run Details";

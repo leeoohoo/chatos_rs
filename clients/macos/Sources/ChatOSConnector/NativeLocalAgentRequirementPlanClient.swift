@@ -75,6 +75,22 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
         return confirmed
     }
 
+    /// A write can commit even when its response is lost. Re-read the exact revision before
+    /// surfacing failure so the UI never asks the user to confirm an already confirmed plan.
+    public func confirmReconciled(ownerUserID: String, survey: LocalAgentHostRequirementSurvey, plan: LocalAgentHostRequirementPlan) async throws -> LocalAgentHostRequirementPlan {
+        do {
+            return try await confirm(ownerUserID: ownerUserID, survey: survey, plan: plan)
+        } catch {
+            if let current = try? await get(ownerUserID: ownerUserID, survey: survey),
+               current.planID == plan.planID,
+               current.revision == plan.revision,
+               current.confirmedAtUnixMs != nil {
+                return current
+            }
+            throw error
+        }
+    }
+
     public func sourceFollowUp(ownerUserID: String, plan: LocalAgentHostRequirementPlan) async throws -> RequirementSurveyFollowUp {
         guard plan.ownerUserID == ownerUserID else { throw NativeLocalAgentHostError.invalidResponse }
         let run = try await NativeLocalAgentRuntimeClient(host: host).run(ownerUserID: ownerUserID, runID: plan.sourceRunID)

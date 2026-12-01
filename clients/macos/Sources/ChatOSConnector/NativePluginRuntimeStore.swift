@@ -75,6 +75,7 @@ actor NativePluginRuntimeStore {
         var client: NativePluginStdioClient
         var tools: [NativeJSONValue]
         var toolNames: Set<String>
+        var toolCatalogRevision: UInt64 = 1
         var permissionSnapshot: Set<String>
         var displayName: String
         var visualSessionURL: URL
@@ -227,6 +228,14 @@ actor NativePluginRuntimeStore {
         }
     }
 
+    func toolCatalog(
+        adapterSessionID: String
+    ) async throws -> (tools: [NativeJSONValue], revision: UInt64)? {
+        try await refreshToolCatalogIfNeeded(adapterSessionID: adapterSessionID)
+        guard let session = sessions[adapterSessionID] else { return nil }
+        return (session.tools, session.toolCatalogRevision)
+    }
+
     func grantedPermissions(adapterSessionID: String) -> Set<String> {
         sessions[adapterSessionID]?.permissionSnapshot ?? []
     }
@@ -320,6 +329,7 @@ actor NativePluginRuntimeStore {
                     onProgress: onProgress
                 )
             }
+            try await refreshToolCatalogIfNeeded(adapterSessionID: adapterSessionID)
             if isBrowser {
                 await refreshBrowserVisual(
                     adapterSessionID: adapterSessionID,
@@ -347,6 +357,24 @@ actor NativePluginRuntimeStore {
             }
             throw error
         }
+    }
+
+    private func refreshToolCatalogIfNeeded(adapterSessionID: String) async throws {
+        guard let session = sessions[adapterSessionID] else {
+            throw NativePluginRuntimeError.sessionNotFound
+        }
+        let client = session.client
+        guard let refreshed = try await client.refreshedToolsIfChanged() else { return }
+        let tools = try NativeLocalConnectorService.validatedAgentPluginTools(refreshed)
+        guard var current = sessions[adapterSessionID], current.client === client else {
+            throw NativePluginRuntimeError.sessionNotFound
+        }
+        current.tools = tools
+        current.toolNames = Set(tools.compactMap {
+            $0.jsonObject?["name"]?.jsonString
+        })
+        current.toolCatalogRevision &+= 1
+        sessions[adapterSessionID] = current
     }
 
     func invocationActivity(runID: String) -> MessageTaskRunActivity? {
