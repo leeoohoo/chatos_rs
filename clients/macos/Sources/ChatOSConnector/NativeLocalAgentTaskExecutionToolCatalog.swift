@@ -19,6 +19,7 @@ extension NativeLocalAgentPlatformToolCatalog {
       else { return nil }
       return capabilityTool(value)
     }
+    + NativeMCPProjectGitReadTools.toolDefinitions.map(capabilityTool)
     + NativeMCPCodeWriteStore.toolDefinitions.map(capabilityTool)
     + NativeMCPTerminalStore.toolDefinitions.compactMap { value in
       guard case .object(let tool) = value,

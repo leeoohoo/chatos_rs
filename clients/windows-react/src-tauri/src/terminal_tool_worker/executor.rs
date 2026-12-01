@@ -100,6 +100,40 @@ async fn execute_checked(
         .arguments
         .as_object()
         .ok_or_else(|| ExecutionError::pre_effect("The local platform arguments are invalid."))?;
+    if project_read
+        && matches!(
+            invocation.tool_name.as_str(),
+            "project_git_snapshot" | "project_git_diff"
+        )
+    {
+        if invocation.tool_name == "project_git_snapshot" {
+            if !arguments.is_empty() {
+                return Err(ExecutionError::pre_effect(
+                    "The Git snapshot arguments are invalid.",
+                ));
+            }
+            return crate::project_git::read_only_snapshot_for_task(&context.execution_root)
+                .await
+                .map_err(|_| {
+                    ExecutionError::pre_effect("The read-only Git snapshot is unavailable.")
+                });
+        }
+        if arguments.len() != 2 {
+            return Err(ExecutionError::pre_effect(
+                "The Git diff arguments are invalid.",
+            ));
+        }
+        let path = required_string(arguments, "path")?.to_owned();
+        let staged = optional_bool(arguments, "staged")?
+            .ok_or_else(|| ExecutionError::pre_effect(invalid_field("staged")))?;
+        return crate::project_git::read_only_diff_for_task(
+            &context.execution_root,
+            path,
+            staged,
+        )
+        .await
+        .map_err(|_| ExecutionError::pre_effect("The requested Git change is unavailable."));
+    }
     if project_read {
         let scope = EditScope {
             owner_user_id: owner_user_id.to_owned(),
@@ -238,7 +272,9 @@ async fn execute_checked(
     }
 }
 
-const PROJECT_READ_TOOL_NAMES: [&str; 6] = [
+const PROJECT_READ_TOOL_NAMES: [&str; 8] = [
+    "project_git_snapshot",
+    "project_git_diff",
     "read_file_raw",
     "read_file_range",
     "list_dir",

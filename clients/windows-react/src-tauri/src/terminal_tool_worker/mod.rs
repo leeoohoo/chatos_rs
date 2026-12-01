@@ -24,7 +24,9 @@ use tokio::{
 
 use crate::{host_lifecycle::HostManager, terminal_runtime::TerminalProcessStore};
 
-pub(crate) const PLATFORM_TOOL_NAMES: [&str; 16] = [
+pub(crate) const PLATFORM_TOOL_NAMES: [&str; 18] = [
+    "project_git_snapshot",
+    "project_git_diff",
     "read_file_raw",
     "read_file_range",
     "list_dir",

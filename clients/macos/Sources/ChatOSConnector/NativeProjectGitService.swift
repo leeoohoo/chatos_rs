@@ -138,13 +138,13 @@ public actor NativeProjectGitService: ProjectGitServicing {
         let output: NativeGitProcessOutput
         if change.kind == .untracked, !staged {
             output = try await run(
-                ["diff", "--no-index", "--no-color", "--", "/dev/null", change.absolutePath],
+                ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", change.path],
                 in: context.root,
                 allowedExitCodes: [0, 1],
                 maximumOutputBytes: 4 * 1_024 * 1_024
             )
         } else {
-            var arguments = ["diff", "--no-ext-diff", "--no-color"]
+            var arguments = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
             if staged { arguments.append("--cached") }
             arguments += ["--", change.path]
             output = try await run(

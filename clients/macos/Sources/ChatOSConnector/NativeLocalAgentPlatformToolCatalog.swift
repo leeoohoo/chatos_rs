@@ -38,7 +38,7 @@ public enum NativeLocalAgentPlatformToolCatalog {
 
   static let projectReadOnlyToolNames = [
     "read_file_raw", "read_file_range", "list_dir", "search_text", "read_file",
-    "search_files",
+    "search_files", "project_git_snapshot", "project_git_diff",
   ]
   private static let terminalReadOnlyToolNames = [
     "process_poll", "process_log", "process_wait",

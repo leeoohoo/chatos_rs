@@ -2,8 +2,10 @@ use super::transport::ManagedHost;
 use std::{collections::BTreeMap, path::Path, process::Stdio};
 use tokio::process::Command;
 
-const READ_ONLY_TOOL_NAMES: [&str; 31] = [
+const READ_ONLY_TOOL_NAMES: [&str; 33] = [
     "local_attachment_read",
+    "project_git_snapshot",
+    "project_git_diff",
     "read_file_raw",
     "read_file_range",
     "list_dir",

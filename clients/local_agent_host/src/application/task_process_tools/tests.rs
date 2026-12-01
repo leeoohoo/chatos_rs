@@ -99,6 +99,108 @@ async fn runtime_with_input(
     runtime
 }
 
+async fn persist_successful_evidence_tools(
+    runtime: &Arc<LocalAgentRuntime>,
+    tools: Vec<(&str, Value, Value)>,
+) {
+    let HostResult::Claim { claim: Some(claim) } = runtime
+        .try_handle(HostRequestEnvelope {
+            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+            command_id: "claim-evidence-run".into(),
+            command: HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "model-worker".into(),
+                lease_duration_ms: 30_000,
+            }),
+        })
+        .await
+        .expect("claim evidence Run")
+    else {
+        panic!("expected evidence Run claim")
+    };
+    let calls = tools
+        .iter()
+        .enumerate()
+        .map(|(index, (name, arguments, _))| LocalAgentToolCall {
+            call_id: format!("evidence-call-{index}"),
+            tool_name: (*name).into(),
+            arguments: arguments.clone(),
+            side_effecting: false,
+            requires_approval: false,
+        })
+        .collect();
+    runtime
+        .try_handle(HostRequestEnvelope {
+            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+            command_id: "queue-evidence-tools".into(),
+            command: HostCommand::CommitStep(CommitStepCommand {
+                owner_user_id: "user-1".into(),
+                run_id: claim.run.run_id,
+                claim_token: claim.claim_token,
+                expected_version: claim.run.version,
+                outcome: LocalAgentStepOutcome::WaitForTool {
+                    batch_id: "evidence-batch".into(),
+                    tool_calls: calls,
+                    checkpoint: json!({"phase":"collect_evidence"}),
+                },
+            }),
+        })
+        .await
+        .expect("queue evidence tools");
+    for claim_number in 0..tools.len() {
+        let HostResult::ToolClaim {
+            claim: Some(tool_claim),
+        } = runtime
+            .try_handle(HostRequestEnvelope {
+                protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+                command_id: format!("claim-evidence-tool-{claim_number}"),
+                command: HostCommand::ClaimNextTool(ClaimNextToolCommand {
+                    owner_user_id: "user-1".into(),
+                    worker_id: "platform-worker".into(),
+                    lease_duration_ms: 30_000,
+                    include_tool_names: Some(
+                        tools
+                            .iter()
+                            .map(|(name, _, _)| (*name).to_string())
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect(),
+                    ),
+                    exclude_tool_names: Vec::new(),
+                    execution_route: None,
+                }),
+            })
+            .await
+            .expect("claim evidence tool")
+        else {
+            panic!("expected evidence Tool claim")
+        };
+        let index = tool_claim
+            .invocation
+            .call_id
+            .strip_prefix("evidence-call-")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        runtime
+            .try_handle(HostRequestEnvelope {
+                protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+                command_id: format!("commit-evidence-tool-{index}"),
+                command: HostCommand::CommitTool(CommitToolCommand {
+                    owner_user_id: "user-1".into(),
+                    invocation_id: tool_claim.invocation.invocation_id,
+                    claim_token: tool_claim.claim_token,
+                    expected_version: tool_claim.invocation.version,
+                    outcome: LocalAgentToolOutcome::Succeeded {
+                        output: tools[index].2.clone(),
+                    },
+                }),
+            })
+            .await
+            .expect("commit evidence tool");
+    }
+}
+
 fn invocation(tool_name: &str, arguments: Value) -> LocalAgentToolInvocationRecord {
     LocalAgentToolInvocationRecord {
         invocation_id: "invocation-1".to_string(),
@@ -157,6 +259,169 @@ async fn process_tools_execute_only_for_task_owned_task_execution_runs() {
         .await
         .expect_err("Main Chat must not use Task process tools");
     assert!(error.contains("active Task execution"));
+}
+
+fn git_evidence_input() -> Value {
+    json!({
+        "prompt": "inspect Git status and diff",
+        "acceptance_report_version": 1,
+        "acceptance_criteria": ["Git evidence is verified"],
+        "required_evidence": {
+            "schema_version": 1,
+            "git": {
+                "snapshot_tool": "project_git_snapshot",
+                "require_repository": true,
+                "require_complete_snapshot": true,
+                "diff_tool": "project_git_diff",
+                "diff_coverage": "all_current_changes"
+            }
+        }
+    })
+}
+
+fn successful_git_report() -> Value {
+    json!({
+        "result_status": "succeeded",
+        "reason": "Git evidence verified",
+        "final_response": "verified",
+        "acceptance_checks": [{
+            "criterion_index": 0,
+            "status": "passed",
+            "evidence": "Snapshot and diffs were read"
+        }]
+    })
+}
+
+#[tokio::test]
+async fn required_git_evidence_rejects_success_when_snapshot_is_missing_or_unavailable() {
+    let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let LocalAgentToolOutcome::Failed { error, detail } = executor
+        .execute_tool(&invocation(
+            TASK_OUTCOME_REPORT_TOOL,
+            successful_git_report(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("outcome report should return a retryable validation failure")
+    };
+    assert_eq!(detail["reported"], false);
+    assert!(error.contains("snapshot must succeed"));
+
+    persist_successful_evidence_tools(
+        &runtime,
+        vec![(
+            "project_git_snapshot",
+            json!({}),
+            json!({"is_repository":false,"changes":[],"truncated":false}),
+        )],
+    )
+    .await;
+    let LocalAgentToolOutcome::Failed { error, detail } = executor
+        .execute_tool(&invocation(
+            TASK_OUTCOME_REPORT_TOOL,
+            successful_git_report(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("outcome report should return a retryable validation failure")
+    };
+    assert_eq!(detail["reported"], false);
+    assert!(error.contains("repository snapshot"));
+}
+
+#[tokio::test]
+async fn required_git_evidence_requires_complete_diff_coverage_before_success() {
+    let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
+    persist_successful_evidence_tools(
+        &runtime,
+        vec![
+            (
+                "project_git_snapshot",
+                json!({}),
+                json!({
+                    "is_repository":true,
+                    "truncated":false,
+                    "changes":[
+                        {"path":"tracked.txt","has_staged_changes":true,"has_working_tree_changes":true},
+                        {"path":"untracked.txt","has_staged_changes":false,"has_working_tree_changes":true}
+                    ]
+                }),
+            ),
+            (
+                "project_git_diff",
+                json!({"path":"tracked.txt","staged":true}),
+                json!({"path":"tracked.txt","staged":true,"content":"staged","truncated":false}),
+            ),
+            (
+                "project_git_diff",
+                json!({"path":"tracked.txt","staged":false}),
+                json!({"path":"tracked.txt","staged":false,"content":"working","truncated":false}),
+            ),
+        ],
+    )
+    .await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let LocalAgentToolOutcome::Failed { error, detail } = executor
+        .execute_tool(&invocation(
+            TASK_OUTCOME_REPORT_TOOL,
+            successful_git_report(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("outcome report should return a retryable validation failure")
+    };
+    assert_eq!(detail["reported"], false);
+    assert!(error.contains("working:untracked.txt"));
+}
+
+#[tokio::test]
+async fn required_git_evidence_accepts_complete_non_truncated_snapshot_and_diffs() {
+    let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
+    persist_successful_evidence_tools(
+        &runtime,
+        vec![
+            (
+                "project_git_snapshot",
+                json!({}),
+                json!({
+                    "isRepository":true,
+                    "truncated":false,
+                    "changes":[
+                        {"path":"tracked.txt","hasStagedChanges":true,"hasWorkingTreeChanges":false},
+                        {"path":"untracked.txt","hasStagedChanges":false,"hasWorkingTreeChanges":true}
+                    ]
+                }),
+            ),
+            (
+                "project_git_diff",
+                json!({"path":"tracked.txt","staged":true}),
+                json!({"path":"tracked.txt","isStaged":true,"content":"staged","truncated":false}),
+            ),
+            (
+                "project_git_diff",
+                json!({"path":"untracked.txt","staged":false}),
+                json!({"path":"untracked.txt","isStaged":false,"content":"untracked","truncated":false}),
+            ),
+        ],
+    )
+    .await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
+    let LocalAgentToolOutcome::Succeeded { output } = executor
+        .execute_tool(&invocation(
+            TASK_OUTCOME_REPORT_TOOL,
+            successful_git_report(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("outcome report should be accepted")
+    };
+    assert_eq!(output["reported"], true);
+    assert_eq!(output["result_status"], "succeeded");
 }
 
 #[tokio::test]

@@ -83,6 +83,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
                     "plugin_release_snapshots": args.plugin_release_snapshots,
                 },
                 "verification_contract": args.verification_contract,
+                "required_evidence": args.required_evidence,
                 "source_conversation_id": source_context.conversation_id.clone(),
                 "source_turn_id": source_context.turn_id.clone(),
                 "source_user_message": source_user_message,

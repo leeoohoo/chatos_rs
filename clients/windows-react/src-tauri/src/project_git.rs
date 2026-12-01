@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
@@ -214,6 +215,7 @@ async fn load_git_diff(
             "--no-index".to_owned(),
             "--no-color".to_owned(),
             "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
             "--".to_owned(),
             null_device_path().to_owned(),
             path.clone(),
@@ -222,6 +224,7 @@ async fn load_git_diff(
         let mut arguments = vec![
             "diff".to_owned(),
             "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
             "--no-color".to_owned(),
         ];
         if staged {
@@ -245,6 +248,69 @@ async fn load_git_diff(
         is_staged: staged,
         content: output_text(output.stdout)?,
     })
+}
+
+/// Fixed read-only adapter used by CodeMaintainerRead. It is rooted at the Task's resolved
+/// execution directory and never accepts Git arguments or refs from the model.
+pub(crate) async fn read_only_snapshot_for_task(project_root: &Path) -> Result<Value, String> {
+    const MAXIMUM_MODEL_CHANGES: usize = 250;
+    const MAXIMUM_MODEL_BRANCHES: usize = 100;
+    const MAXIMUM_MODEL_REMOTES: usize = 100;
+    let root = std::fs::canonicalize(project_root).map_err(|_| project_unavailable())?;
+    let context = GitProjectContext {
+        project_id: "task-bound-project".into(),
+        project_root: root.clone(),
+        workspace_root: root,
+    };
+    let snapshot = load_snapshot(&context).await?;
+    let truncated = snapshot.changes.len() > MAXIMUM_MODEL_CHANGES
+        || snapshot.branches.len() > MAXIMUM_MODEL_BRANCHES
+        || snapshot.remotes.len() > MAXIMUM_MODEL_REMOTES;
+    Ok(json!({
+        "is_repository": snapshot.is_repository,
+        "current_branch": snapshot.current_branch,
+        "detached_commit": snapshot.detached_commit,
+        "upstream": snapshot.upstream,
+        "ahead_count": snapshot.ahead_count,
+        "behind_count": snapshot.behind_count,
+        "has_head": snapshot.has_head,
+        "changes": snapshot.changes.into_iter().take(MAXIMUM_MODEL_CHANGES).collect::<Vec<_>>(),
+        "branches": snapshot.branches.into_iter().take(MAXIMUM_MODEL_BRANCHES).collect::<Vec<_>>(),
+        "remotes": snapshot.remotes.into_iter().take(MAXIMUM_MODEL_REMOTES).collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
+pub(crate) async fn read_only_diff_for_task(
+    project_root: &Path,
+    path: String,
+    staged: bool,
+) -> Result<Value, String> {
+    const MAXIMUM_MODEL_DIFF_BYTES: usize = 256 * 1_024;
+    let root = std::fs::canonicalize(project_root).map_err(|_| project_unavailable())?;
+    let context = GitProjectContext {
+        project_id: "task-bound-project".into(),
+        project_root: root.clone(),
+        workspace_root: root,
+    };
+    let diff = load_git_diff(&context, path, staged).await?;
+    let content_bytes = diff.content.len();
+    let (content, truncated) = if content_bytes > MAXIMUM_MODEL_DIFF_BYTES {
+        let mut end = MAXIMUM_MODEL_DIFF_BYTES;
+        while !diff.content.is_char_boundary(end) {
+            end -= 1;
+        }
+        (diff.content[..end].to_owned(), true)
+    } else {
+        (diff.content, false)
+    };
+    Ok(json!({
+        "path": diff.path,
+        "staged": diff.is_staged,
+        "content": content,
+        "truncated": truncated,
+        "content_bytes": content_bytes,
+    }))
 }
 
 #[tauri::command]
@@ -1275,6 +1341,7 @@ async fn run_git(
         .current_dir(directory)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1546,6 +1613,55 @@ mod tests {
         .await
         .unwrap();
         assert!(output_text(output.stdout).unwrap().contains("+Second line"));
+    }
+
+    #[tokio::test]
+    async fn task_read_tools_cover_staged_unstaged_untracked_and_redact_remote() {
+        let directory = tempfile::tempdir().unwrap();
+        initialize(directory.path()).await;
+        fs::write(directory.path().join("tracked.txt"), "staged\n").unwrap();
+        mutate(directory.path(), &["add", "--", "tracked.txt"]).await;
+        fs::write(
+            directory.path().join("tracked.txt"),
+            "staged\nworking\n",
+        )
+        .unwrap();
+        fs::write(directory.path().join("untracked.txt"), "untracked\n").unwrap();
+        mutate(
+            directory.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://user:password@example.com/team/repo.git?token=secret#fragment",
+            ],
+        )
+        .await;
+
+        let snapshot = read_only_snapshot_for_task(directory.path()).await.unwrap();
+        let encoded = snapshot.to_string();
+        assert!(encoded.contains("tracked.txt"));
+        assert!(encoded.contains("untracked.txt"));
+        assert!(encoded.contains("https://example.com/team/repo.git"));
+        assert!(!encoded.contains("password"));
+        assert!(!encoded.contains("token=secret"));
+        assert!(!encoded.contains(directory.path().to_string_lossy().as_ref()));
+
+        for (path, staged, expected) in [
+            ("tracked.txt", true, "+staged"),
+            ("tracked.txt", false, "+working"),
+            ("untracked.txt", false, "+untracked"),
+        ] {
+            let diff = read_only_diff_for_task(directory.path(), path.into(), staged)
+                .await
+                .unwrap();
+            assert!(diff["content"].as_str().unwrap().contains(expected));
+            assert_eq!(diff["truncated"], false);
+            assert!(!diff.to_string().contains(directory.path().to_string_lossy().as_ref()));
+        }
+        assert!(read_only_diff_for_task(directory.path(), "../secret".into(), false)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

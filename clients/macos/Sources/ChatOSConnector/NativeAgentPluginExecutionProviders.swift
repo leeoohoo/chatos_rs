@@ -90,6 +90,7 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
     }
 
     private static let nativeDefinitions = NativeMCPCodeReadTools.toolDefinitions
+        + NativeMCPProjectGitReadTools.toolDefinitions
         + NativeMCPCodeWriteStore.toolDefinitions
         + NativeMCPTerminalStore.toolDefinitions
 
@@ -122,7 +123,7 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
     private static func skillBindingID(for toolName: String) -> String? {
         switch toolName {
         case "read_file_raw", "read_file_range", "list_dir", "search_text", "read_file",
-             "search_files", "open_file_in_pet":
+             "search_files", "open_file_in_pet", "project_git_snapshot", "project_git_diff":
             ProductToolSkillBindingID.projectRead
         case "open_edit_session", "stage_edit_batch", "commit_edit_session",
              "abort_edit_session":
@@ -158,6 +159,21 @@ extension NativeLocalConnectorService {
             throw NativePluginRuntimeError.invalidRequest("当前 Agent 会话没有绑定项目")
         }
         let projectRoot = resolvedProject.absoluteURL
+        if NativeMCPProjectGitReadTools.toolNames.contains(name) {
+            let result = try await NativeMCPProjectGitReadTools.call(
+                service: NativeProjectGitService(connector: self),
+                name: name,
+                arguments: arguments,
+                projectRoot: projectRoot
+            )
+            try await appendAgentBuiltinAudit(
+                name: name,
+                arguments: arguments,
+                result: result,
+                runContext: runContext
+            )
+            return result
+        }
         if NativeMCPCodeReadTools.toolDefinitions.contains(where: {
             $0.jsonObject?["name"]?.jsonString == name
         }) {

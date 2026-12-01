@@ -39,11 +39,12 @@ public enum LocalAgentTodoAuthorizationCatalog {
         let detail: String
         switch capability {
         case .projectRead:
-            toolNames = NativeMCPCodeReadTools.toolDefinitions.compactMap {
+            toolNames = (NativeMCPCodeReadTools.toolDefinitions
+                + NativeMCPProjectGitReadTools.toolDefinitions).compactMap {
                 $0.jsonObject?["name"]?.jsonString
             }
             displayName = "项目读取"
-            detail = "仅在当前任务绑定的项目目录内读取、列目录和搜索。"
+            detail = "仅在当前任务绑定的项目目录内读取、列目录、搜索和检查受限 Git 状态或差异。"
         case .projectWrite:
             toolNames = NativeMCPCodeWriteStore.toolDefinitions.compactMap {
                 $0.jsonObject?["name"]?.jsonString

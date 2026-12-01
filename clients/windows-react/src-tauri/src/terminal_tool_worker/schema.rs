@@ -76,6 +76,21 @@ pub(crate) fn terminal_tool_schemas() -> Vec<Value> {
 pub(crate) fn project_read_tool_schemas() -> Vec<Value> {
     vec![
         function(
+            "project_git_snapshot",
+            "读取当前项目的受限 Git 快照，包括分支、upstream、脱敏远端以及 staged、unstaged、untracked 变更。不会访问网络或修改仓库。",
+            json!({}),
+            &[],
+        ),
+        function(
+            "project_git_diff",
+            "读取当前 Git 快照中一个变更文件的受限 diff。path 必须精确来自 project_git_snapshot；不接受任意 Git 参数、ref 或命令。",
+            json!({
+                "path": {"type": "string", "minLength": 1, "maxLength": 16_384},
+                "staged": {"type": "boolean"}
+            }),
+            &["path", "staged"],
+        ),
+        function(
             "read_file_raw",
             "读取当前项目中的 UTF-8 文本文件。",
             json!({
@@ -295,6 +310,8 @@ mod tests {
             names,
             BTreeSet::from([
                 "list_dir".to_owned(),
+                "project_git_diff".to_owned(),
+                "project_git_snapshot".to_owned(),
                 "read_file".to_owned(),
                 "read_file_range".to_owned(),
                 "read_file_raw".to_owned(),

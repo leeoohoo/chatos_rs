@@ -333,6 +333,7 @@ pub(crate) fn trusted_local_hook_bundles(
                 runner_policy_version: 1,
                 installation_root: installation_root.clone(),
                 permissions: permissions.clone(),
+                task_policy: None,
                 hooks: summary.hooks,
                 enabled: true,
                 trusted_at_unix_ms,

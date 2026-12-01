@@ -86,6 +86,135 @@ impl LocalTaskProcessToolExecutor {
                         .is_some_and(|value| value.trim() == next_method)
             }))
     }
+
+    async fn validate_required_evidence(&self, run: &LocalAgentRunRecord) -> Result<(), String> {
+        let Some(git) = run.input.pointer("/required_evidence/git") else {
+            return Ok(());
+        };
+        if run
+            .input
+            .pointer("/required_evidence/schema_version")
+            .and_then(Value::as_u64)
+            != Some(1)
+        {
+            return Err("The Host-owned required evidence contract is invalid.".into());
+        }
+        let snapshot_tool = git
+            .get("snapshot_tool")
+            .and_then(Value::as_str)
+            .filter(|name| *name == "project_git_snapshot")
+            .ok_or_else(|| "The Host-owned Git snapshot contract is invalid.".to_string())?;
+        let snapshots = self
+            .runtime
+            .successful_tool_invocations_for_run_for_host_worker(
+                &run.owner_user_id,
+                &run.run_id,
+                snapshot_tool,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let snapshot = snapshots
+            .iter()
+            .rev()
+            .find_map(|record| record.result.as_ref())
+            .ok_or_else(|| {
+                "Required Git evidence is missing: project_git_snapshot must succeed before this Task can report success."
+                    .to_string()
+            })?;
+        if bool_field(snapshot, "truncated", "truncated") != Some(false) {
+            return Err(
+                "Required Git evidence is incomplete: the Git snapshot was truncated or malformed."
+                    .into(),
+            );
+        }
+        if git.get("require_repository").and_then(Value::as_bool) == Some(true)
+            && bool_field(snapshot, "is_repository", "isRepository") != Some(true)
+        {
+            return Err(
+                "Required Git evidence is unavailable: the Task did not obtain a repository snapshot. Report a blocked/replan outcome instead of success."
+                    .into(),
+            );
+        }
+        if git.get("diff_coverage").and_then(Value::as_str) != Some("all_current_changes") {
+            return Ok(());
+        }
+        let changes = snapshot
+            .get("changes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Required Git snapshot changes are malformed.".to_string())?;
+        let mut expected = BTreeSet::new();
+        for change in changes {
+            let path = change
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| "Required Git snapshot contains an invalid path.".to_string())?;
+            if bool_field(change, "has_staged_changes", "hasStagedChanges") == Some(true) {
+                expected.insert((path.to_string(), true));
+            }
+            if bool_field(change, "has_working_tree_changes", "hasWorkingTreeChanges") == Some(true)
+            {
+                expected.insert((path.to_string(), false));
+            }
+        }
+        let diff_tool = git
+            .get("diff_tool")
+            .and_then(Value::as_str)
+            .filter(|name| *name == "project_git_diff")
+            .ok_or_else(|| "The Host-owned Git diff contract is invalid.".to_string())?;
+        let diffs = self
+            .runtime
+            .successful_tool_invocations_for_run_for_host_worker(
+                &run.owner_user_id,
+                &run.run_id,
+                diff_tool,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        for record in diffs {
+            let Some(result) = record.result.as_ref() else {
+                continue;
+            };
+            if bool_field(result, "truncated", "truncated") != Some(false) {
+                continue;
+            }
+            let Some(argument_path) = record.arguments.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(argument_staged) = record.arguments.get("staged").and_then(Value::as_bool)
+            else {
+                continue;
+            };
+            if result.get("path").and_then(Value::as_str) == Some(argument_path)
+                && bool_field(result, "staged", "isStaged") == Some(argument_staged)
+                && result.get("content").and_then(Value::as_str).is_some()
+            {
+                expected.remove(&(argument_path.to_string(), argument_staged));
+            }
+        }
+        if expected.is_empty() {
+            Ok(())
+        } else {
+            let missing = expected
+                .iter()
+                .take(8)
+                .map(|(path, staged)| {
+                    format!("{}:{}", if *staged { "staged" } else { "working" }, path)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!(
+                "Required Git diff evidence is missing or truncated for: {missing}. Read every current snapshot change with project_git_diff before reporting success."
+            ))
+        }
+    }
+}
+
+fn bool_field(value: &Value, snake_case: &str, camel_case: &str) -> Option<bool> {
+    value
+        .get(snake_case)
+        .or_else(|| value.get(camel_case))
+        .and_then(Value::as_bool)
 }
 
 #[derive(Debug, Deserialize)]

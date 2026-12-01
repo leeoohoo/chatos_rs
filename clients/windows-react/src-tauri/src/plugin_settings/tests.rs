@@ -86,6 +86,7 @@ fn hook_bundle_fixture() -> LocalPluginHookBundleSpec {
         runner_policy_version: 1,
         installation_root: r"C:\ChatOS\Plugins\plugin-1".into(),
         permissions: vec!["process.spawn".into()],
+        task_policy: None,
         hooks: vec![chatos_local_agent_protocol::LocalPluginHookDefinition {
             hook_id: "SessionStart-0-0".into(),
             event: "SessionStart".into(),

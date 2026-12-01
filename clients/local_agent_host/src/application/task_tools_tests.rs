@@ -370,10 +370,10 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let valid = json!({
         "task_kind": "execution",
-        "title": "Inspect project evidence",
-        "objective": "Inspect the project and report evidence without changing it",
-        "expected_outputs": ["Evidence report"],
-        "acceptance_criteria": ["The report cites project evidence"],
+        "title": "Inspect Git evidence",
+        "objective": "Inspect Git status and diff without changing the repository",
+        "expected_outputs": ["Git evidence report"],
+        "acceptance_criteria": ["The report cites complete Git status and diff evidence"],
         "requires_execution": false,
         "enabled_builtin_kinds": ["CodeMaintainerRead"]
     });
@@ -444,6 +444,14 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
     assert_eq!(
         graph.tasks[0].input["tool_options"]["requires_execution"],
         false
+    );
+    assert_eq!(
+        graph.tasks[0].input["required_evidence"]["git"]["snapshot_tool"],
+        "project_git_snapshot"
+    );
+    assert_eq!(
+        graph.tasks[0].input["required_evidence"]["git"]["diff_coverage"],
+        "all_current_changes"
     );
 }
 

@@ -122,6 +122,11 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                         &run.input,
                     ));
                 }
+                if matches!(args.result_status, ReportedResultStatus::Succeeded) {
+                    if let Err(error) = self.validate_required_evidence(&run).await {
+                        return Ok(rejected_outcome_report(error, &run.input));
+                    }
+                }
                 // A successful Plugin call is neither necessary (an authorized fallback
                 // may satisfy research) nor sufficient (opening a session is not delivery).
                 // Validate the frozen acceptance contract instead of inventing a global

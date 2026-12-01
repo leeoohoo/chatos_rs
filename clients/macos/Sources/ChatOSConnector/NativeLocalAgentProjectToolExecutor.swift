@@ -222,8 +222,7 @@ struct NativeLocalAgentTaskToolAuthorization: Sendable {
     }
 
     func allows(_ toolName: String) -> Bool {
-        if ["read_file_raw", "read_file_range", "list_dir", "search_text", "read_file", "search_files"]
-            .contains(toolName) {
+        if NativeLocalAgentPlatformToolCatalog.projectReadOnlyToolNames.contains(toolName) {
             return enabledBuiltinKinds.contains("CodeMaintainerRead")
         }
         if NativeMCPCodeWriteStore.toolNames.contains(toolName) {
@@ -468,6 +467,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     private let pluginTools: NativeLocalAgentPluginToolExecutor
     private let remoteConnections: NativeMCPRemoteConnectionController?
     private let executionWorkspaces: NativeLocalAgentExecutionWorkspaceStore
+    private let gitService: NativeProjectGitService
 
     init(
         host: any LocalAgentHostClientServicing,
@@ -484,6 +484,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         self.terminalStore = terminalStore
         self.codeReadWorker = codeReadWorker
         self.executionWorkspaces = executionWorkspaces
+        gitService = .init(connector: connector)
         pluginTools = .init(connector: connector, host: host)
         remoteConnections = remoteConnectionProvider.map {
             NativeMCPRemoteConnectionController(provider: $0)
@@ -585,6 +586,13 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                         arguments: boundArguments
                     )
                 }
+            } else if NativeMCPProjectGitReadTools.toolNames.contains(invocation.toolName) {
+                result = try await NativeMCPProjectGitReadTools.call(
+                    service: gitService,
+                    name: invocation.toolName,
+                    arguments: nativeArguments,
+                    projectRoot: context.executionRootURL
+                )
             } else {
                 guard NativeMCPCodeReadTools.workerToolNames.contains(invocation.toolName) else {
                     throw NativeLocalAgentPlatformToolError.projectToolFailed

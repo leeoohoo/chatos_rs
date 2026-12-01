@@ -5,6 +5,80 @@ import Foundation
 import XCTest
 
 final class NativeProjectGitServiceTests: XCTestCase {
+    func testReadOnlyGitToolsExposeStagedUnstagedAndUntrackedEvidenceWithoutSecrets() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        try await context.service.initializeRepository(projectRoot: context.logicalRoot)
+        try configureIdentity(in: context.root)
+
+        let tracked = context.root.appendingPathComponent("tracked.txt")
+        try Data("staged\n".utf8).write(to: tracked)
+        try await context.service.stage(projectRoot: context.logicalRoot, paths: ["tracked.txt"])
+        let trackedHandle = try FileHandle(forWritingTo: tracked)
+        try trackedHandle.seekToEnd()
+        try trackedHandle.write(contentsOf: Data("working\n".utf8))
+        try trackedHandle.close()
+        try Data("untracked\n".utf8).write(
+            to: context.root.appendingPathComponent("untracked.txt")
+        )
+        try await context.service.saveRemote(
+            projectRoot: context.logicalRoot,
+            originalName: nil,
+            name: "origin",
+            url: "https://user:password@example.com/team/repo.git?token=secret#fragment"
+        )
+
+        let snapshot = try await NativeMCPProjectGitReadTools.call(
+            service: context.service,
+            name: "project_git_snapshot",
+            arguments: [:],
+            projectRoot: context.root
+        )
+        let serialized = snapshot.canonicalJSONString
+        XCTAssertTrue(serialized.contains("tracked.txt"))
+        XCTAssertTrue(serialized.contains("untracked.txt"))
+        XCTAssertTrue(serialized.contains("has_staged_changes"))
+        XCTAssertTrue(serialized.contains("has_working_tree_changes"))
+        XCTAssertTrue(serialized.contains("https://example.com/team/repo.git"))
+        XCTAssertFalse(serialized.contains("password"))
+        XCTAssertFalse(serialized.contains("token=secret"))
+        XCTAssertFalse(serialized.contains(context.root.path))
+
+        for (path, staged, expected) in [
+            ("tracked.txt", true, "+staged"),
+            ("tracked.txt", false, "+working"),
+            ("untracked.txt", false, "+untracked"),
+        ] {
+            let diff = try await NativeMCPProjectGitReadTools.call(
+                service: context.service,
+                name: "project_git_diff",
+                arguments: ["path": .string(path), "staged": .bool(staged)],
+                projectRoot: context.root
+            ).canonicalJSONString
+            XCTAssertTrue(diff.contains(expected), "missing \(expected) in \(diff)")
+            XCTAssertFalse(diff.contains(context.root.path))
+        }
+    }
+
+    func testReadOnlyGitToolRejectsPathsOutsideCurrentSnapshot() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        try await context.service.initializeRepository(projectRoot: context.logicalRoot)
+        do {
+            _ = try await NativeMCPProjectGitReadTools.call(
+                service: context.service,
+                name: "project_git_diff",
+                arguments: ["path": .string("../secret"), "staged": .bool(false)],
+                projectRoot: context.root
+            )
+            XCTFail("expected a path outside the current snapshot to be rejected")
+        } catch let error as NativeMCPProjectGitReadError {
+            guard case .changeNotInSnapshot = error else {
+                return XCTFail("unexpected error: \(error)")
+            }
+        }
+    }
+
     func testGitProcessRejectsOversizedOutputWithoutUnboundedAccumulation() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("chatos-git-output-\(UUID().uuidString)", isDirectory: true)
