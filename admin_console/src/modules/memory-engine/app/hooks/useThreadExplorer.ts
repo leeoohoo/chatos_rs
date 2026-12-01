@@ -105,6 +105,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
   const [threadRecordPageCursors, setThreadRecordPageCursors] =
     useState<Array<RecordListCursor | null>>([null]);
   const [threadSummaries, setThreadSummaries] = useState<EngineSummary[]>([]);
+  const [threadSummariesLoaded, setThreadSummariesLoaded] = useState(false);
   const [threadSummaryPage, setThreadSummaryPage] = useState(1);
   const [threadSummaryPageSize, setThreadSummaryPageSize] = useState(10);
   const [threadSummaryHasMore, setThreadSummaryHasMore] = useState(false);
@@ -148,6 +149,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     setThreadRecordScope({});
     setThreadRecordPageCursors([null]);
     setThreadSummaries([]);
+    setThreadSummariesLoaded(false);
     setThreadDetailLoading(false);
     setThreadSummaryPage(1);
     setThreadSummaryHasMore(false);
@@ -243,6 +245,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     try {
       if (tabKey === 'summaries') {
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         const page = pagination?.page ?? threadSummaryPage;
         const pageSize = Math.max(1, pagination?.pageSize ?? threadSummaryPageSize);
         const cursor = pagination && 'cursor' in pagination
@@ -272,6 +275,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
           return;
         }
         setThreadSummaries(summaries.items);
+        setThreadSummariesLoaded(true);
         setThreadSummaryPage(page);
         setThreadSummaryPageSize(pageSize);
         setThreadSummaryHasMore(summaries.has_more);
@@ -359,6 +363,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
       setThreadRecordPageSize(recordResult.pageSize);
       if (nextThreadKey !== selectedThreadKey || scopeChanged) {
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         setThreadSummaryPage(1);
         setThreadSummaryHasMore(false);
         setThreadSummaryPageCursors([null]);
@@ -424,6 +429,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         setThreadRecordPageCursors([null]);
         setThreadRecordPage(1);
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         setThreadSummaryPage(1);
         setThreadSummaryHasMore(false);
         setThreadSummaryPageCursors([null]);
@@ -698,6 +704,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         : threadRecordPage,
     ),
     threadSummaries,
+    threadSummariesLoaded,
     threadSummaryPage,
     threadSummaryPageSize,
     threadSummaryHasMore,

@@ -267,6 +267,9 @@ function recordsTable(props: ThreadWorkspaceProps) {
           },
         }}
         expandable={{
+          columnTitle: '详情',
+          columnWidth: 64,
+          expandRowByClick: true,
           expandedRowRender: (record) => (
             <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <div>
@@ -322,6 +325,9 @@ function summariesTable(props: ThreadWorkspaceProps) {
         }}
         scroll={{ x: 960, y: 'calc(100vh - 430px)' }}
         expandable={{
+          columnTitle: '详情',
+          columnWidth: 64,
+          expandRowByClick: true,
           expandedRowRender: (summary) => jsonBlock(summary),
         }}
       />
@@ -341,6 +347,9 @@ function memoriesTable(props: ThreadWorkspaceProps) {
         pagination={{ pageSize: 10 }}
         scroll={{ x: 980, y: 'calc(100vh - 430px)' }}
         expandable={{
+          columnTitle: '详情',
+          columnWidth: 64,
+          expandRowByClick: true,
           expandedRowRender: (memory) => jsonBlock(memory),
         }}
       />
@@ -357,7 +366,9 @@ function detailItems(props: ThreadWorkspaceProps): TabsProps['items'] {
     },
     {
       key: 'summaries',
-      label: `总结 (${props.threadSummaries.length})`,
+      label: props.threadSummariesLoaded
+        ? `总结 (${props.threadSummaries.length}${props.threadSummaryHasMore ? '+' : ''})`
+        : '总结（点击加载）',
       children: summariesTable(props),
     },
     ...(props.showMemories === false ? [] : [{

@@ -8,14 +8,16 @@ import type { DataSectionProps } from './data/types';
 export function DataSection(props: DataSectionProps) {
   return (
     <div className="engine-data-page">
-      <AgentFiltersCard
-        form={props.form}
-        initialValues={props.initialValues}
-        loading={props.loading}
-        onApplyFilters={props.onApplyFilters}
-        onResetFilters={props.onResetFilters}
-        onReload={props.onReload}
-      />
+      {!props.selectedAgent && (
+        <AgentFiltersCard
+          form={props.form}
+          initialValues={props.initialValues}
+          loading={props.loading}
+          onApplyFilters={props.onApplyFilters}
+          onResetFilters={props.onResetFilters}
+          onReload={props.onReload}
+        />
+      )}
       <AgentWorkspace {...props} />
     </div>
   );

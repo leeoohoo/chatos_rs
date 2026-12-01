@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-import { Card, Empty, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
+import { ArrowLeftOutlined } from '@ant-design/icons';
+import { Button, Card, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
 import type { TableColumnsType, TabsProps } from 'antd';
 import { useEffect, useState } from 'react';
 
@@ -76,7 +77,13 @@ function MemoryTable(props: {
   items: EngineSubjectMemory[];
   loading: boolean;
   emptyText: string;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  onPageChange: (page: number, pageSize: number) => void;
 }) {
+  const total = (props.page - 1) * props.pageSize +
+    props.items.length + (props.hasMore ? 1 : 0);
   return (
     <Table<EngineSubjectMemory>
       className="engine-fill-table"
@@ -84,10 +91,21 @@ function MemoryTable(props: {
       dataSource={props.items}
       loading={props.loading}
       columns={memoryColumns()}
-      pagination={{ pageSize: 10 }}
+      pagination={{
+        current: props.page,
+        pageSize: props.pageSize,
+        total,
+        showSizeChanger: true,
+        pageSizeOptions: [10, 20, 50, 100],
+        onChange: props.onPageChange,
+        showLessItems: true,
+      }}
       scroll={{ x: 900, y: 'calc(100vh - 470px)' }}
       locale={{ emptyText: props.emptyText }}
       expandable={{
+        columnTitle: '详情',
+        columnWidth: 64,
+        expandRowByClick: true,
         expandedRowRender: (memory) => (
           <pre className="engine-record-modal-pre">{formatStructuredText(memory)}</pre>
         ),
@@ -97,8 +115,8 @@ function MemoryTable(props: {
 }
 
 function agentColumns(
-  selected: EngineAgentDirectoryItem | null,
   labels: UserLabelMap,
+  onDetails: (agent: EngineAgentDirectoryItem) => void,
 ): TableColumnsType<EngineAgentDirectoryItem> {
   return [
     {
@@ -140,15 +158,12 @@ function agentColumns(
       render: toLocal,
     },
     {
-      title: '',
-      key: 'selected',
-      width: 1,
-      render: (_value, agent) =>
-        agent.agent_subject_id === selected?.agent_subject_id &&
-        agent.tenant_id === selected.tenant_id &&
-        agent.source_id === selected.source_id
-          ? <span aria-label="selected" />
-          : null,
+      title: '操作',
+      key: 'actions',
+      width: 90,
+      render: (_value, agent) => (
+        <Button type="link" onClick={() => onDetails(agent)}>详情</Button>
+      ),
     },
   ];
 }
@@ -215,7 +230,9 @@ function conversationIdentity(conversation: EngineAgentConversation): string {
   return conversation.thread_id;
 }
 
-function conversationColumns(): TableColumnsType<EngineAgentConversation> {
+function conversationColumns(
+  onDetails: (conversation: EngineAgentConversation) => void,
+): TableColumnsType<EngineAgentConversation> {
   return [
     {
       title: '范围 / Thread',
@@ -261,6 +278,14 @@ function conversationColumns(): TableColumnsType<EngineAgentConversation> {
       width: 180,
       render: toLocal,
     },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 90,
+      render: (_value, conversation) => (
+        <Button type="link" onClick={() => onDetails(conversation)}>详情</Button>
+      ),
+    },
   ];
 }
 
@@ -272,30 +297,65 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
   }, [props.selectedAgent?.agent_subject_id, props.selectedAgent?.tenant_id, props.selectedAgent?.source_id]);
 
   const agent = props.selectedAgent;
-  const detailItems: TabsProps['items'] = agent
-    ? [
+  const agentTotal = (props.agentPage - 1) * props.agentPageSize +
+    props.agents.length + (props.agentHasMore ? 1 : 0);
+  const conversationTotal = (props.conversationPage - 1) * props.conversationPageSize +
+    props.conversations.length + (props.conversationHasMore ? 1 : 0);
+
+  if (!agent) {
+    return (
+      <div className="engine-agent-workspace">
+        <Card className="engine-data-card" title="Agent 列表">
+          <Table<EngineAgentDirectoryItem>
+            className="engine-fill-table"
+            rowKey={(item) => `${item.tenant_id}::${item.source_id}::${item.agent_subject_id}`}
+            dataSource={props.agents}
+            loading={props.agentsLoading}
+            columns={agentColumns(props.tenantLabelsById ?? {}, props.onSelectAgent)}
+            pagination={{
+              current: props.agentPage,
+              pageSize: props.agentPageSize,
+              total: agentTotal,
+              showSizeChanger: true,
+              pageSizeOptions: [20, 50, 100],
+              onChange: props.onAgentPageChange,
+              showLessItems: true,
+            }}
+            scroll={{ x: 860, y: 'calc(100vh - 390px)' }}
+            locale={{ emptyText: '没有符合条件的 Agent' }}
+          />
+        </Card>
+      </div>
+    );
+  }
+
+  const detailItems: TabsProps['items'] = [
         {
           key: 'memories',
-          label: `Agent 记忆 (${props.agentMemories.length})`,
+          label: `Agent 记忆 (${agent.memory_count})`,
           children: (
             <div className="engine-data-tab-pane">
               <MemoryTable
                 items={props.agentMemories}
-                loading={props.agentDetailLoading}
+                loading={props.agentMemoriesLoading}
                 emptyText="该 Agent 尚未形成长期记忆"
+                page={props.agentMemoryPage}
+                pageSize={props.agentMemoryPageSize}
+                hasMore={props.agentMemoryHasMore}
+                onPageChange={props.onAgentMemoryPageChange}
               />
             </div>
           ),
         },
         {
           key: 'projects',
-          label: `项目 (${props.projects.length})`,
+          label: `项目 (${agent.project_count})`,
           children: (
             <div className="engine-agent-project-pane">
               <Table<EngineAgentProject>
                 rowKey="project_subject_id"
                 dataSource={props.projects}
-                loading={props.agentDetailLoading}
+                loading={props.projectsLoading}
                 columns={projectColumns()}
                 pagination={false}
                 scroll={{ x: 700, y: 220 }}
@@ -316,6 +376,10 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                   items={props.projectMemories}
                   loading={props.projectMemoriesLoading}
                   emptyText={props.selectedProject ? '该项目尚未形成项目总结' : '选择一个项目'}
+                  page={props.projectMemoryPage}
+                  pageSize={props.projectMemoryPageSize}
+                  hasMore={props.projectMemoryHasMore}
+                  onPageChange={props.onProjectMemoryPageChange}
                 />
               </div>
             </div>
@@ -323,10 +387,25 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
         },
         {
           key: 'threads',
-          label: `线程 (${props.conversations.length})`,
+          label: `线程 (${agent.thread_count})`,
           children: (
             <div className="engine-agent-thread-pane">
-              <div className="engine-agent-conversation-workspace">
+              {props.selectedConversation ? (
+                <div className="engine-agent-thread-detail">
+                  <Button
+                    icon={<ArrowLeftOutlined />}
+                    onClick={props.onCloseConversation}
+                  >
+                    返回线程列表
+                  </Button>
+                  <ThreadDetailWorkspace
+                    {...props}
+                    showMemories={false}
+                    title={`${conversationProjectName(props.selectedConversation)} · ${conversationKindLabel(props.selectedConversation.thread_kind)}`}
+                    extra={props.selectedConversation.conversation_id ?? props.selectedConversation.thread_id}
+                  />
+                </div>
+              ) : (
                 <Card className="engine-data-card" title="沟通层与执行层">
                   <Table<EngineAgentConversation>
                     className="engine-fill-table"
@@ -336,84 +415,57 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                       conversation.conversation_id ?? '',
                     ].join('::')}
                     dataSource={props.conversations}
-                    loading={props.agentDetailLoading}
-                    columns={conversationColumns()}
-                    pagination={{ pageSize: 20, showSizeChanger: true }}
+                    loading={props.conversationsLoading}
+                    columns={conversationColumns(props.onSelectConversation)}
+                    pagination={{
+                      current: props.conversationPage,
+                      pageSize: props.conversationPageSize,
+                      total: conversationTotal,
+                      showSizeChanger: true,
+                      pageSizeOptions: [20, 50, 100],
+                      onChange: props.onConversationPageChange,
+                      showLessItems: true,
+                    }}
                     scroll={{ x: 820, y: 'calc(100vh - 470px)' }}
-                    rowClassName={(conversation) =>
-                      conversation.thread_id === props.selectedConversation?.thread_id &&
-                      conversation.project_subject_id === props.selectedConversation?.project_subject_id &&
-                      conversation.conversation_id === props.selectedConversation?.conversation_id
-                        ? 'engine-thread-row engine-thread-row--selected'
-                        : 'engine-thread-row'
-                    }
-                    onRow={(conversation) => ({
-                      onClick: () => props.onSelectConversation(conversation),
-                    })}
                     locale={{ emptyText: '该 Agent 尚无线程记录' }}
                   />
                 </Card>
-                <ThreadDetailWorkspace
-                  {...props}
-                  showMemories={false}
-                  title={props.selectedConversation
-                    ? `${conversationProjectName(props.selectedConversation)} · ${conversationKindLabel(props.selectedConversation.thread_kind)}`
-                    : undefined}
-                  extra={props.selectedConversation?.conversation_id ?? props.selectedConversation?.thread_id}
-                  emptyText="选择一个 Thread 查看记录和总结"
-                />
-              </div>
+              )}
             </div>
           ),
         },
-      ]
-    : [];
+      ];
 
   return (
     <div className="engine-agent-workspace">
-      <Card className="engine-data-card" title={`Agent（${props.agents.length}）`}>
-        <Table<EngineAgentDirectoryItem>
-          className="engine-fill-table"
-          rowKey={(item) => `${item.tenant_id}::${item.source_id}::${item.agent_subject_id}`}
-          dataSource={props.agents}
-          loading={props.agentsLoading}
-          columns={agentColumns(agent, props.tenantLabelsById ?? {})}
-          pagination={{ pageSize: 20, showSizeChanger: true }}
-          scroll={{ x: 760, y: 'calc(100vh - 390px)' }}
-          rowClassName={(item) =>
-            item.agent_subject_id === agent?.agent_subject_id &&
-            item.tenant_id === agent.tenant_id &&
-            item.source_id === agent.source_id
-              ? 'engine-thread-row engine-thread-row--selected'
-              : 'engine-thread-row'
-          }
-          onRow={(item) => ({ onClick: () => props.onSelectAgent(item) })}
+      <Card
+        className="engine-data-card engine-agent-detail-card"
+        title={displayName(agent.agent_id, agent.display_name)}
+        extra={(
+          <Space>
+            <Text type="secondary" copyable>{agent.agent_subject_id}</Text>
+            <Button icon={<ArrowLeftOutlined />} onClick={props.onCloseAgent}>
+              返回 Agent 列表
+            </Button>
+          </Space>
+        )}
+      >
+        <div className="engine-agent-statistics">
+          <Statistic title="长期记忆" value={agent.memory_count} />
+          <Statistic title="参与项目" value={agent.project_count} />
+          <Statistic title="原始线程" value={agent.thread_count} />
+          <Statistic title="最近活动" value={toLocal(agent.updated_at)} />
+        </div>
+        <Tabs
+          className="engine-data-detail-tabs engine-agent-detail-tabs"
+          activeKey={activeTab}
+          onChange={(key) => {
+            setActiveTab(key);
+            props.onAgentTabChange(key as 'memories' | 'projects' | 'threads');
+          }}
+          items={detailItems}
         />
       </Card>
-      {agent ? (
-        <Card
-          className="engine-data-card engine-agent-detail-card"
-          title={displayName(agent.agent_id, agent.display_name)}
-          extra={<Text type="secondary" copyable>{agent.agent_subject_id}</Text>}
-        >
-          <div className="engine-agent-statistics">
-            <Statistic title="长期记忆" value={agent.memory_count} />
-            <Statistic title="参与项目" value={agent.project_count} />
-            <Statistic title="原始线程" value={props.conversations.length} />
-            <Statistic title="最近活动" value={toLocal(agent.updated_at)} />
-          </div>
-          <Tabs
-            className="engine-data-detail-tabs engine-agent-detail-tabs"
-            activeKey={activeTab}
-            onChange={setActiveTab}
-            items={detailItems}
-          />
-        </Card>
-      ) : (
-        <Card className="engine-data-card engine-data-card--empty">
-          <Empty description="没有符合条件的 Agent" />
-        </Card>
-      )}
     </div>
   );
 }

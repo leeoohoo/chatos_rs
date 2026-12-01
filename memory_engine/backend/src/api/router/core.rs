@@ -149,7 +149,8 @@ pub fn data_routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/memory-engine/v1/threads/{thread_id}/summaries",
-            post(summaries_api::list_thread_summaries),
+            get(summaries_api::admin_list_thread_summaries)
+                .post(summaries_api::list_thread_summaries),
         )
         .route(
             "/api/memory-engine/v1/summaries/query-by-thread-label",

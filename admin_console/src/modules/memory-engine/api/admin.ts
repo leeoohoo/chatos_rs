@@ -172,7 +172,7 @@ export const adminApi = {
 
   async listAgentConversations(
     agentSubjectId: string,
-    params: { tenant_id: string; source_id: string },
+    params: { tenant_id: string; source_id: string; limit?: number; offset?: number },
   ): Promise<EngineAgentConversation[]> {
     const { data } = await client.get(
       `/admin/agents/${encodeURIComponent(agentSubjectId)}/conversations`,

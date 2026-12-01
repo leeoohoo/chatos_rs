@@ -32,12 +32,12 @@ export function AgentFiltersCard(props: AgentFiltersCardProps) {
           <Form.Item label="Agent ID" name="agent_id">
             <Input allowClear placeholder="main-chat / approval agent" />
           </Form.Item>
-          <Form.Item label="返回数量" name="limit">
+          <Form.Item label="每页数量" name="limit">
             <InputNumber min={1} max={500} style={{ width: '100%' }} />
           </Form.Item>
           <div className="engine-agent-filter-actions">
             <Space wrap>
-              <Text type="secondary">先选 Agent，再查看它的记忆、项目与会话。</Text>
+              <Text type="secondary">点击 Agent 行内的“详情”进入记忆、项目与线程。</Text>
               <Button onClick={props.onResetFilters}>重置</Button>
               <Button
                 icon={<ReloadOutlined />}

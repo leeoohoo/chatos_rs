@@ -112,29 +112,54 @@ describe('useAgentExplorer', () => {
     vi.mocked(api.listThreadRecords).mockResolvedValue({ items: [], total: 0 });
   });
 
-  it('loads one agent as the entry point with its memory, projects and conversations', async () => {
+  it('loads only the Agent page until the user opens details and tabs', async () => {
     const { result } = renderHook(() => useAgentExplorer());
 
     await waitFor(() => {
-      expect(result.current.agentDetailLoading).toBe(false);
-      expect(result.current.selectedAgent?.agent_id).toBe('jiguli');
-      expect(result.current.projectMemories).toEqual([projectMemory]);
+      expect(result.current.agentsLoading).toBe(false);
+      expect(result.current.agents).toEqual([agent]);
     });
+    expect(result.current.selectedAgent).toBeNull();
+    expect(api.listAgents).toHaveBeenCalledWith({
+      tenant_id: '',
+      source_id: '',
+      agent_id: '',
+      limit: 21,
+      offset: 0,
+    });
+    expect(api.listSubjectMemories).not.toHaveBeenCalled();
+    expect(api.listAgentProjects).not.toHaveBeenCalled();
+    expect(api.listAgentConversations).not.toHaveBeenCalled();
 
+    await act(async () => {
+      await result.current.selectAgent(agent);
+    });
     expect(result.current.agentMemories).toEqual([agentMemory]);
+    expect(api.listSubjectMemories).toHaveBeenCalledWith('agent:jiguli', {
+      tenant_id: 'tenant-1',
+      source_id: 'chatos',
+      memory_type: 'agent_memory',
+      limit: 11,
+      offset: 0,
+    });
+    expect(api.listAgentProjects).not.toHaveBeenCalled();
+    expect(api.listAgentConversations).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.loadAgentTab('projects');
+      await result.current.loadAgentTab('threads');
+    });
     expect(result.current.projects).toEqual([project]);
     expect(result.current.conversations).toEqual([conversation]);
-    expect(result.current.selectedConversation).toEqual(conversation);
-    expect(api.listThreads).not.toHaveBeenCalled();
-    expect(api.listThreadRecords).toHaveBeenCalledWith(
-      'thread-1',
-      expect.objectContaining({
-        tenant_id: 'tenant-1',
-        source_id: 'chatos',
-        project_id: 'project:project-1',
-        conversation_id: 'conversation-1',
-      }),
-    );
+    expect(result.current.selectedConversation).toBeNull();
+    expect(api.getThread).not.toHaveBeenCalled();
+    expect(api.listThreadRecords).not.toHaveBeenCalled();
+    expect(api.listAgentConversations).toHaveBeenCalledWith('agent:jiguli', {
+      tenant_id: 'tenant-1',
+      source_id: 'chatos',
+      limit: 21,
+      offset: 0,
+    });
   });
 
   it('normalizes directory filters before querying', () => {
@@ -152,9 +177,25 @@ describe('useAgentExplorer', () => {
     });
   });
 
+  it('requests Agent pages from the server instead of slicing one large response', async () => {
+    const { result } = renderHook(() => useAgentExplorer());
+    await waitFor(() => expect(result.current.agentsLoading).toBe(false));
+    vi.mocked(api.listAgents).mockResolvedValueOnce([]);
+
+    await act(async () => {
+      await result.current.handleAgentPageChange(2, 20);
+    });
+
+    expect(api.listAgents).toHaveBeenLastCalledWith(expect.objectContaining({
+      limit: 21,
+      offset: 20,
+    }));
+    expect(result.current.agentPage).toBe(2);
+  });
+
   it('loads an independent Task thread without applying its source conversation id', async () => {
     const { result } = renderHook(() => useAgentExplorer());
-    await waitFor(() => expect(result.current.agentDetailLoading).toBe(false));
+    await waitFor(() => expect(result.current.agentsLoading).toBe(false));
     vi.mocked(api.getThread).mockResolvedValueOnce({ ...thread, id: 'task-thread-1' });
 
     await act(async () => {
@@ -178,7 +219,7 @@ describe('useAgentExplorer', () => {
 
   it('loads the Agent communication thread without private, group or project routing filters', async () => {
     const { result } = renderHook(() => useAgentExplorer());
-    await waitFor(() => expect(result.current.agentDetailLoading).toBe(false));
+    await waitFor(() => expect(result.current.agentsLoading).toBe(false));
     vi.mocked(api.getThread).mockResolvedValueOnce({
       ...thread,
       id: 'client-agent:agent:team-agent',

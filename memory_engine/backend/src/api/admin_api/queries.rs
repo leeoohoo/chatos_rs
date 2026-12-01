@@ -35,4 +35,6 @@ pub struct AgentDirectoryQuery {
 pub struct AgentProjectsQuery {
     pub tenant_id: Option<String>,
     pub source_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }

@@ -259,6 +259,8 @@ pub async fn list_agent_conversations(
     tenant_id: &str,
     source_id: &str,
     agent_subject_id: &str,
+    limit: i64,
+    offset: i64,
 ) -> Result<Vec<AgentConversationItem>, String> {
     let rows = sqlx::query_as::<_, AgentConversationRow>(
         "WITH matching_threads AS ( \
@@ -333,11 +335,13 @@ pub async fn list_agent_conversations(
              ON subject.tenant_id=grouped.tenant_id AND subject.source_id=grouped.source_id \
             AND subject.subject_id=grouped.project_subject_id \
           ORDER BY grouped.project_subject_id NULLS FIRST,grouped.updated_at DESC, \
-                   grouped.thread_id ASC,grouped.conversation_id ASC",
+                   grouped.thread_id ASC,grouped.conversation_id ASC LIMIT $4 OFFSET $5",
     )
     .bind(tenant_id)
     .bind(source_id)
     .bind(agent_subject_id)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(db)
     .await
     .map_err(|error| error.to_string())?;

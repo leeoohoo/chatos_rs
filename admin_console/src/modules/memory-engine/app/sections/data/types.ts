@@ -55,6 +55,7 @@ export type ThreadWorkspaceProps = {
   threadRecordMaxReachablePage: number;
   onThreadRecordPageChange: (page: number, pageSize: number) => void;
   threadSummaries: EngineSummary[];
+  threadSummariesLoaded: boolean;
   threadSummaryPage: number;
   threadSummaryPageSize: number;
   threadSummaryHasMore: boolean;
@@ -78,18 +79,39 @@ export type AgentFiltersCardProps = {
 export type AgentWorkspaceProps = ThreadWorkspaceProps & {
   agents: EngineAgentDirectoryItem[];
   agentsLoading: boolean;
+  agentPage: number;
+  agentPageSize: number;
+  agentHasMore: boolean;
+  onAgentPageChange: (page: number, pageSize: number) => void;
   selectedAgent: EngineAgentDirectoryItem | null;
   onSelectAgent: (agent: EngineAgentDirectoryItem) => void;
+  onCloseAgent: () => void;
+  onAgentTabChange: (tab: 'memories' | 'projects' | 'threads') => void;
   projects: EngineAgentProject[];
+  projectsLoading: boolean;
   conversations: EngineAgentConversation[];
+  conversationsLoading: boolean;
+  conversationPage: number;
+  conversationPageSize: number;
+  conversationHasMore: boolean;
+  onConversationPageChange: (page: number, pageSize: number) => void;
   selectedConversation: EngineAgentConversation | null;
   onSelectConversation: (conversation: EngineAgentConversation) => void;
+  onCloseConversation: () => void;
   selectedProject: EngineAgentProject | null;
   onSelectProject: (project: EngineAgentProject) => void;
   agentMemories: EngineSubjectMemory[];
+  agentMemoriesLoading: boolean;
+  agentMemoryPage: number;
+  agentMemoryPageSize: number;
+  agentMemoryHasMore: boolean;
+  onAgentMemoryPageChange: (page: number, pageSize: number) => void;
   projectMemories: EngineSubjectMemory[];
-  agentDetailLoading: boolean;
   projectMemoriesLoading: boolean;
+  projectMemoryPage: number;
+  projectMemoryPageSize: number;
+  projectMemoryHasMore: boolean;
+  onProjectMemoryPageChange: (page: number, pageSize: number) => void;
 };
 
 export type DataSectionProps = AgentFiltersCardProps & AgentWorkspaceProps;

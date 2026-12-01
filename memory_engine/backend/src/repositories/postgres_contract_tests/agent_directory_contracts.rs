@@ -324,10 +324,46 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
         &tenant,
         &source,
         &agent_subject,
+        20,
+        0,
     )
     .await
     .expect("list Agent conversations");
     assert_eq!(conversations.len(), 3);
+    let first_page = crate::repositories::agent_directory::list_agent_conversations(
+        &pool,
+        &tenant,
+        &source,
+        &agent_subject,
+        1,
+        0,
+    )
+    .await
+    .expect("list first Agent conversation page");
+    let second_page = crate::repositories::agent_directory::list_agent_conversations(
+        &pool,
+        &tenant,
+        &source,
+        &agent_subject,
+        1,
+        1,
+    )
+    .await
+    .expect("list second Agent conversation page");
+    assert_eq!(first_page.len(), 1);
+    assert_eq!(second_page.len(), 1);
+    assert_ne!(
+        (
+            &first_page[0].thread_id,
+            &first_page[0].project_subject_id,
+            &first_page[0].conversation_id,
+        ),
+        (
+            &second_page[0].thread_id,
+            &second_page[0].project_subject_id,
+            &second_page[0].conversation_id,
+        )
+    );
     let task = conversations
         .iter()
         .find(|item| item.thread_id == thread_id)
@@ -430,6 +466,8 @@ async fn agent_communication_is_one_thread_across_message_routes_and_projects() 
         &tenant,
         &source,
         &agent_subject,
+        20,
+        0,
     )
     .await
     .expect("list Agent communication thread");

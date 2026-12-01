@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -29,6 +29,23 @@ pub struct ListSummariesQuery {
     source_id: String,
     project_partition_key: String,
     runtime_context_assertion: String,
+    summary_type: Option<String>,
+    status: Option<String>,
+    level: Option<i64>,
+    after_level: Option<i64>,
+    after_created_at: Option<String>,
+    after_id: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminListSummariesQuery {
+    tenant_id: Option<String>,
+    source_id: Option<String>,
+    project_id: Option<String>,
+    #[serde(default)]
+    project_id_missing: bool,
     summary_type: Option<String>,
     status: Option<String>,
     level: Option<i64>,
@@ -150,6 +167,45 @@ pub async fn list_thread_summaries(
         summaries::list_thread_summaries(&state.pool, values)
             .await
             .map_err(internal_error)?;
+    Ok(Json(json!({ "items": items, "has_more": has_more })))
+}
+
+pub async fn admin_list_thread_summaries(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Path(thread_id): Path<String>,
+    Query(query): Query<AdminListSummariesQuery>,
+) -> Result<Json<serde_json::Value>, (axum::http::StatusCode, String)> {
+    let tenant_id = auth
+        .resolve_tenant_scope(query.tenant_id.as_deref())?
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "tenant_id is required".to_string()))?;
+    let source_id = query
+        .source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "source_id is required".to_string()))?;
+    let values = summaries::ListSummariesQuery {
+        thread_id: thread_id.as_str(),
+        tenant_id: Some(tenant_id.as_str()),
+        source_id: Some(source_id),
+        project_id: query.project_id.as_deref(),
+        project_id_missing: query.project_id_missing,
+        summary_type: query.summary_type.as_deref(),
+        status: query.status.as_deref(),
+        level: query.level,
+        after_level: query.after_level,
+        after_created_at: query.after_created_at.as_deref(),
+        after_id: query.after_id.as_deref(),
+        limit: query.limit.unwrap_or(100),
+        offset: query.offset.unwrap_or(0),
+    };
+    values
+        .cursor()
+        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
+    let (items, has_more) = summaries::list_thread_summaries(&state.pool, values)
+        .await
+        .map_err(internal_error)?;
     Ok(Json(json!({ "items": items, "has_more": has_more })))
 }
 

@@ -83,6 +83,8 @@ pub async fn list_agent_conversations(
         tenant_id.as_str(),
         source_id,
         agent_subject_id.as_str(),
+        query.limit.unwrap_or(20),
+        query.offset.unwrap_or(0),
     )
     .await
     .map_err(internal_error)?;

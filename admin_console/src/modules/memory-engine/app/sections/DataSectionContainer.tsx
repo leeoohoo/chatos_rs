@@ -93,18 +93,47 @@ export function DataSectionContainer(props: DataSectionContainerProps) {
       onReload={() => void agentExplorer.loadAgents()}
       agents={agentExplorer.agents}
       agentsLoading={agentExplorer.agentsLoading}
+      agentPage={agentExplorer.agentPage}
+      agentPageSize={agentExplorer.agentPageSize}
+      agentHasMore={agentExplorer.agentHasMore}
+      onAgentPageChange={(page, pageSize) =>
+        void agentExplorer.handleAgentPageChange(page, pageSize)
+      }
       selectedAgent={agentExplorer.selectedAgent}
       onSelectAgent={(agent) => void agentExplorer.selectAgent(agent)}
+      onCloseAgent={agentExplorer.closeAgentDetails}
+      onAgentTabChange={(tab) => void agentExplorer.loadAgentTab(tab)}
       projects={agentExplorer.projects}
+      projectsLoading={agentExplorer.projectsLoading}
       conversations={agentExplorer.conversations}
+      conversationsLoading={agentExplorer.conversationsLoading}
+      conversationPage={agentExplorer.conversationPage}
+      conversationPageSize={agentExplorer.conversationPageSize}
+      conversationHasMore={agentExplorer.conversationHasMore}
+      onConversationPageChange={(page, pageSize) =>
+        void agentExplorer.handleConversationPageChange(page, pageSize)
+      }
       selectedConversation={agentExplorer.selectedConversation}
       onSelectConversation={(conversation) => void agentExplorer.selectConversation(conversation)}
+      onCloseConversation={agentExplorer.closeConversation}
       selectedProject={agentExplorer.selectedProject}
       onSelectProject={(project) => void agentExplorer.selectProject(project)}
       agentMemories={agentExplorer.agentMemories}
+      agentMemoriesLoading={agentExplorer.agentMemoriesLoading}
+      agentMemoryPage={agentExplorer.agentMemoryPage}
+      agentMemoryPageSize={agentExplorer.agentMemoryPageSize}
+      agentMemoryHasMore={agentExplorer.agentMemoryHasMore}
+      onAgentMemoryPageChange={(page, pageSize) =>
+        void agentExplorer.handleAgentMemoryPageChange(page, pageSize)
+      }
       projectMemories={agentExplorer.projectMemories}
-      agentDetailLoading={agentExplorer.agentDetailLoading}
       projectMemoriesLoading={agentExplorer.projectMemoriesLoading}
+      projectMemoryPage={agentExplorer.projectMemoryPage}
+      projectMemoryPageSize={agentExplorer.projectMemoryPageSize}
+      projectMemoryHasMore={agentExplorer.projectMemoryHasMore}
+      onProjectMemoryPageChange={(page, pageSize) =>
+        void agentExplorer.handleProjectMemoryPageChange(page, pageSize)
+      }
       threads={threadExplorer.threads}
       tenantLabelsById={tenantLabelsById}
       threadPage={threadExplorer.threadPage}
@@ -127,6 +156,7 @@ export function DataSectionContainer(props: DataSectionContainerProps) {
         void threadExplorer.handleThreadRecordPageChange(page, pageSize)
       }
       threadSummaries={threadExplorer.threadSummaries}
+      threadSummariesLoaded={threadExplorer.threadSummariesLoaded}
       threadSummaryPage={threadExplorer.threadSummaryPage}
       threadSummaryPageSize={threadExplorer.threadSummaryPageSize}
       threadSummaryHasMore={threadExplorer.threadSummaryHasMore}
