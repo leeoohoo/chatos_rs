@@ -128,6 +128,35 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
     .await
     .expect("upsert shared main chat thread");
 
+    let unscoped_thread_id = format!("unscoped-main-chat-{suffix}");
+    crate::repositories::threads::upsert_thread(
+        &pool,
+        &unscoped_thread_id,
+        UpsertThreadRequest {
+            tenant_id: tenant.clone(),
+            source_id: source.clone(),
+            subject_id: agent_subject.clone(),
+            thread_type: "conversation".to_string(),
+            external_thread_id: Some(format!("unscoped-main-chat-external-{suffix}")),
+            title: Some("Older unscoped main chat".to_string()),
+            labels: Some(vec![
+                "memory-schema:v2".to_string(),
+                agent_subject.clone(),
+                "thread-kind:main_chat".to_string(),
+            ]),
+            metadata: Some(json!({
+                "agent_id": agent_id.clone(),
+                "thread_kind": "main_chat",
+            })),
+            status: None,
+            created_at: Some("2026-01-01T00:00:00Z".to_string()),
+            updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+            archived_at: None,
+        },
+    )
+    .await
+    .expect("upsert older unscoped main chat thread");
+
     let mut tx = pool
         .begin()
         .await
@@ -286,7 +315,7 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
     )
     .await
     .expect("list canonical Agent threads");
-    assert_eq!(agent_threads.len(), 2);
+    assert_eq!(agent_threads.len(), 3);
 
     let projects = crate::repositories::agent_directory::list_agent_projects(
         &pool,
@@ -326,7 +355,7 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
     )
     .await
     .expect("list Agent conversations");
-    assert_eq!(conversations.len(), 3);
+    assert_eq!(conversations.len(), 4);
     let first_page = crate::repositories::agent_directory::list_agent_conversations(
         &pool,
         &tenant,
@@ -349,6 +378,17 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
     .expect("list second Agent conversation page");
     assert_eq!(first_page.len(), 1);
     assert_eq!(second_page.len(), 1);
+    assert!(first_page[0].project_subject_id.is_some());
+    assert_eq!(
+        conversations.last().map(|item| item.thread_id.as_str()),
+        Some(unscoped_thread_id.as_str())
+    );
+    assert_eq!(
+        conversations
+            .last()
+            .and_then(|item| item.project_subject_id.as_deref()),
+        None
+    );
     assert_ne!(
         (
             &first_page[0].thread_id,

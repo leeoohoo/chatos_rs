@@ -191,8 +191,7 @@ function projectColumns(
 }
 
 function conversationProjectName(conversation: EngineAgentConversation): string {
-  if (conversation.thread_kind === 'agent_conversation') return '沟通层';
-  if (!conversation.project_subject_id) return 'Main Chat（无项目）';
+  if (!conversation.project_subject_id) return '无项目';
   return displayName(
     conversation.project_subject_id.replace(/^project:/, ''),
     conversation.project_display_name,
@@ -233,14 +232,28 @@ function conversationColumns(
 ): TableColumnsType<EngineAgentConversation> {
   return [
     {
-      title: '范围 / Thread',
+      title: 'Thread',
       key: 'conversation',
       render: (_value, conversation) => (
         <div className="engine-thread-cell">
-          <Text strong>{conversationProjectName(conversation)}</Text>
-          <Text type="secondary" copyable>
+          <Text copyable>
             {conversationIdentity(conversation)}
           </Text>
+        </div>
+      ),
+    },
+    {
+      title: '归属项目',
+      key: 'project',
+      width: 260,
+      render: (_value, conversation) => (
+        <div className="engine-thread-cell">
+          <Text strong>{conversationProjectName(conversation)}</Text>
+          {conversation.project_subject_id ? (
+            <Text type="secondary" copyable>
+              {conversation.project_subject_id.replace(/^project:/, '')}
+            </Text>
+          ) : null}
         </div>
       ),
     },
@@ -428,7 +441,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                       onChange: props.onConversationPageChange,
                       showLessItems: true,
                     }}
-                    scroll={{ x: 820, y: 'calc(100vh - 470px)' }}
+                    scroll={{ x: 1080, y: 'calc(100vh - 470px)' }}
                     locale={{ emptyText: '该 Agent 尚无线程记录' }}
                   />
                 </Card>

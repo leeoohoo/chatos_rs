@@ -273,8 +273,8 @@ pub async fn list_agent_conversations(
            LEFT JOIN engine_subjects subject \
              ON subject.tenant_id=grouped.tenant_id AND subject.source_id=grouped.source_id \
             AND subject.subject_id=grouped.project_subject_id \
-          ORDER BY grouped.project_subject_id NULLS FIRST,grouped.updated_at DESC, \
-                   grouped.thread_id ASC,grouped.conversation_id ASC LIMIT $4 OFFSET $5",
+          ORDER BY grouped.updated_at DESC,grouped.thread_id ASC,grouped.conversation_id ASC, \
+                   grouped.project_subject_id NULLS LAST LIMIT $4 OFFSET $5",
     )
     .bind(tenant_id)
     .bind(source_id)
