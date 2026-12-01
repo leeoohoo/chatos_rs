@@ -199,9 +199,6 @@ pub(super) fn memory_record(
         content: message.content.clone(),
         structured_payload: (!payload.is_empty()).then_some(Value::Object(payload)),
         metadata: Some(Value::Object(metadata)),
-        summary_status: None,
-        summary_id: None,
-        summarized_at: None,
         created_at: timestamp.to_rfc3339_opts(SecondsFormat::Millis, true),
     })
 }
