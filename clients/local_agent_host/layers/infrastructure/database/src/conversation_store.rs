@@ -358,6 +358,22 @@ impl LocalConversationStore for SqliteClientStorage {
             if let Some(resource) = conversation.resource.as_ref().filter(|resource| {
                 resource.kind == chatos_local_agent_protocol::LocalConversationResourceKind::Project
             }) {
+                if let Some(binding) =
+                    super::requirement_plan_store::latest_workflow_binding_for_scope(
+                        &mut connection,
+                        &turn.owner_user_id,
+                        &resource.resource_id,
+                        &turn.conversation_id,
+                    )
+                    .await?
+                {
+                    let input = bound_run.input.as_object_mut().ok_or_else(|| {
+                        ClientStorageError::InvalidState(
+                            "Main Chat input must be an object when binding workflow state".into(),
+                        )
+                    })?;
+                    input.insert("requirement_plan_binding".into(), binding);
+                }
                 if let Some(plan) = super::requirement_plan_store::latest_for_scope(
                     &mut connection,
                     &turn.owner_user_id,

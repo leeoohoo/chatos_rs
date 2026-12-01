@@ -923,13 +923,7 @@ impl TaskCreationDirective {
             TaskRoute::DurableTask if Self::has_authoritative_confirmed_plan(parent) => {
                 Self::Execution
             }
-            TaskRoute::DurableTask
-                if parent
-                    .input
-                    .pointer("/requirement_plan_binding/source_survey_id")
-                    .and_then(Value::as_str)
-                    .is_some() =>
-            {
+            TaskRoute::DurableTask if Self::has_pending_plan_binding(parent) => {
                 Self::AwaitingConfirmation
             }
             TaskRoute::DurableTask => Self::Planning,
@@ -967,6 +961,30 @@ impl TaskCreationDirective {
                 == plan
                     .and_then(|plan| plan.get("source_survey_id"))
                     .and_then(Value::as_str)
+    }
+
+    fn has_pending_plan_binding(parent: &LocalAgentRunRecord) -> bool {
+        let Some(binding) = parent
+            .input
+            .get("requirement_plan_binding")
+            .and_then(Value::as_object)
+        else {
+            return false;
+        };
+        if binding
+            .get("source_survey_id")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return false;
+        }
+        match binding.get("state").and_then(Value::as_str) {
+            // Legacy survey continuations did not carry a state. Preserve their
+            // existing AwaitingConfirmation behavior.
+            None => true,
+            Some("planning" | "pending_draft" | "draft") => true,
+            Some(_) => false,
+        }
     }
 
     const fn as_str(self) -> &'static str {

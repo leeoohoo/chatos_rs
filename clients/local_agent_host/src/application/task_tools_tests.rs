@@ -543,7 +543,8 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_c
         .unwrap()
         .unwrap();
     parent.input["requirement_plan_binding"] = json!({
-        "source_survey_id": "current-survey"
+        "source_survey_id": "current-survey",
+        "state": "pending_draft"
     });
 
     let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
@@ -554,6 +555,24 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_c
         directive.next_action(),
         "wait_for_current_plan_confirmation"
     );
+}
+
+#[tokio::test]
+async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() {
+    let runtime = runtime_with_parent_requirement_plan(None).await;
+    let mut parent = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
+    parent.input["requirement_plan_binding"] = json!({
+        "source_survey_id": "old-survey",
+        "state": "consumed"
+    });
+
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+
+    assert_eq!(directive, TaskCreationDirective::Planning);
 }
 
 #[tokio::test]

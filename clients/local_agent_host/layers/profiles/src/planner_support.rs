@@ -9,6 +9,7 @@ use chatos_ai_runtime::{
 };
 use chatos_local_agent_protocol::{
     task_acceptance_report_is_terminal, LocalAgentRunClaim, LocalConversationAttachmentSpec,
+    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -88,6 +89,15 @@ pub(super) fn main_chat_scoped_tools(mut tools: Vec<Value>, input: &Value) -> Ve
                 !name.starts_with("requirement_survey_") && !name.starts_with("requirement_plan_")
             })
         });
+    }
+    if input
+        .pointer("/requirement_plan_binding/state")
+        .and_then(Value::as_str)
+        == Some("pending_draft")
+    {
+        // The existing survey/plan stream owns this workflow. A new survey
+        // would duplicate the same unresolved decision instead of advancing it.
+        tools.retain(|tool| tool_name(tool) != Some("requirement_survey_create"));
     }
     tools
 }
@@ -332,6 +342,24 @@ pub(super) fn durable_step_input(
         reason = format!("{reason}_with_guidance");
     }
     Ok((history, reason))
+}
+
+/// `decide_task_route` is a control-plane phase, not part of the Main Chat
+/// model transcript. Once the Host has accepted that decision, the first
+/// Main Chat step must start again from the immutable current Turn input so it
+/// can compose a fresh Memory snapshot. Later Main Chat checkpoints no longer
+/// contain this route-only response and keep the normal durable-history rules.
+pub(super) fn checkpoint_is_task_route_phase(checkpoint: &Value) -> bool {
+    checkpoint
+        .pointer("/response/response_output_items")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("type").and_then(Value::as_str) == Some("function_call")
+                    && item.get("name").and_then(Value::as_str)
+                        == Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+            })
+        })
 }
 
 pub(super) fn initial_step_input(

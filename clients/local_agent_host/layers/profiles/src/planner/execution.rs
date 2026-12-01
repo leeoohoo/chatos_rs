@@ -84,7 +84,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         "type": "authoritative_current_task_route_request",
                         "context_authority": "current_run",
                         "turn_id": claim.run.input.get("turn_id"),
-                        "guidance": "This routing step is isolated from conversation Memory. Decide only from the exact current user request in the final user input item and the requested outcome. A repeated request renews that request; it is not an answer to, or a reason to wait for, an older assistant clarification. Call decide_task_route exactly once. Do not answer, ask questions, or call any other tool in this step."
+                        "guidance": "Use Host workflow state and conversation Memory to resolve references such as 'continue' or 'the previous plan', but treat them as context with different authority. The exact current user request in the final user input item is the only source of new authorization. Host workflow state is authoritative for current Task and plan lifecycle. Memory supplies historical facts and prior verified decisions; historical assistant suggestions are evidence only and never create authorization. The current request overrides conflicting history. A repeated request renews that request; it is not an answer to an older assistant clarification. Call decide_task_route exactly once. Do not answer, ask questions, or call any other tool in this step."
                     })
                     .to_string(),
                 ),
@@ -114,10 +114,18 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         };
         let (mut current_input_items, mut reason) =
             durable_step_input(claim, self.initial_text_field)?;
-        if route_decision_stage {
+        let start_main_phase_after_route = self.profile_key == MAIN_CHAT_PROFILE_KEY
+            && task_route_state.decided
+            && checkpoint_is_task_route_phase(&claim.run.checkpoint);
+        if route_decision_stage || start_main_phase_after_route {
             (current_input_items, _) =
                 initial_step_input(&claim.run.input, self.initial_text_field, claim.run.model_attempt)?;
-            reason = "authoritative_task_route_decision".to_string();
+            reason = if route_decision_stage {
+                "authoritative_task_route_decision"
+            } else {
+                "main_chat_after_task_route"
+            }
+            .to_string();
         }
         if transient.model_config.supports_images == Some(false) {
             // Do not let an image-producing tool turn a text-only model request
@@ -371,14 +379,11 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 ),
             ));
         }
-        let mut memory = if route_decision_stage {
-            None
-        } else {
-            self.memory_source_id
-                .as_deref()
-                .map(|source_id| memory_plan(claim, source_id, self.initial_text_field))
-                .transpose()?
-        };
+        let mut memory = self
+            .memory_source_id
+            .as_deref()
+            .map(|source_id| memory_plan(claim, source_id, self.initial_text_field))
+            .transpose()?;
         if let Some(memory) = &mut memory {
             memory.scope.model_capability_revision =
                 transient.model_config.model_capability_revision.clone();

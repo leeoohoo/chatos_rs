@@ -1,6 +1,10 @@
 use super::*;
-use chatos_ai_runtime::AiRuntime;
+use axum::extract::State;
+use axum::routing::post;
+use axum::{Json, Router};
+use chatos_ai_runtime::{build_contextual_input, AiRuntime, MemoryContextComposer};
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentRunStatus};
+use std::time::Duration;
 
 #[path = "planner_attachment_tests.rs"]
 mod attachment_tests;
@@ -31,6 +35,56 @@ impl LocalCapabilityResolver for RouteCapabilityResolver {
 
 struct RouteHookProvider {
     decided: bool,
+}
+
+async fn route_memory_composer(
+    memory_text: &str,
+) -> (MemoryContextComposer, tokio::task::JoinHandle<()>) {
+    let response = json!({
+        "thread_id": "conversation-1",
+        "blocks": [serde_json::to_value(memory_engine_sdk::ComposeContextBlock {
+            block_type: "agent_memory_recent".into(),
+            text: memory_text.into(),
+            ..Default::default()
+        }).expect("serialize memory block")],
+        "recent_records": [],
+        "meta": serde_json::to_value(memory_engine_sdk::ComposeContextMeta {
+            summary_count: 1,
+            ..Default::default()
+        }).expect("serialize memory meta")
+    });
+    async fn compose(State(response): State<Value>) -> Json<Value> {
+        Json(response)
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind route memory mock");
+    let address = listener.local_addr().expect("route memory mock address");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            Router::new()
+                .route("/api/memory-engine/v1/context/compose", post(compose))
+                .with_state(response),
+        )
+        .await;
+    });
+    let issuer = memory_engine_sdk::RuntimeContextAssertionIssuer::new(
+        "test-assertion-secret",
+        "test-key",
+        "test-issuer",
+        "test-identity",
+        60,
+    )
+    .expect("route memory assertion issuer");
+    let composer = MemoryContextComposer::new_direct(
+        format!("http://{address}"),
+        Duration::from_secs(1),
+        "chatos",
+    )
+    .expect("route memory composer")
+    .with_runtime_context_assertion_provider(issuer);
+    (composer, server)
 }
 
 #[async_trait]
@@ -70,6 +124,26 @@ fn plugin_installer_main_chat_exposes_installer_and_attachment_tools() {
             "plugin_installer_install_npm"
         ]
     );
+}
+
+#[test]
+fn pending_draft_removes_duplicate_survey_creation_from_main_chat() {
+    let tools = vec![
+        json!({"name": "requirement_survey_create"}),
+        json!({"name": "requirement_plan_save"}),
+        json!({"name": "create_task"}),
+    ];
+    let scoped = main_chat_scoped_tools(
+        tools,
+        &json!({
+            "requirement_plan_binding": {
+                "source_survey_id": "survey-current",
+                "state": "pending_draft"
+            }
+        }),
+    );
+    let names = scoped.iter().filter_map(tool_name).collect::<Vec<_>>();
+    assert_eq!(names, vec!["requirement_plan_save", "create_task"]);
 }
 
 #[test]
@@ -212,15 +286,17 @@ async fn planner_resolves_control_plane_state_for_the_run_owner() {
         OwnerCheckingModelResolver,
         OwnerCheckingCapabilityResolver,
     );
+    let mut current = claim(Value::Null, None);
+    current.run.input["agent_id"] = json!("jiguli");
     let prepared = planner
-        .prepare_ai_step(&claim(Value::Null, None))
+        .prepare_ai_step(&current)
         .await
         .expect("prepare owner-scoped step");
     assert_eq!(prepared.request.model_request.model, "test-model");
 }
 
 #[tokio::test]
-async fn required_task_route_is_decided_from_the_current_request_without_memory() {
+async fn required_task_route_uses_memory_as_non_authoritative_context() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         RouteCapabilityResolver,
@@ -229,13 +305,15 @@ async fn required_task_route_is_decided_from_the_current_request_without_memory(
     .with_memory_source_id("chatos")
     .unwrap();
 
+    let mut current = claim(Value::Null, None);
+    current.run.input["agent_id"] = json!("jiguli");
     let prepared = planner
-        .prepare_ai_step(&claim(Value::Null, None))
+        .prepare_ai_step(&current)
         .await
-        .expect("prepare isolated route decision");
+        .expect("prepare contextual route decision");
 
     assert_eq!(prepared.reason, "authoritative_task_route_decision");
-    assert!(prepared.request.memory_scope.is_none());
+    assert!(prepared.request.memory_scope.is_some());
     assert_eq!(
         prepared
             .request
@@ -255,6 +333,18 @@ async fn required_task_route_is_decided_from_the_current_request_without_memory(
         item.to_string()
             .contains("authoritative_current_task_route_request")
     }));
+    let route_contract = prepared
+        .request
+        .prefixed_input_items
+        .iter()
+        .find(|item| {
+            item.to_string()
+                .contains("authoritative_current_task_route_request")
+        })
+        .expect("route authority contract");
+    let contract = route_contract.to_string();
+    assert!(contract.contains("only source of new authorization"));
+    assert!(contract.contains("historical assistant suggestions"));
 }
 
 #[tokio::test]
@@ -267,7 +357,31 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
     .with_memory_source_id("chatos")
     .unwrap();
 
-    let mut current = claim(Value::Null, None);
+    let mut current = claim(
+        json!({
+            "response": {
+                "request_input_items": [
+                    {"role":"user", "content":"hello"},
+                    {"role":"system", "content":"[memory_engine_context] stale route snapshot"}
+                ],
+                "response_output_items": [{
+                    "type": "function_call",
+                    "call_id": "route-call-1",
+                    "name": "decide_task_route",
+                    "arguments": "{\"route\":\"direct_response\",\"reason\":\"test\"}"
+                }]
+            }
+        }),
+        Some(json!({
+            "type": "tool_results",
+            "invocations": [{
+                "call_id": "route-call-1",
+                "tool_name": "decide_task_route",
+                "status": "succeeded",
+                "result": {"accepted": true}
+            }]
+        })),
+    );
     current.run.input = json!({"message": "hello", "agent_id": "jiguli"});
     let prepared = planner
         .prepare_ai_step(&current)
@@ -275,6 +389,34 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
         .expect("prepare normal Main Chat step");
 
     assert!(prepared.request.memory_scope.is_some());
+    assert_eq!(prepared.reason, "main_chat_after_task_route");
+    assert_eq!(prepared.request.current_input_items.len(), 1);
+    let current_input = prepared.request.current_input_items[0].to_string();
+    assert!(current_input.contains("hello"));
+    assert!(!current_input.contains("decide_task_route"));
+    assert!(!current_input.contains("route-call-1"));
+    assert!(!current_input.contains("stale route snapshot"));
+    let (composer, server) = route_memory_composer("fresh verified callback evidence").await;
+    let final_input = build_contextual_input(
+        Some(&composer),
+        prepared.request.memory_scope.as_ref(),
+        &prepared.request.prefixed_input_items,
+        &prepared.request.current_input_items,
+        prepared.request.model_request.input.clone(),
+        prepared
+            .request
+            .runtime_options
+            .conversation_turn_id
+            .as_deref(),
+    )
+    .await
+    .expect("compose final Main Chat model input after route");
+    server.abort();
+    let final_text = final_input.to_string();
+    assert!(final_text.contains("[memory_engine_context]"));
+    assert!(final_text.contains("fresh verified callback evidence"));
+    assert!(!final_text.contains("stale route snapshot"));
+    assert!(!final_text.contains("route-call-1"));
     assert_eq!(
         prepared
             .request

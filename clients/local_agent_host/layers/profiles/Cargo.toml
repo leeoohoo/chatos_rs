@@ -20,4 +20,6 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+axum = "0.8"
+memory_engine_sdk = { path = "../../../../crates/memory_engine_sdk" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }

@@ -384,11 +384,13 @@ name = "chatos_agent_profiles"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chatos_ai_runtime",
  "chatos_local_agent_protocol",
  "chatos_local_agent_runtime",
  "chatos_mcp_runtime",
  "chrono",
+ "memory_engine_sdk",
  "serde",
  "serde_json",
  "sha2 0.10.9",

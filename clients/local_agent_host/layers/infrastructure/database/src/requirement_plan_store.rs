@@ -59,6 +59,7 @@ pub(super) async fn latest_for_scope(
     // requirement can accidentally inherit execution authority from an unrelated old plan.
     let query = format!("{SELECT} WHERE owner_user_id = ? AND project_resource_id = ? \
         AND source_conversation_id = ? AND confirmed_at_unix_ms IS NOT NULL \
+        AND consumed_at_unix_ms IS NULL \
         AND lifecycle_status = 'confirmed' AND rowid = (\
             SELECT candidate.rowid FROM local_requirement_plans candidate \
             WHERE candidate.owner_user_id = local_requirement_plans.owner_user_id \
@@ -77,6 +78,65 @@ pub(super) async fn latest_for_scope(
         .as_ref()
         .map(decode)
         .transpose()
+}
+
+/// Returns the latest workflow revision even when it is still a draft or has
+/// already been consumed. This is a non-authorizing binding: callers use it to
+/// prevent duplicate planning/survey workflows and to fence older confirmed
+/// revisions, never as permission to execute the plan.
+pub(super) async fn latest_workflow_binding_for_scope(
+    connection: &mut SqliteConnection,
+    owner: &str,
+    scope_id: &str,
+    conversation_id: &str,
+) -> Result<Option<Value>, ClientStorageError> {
+    let row = sqlx::query(
+        "SELECT plan_id, revision, workflow_id, lifecycle_status, markdown_sha256, \
+                source_survey_id, source_run_id, title, markdown, created_at_unix_ms, \
+                confirmed_at_unix_ms, consumed_at_unix_ms \
+         FROM local_requirement_plans \
+         WHERE owner_user_id = ? AND project_resource_id = ? \
+           AND source_conversation_id = ? \
+           AND lifecycle_status IN ('draft','confirmed','superseded') \
+         ORDER BY created_at_unix_ms DESC, revision DESC, plan_id DESC LIMIT 1",
+    )
+    .bind(owner)
+    .bind(scope_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let revision: i64 = row.try_get("revision").db()?;
+    let lifecycle_status: String = row.try_get("lifecycle_status").db()?;
+    let consumed_at_unix_ms: Option<i64> = row.try_get("consumed_at_unix_ms").db()?;
+    let state = if consumed_at_unix_ms.is_some() {
+        "consumed"
+    } else if lifecycle_status == "draft" {
+        "pending_draft"
+    } else {
+        lifecycle_status.as_str()
+    };
+    Ok(Some(json!({
+        "binding_version": 1,
+        "workflow_id": row.try_get::<Option<String>, _>("workflow_id").db()?,
+        "plan_id": row.try_get::<String, _>("plan_id").db()?,
+        "revision": u64::try_from(revision)
+            .map_err(|_| ClientStorageError::InvalidState("invalid plan revision".into()))?,
+        "markdown_sha256": row.try_get::<Option<String>, _>("markdown_sha256").db()?,
+        "source_survey_id": row.try_get::<String, _>("source_survey_id").db()?,
+        "source_run_id": row.try_get::<String, _>("source_run_id").db()?,
+        "state": state,
+        "lifecycle_status": lifecycle_status,
+        "title": row.try_get::<String, _>("title").db()?,
+        "markdown": row.try_get::<String, _>("markdown").db()?,
+        "created_at_unix_ms": row.try_get::<i64, _>("created_at_unix_ms").db()?,
+        "confirmed_at_unix_ms": row.try_get::<Option<i64>, _>("confirmed_at_unix_ms").db()?,
+        "consumed_at_unix_ms": consumed_at_unix_ms,
+        "context_authority": "host_workflow_state_non_authorizing_candidate"
+    })))
 }
 
 pub(super) async fn save(
@@ -693,8 +753,8 @@ pub(super) async fn freeze_for_graph(
         .fetch_one(&mut *connection)
         .await
         .db()?;
-        let lifecycle_status: Option<String> = sqlx::query_scalar(
-            "SELECT lifecycle_status FROM local_requirement_plans \
+        let lifecycle = sqlx::query(
+            "SELECT lifecycle_status, consumed_at_unix_ms FROM local_requirement_plans \
              WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
         )
         .bind(&plan.owner_user_id)
@@ -703,11 +763,23 @@ pub(super) async fn freeze_for_graph(
         .fetch_optional(&mut *connection)
         .await
         .db()?;
+        let lifecycle_status = lifecycle
+            .as_ref()
+            .map(|row| row.try_get::<String, _>("lifecycle_status"))
+            .transpose()
+            .db()?;
+        let consumed_at_unix_ms = lifecycle
+            .as_ref()
+            .map(|row| row.try_get::<Option<i64>, _>("consumed_at_unix_ms"))
+            .transpose()
+            .db()?
+            .flatten();
         if latest_revision != Some(plan.revision as i64)
             || lifecycle_status.as_deref() != Some("confirmed")
+            || consumed_at_unix_ms.is_some()
         {
             return Err(ClientStorageError::Conflict(
-                "requirement plan changed since this Main Chat started; review the current plan in a new turn before creating Tasks".into(),
+                "requirement plan changed or was already consumed since this Main Chat started; review the current workflow in a new turn before creating Tasks".into(),
             ));
         }
         if bound

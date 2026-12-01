@@ -406,6 +406,12 @@ impl LocalHookCoordinator {
             && policies
                 .iter()
                 .any(|policy| policy.require_confirmed_plan_before_execution);
+        let has_pending_draft = claim
+            .run
+            .input
+            .pointer("/requirement_plan_binding/state")
+            .and_then(Value::as_str)
+            == Some("pending_draft");
         let routes = self
             .runtime
             .successful_tool_invocations_for_run_for_host_worker(
@@ -420,6 +426,13 @@ impl LocalHookCoordinator {
             .and_then(|record| record.arguments.get("route"))
             .and_then(Value::as_str);
         if route == Some("direct_response") {
+            return Ok(None);
+        }
+        if route == Some("durable_task") && has_pending_draft {
+            // The existing workflow must be confirmed, revised, abandoned, or
+            // explicitly classified as unrelated. Never force a second
+            // Planning Task merely because the current Turn has no confirmed
+            // execution snapshot.
             return Ok(None);
         }
         let single_tasks = self

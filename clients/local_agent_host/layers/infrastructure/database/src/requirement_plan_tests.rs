@@ -778,19 +778,22 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
     )
     .await;
     let unrelated = start_project_turn(&storage, "project-chat", "unrelated", 14_000).await;
+    assert!(unrelated.run.input.get("requirement_plan").is_none());
     assert_eq!(
-        unrelated.run.input["requirement_plan"]["plan_id"],
+        unrelated.run.input["requirement_plan_binding"]["plan_id"],
         plan.plan_id
+    );
+    assert_eq!(
+        unrelated.run.input["requirement_plan_binding"]["state"],
+        "consumed"
     );
     let mut second = graph(&unrelated.turn.turn_id, "second-bound");
     let mut connection = storage.pool.acquire().await.unwrap();
-    crate::requirement_plan_store::freeze_for_graph(&mut connection, &mut second, 15_000)
-        .await
-        .unwrap();
-    assert_eq!(
-        second.tasks[0].input["requirement_plan"]["snapshot"]["plan_id"],
-        plan.plan_id
-    );
+    let error =
+        crate::requirement_plan_store::freeze_for_graph(&mut connection, &mut second, 15_000)
+            .await
+            .expect_err("consumed plan must not authorize unrelated work");
+    assert!(error.to_string().contains("already consumed"));
     drop(connection);
     let binding_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
@@ -798,7 +801,36 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
             .fetch_one(&storage.pool)
             .await
             .unwrap();
-    assert_eq!(binding_count, 2);
+    assert_eq!(binding_count, 1);
+}
+
+#[tokio::test]
+async fn a_new_turn_binds_the_pending_draft_without_inheriting_execution_authority() {
+    let (storage, plan) = fixture().await;
+
+    let next = start_project_turn(&storage, "project-chat", "review-draft", 5_000).await;
+
+    assert!(next.run.input.get("requirement_plan").is_none());
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["plan_id"],
+        plan.plan_id
+    );
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["revision"],
+        plan.revision
+    );
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["source_survey_id"],
+        plan.source_survey_id
+    );
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["state"],
+        "pending_draft"
+    );
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["context_authority"],
+        "host_workflow_state_non_authorizing_candidate"
+    );
 }
 
 #[tokio::test]
