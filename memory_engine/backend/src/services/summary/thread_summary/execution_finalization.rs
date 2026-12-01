@@ -96,6 +96,14 @@ pub(crate) async fn execute_prepared_thread_summary_job(
     let durable_fact_count =
         crate::models::structured_payload::durable_fact_count(&structured_payload)?;
     let no_durable_memory = durable_fact_count == 0;
+    let terminal_memory_merge_requested = selection.selected.iter().any(|record| {
+        record
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("memory_terminal_summary_requested"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    });
     let summary_text = if no_durable_memory {
         "No durable memory extracted from the covered source records.".to_string()
     } else {
@@ -142,6 +150,7 @@ pub(crate) async fn execute_prepared_thread_summary_job(
                 "generation_profile": THREAD_SUMMARY_GENERATION_PROFILE,
                 "no_durable_memory": no_durable_memory,
                 "durable_fact_count": durable_fact_count,
+                "terminal_memory_merge_requested": terminal_memory_merge_requested,
             })),
             generation_reason: "pending_records",
             generation_profile: THREAD_SUMMARY_GENERATION_PROFILE,

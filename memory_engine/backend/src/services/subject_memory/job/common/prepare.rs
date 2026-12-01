@@ -75,6 +75,7 @@ pub(crate) async fn prepare_subject_memory_job(
     let summary_selection = select_summary_batch(
         pending_summaries.as_slice(),
         settings.source_batch_token_limit,
+        req.memory_type == "project_summary",
     );
     let rollup_selection = select_rollup_batch(
         db,

@@ -11,6 +11,7 @@ use super::{PendingSourceSummary, RollupSelection};
 pub(crate) fn select_summary_batch(
     candidates: &[PendingSourceSummary],
     token_limit: i64,
+    flush_terminal_task: bool,
 ) -> Option<Vec<PendingSourceSummary>> {
     if candidates.is_empty() {
         return None;
@@ -20,7 +21,34 @@ pub(crate) fn select_summary_batch(
         .map(summary_to_subject_memory_block)
         .map(|text| estimate_tokens_text(text.as_str()))
         .collect::<Vec<_>>();
+    if flush_terminal_task {
+        if let Some(terminal_index) = candidates.iter().position(terminal_merge_requested) {
+            let terminal_thread_id = candidates[terminal_index].thread_id.as_str();
+            let (thread_candidates, thread_token_sizes): (Vec<_>, Vec<_>) = candidates
+                .iter()
+                .zip(token_sizes.iter().copied())
+                .take(terminal_index + 1)
+                .filter(|(candidate, _)| candidate.thread_id == terminal_thread_id)
+                .map(|(candidate, token_size)| (candidate.clone(), token_size))
+                .unzip();
+            return select_capped_batch(
+                thread_candidates.as_slice(),
+                thread_token_sizes.as_slice(),
+                token_limit,
+                1,
+            );
+        }
+    }
     select_bounded_batch(candidates, token_sizes.as_slice(), token_limit, 1)
+}
+
+fn terminal_merge_requested(summary: &PendingSourceSummary) -> bool {
+    summary
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("terminal_memory_merge_requested"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
 }
 
 pub(crate) async fn select_rollup_batch(
@@ -86,6 +114,18 @@ fn select_bounded_batch<T: Clone>(
     if token_sizes.iter().sum::<i64>() < token_limit {
         return None;
     }
+    select_capped_batch(candidates, token_sizes, token_limit, minimum_sources)
+}
+
+fn select_capped_batch<T: Clone>(
+    candidates: &[T],
+    token_sizes: &[i64],
+    token_limit: i64,
+    minimum_sources: usize,
+) -> Option<Vec<T>> {
+    if candidates.is_empty() || candidates.len() != token_sizes.len() {
+        return None;
+    }
     let mut selected = Vec::new();
     let mut selected_tokens = 0_i64;
     for (candidate, candidate_tokens) in candidates.iter().zip(token_sizes.iter().copied()) {
@@ -97,7 +137,7 @@ fn select_bounded_batch<T: Clone>(
         selected_tokens = selected_tokens.saturating_add(candidate_tokens);
         selected.push(candidate.clone());
     }
-    Some(selected)
+    (!selected.is_empty()).then_some(selected)
 }
 
 #[cfg(test)]
@@ -148,29 +188,55 @@ mod tests {
     }
 
     #[test]
-    fn terminal_task_summary_waits_for_subject_memory_policy_threshold() {
+    fn terminal_task_summary_flushes_into_project_memory_below_policy_threshold() {
         let mut terminal = pending_source_summary(1);
         terminal.metadata = Some(serde_json::json!({
             "terminal_memory_merge_requested": true,
         }));
 
-        assert!(select_summary_batch(&[terminal], 170_000).is_none());
+        let selected = select_summary_batch(&[terminal], 170_000, true)
+            .expect("terminal Task summary must flush into its project memory");
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "sum-1");
     }
 
     #[test]
-    fn terminal_task_summary_does_not_sweep_older_pending_summary_below_threshold() {
-        let ordinary = pending_source_summary(0);
+    fn terminal_task_flush_only_consumes_its_own_thread() {
+        let mut unrelated = pending_source_summary(0);
+        unrelated.thread_id = "other-thread".to_string();
+        let ordinary = pending_source_summary(1);
+        let mut terminal = pending_source_summary(1);
+        terminal.id = "sum-2".to_string();
+        terminal.metadata = Some(serde_json::json!({
+            "terminal_memory_merge_requested": true,
+        }));
+        let mut after_terminal = pending_source_summary(1);
+        after_terminal.id = "sum-3".to_string();
+
+        let selected = select_summary_batch(
+            &[unrelated, ordinary, terminal, after_terminal],
+            170_000,
+            true,
+        )
+        .expect("terminal Task summaries must flush");
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].id, "sum-1");
+        assert_eq!(selected[1].id, "sum-2");
+    }
+
+    #[test]
+    fn terminal_task_summary_does_not_bypass_agent_memory_threshold() {
         let mut terminal = pending_source_summary(1);
         terminal.metadata = Some(serde_json::json!({
             "terminal_memory_merge_requested": true,
         }));
 
-        assert!(select_summary_batch(&[ordinary, terminal], 170_000).is_none());
+        assert!(select_summary_batch(&[terminal], 170_000, false).is_none());
     }
 
     #[test]
     fn ordinary_summary_still_waits_for_subject_memory_policy_threshold() {
-        assert!(select_summary_batch(&[pending_source_summary(1)], 170_000).is_none());
+        assert!(select_summary_batch(&[pending_source_summary(1)], 170_000, true).is_none());
     }
 
     #[test]
