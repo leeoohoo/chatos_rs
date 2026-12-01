@@ -284,7 +284,7 @@ body,
 
 .engine-memory-fact-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -306,12 +306,18 @@ body,
 }
 
 .engine-memory-source-refs {
-  display: flex;
   min-width: 0;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e9ee;
+  color: #68777d;
+  cursor: pointer;
+}
+
+.engine-memory-source-refs > div {
+  display: flex;
   flex-direction: column;
   gap: 4px;
   padding-top: 8px;
-  border-top: 1px dashed #e2e9ee;
 }
 
 .engine-memory-source-refs .ant-typography {
@@ -559,6 +565,10 @@ body,
 }
 
 @media (max-width: 1200px) {
+  .engine-memory-fact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .engine-data-workspace {
     grid-template-columns: 1fr;
   }

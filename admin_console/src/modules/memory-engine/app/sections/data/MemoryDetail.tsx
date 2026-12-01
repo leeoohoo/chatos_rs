@@ -91,12 +91,14 @@ function MemoryFactCard({ fact }: { fact: MemoryFact }) {
         </Space>
       )}
       {fact.sourceRefs.length > 0 && (
-        <div className="engine-memory-source-refs">
-          <Text type="secondary">证据来源</Text>
-          {fact.sourceRefs.map((sourceRef) => (
-            <Text key={sourceRef} type="secondary" copyable>{sourceRef}</Text>
-          ))}
-        </div>
+        <details className="engine-memory-source-refs">
+          <summary>证据来源（{fact.sourceRefs.length}）</summary>
+          <div>
+            {fact.sourceRefs.map((sourceRef) => (
+              <Text key={sourceRef} type="secondary" copyable>{sourceRef}</Text>
+            ))}
+          </div>
+        </details>
       )}
     </Card>
   );
