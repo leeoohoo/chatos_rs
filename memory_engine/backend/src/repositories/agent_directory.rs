@@ -140,7 +140,7 @@ pub async fn list_agent_projects(
             WHERE thread.project_subject_id IS NOT NULL \
            UNION \
            SELECT thread.tenant_id,thread.source_id,thread.id, \
-                  GREATEST(thread.updated_at,record.created_at), \
+                  record.created_at, \
                   CASE WHEN BTRIM(record.data #>> '{metadata,memory_project_id}') LIKE 'project:%' \
                        THEN BTRIM(record.data #>> '{metadata,memory_project_id}') \
                        ELSE 'project:' || BTRIM(record.data #>> '{metadata,memory_project_id}') END \

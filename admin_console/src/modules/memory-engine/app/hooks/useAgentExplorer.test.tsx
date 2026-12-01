@@ -157,6 +157,16 @@ describe('useAgentExplorer', () => {
       limit: 21,
       offset: 0,
     });
+
+    await act(async () => {
+      await result.current.selectProject(project);
+    });
+    expect(result.current.selectedProject).toEqual(project);
+    expect(result.current.projectMemories).toEqual([projectMemory]);
+
+    act(() => result.current.closeProject());
+    expect(result.current.selectedProject).toBeNull();
+    expect(result.current.projectMemories).toEqual([]);
   });
 
   it('normalizes directory filters before querying', () => {

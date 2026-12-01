@@ -118,6 +118,7 @@ export function DataSectionContainer(props: DataSectionContainerProps) {
       onCloseConversation={agentExplorer.closeConversation}
       selectedProject={agentExplorer.selectedProject}
       onSelectProject={(project) => void agentExplorer.selectProject(project)}
+      onCloseProject={agentExplorer.closeProject}
       agentMemories={agentExplorer.agentMemories}
       agentMemoriesLoading={agentExplorer.agentMemoriesLoading}
       agentMemoryPage={agentExplorer.agentMemoryPage}

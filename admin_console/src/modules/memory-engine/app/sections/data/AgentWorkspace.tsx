@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 import { ArrowLeftOutlined } from '@ant-design/icons';
-import { Button, Card, Descriptions, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Descriptions, Drawer, Space, Table, Tabs, Tag, Typography } from 'antd';
 import type { TableColumnsType, TabsProps } from 'antd';
 import { useEffect, useState } from 'react';
 
@@ -17,7 +17,7 @@ import { MemoryDetail } from './MemoryDetail';
 import { ThreadDetailWorkspace } from './ThreadWorkspace';
 import type { AgentWorkspaceProps, UserLabelMap } from './types';
 
-const { Paragraph, Text, Title } = Typography;
+const { Paragraph, Text } = Typography;
 
 function displayName(value: string, explicit?: string | null): string {
   return explicit?.trim() || value;
@@ -82,6 +82,7 @@ function MemoryTable(props: {
   pageSize: number;
   hasMore: boolean;
   onPageChange: (page: number, pageSize: number) => void;
+  scrollY?: number | string;
 }) {
   const total = (props.page - 1) * props.pageSize +
     props.items.length + (props.hasMore ? 1 : 0);
@@ -101,7 +102,7 @@ function MemoryTable(props: {
         onChange: props.onPageChange,
         showLessItems: true,
       }}
-      scroll={{ x: 900, y: 'calc(100vh - 470px)' }}
+      scroll={{ x: 900, y: props.scrollY ?? 'calc(100vh - 470px)' }}
       locale={{ emptyText: props.emptyText }}
       expandable={{
         columnTitle: '详情',
@@ -157,7 +158,9 @@ function agentColumns(
   ];
 }
 
-function projectColumns(): TableColumnsType<EngineAgentProject> {
+function projectColumns(
+  onDetails: (project: EngineAgentProject) => void,
+): TableColumnsType<EngineAgentProject> {
   return [
     {
       title: '项目',
@@ -169,14 +172,20 @@ function projectColumns(): TableColumnsType<EngineAgentProject> {
         </div>
       ),
     },
-    { title: '原始线程', dataIndex: 'thread_count', key: 'thread_count', width: 100 },
-    { title: '总结', dataIndex: 'memory_count', key: 'memory_count', width: 90 },
     {
       title: '更新',
       dataIndex: 'updated_at',
       key: 'updated_at',
       width: 180,
       render: toLocal,
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 90,
+      render: (_value, project) => (
+        <Button type="link" onClick={() => onDetails(project)}>详情</Button>
+      ),
     },
   ];
 }
@@ -342,35 +351,39 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
           children: (
             <div className="engine-agent-project-pane">
               <Table<EngineAgentProject>
+                className="engine-fill-table"
                 rowKey="project_subject_id"
                 dataSource={props.projects}
                 loading={props.projectsLoading}
-                columns={projectColumns()}
+                columns={projectColumns(props.onSelectProject)}
                 pagination={false}
-                scroll={{ x: 700, y: 220 }}
-                rowClassName={(project) =>
-                  project.project_subject_id === props.selectedProject?.project_subject_id
-                    ? 'engine-thread-row engine-thread-row--selected'
-                    : 'engine-thread-row'
-                }
-                onRow={(project) => ({ onClick: () => props.onSelectProject(project) })}
+                scroll={{ x: 700, y: 'calc(100vh - 390px)' }}
+                locale={{ emptyText: '该 Agent 尚无项目记录' }}
               />
-              <div className="engine-agent-project-memory">
-                <Title level={5}>
-                  {props.selectedProject
-                    ? `${displayName(props.selectedProject.project_id, props.selectedProject.display_name)} · 项目总结`
-                    : '项目总结'}
-                </Title>
+              <Drawer
+                className="engine-project-memory-drawer"
+                title={props.selectedProject
+                  ? `${displayName(props.selectedProject.project_id, props.selectedProject.display_name)} · 项目总结`
+                  : '项目总结'}
+                extra={props.selectedProject
+                  ? <Text type="secondary" copyable>{props.selectedProject.project_id}</Text>
+                  : null}
+                open={Boolean(props.selectedProject)}
+                onClose={props.onCloseProject}
+                width="min(960px, calc(100vw - 48px))"
+                destroyOnHidden
+              >
                 <MemoryTable
                   items={props.projectMemories}
                   loading={props.projectMemoriesLoading}
-                  emptyText={props.selectedProject ? '该项目尚未形成项目总结' : '选择一个项目'}
+                  emptyText="该项目尚未形成项目总结"
                   page={props.projectMemoryPage}
                   pageSize={props.projectMemoryPageSize}
                   hasMore={props.projectMemoryHasMore}
                   onPageChange={props.onProjectMemoryPageChange}
+                  scrollY="calc(100vh - 250px)"
                 />
-              </div>
+              </Drawer>
             </div>
           ),
         },

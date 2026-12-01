@@ -393,6 +393,96 @@ async fn postgres_agent_directory_groups_memory_projects_and_threads() {
 }
 
 #[tokio::test]
+async fn shared_agent_thread_activity_does_not_refresh_older_projects() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let suffix = Uuid::new_v4().to_string();
+    let tenant = format!("tenant-{suffix}");
+    let source = format!("source-{suffix}");
+    let agent_subject = format!("agent:shared-thread-{suffix}");
+    let thread_id = format!("client-agent:{agent_subject}");
+    let old_project_id = format!("old-project-{suffix}");
+    let current_project_id = format!("current-project-{suffix}");
+    let old_activity = "2026-01-02T03:04:05Z";
+    let current_activity = "2026-02-03T04:05:06Z";
+
+    crate::repositories::threads::upsert_thread(
+        &pool,
+        &thread_id,
+        UpsertThreadRequest {
+            tenant_id: tenant.clone(),
+            source_id: source.clone(),
+            subject_id: agent_subject.clone(),
+            thread_type: "conversation".to_string(),
+            external_thread_id: Some(thread_id.clone()),
+            title: Some("Shared Agent thread".to_string()),
+            labels: Some(vec![
+                "memory-schema:v2".to_string(),
+                agent_subject.clone(),
+                "thread-kind:main_chat".to_string(),
+            ]),
+            metadata: None,
+            status: None,
+            created_at: Some(old_activity.to_string()),
+            updated_at: Some(current_activity.to_string()),
+            archived_at: None,
+        },
+    )
+    .await
+    .expect("upsert shared Agent thread");
+
+    let mut tx = pool.begin().await.expect("begin shared thread records");
+    for (project_id, created_at) in [
+        (old_project_id.as_str(), old_activity),
+        (current_project_id.as_str(), current_activity),
+    ] {
+        crate::repositories::records::upsert_record_row(
+            &mut tx,
+            &EngineRecord {
+                id: format!("record-{project_id}"),
+                thread_id: thread_id.clone(),
+                tenant_id: tenant.clone(),
+                source_id: source.clone(),
+                external_record_id: None,
+                role: "user".to_string(),
+                record_type: "message".to_string(),
+                content: format!("Activity for {project_id}"),
+                structured_payload: None,
+                metadata: Some(json!({"memory_project_id": project_id})),
+                summary_status: "pending".to_string(),
+                summary_id: None,
+                summarized_at: None,
+                created_at: created_at.to_string(),
+            },
+        )
+        .await
+        .expect("upsert project record");
+    }
+    tx.commit().await.expect("commit shared thread records");
+
+    let projects = crate::repositories::agent_directory::list_agent_projects(
+        &pool,
+        &tenant,
+        &source,
+        &agent_subject,
+    )
+    .await
+    .expect("list projects from shared Agent thread");
+
+    let old_project = projects
+        .iter()
+        .find(|project| project.project_id == old_project_id)
+        .expect("older project");
+    assert_eq!(old_project.updated_at, "2026-01-02T03:04:05+00:00");
+    let current_project = projects
+        .iter()
+        .find(|project| project.project_id == current_project_id)
+        .expect("current project");
+    assert_eq!(current_project.updated_at, "2026-02-03T04:05:06+00:00");
+}
+
+#[tokio::test]
 async fn agent_communication_is_one_thread_across_message_routes_and_projects() {
     let Some(pool) = pool().await else {
         return;

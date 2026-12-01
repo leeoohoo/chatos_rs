@@ -100,6 +100,7 @@ export type AgentWorkspaceProps = ThreadWorkspaceProps & {
   onCloseConversation: () => void;
   selectedProject: EngineAgentProject | null;
   onSelectProject: (project: EngineAgentProject) => void;
+  onCloseProject: () => void;
   agentMemories: EngineSubjectMemory[];
   agentMemoriesLoading: boolean;
   agentMemoryPage: number;

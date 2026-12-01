@@ -97,6 +97,15 @@ export function useAgentExplorer(options?: AgentExplorerOptions) {
     threadExplorer.clearThreadDetails();
   };
 
+  const clearProject = () => {
+    projectRequestRef.current += 1;
+    setSelectedProject(null);
+    setProjectMemories([]);
+    setProjectMemoryPage(1);
+    setProjectMemoryHasMore(false);
+    setProjectMemoriesLoading(false);
+  };
+
   const clearAgentDetails = () => {
     detailRequestRef.current += 1;
     projectRequestRef.current += 1;
@@ -409,6 +418,7 @@ export function useAgentExplorer(options?: AgentExplorerOptions) {
     closeAgentDetails: clearAgentDetails,
     loadAgentTab,
     selectProject: loadProjectMemories,
+    closeProject: clearProject,
     selectConversation,
     closeConversation: clearConversation,
     handleAgentPageChange,

@@ -344,21 +344,12 @@ body,
 .engine-agent-project-pane {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-rows: minmax(180px, 0.7fr) minmax(260px, 1.3fr);
-  gap: 14px;
+  display: flex;
 }
 
-.engine-agent-project-memory {
+.engine-project-memory-drawer .ant-drawer-body {
   min-height: 0;
   display: flex;
-  flex-direction: column;
-  padding-top: 4px;
-  border-top: 1px solid #e2e9ee;
-}
-
-.engine-agent-project-memory .ant-typography {
-  flex: 0 0 auto;
 }
 
 .engine-agent-thread-pane {
