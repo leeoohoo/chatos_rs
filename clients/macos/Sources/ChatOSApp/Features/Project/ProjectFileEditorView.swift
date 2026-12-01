@@ -269,6 +269,18 @@ enum ProjectImagePreviewLoader {
     private static let maximumSourcePixelCount = 64_000_000
     private static let maximumDisplayPixelSize = 4_096
 
+    @MainActor
+    static func decodeSVG(content: String) -> NSImage? {
+        MarkdownInlineSVGRenderer.image(
+            from: content,
+            maximumSourceBytes: maximumSourceBytes,
+            maximumDisplaySize: NSSize(
+                width: maximumDisplayPixelSize,
+                height: maximumDisplayPixelSize
+            )
+        )
+    }
+
     static func decode(
         content: String,
         isBinary: Bool,
@@ -396,6 +408,14 @@ private struct ProjectImagePreview: View {
             }
             let content = file.content
             let isBinary = file.isBinary
+            if file.isSVGPreview {
+                guard let decoded = ProjectImagePreviewLoader.decodeSVG(content: content) else {
+                    loadFailed = true
+                    return
+                }
+                image = decoded
+                return
+            }
             let decoded: AppDecodedThumbnail?
             do {
                 decoded = try await ProjectImagePreviewLoader.decode(
@@ -404,7 +424,10 @@ private struct ProjectImagePreview: View {
                     sourceFileURL: file.sourceFileURL,
                     ownerUserID: ownerUserID
                 )
+            } catch is CancellationError {
+                return
             } catch {
+                loadFailed = true
                 return
             }
             guard !Task.isCancelled else { return }
@@ -456,6 +479,10 @@ private extension ProjectFileContent {
             return true
         }
         return false
+    }
+
+    var isSVGPreview: Bool {
+        URL(fileURLWithPath: name).pathExtension.lowercased() == "svg"
     }
 
     func loadImagePreviewData() async -> Data? {

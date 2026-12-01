@@ -6,6 +6,20 @@ import XCTest
 @testable import ChatOSApp
 
 final class ProjectImagePreviewLoaderTests: XCTestCase {
+    @MainActor
+    func testProjectSVGPreviewUsesNativeVectorRenderer() throws {
+        let svg = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+          <rect width="120" height="60" fill="#f00"/>
+        </svg>
+        """
+
+        let image = try XCTUnwrap(ProjectImagePreviewLoader.decodeSVG(content: svg))
+
+        XCTAssertEqual(image.size, NSSize(width: 120, height: 60))
+    }
+
     func testProjectImagePreviewMaterializesInlineSourceForWorker() async throws {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,

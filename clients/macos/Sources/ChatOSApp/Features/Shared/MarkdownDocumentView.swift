@@ -796,23 +796,54 @@ enum MarkdownInlineSVGRenderer {
         let key = source as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
+        guard let image = image(
+            from: source,
+            maximumSourceBytes: maximumSourceBytes,
+            maximumDisplaySize: maximumDisplaySize
+        ) else { return nil }
+
+        cache.setObject(image, forKey: key, cost: max(source.utf8.count, 1))
+        return image
+    }
+
+    static func image(
+        from source: String,
+        maximumSourceBytes: Int,
+        maximumDisplaySize: NSSize
+    ) -> NSImage? {
+        guard maximumSourceBytes > 0 else { return nil }
+
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let svgStart = trimmed.range(of: "<svg", options: .caseInsensitive)
+        let prefix = svgStart.map { trimmed[..<$0.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !trimmed.isEmpty,
               trimmed.utf8.count <= maximumSourceBytes,
-              trimmed.range(of: "<svg", options: [.caseInsensitive, .anchored]) != nil,
+              svgStart != nil,
+              prefix?.isEmpty == true || (prefix?.hasPrefix("<?xml") == true && prefix?.hasSuffix("?>") == true),
               trimmed.range(of: "</svg>", options: [.caseInsensitive, .backwards]) != nil,
               isPassiveStandaloneSVG(trimmed),
               let image = NSImage(data: Data(trimmed.utf8)),
-              let displaySize = boundedDisplaySize(image.size) else { return nil }
+              let displaySize = boundedDisplaySize(
+                image.size,
+                maximumDisplaySize: maximumDisplaySize
+              ) else { return nil }
 
         image.size = displaySize
-        cache.setObject(image, forKey: key, cost: max(trimmed.utf8.count, 1))
         return image
     }
 
     static func boundedDisplaySize(_ sourceSize: NSSize) -> NSSize? {
+        boundedDisplaySize(sourceSize, maximumDisplaySize: maximumDisplaySize)
+    }
+
+    private static func boundedDisplaySize(
+        _ sourceSize: NSSize,
+        maximumDisplaySize: NSSize
+    ) -> NSSize? {
         guard sourceSize.width.isFinite, sourceSize.height.isFinite,
-              sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+              sourceSize.width > 0, sourceSize.height > 0,
+              maximumDisplaySize.width.isFinite, maximumDisplaySize.height.isFinite,
+              maximumDisplaySize.width > 0, maximumDisplaySize.height > 0 else { return nil }
         let scale = min(
             1,
             min(
