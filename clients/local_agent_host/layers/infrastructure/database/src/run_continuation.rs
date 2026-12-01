@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use sqlx::SqliteConnection;
 use std::collections::{HashMap, HashSet};
 
-/// Preserve an unconsumed tool continuation when a reviewed Run is resumed. Hosts released
-/// before this repair may already have cleared it, so reconstruct it from the durable tool
-/// invocations that correspond exactly to the latest checkpoint's function calls.
+/// Preserve an unconsumed tool continuation whenever a Run is resumed. Waiting workflows and
+/// older Hosts may have cleared it, so reconstruct it from the durable tool invocations that
+/// correspond exactly to the latest checkpoint's function calls.
 pub(super) async fn for_resume(
     connection: &mut SqliteConnection,
     run: &LocalAgentRunRecord,
@@ -18,9 +18,6 @@ pub(super) async fn for_resume(
     let ask_user_resume = run.status == LocalAgentRunStatus::WaitingUser
         && requested.get("reason").and_then(Value::as_str) == Some("ask_user_submitted")
         && requested.pointer("/input/source").and_then(Value::as_str) == Some("ask_user");
-    if run.status == LocalAgentRunStatus::WaitingUser && !ask_user_resume {
-        return Ok(requested.clone());
-    }
     let tool_results = match run.continuation_input.as_ref() {
         Some(existing) if existing.get("type").and_then(Value::as_str) == Some("tool_results") => {
             Some(existing.clone())
@@ -465,5 +462,59 @@ mod tests {
         assert_eq!(result["invocations"][1]["call_id"], "call-ask");
         assert_eq!(result["invocations"][1]["result"]["selection"], "yes");
         assert_eq!(result["invocations"][1]["result"]["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn waiting_plan_guidance_restores_the_saved_plan_output_before_the_message() {
+        let storage = SqliteClientStorage::connect_memory()
+            .await
+            .expect("storage");
+        let mut run = historical_run();
+        run.status = LocalAgentRunStatus::WaitingUser;
+        run.checkpoint = json!({"response":{"response_output_items":[{
+            "type":"function_call",
+            "call_id":"call-plan",
+            "name":"requirement_plan_save",
+            "arguments":"{}"
+        }]}});
+        storage
+            .create_run(
+                &IdempotentCommand {
+                    command_id: "create-waiting-plan-run".into(),
+                    request_fingerprint: "create-waiting-plan-run".into(),
+                    persist_receipt: true,
+                },
+                &run,
+                "event-created",
+            )
+            .await
+            .expect("create run");
+        sqlx::query(
+            "INSERT INTO local_agent_tool_invocations(\
+             invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
+             side_effecting, status, result_json, error_text, version, claim_token, \
+             claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
+             VALUES('invocation-plan', ?, 'batch-plan', 'call-plan', \
+             'requirement_plan_save', '{}', 1, 'succeeded', ?, NULL, 3, NULL, NULL, 1500, 1600)",
+        )
+        .bind(&run.run_id)
+        .bind(r#"{"plan":{"revision":2},"requires_user_confirmation":true}"#)
+        .execute(&storage.pool)
+        .await
+        .expect("insert completed invocation");
+        let requested = json!({
+            "type":"guidance",
+            "guidance":[{"message":"try again", "attachments":[]}]
+        });
+        let mut connection = storage.pool.acquire().await.expect("connection");
+
+        let result = for_resume(&mut connection, &run, &requested)
+            .await
+            .expect("rebuild plan continuation");
+
+        assert_eq!(result["type"], "tool_results");
+        assert_eq!(result["invocations"][0]["call_id"], "call-plan");
+        assert_eq!(result["invocations"][0]["result"]["plan"]["revision"], 2);
+        assert_eq!(result["guidance"][0]["message"], "try again");
     }
 }

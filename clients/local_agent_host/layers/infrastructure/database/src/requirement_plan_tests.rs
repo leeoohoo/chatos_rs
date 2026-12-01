@@ -198,7 +198,12 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
                         requires_approval: false,
                     }],
                 }),
-                checkpoint: None,
+                checkpoint: Some(json!({"response":{"response_output_items":[{
+                    "type":"function_call",
+                    "call_id":"save-plan",
+                    "name":LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
+                    "arguments":json!({"expected_revision":0,"markdown":markdown}).to_string()
+                }]}})),
                 clear_continuation_input: true,
                 terminal_outcome: None,
                 event_id: "plan-tool-requested".into(),
@@ -261,6 +266,14 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
         .unwrap();
     assert_eq!(committed.run.status, LocalAgentRunStatus::WaitingUser);
     assert!(committed.run.continuation_input.is_none());
+    assert_eq!(
+        committed
+            .run
+            .checkpoint
+            .pointer("/response/response_output_items/0/call_id")
+            .and_then(Value::as_str),
+        Some("save-plan")
+    );
     let waiting_events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_agent_events \
          WHERE run_id = ? AND event_type = 'requirement_plan_waiting'",
@@ -302,10 +315,18 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
     assert_eq!(confirmed_status, "plan_confirmed");
     let resumed = storage.get_run(&started.run.run_id).await.unwrap().unwrap();
     assert_eq!(resumed.status, LocalAgentRunStatus::ContinuationReady);
+    let continuation = resumed.continuation_input.as_ref().unwrap();
+    assert_eq!(continuation["type"], "tool_results");
+    assert_eq!(continuation["invocations"][0]["call_id"], "save-plan");
+    assert_eq!(continuation["invocations"][0]["status"], "succeeded");
     assert_eq!(
-        resumed.continuation_input.as_ref().unwrap()["reason"],
-        "requirement_plan_confirmed"
+        continuation["guidance"][0]["role"], "system",
+        "plan confirmation is workflow control, not a user message"
     );
+    assert!(continuation["guidance"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("requirement_plan_confirmed"));
 }
 
 fn graph(turn_id: &str, suffix: &str) -> CreateTaskGraphCommand {
