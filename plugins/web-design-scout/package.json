@@ -1,0 +1,43 @@
+{
+  "name": "@chatos/web-design-scout",
+  "version": "0.1.2",
+  "description": "AI design-reference library and browser-guided SVG/static-site workflow.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "chatos-web-design-scout": "bin/chatos-web-design-scout"
+  },
+  "files": [
+    ".codex-plugin/",
+    ".mcp.json",
+    "assets/",
+    "bin/",
+    "catalog/",
+    "dist/",
+    "skills/",
+    "ui/",
+    "chatos.plugin.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "audit:skill-gates": "node ../../scripts/audit-plugin-skill-gates.mjs --manifest chatos.plugin.json --cwd . -- node bin/chatos-web-design-scout mcp",
+    "prepack": "node ../../scripts/run-plugin-prepack.mjs build audit:skill-gates",
+    "pack:verify": "npm run test && npm pack --dry-run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.5.2",
+    "@types/proper-lockfile": "4.1.4",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.2"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "web-design-scout",
+  "version": "0.1.2",
+  "description": "Research design references before producing SVG or static websites.",
+  "author": {
+    "name": "Chatos"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["website", "design", "inspiration", "svg", "static-site", "ai"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Web Design Scout",
+    "shortDescription": "Research strong references, then design.",
+    "longDescription": "Curates reusable design references and guides AI to inspect real websites before delivering an original SVG or static website.",
+    "developerName": "Chatos",
+    "category": "Creativity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "Find and save strong references for my website.",
+      "Research relevant sites and create a static landing page.",
+      "Use my saved references to produce an SVG design concept."
+    ],
+    "brandColor": "#6D5EF5",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg",
+    "logoDark": "./assets/logo.svg"
+  }
+}

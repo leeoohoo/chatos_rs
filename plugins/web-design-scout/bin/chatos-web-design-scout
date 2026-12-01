@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+
+import { format } from 'node:util';
+
+const command = process.argv[2] ?? 'settings';
+if (command === 'mcp') {
+  const diagnostic = (...values) => process.stderr.write(`${format(...values)}\n`);
+  console.log = diagnostic;
+  console.info = diagnostic;
+  console.warn = diagnostic;
+  console.debug = diagnostic;
+}
+
+try {
+  if (command === 'mcp') await import('../dist/mcp-server.mjs');
+  else if (command === 'settings') await import('../dist/settings-server.mjs');
+  else if (command === '--version' || command === '-v') {
+    const { version } = await import('../dist/version.mjs');
+    process.stdout.write(`${version}\n`);
+  } else {
+    throw new Error(`Unknown command: ${command}`);
+  }
+} catch (error) {
+  process.stderr.write(`Failed to start Web Design Scout: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exitCode = 1;
+}

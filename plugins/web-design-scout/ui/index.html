@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Web Design Scout</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="hero">
+    <div>
+      <p class="eyebrow">DESIGN REFERENCE LIBRARY</p>
+      <h1>Web Design Scout</h1>
+      <p class="subtitle">让 AI 先看真实世界，再做属于你的设计。</p>
+    </div>
+    <div id="context" class="context">正在读取项目上下文…</div>
+  </header>
+
+  <main>
+    <nav class="tabs" role="tablist" aria-label="插件页面">
+      <button id="results-tab" role="tab" aria-controls="results-page" data-tab="results">设计结果 <span id="result-count" class="count">0</span></button>
+      <button id="library-tab" role="tab" aria-controls="library-page" data-tab="library">灵感库设置</button>
+    </nav>
+    <div id="notice" class="notice" hidden></div>
+
+    <section id="results-page" class="tab-page" role="tabpanel" aria-labelledby="results-tab" data-tab-page="results">
+      <section class="panel results">
+        <div class="section-heading">
+          <div><p class="eyebrow">DESIGNS</p><h2>当前项目的设计结果</h2></div>
+          <p class="section-help">每套方案可包含多个页面；后续会话中的 AI 能按方案逐页读取并实现。</p>
+        </div>
+        <div id="result-list" class="result-list" aria-live="polite"></div>
+      </section>
+    </section>
+
+    <section id="library-page" class="tab-page" role="tabpanel" aria-labelledby="library-tab" data-tab-page="library" hidden>
+      <section class="stats" aria-label="来源统计">
+        <article><strong id="stat-total">—</strong><span>来源</span></article>
+        <article><strong id="stat-enabled">—</strong><span>已启用</span></article>
+        <article><strong id="stat-custom">—</strong><span>自定义</span></article>
+        <article><strong id="stat-builtin">—</strong><span>内置已审核</span></article>
+      </section>
+
+      <section class="panel preferences">
+        <div class="section-heading"><div><p class="eyebrow">AI DEFAULTS</p><h2>设计偏好</h2></div><button id="save-settings" class="primary">保存偏好</button></div>
+        <div class="preference-grid">
+          <label>每次参考数量<select id="max-references"><option>3</option><option>4</option><option>5</option></select></label>
+          <label>默认输出<select id="default-output"><option value="auto">自动判断</option><option value="svg">SVG 设计图</option><option value="static-site">静态网站</option></select></label>
+          <label class="check"><input id="allow-discovery" type="checkbox"><span>允许 AI 发现并保存新来源</span></label>
+          <label class="check"><input id="verify-desktop" type="checkbox"><span>检查桌面视口</span></label>
+          <label class="check"><input id="verify-mobile" type="checkbox"><span>检查手机视口</span></label>
+          <label class="check"><input id="allow-remote" type="checkbox"><span>允许最终作品引用远程素材</span></label>
+        </div>
+      </section>
+
+      <section class="library">
+        <div class="section-heading"><div><p class="eyebrow">SOURCES</p><h2>灵感来源</h2></div><button id="add-source" class="primary">添加来源</button></div>
+        <div class="filters">
+          <input id="search" type="search" placeholder="搜索名称、标签、行业…" aria-label="搜索来源">
+          <select id="kind"><option value="">所有类型</option></select>
+          <select id="origin"><option value="">所有来源</option><option value="builtin">内置</option><option value="user">用户</option><option value="ai">AI</option></select>
+          <select id="enabled"><option value="all">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select>
+        </div>
+        <div id="source-list" class="source-list" aria-live="polite"></div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="source-dialog">
+    <form id="source-form" method="dialog">
+      <div class="dialog-heading"><div><p class="eyebrow">SOURCE</p><h2 id="dialog-title">添加来源</h2></div><button class="icon" value="cancel" aria-label="关闭">×</button></div>
+      <input id="source-id" type="hidden"><input id="source-updated" type="hidden">
+      <div class="form-grid">
+        <label class="wide">网址<input id="source-url" type="url" required maxlength="2048" placeholder="https://example.com"></label>
+        <label class="wide">名称<input id="source-title" required maxlength="200"></label>
+        <label>类型<select id="source-kind" required></select></label>
+        <label>可见范围<select id="source-visibility"><option value="full">完整</option><option value="preview">预览</option><option value="partial">部分</option><option value="unknown">未知</option></select></label>
+        <label class="wide">简介<textarea id="source-description" maxlength="2000" rows="3"></textarea></label>
+        <label class="wide">标签（逗号分隔）<input id="source-tags" required placeholder="landing, editorial, dark"></label>
+        <label class="wide">行业（逗号分隔）<input id="source-industries" placeholder="technology, commerce"></label>
+        <label class="wide">访问说明<textarea id="source-access" maxlength="500" rows="2" placeholder="例如：预览可见，完整内容需要登录"></textarea></label>
+        <label>用途<select id="source-usage"><option value="inspiration-only">仅作灵感</option><option value="assets-with-license">素材（需核对许可）</option></select></label>
+        <label>语言<input id="source-languages" placeholder="en, zh"></label>
+        <label class="wide">许可说明<textarea id="source-license" maxlength="1000" rows="2"></textarea></label>
+      </div>
+      <footer><button id="delete-source" type="button" class="danger" hidden>删除</button><span></span><button value="cancel">取消</button><button id="submit-source" type="submit" class="primary">保存</button></footer>
+    </form>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

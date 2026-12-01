@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('MCP exposes exactly eight gated tools and supports saving, listing, and reading project results', async t => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'design-scout-mcp-'));
+  t.after(() => rm(dataRoot, { recursive:true, force:true }));
+  const transport = new StdioClientTransport({
+    command:process.execPath, args:[path.join(root, 'dist/mcp-server.mjs')],
+    env:{ ...process.env, WEB_DESIGN_SCOUT_DATA_DIR:dataRoot, CHATOS_PLUGIN_ROOT:root, CHATOS_CONTEXT_SCOPE:'project', CHATOS_PROJECT_ID:'project-1', CHATOS_WORKSPACE_ID:'workspace-1' }
+  });
+  const client = new Client({ name:'test-client', version:'1.0.0' });
+  await client.connect(transport); t.after(() => client.close());
+  const listed = await client.listTools();
+  assert.deepEqual(listed.tools.map(tool => tool.name), ['design_scout_search_sources','design_scout_save_source','design_scout_set_source_enabled','design_scout_delete_source','design_scout_update_settings','design_scout_save_result','design_scout_list_results','design_scout_read_result_page']);
+  for (const tool of listed.tools) {
+    assert.deepEqual(tool._meta['chatos/skillGate'], { allOf:['web-design-scout'] });
+    const schema = JSON.stringify(tool.inputSchema);
+    assert.equal(/projectId|workspaceId|absolutePath|dataPath|runtimeSession/i.test(schema), false);
+  }
+  const response = await client.callTool({ name:'design_scout_search_sources', arguments:{ limit:3 } });
+  assert.equal(response.isError, false);
+  assert.equal(response.structuredContent.sources.length, 3);
+  assert.deepEqual(response.structuredContent.runtimeContext, { kind:'project', projectId:'project-1', workspaceId:'workspace-1', workspaceBound:true, projectToolsRoot:'.' });
+  const invalid = await client.callTool({ name:'design_scout_save_source', arguments:{ mode:'invalid' } });
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.structuredContent.error.code, 'INVALID_ARGUMENT');
+  const saved = await client.callTool({ name:'design_scout_save_result', arguments:{ title:'MCP Website', sourceIds:['builtin:land-book'], pages:[{title:'Home',path:'index.html',format:'html',content:'<!doctype html><html><body>Home</body></html>'},{title:'Diagram',path:'diagram.svg',format:'svg',content:'<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}] } });
+  assert.equal(saved.isError, false);
+  assert.equal(saved.structuredContent.result.pages.length,2);
+  assert.equal(saved.structuredContent.result.pages[1].format,'svg');
+  assert.equal(saved.structuredContent.result.sourceIds[0], 'builtin:land-book');
+  assert.equal(Object.hasOwn(saved.structuredContent.result.pages[0], 'content'), false);
+  assert.equal(saved.structuredContent.runtimeContext.projectId, 'project-1');
+  const listedResults = await client.callTool({ name:'design_scout_list_results', arguments:{ query:'MCP', limit:5 } });
+  assert.equal(listedResults.structuredContent.totalMatched,1);
+  assert.equal(listedResults.structuredContent.results[0].id,saved.structuredContent.result.id);
+  const page=saved.structuredContent.result.pages[1];
+  const read = await client.callTool({ name:'design_scout_read_result_page', arguments:{ resultId:saved.structuredContent.result.id,pageId:page.id } });
+  assert.match(read.structuredContent.content,/<svg/);
+  assert.equal(read.content[0].text.includes('<svg'),false);
+  const spoofed = await client.callTool({ name:'design_scout_read_result_page', arguments:{ resultId:saved.structuredContent.result.id,pageId:page.id,projectId:'other' } });
+  assert.equal(spoofed.isError,true);
+  assert.equal(spoofed.structuredContent.error.code,'INVALID_ARGUMENT');
+});

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ResultRepository } from '../dist/result-repository.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const freePort = () => new Promise(resolve => { const server=net.createServer(); server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port))}) });
+const waitFor = (child, text) => new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('server start timeout')),5000);child.stdout.on('data',chunk=>{if(String(chunk).includes(text)){clearTimeout(timer);resolve()}});child.once('exit',code=>reject(new Error(`server exited ${code}`))) });
+
+test('settings server authenticates and serves context, sources, settings, result previews, downloads, and UI', async t => {
+  const dataRoot=await mkdtemp(path.join(os.tmpdir(),'design-scout-http-'));const port=await freePort();const token='test-secret-token';
+  const resultRepository=new ResultRepository(dataRoot,{kind:'project',projectId:'p1',workspaceBound:false});await resultRepository.initialize();
+  const resultSet=await resultRepository.save({title:'HTTP site',pages:[{title:'Home',path:'index.html',format:'html',content:'<!doctype html><html><head><style>body{color:red}</style></head><body>Preview<script>document.body.dataset.ready="1"</script></body></html>'},{title:'Map',path:'map.svg',format:'svg',content:'<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'}]});
+  const htmlPage=resultSet.result.pages[0];const svgPage=resultSet.result.pages[1];
+  const child=spawn(process.execPath,[path.join(root,'dist/settings-server.mjs')],{env:{...process.env,CHATOS_PLUGIN_ROOT:root,WEB_DESIGN_SCOUT_DATA_DIR:dataRoot,CHATOS_PLUGIN_APP_HOST:'127.0.0.1',CHATOS_PLUGIN_APP_PORT:String(port),CHATOS_PLUGIN_APP_TOKEN:token,CHATOS_CONTEXT_SCOPE:'project',CHATOS_PROJECT_ID:'p1'}});
+  t.after(()=>{child.kill();return rm(dataRoot,{recursive:true,force:true})});await waitFor(child,'is available');const base=`http://127.0.0.1:${port}`;
+  assert.equal((await fetch(`${base}/api/context`)).status,401);
+  const challenge='abcdefghijklmnopqrstuvwxyzABCDEF';const health=await fetch(`${base}/api/health`,{headers:{'x-chatos-plugin-challenge':challenge}});
+  assert.equal(health.status,200);assert.equal(health.headers.get('x-chatos-plugin-proof'),createHmac('sha256',token).update(challenge).digest('base64url'));
+  const headers={'x-chatos-plugin-token':token};const context=await (await fetch(`${base}/api/context`,{headers})).json();assert.equal(context.projectId,'p1');assert.equal(JSON.stringify(context).includes(dataRoot),false);
+  const sources=await (await fetch(`${base}/api/sources`,{headers})).json();assert.equal(sources.sources.length,60);
+  const settings=await (await fetch(`${base}/api/settings`,{headers})).json();assert.equal(settings.settings.maxReferencesPerTask,5);
+  const resultsResponse=await fetch(`${base}/api/results`,{headers});assert.equal(resultsResponse.status,200);const results=await resultsResponse.json();assert.equal(results.results.length,1);assert.equal(results.results[0].pages.length,2);assert.match(results.results[0].pages[0].previewPath,/\/pages\//);
+  const svgPreview=await fetch(`${base}/api/results/${resultSet.result.id}/pages/${svgPage.id}/content`,{headers});assert.equal(svgPreview.status,200);assert.match(svgPreview.headers.get('content-type'),/^image\/svg\+xml/);assert.match(svgPreview.headers.get('content-security-policy'),/default-src 'none'/);assert.match(await svgPreview.text(),/<svg/);
+  const htmlPreview=await fetch(`${base}/api/results/${resultSet.result.id}/pages/${htmlPage.id}/content`,{headers});assert.equal(htmlPreview.status,200);assert.match(htmlPreview.headers.get('content-security-policy'),/connect-src 'none'|default-src 'none'/);assert.match(htmlPreview.headers.get('content-security-policy'),/sandbox allow-scripts/);
+  const download=await fetch(`${base}/api/results/${resultSet.result.id}/pages/${htmlPage.id}/download`,{headers});assert.match(download.headers.get('content-disposition'),/^attachment;/);assert.match(await download.text(),/<html/);
+  assert.equal((await fetch(`${base}/api/results/missing/pages/missing/content`,{headers})).status,404);
+  const unsupported=await fetch(`${base}/api/sources`,{method:'POST',headers:{...headers,'content-type':'text/plain'},body:'{}'});assert.equal(unsupported.status,415);
+  const createdResponse=await fetch(`${base}/api/sources`,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({url:'https://example.com/http',title:'HTTP Source',kind:'showcase',tags:['landing'],industries:[],visibility:'full',usage:'inspiration-only'})});
+  assert.equal(createdResponse.status,201);const created=await createdResponse.json();
+  const patchedResponse=await fetch(`${base}/api/sources/${encodeURIComponent(created.source.id)}`,{method:'PATCH',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({expectedUpdatedAt:created.source.updatedAt,patch:{description:'Updated once',enabled:false}})});
+  assert.equal(patchedResponse.status,200);const patched=await patchedResponse.json();assert.equal(patched.storeRevision,2);assert.equal(patched.source.enabled,false);
+  const disabled=await (await fetch(`${base}/api/sources?enabled=false`,{headers})).json();assert.equal(disabled.sources.length,1);assert.equal(disabled.stats.total,1);assert.equal(disabled.stats.enabled,0);
+  const html=await fetch(base,{headers});assert.equal(html.status,200);const ui=await html.text();assert.match(ui,/Web Design Scout/);assert.match(ui,/role="tablist"/);assert.match(ui,/data-tab-page="results"/);assert.match(ui,/data-tab-page="library"/);
+});

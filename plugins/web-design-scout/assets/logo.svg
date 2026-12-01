@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Web Design Scout">
+  <defs>
+    <linearGradient id="g" x1="18" y1="16" x2="110" y2="112" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8B7CFF"/>
+      <stop offset="1" stop-color="#4B3BCB"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="#14121F"/>
+  <circle cx="57" cy="55" r="28" fill="none" stroke="url(#g)" stroke-width="12"/>
+  <path d="M78 76l25 25" stroke="#F5F2FF" stroke-width="12" stroke-linecap="round"/>
+  <path d="M43 54l9 9 19-22" fill="none" stroke="#F5F2FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
