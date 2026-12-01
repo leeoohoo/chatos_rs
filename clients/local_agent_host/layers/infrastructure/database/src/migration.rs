@@ -12,14 +12,14 @@ use super::{
         SCHEMA_V22, SCHEMA_V23, SCHEMA_V24, SCHEMA_V25, SCHEMA_V26, SCHEMA_V27, SCHEMA_V28,
         SCHEMA_V29, SCHEMA_V3, SCHEMA_V30, SCHEMA_V31, SCHEMA_V32, SCHEMA_V33, SCHEMA_V34,
         SCHEMA_V35, SCHEMA_V4, SCHEMA_V44, SCHEMA_V45, SCHEMA_V46, SCHEMA_V47, SCHEMA_V48,
-        SCHEMA_V49, SCHEMA_V5, SCHEMA_V50, SCHEMA_V51, SCHEMA_V52, SCHEMA_V53, SCHEMA_V6,
-        SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
+        SCHEMA_V49, SCHEMA_V5, SCHEMA_V50, SCHEMA_V51, SCHEMA_V52, SCHEMA_V53, SCHEMA_V54,
+        SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
     },
     ClientStorageError, SqliteClientStorage, SqliteResultExt,
 };
 use sqlx::SqliteConnection;
 
-pub(super) const SCHEMA_VERSION: i64 = 53;
+pub(super) const SCHEMA_VERSION: i64 = 54;
 
 pub(super) const fn requires_compaction(previous_version: i64) -> bool {
     previous_version < 33
@@ -122,6 +122,7 @@ impl SqliteClientStorage {
             (51, SCHEMA_V51),
             (52, SCHEMA_V52),
             (53, SCHEMA_V53),
+            (54, SCHEMA_V54),
         ] {
             if version < next_version {
                 Self::begin_immediate(&mut connection).await.db()?;
@@ -175,6 +176,9 @@ async fn apply_schema(
                 .await
                 .db()?;
         }
+    }
+    if version == 54 {
+        super::requirement_plan_store::backfill_workflow_head_hashes(connection).await?;
     }
     sqlx::query(
         "INSERT INTO client_schema_migrations(version, applied_at_unix_ms) \

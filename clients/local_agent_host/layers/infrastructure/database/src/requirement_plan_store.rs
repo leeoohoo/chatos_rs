@@ -55,19 +55,18 @@ pub(super) async fn latest_for_scope(
     scope_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalRequirementPlan>, ClientStorageError> {
-    // A newer draft fences every older confirmation in this conversation. Otherwise a new
-    // requirement can accidentally inherit execution authority from an unrelated old plan.
-    let query = format!("{SELECT} WHERE owner_user_id = ? AND project_resource_id = ? \
-        AND source_conversation_id = ? AND confirmed_at_unix_ms IS NOT NULL \
-        AND consumed_at_unix_ms IS NULL \
-        AND lifecycle_status = 'confirmed' AND rowid = (\
-            SELECT candidate.rowid FROM local_requirement_plans candidate \
-            WHERE candidate.owner_user_id = local_requirement_plans.owner_user_id \
-              AND candidate.project_resource_id = local_requirement_plans.project_resource_id \
-              AND candidate.source_conversation_id = local_requirement_plans.source_conversation_id \
-              AND candidate.lifecycle_status IN ('draft','confirmed') \
-            ORDER BY candidate.created_at_unix_ms DESC, candidate.revision DESC, \
-                     candidate.plan_id DESC LIMIT 1) LIMIT 1");
+    let query = format!(
+        "{SELECT} WHERE owner_user_id = ? \
+          AND project_resource_id = ? AND source_conversation_id = ? \
+          AND confirmed_at_unix_ms IS NOT NULL AND consumed_at_unix_ms IS NULL \
+          AND EXISTS (SELECT 1 FROM local_requirement_workflow_heads head \
+            WHERE head.owner_user_id = local_requirement_plans.owner_user_id \
+              AND head.project_resource_id = local_requirement_plans.project_resource_id \
+              AND head.source_conversation_id = local_requirement_plans.source_conversation_id \
+              AND head.plan_id = local_requirement_plans.plan_id \
+              AND head.plan_revision = local_requirement_plans.revision \
+              AND head.state = 'confirmed_ready') LIMIT 1"
+    );
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(owner)
         .bind(scope_id)
@@ -91,14 +90,17 @@ pub(super) async fn latest_workflow_binding_for_scope(
     conversation_id: &str,
 ) -> Result<Option<Value>, ClientStorageError> {
     let row = sqlx::query(
-        "SELECT plan_id, revision, workflow_id, lifecycle_status, markdown_sha256, \
-                source_survey_id, source_run_id, title, markdown, created_at_unix_ms, \
-                confirmed_at_unix_ms, consumed_at_unix_ms \
-         FROM local_requirement_plans \
-         WHERE owner_user_id = ? AND project_resource_id = ? \
-           AND source_conversation_id = ? \
-           AND lifecycle_status IN ('draft','confirmed','superseded') \
-         ORDER BY created_at_unix_ms DESC, revision DESC, plan_id DESC LIMIT 1",
+        "SELECT head.workflow_id, head.plan_id, head.plan_revision AS revision, \
+                head.markdown_sha256, head.source_task_id, head.source_survey_id, \
+                head.source_run_id, head.state, head.version, head.updated_at_unix_ms, \
+                plan.lifecycle_status, plan.title, plan.markdown, plan.created_at_unix_ms, \
+                plan.confirmed_at_unix_ms, plan.consumed_at_unix_ms \
+         FROM local_requirement_workflow_heads head \
+         LEFT JOIN local_requirement_plans plan \
+           ON plan.owner_user_id = head.owner_user_id \
+          AND plan.plan_id = head.plan_id AND plan.revision = head.plan_revision \
+         WHERE head.owner_user_id = ? AND head.project_resource_id = ? \
+           AND head.source_conversation_id = ? LIMIT 1",
     )
     .bind(owner)
     .bind(scope_id)
@@ -110,31 +112,27 @@ pub(super) async fn latest_workflow_binding_for_scope(
         return Ok(None);
     };
     let revision: i64 = row.try_get("revision").db()?;
-    let lifecycle_status: String = row.try_get("lifecycle_status").db()?;
+    let lifecycle_status: Option<String> = row.try_get("lifecycle_status").db()?;
     let consumed_at_unix_ms: Option<i64> = row.try_get("consumed_at_unix_ms").db()?;
-    let state = if consumed_at_unix_ms.is_some() {
-        "consumed"
-    } else if lifecycle_status == "draft" {
-        "pending_draft"
-    } else {
-        lifecycle_status.as_str()
-    };
+    let state: String = row.try_get("state").db()?;
     Ok(Some(json!({
-        "binding_version": 1,
-        "workflow_id": row.try_get::<Option<String>, _>("workflow_id").db()?,
-        "plan_id": row.try_get::<String, _>("plan_id").db()?,
+        "binding_version": row.try_get::<i64, _>("version").db()?,
+        "workflow_id": row.try_get::<String, _>("workflow_id").db()?,
+        "plan_id": row.try_get::<Option<String>, _>("plan_id").db()?,
         "revision": u64::try_from(revision)
             .map_err(|_| ClientStorageError::InvalidState("invalid plan revision".into()))?,
         "markdown_sha256": row.try_get::<Option<String>, _>("markdown_sha256").db()?,
-        "source_survey_id": row.try_get::<String, _>("source_survey_id").db()?,
-        "source_run_id": row.try_get::<String, _>("source_run_id").db()?,
+        "source_task_id": row.try_get::<Option<String>, _>("source_task_id").db()?,
+        "source_survey_id": row.try_get::<Option<String>, _>("source_survey_id").db()?,
+        "source_run_id": row.try_get::<Option<String>, _>("source_run_id").db()?,
         "state": state,
         "lifecycle_status": lifecycle_status,
-        "title": row.try_get::<String, _>("title").db()?,
-        "markdown": row.try_get::<String, _>("markdown").db()?,
-        "created_at_unix_ms": row.try_get::<i64, _>("created_at_unix_ms").db()?,
+        "title": row.try_get::<Option<String>, _>("title").db()?,
+        "markdown": row.try_get::<Option<String>, _>("markdown").db()?,
+        "created_at_unix_ms": row.try_get::<Option<i64>, _>("created_at_unix_ms").db()?,
         "confirmed_at_unix_ms": row.try_get::<Option<i64>, _>("confirmed_at_unix_ms").db()?,
         "consumed_at_unix_ms": consumed_at_unix_ms,
+        "updated_at_unix_ms": row.try_get::<i64, _>("updated_at_unix_ms").db()?,
         "context_authority": "host_workflow_state_non_authorizing_candidate"
     })))
 }
@@ -380,6 +378,27 @@ pub(super) async fn confirm(
                 WHERE owner_user_id = ? AND plan_id = ? AND revision = ? AND confirmed_at_unix_ms IS NULL")
                 .bind(now).bind(&plan.owner_user_id).bind(&plan.plan_id).bind(plan.revision as i64)
                 .execute(&mut *connection).await.db()?;
+            let transitioned = sqlx::query(
+                "UPDATE local_requirement_workflow_heads \
+                 SET state = 'confirmed_ready', version = version + 1, updated_at_unix_ms = ? \
+                 WHERE owner_user_id = ? AND project_resource_id = ? \
+                   AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+                   AND state = 'pending_draft'",
+            )
+            .bind(now)
+            .bind(&plan.owner_user_id)
+            .bind(&plan.project_resource_id)
+            .bind(&plan.source_conversation_id)
+            .bind(&plan.plan_id)
+            .bind(plan.revision as i64)
+            .execute(&mut *connection)
+            .await
+            .db()?;
+            if transitioned.rows_affected() != 1 {
+                return Err(ClientStorageError::Conflict(
+                    "requirement workflow head changed before plan confirmation".into(),
+                ));
+            }
             plan.confirmed_at_unix_ms = Some(now);
             SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
                 "requirement_plan_confirmed", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
@@ -831,6 +850,27 @@ pub(super) async fn freeze_for_graph(
         .execute(&mut *connection)
         .await
         .db()?;
+        let consumed = sqlx::query(
+            "UPDATE local_requirement_workflow_heads \
+             SET state = 'consumed', version = version + 1, updated_at_unix_ms = ? \
+             WHERE owner_user_id = ? AND project_resource_id = ? \
+               AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+               AND state = 'confirmed_ready'",
+        )
+        .bind(now)
+        .bind(&plan.owner_user_id)
+        .bind(&plan.project_resource_id)
+        .bind(&plan.source_conversation_id)
+        .bind(&plan.plan_id)
+        .bind(plan.revision as i64)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        if consumed.rows_affected() != 1 {
+            return Err(ClientStorageError::Conflict(
+                "requirement workflow head changed before Task Graph creation".into(),
+            ));
+        }
         sqlx::query(
             "INSERT INTO local_plan_execution_bindings(\
             graph_id, owner_user_id, source_run_id, plan_id, revision, confirmed_at_unix_ms, \
@@ -1054,8 +1094,74 @@ async fn insert(
         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'draft', ?)")
         .bind(&plan.owner_user_id).bind(&plan.plan_id).bind(plan.revision as i64).bind(&plan.project_resource_id)
         .bind(&plan.source_conversation_id).bind(&plan.source_survey_id).bind(&plan.source_run_id).bind(&plan.title)
-        .bind(&plan.markdown).bind(plan.created_at_unix_ms).bind(&plan.plan_id).bind(hash)
+        .bind(&plan.markdown).bind(plan.created_at_unix_ms).bind(&plan.plan_id).bind(&hash)
         .execute(&mut *connection).await.db()?;
+    sqlx::query(
+        "INSERT INTO local_requirement_workflow_heads(\
+           owner_user_id, project_resource_id, source_conversation_id, workflow_id, \
+           plan_id, plan_revision, markdown_sha256, source_task_id, source_run_id, \
+           source_survey_id, state, version, updated_at_unix_ms) \
+         VALUES(?, ?, ?, ?, ?, ?, ?, (\
+           SELECT source_task_id FROM local_requirement_surveys \
+           WHERE owner_user_id = ? AND survey_id = ? \
+         ), ?, ?, 'pending_draft', 1, ?) \
+         ON CONFLICT(owner_user_id, project_resource_id, source_conversation_id) DO UPDATE SET \
+           workflow_id = excluded.workflow_id, plan_id = excluded.plan_id, \
+           plan_revision = excluded.plan_revision, markdown_sha256 = excluded.markdown_sha256, \
+           source_task_id = excluded.source_task_id, source_run_id = excluded.source_run_id, \
+           source_survey_id = excluded.source_survey_id, state = 'pending_draft', \
+           version = local_requirement_workflow_heads.version + 1, \
+           updated_at_unix_ms = excluded.updated_at_unix_ms",
+    )
+    .bind(&plan.owner_user_id)
+    .bind(&plan.project_resource_id)
+    .bind(&plan.source_conversation_id)
+    .bind(&plan.plan_id)
+    .bind(&plan.plan_id)
+    .bind(plan.revision as i64)
+    .bind(&hash)
+    .bind(&plan.owner_user_id)
+    .bind(&plan.source_survey_id)
+    .bind(&plan.source_run_id)
+    .bind(&plan.source_survey_id)
+    .bind(plan.created_at_unix_ms)
+    .execute(&mut *connection)
+    .await
+    .db()?;
+    Ok(())
+}
+
+pub(super) async fn backfill_workflow_head_hashes(
+    connection: &mut SqliteConnection,
+) -> Result<(), ClientStorageError> {
+    let rows = sqlx::query(
+        "SELECT head.owner_user_id, head.project_resource_id, head.source_conversation_id, \
+                plan.markdown \
+         FROM local_requirement_workflow_heads head \
+         JOIN local_requirement_plans plan \
+           ON plan.owner_user_id = head.owner_user_id \
+          AND plan.plan_id = head.plan_id AND plan.revision = head.plan_revision \
+         WHERE head.markdown_sha256 IS NULL OR length(head.markdown_sha256) <> 64",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    for row in rows {
+        let markdown: String = row.try_get("markdown").db()?;
+        let hash = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+        sqlx::query(
+            "UPDATE local_requirement_workflow_heads SET markdown_sha256 = ? \
+             WHERE owner_user_id = ? AND project_resource_id = ? \
+               AND source_conversation_id = ?",
+        )
+        .bind(hash)
+        .bind(row.try_get::<String, _>("owner_user_id").db()?)
+        .bind(row.try_get::<String, _>("project_resource_id").db()?)
+        .bind(row.try_get::<String, _>("source_conversation_id").db()?)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+    }
     Ok(())
 }
 

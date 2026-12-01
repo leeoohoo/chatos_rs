@@ -626,6 +626,19 @@ async fn confirmation_is_versioned_owner_scoped_and_resumes_the_source_workflow(
         .await
         .unwrap();
     assert_eq!(confirmed.confirmed_at_unix_ms, Some(5_000));
+    let head = sqlx::query(
+        "SELECT state, version, plan_id, plan_revision, markdown_sha256 \
+         FROM local_requirement_workflow_heads WHERE owner_user_id='user-1' \
+           AND project_resource_id='project-1' AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head.get::<String, _>("state"), "confirmed_ready");
+    assert_eq!(head.get::<i64, _>("version"), 2);
+    assert_eq!(head.get::<String, _>("plan_id"), plan.plan_id);
+    assert_eq!(head.get::<i64, _>("plan_revision"), 1);
+    assert_eq!(head.get::<String, _>("markdown_sha256").len(), 64);
     let replay = storage
         .confirm_requirement_plan(&idempotency("confirm-1"), &confirmation(1), 6_000)
         .await
@@ -900,7 +913,7 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan() {
 }
 
 #[tokio::test]
-async fn execution_uses_the_confirmed_binding_even_when_a_newer_draft_exists() {
+async fn a_newer_draft_fences_an_older_confirmed_binding() {
     let (storage, confirmed_source) = fixture().await;
     storage
         .confirm_requirement_plan(&idempotency("confirm-bound"), &confirmation(1), 8_000)
@@ -937,19 +950,37 @@ async fn execution_uses_the_confirmed_binding_even_when_a_newer_draft_exists() {
     .execute(&storage.pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE local_requirement_workflow_heads SET \
+         workflow_id='run-proposal', plan_id='requirement-plan:newer', plan_revision=1, \
+         markdown_sha256='unused', source_survey_id='survey-newer', \
+         source_run_id='run-proposal', state='pending_draft', version=version+1, \
+         updated_at_unix_ms=9000 \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
 
-    let created = storage
+    let error = storage
         .create_task_graph(
             &idempotency("graph-with-newer-draft"),
             &graph("turn-proposal", "bound"),
             10_000,
         )
         .await
-        .unwrap();
-    assert_eq!(
-        created.tasks[0].input["requirement_plan"]["snapshot"]["plan_id"],
-        confirmed_source.plan_id
-    );
+        .expect_err("new draft must fence the older confirmation");
+    assert!(error.to_string().contains("workflow head changed"));
+    let old_consumed: Option<i64> = sqlx::query_scalar(
+        "SELECT consumed_at_unix_ms FROM local_requirement_plans \
+         WHERE owner_user_id='user-1' AND plan_id=? AND revision=1",
+    )
+    .bind(confirmed_source.plan_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(old_consumed, None);
 }
 
 #[tokio::test]

@@ -941,3 +941,45 @@ pub(super) const SCHEMA_V53: &[&str] = &[
     "CREATE INDEX local_requirement_plans_workflow ON local_requirement_plans(\
        owner_user_id, workflow_id, revision DESC)",
 ];
+
+/// The latest plan row is historical evidence, not the current workflow state.
+/// Keep one CAS-protected head per owner/project/conversation so drafts and
+/// terminal fences cannot accidentally fall back to an older confirmation.
+pub(super) const SCHEMA_V54: &[&str] = &[
+    "CREATE TABLE local_requirement_workflow_heads(\
+       owner_user_id TEXT NOT NULL, project_resource_id TEXT NOT NULL,\
+       source_conversation_id TEXT NOT NULL, workflow_id TEXT NOT NULL,\
+       plan_id TEXT, plan_revision INTEGER, markdown_sha256 TEXT,\
+       source_task_id TEXT, source_run_id TEXT, source_survey_id TEXT,\
+       state TEXT NOT NULL CHECK(state IN (\
+         'planning','pending_draft','confirmed_ready','consumed','abandoned','superseded'\
+       )), version INTEGER NOT NULL CHECK(version > 0),\
+       updated_at_unix_ms INTEGER NOT NULL,\
+       PRIMARY KEY(owner_user_id, project_resource_id, source_conversation_id))",
+    "INSERT INTO local_requirement_workflow_heads(\
+       owner_user_id, project_resource_id, source_conversation_id, workflow_id, \
+       plan_id, plan_revision, markdown_sha256, source_task_id, source_run_id, \
+       source_survey_id, state, version, updated_at_unix_ms) \
+     SELECT plan.owner_user_id, plan.project_resource_id, plan.source_conversation_id, \
+       COALESCE(plan.workflow_id, plan.plan_id), plan.plan_id, plan.revision, \
+       plan.markdown_sha256, survey.source_task_id, plan.source_run_id, \
+       plan.source_survey_id, \
+       CASE WHEN plan.consumed_at_unix_ms IS NOT NULL THEN 'consumed' \
+            WHEN plan.lifecycle_status = 'draft' THEN 'pending_draft' \
+            WHEN plan.lifecycle_status = 'confirmed' THEN 'confirmed_ready' \
+            ELSE 'superseded' END, \
+       1, plan.created_at_unix_ms \
+     FROM local_requirement_plans plan \
+     LEFT JOIN local_requirement_surveys survey \
+       ON survey.owner_user_id = plan.owner_user_id \
+      AND survey.survey_id = plan.source_survey_id \
+     WHERE plan.rowid = (\
+       SELECT candidate.rowid FROM local_requirement_plans candidate \
+       WHERE candidate.owner_user_id = plan.owner_user_id \
+         AND candidate.project_resource_id = plan.project_resource_id \
+         AND candidate.source_conversation_id = plan.source_conversation_id \
+       ORDER BY candidate.created_at_unix_ms DESC, candidate.revision DESC, \
+                candidate.plan_id DESC LIMIT 1)",
+    "CREATE INDEX local_requirement_workflow_heads_state ON local_requirement_workflow_heads(\
+       owner_user_id, state, updated_at_unix_ms DESC)",
+];

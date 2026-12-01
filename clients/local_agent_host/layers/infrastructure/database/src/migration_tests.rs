@@ -7,6 +7,57 @@ use std::str::FromStr;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn version_fifty_four_backfills_one_cas_workflow_head_per_scope() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut connection = storage.pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO local_requirement_surveys(\
+         owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,\
+         source_task_id,title,questions_json,answers_json,status,version,created_at_unix_ms,\
+         updated_at_unix_ms,resolved_at_unix_ms) VALUES(\
+         'user-1','survey-v54','project-1','conversation-1','run-1','task-1',\
+         'Plan','[]','{}','resolved',1,100,100,100)",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_requirement_plans(\
+         owner_user_id,plan_id,revision,project_resource_id,source_conversation_id,\
+         source_survey_id,source_run_id,title,markdown,created_at_unix_ms,\
+         confirmed_at_unix_ms,consumed_at_unix_ms,workflow_id,lifecycle_status,markdown_sha256)\
+         VALUES('user-1','plan-v54',1,'project-1','conversation-1','survey-v54','run-1',\
+         'Plan','verified markdown',200,300,NULL,'workflow-v54','confirmed',NULL)",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    rewind_v54(&mut connection).await;
+    drop(connection);
+
+    storage.migrate().await.unwrap();
+
+    let row = sqlx::query(
+        "SELECT workflow_id, plan_id, plan_revision, markdown_sha256, source_task_id,\
+                state, version FROM local_requirement_workflow_heads",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(row.get::<String, _>("workflow_id"), "workflow-v54");
+    assert_eq!(row.get::<String, _>("plan_id"), "plan-v54");
+    assert_eq!(row.get::<i64, _>("plan_revision"), 1);
+    assert_eq!(row.get::<String, _>("source_task_id"), "task-1");
+    assert_eq!(row.get::<String, _>("state"), "confirmed_ready");
+    assert_eq!(row.get::<i64, _>("version"), 1);
+    assert_eq!(row.get::<String, _>("markdown_sha256").len(), 64);
+}
+
+#[tokio::test]
 async fn version_fifty_three_collapses_plan_revisions_before_attaching_survey_evidence() {
     let mut connection = SqliteConnection::connect_with(
         &SqliteConnectOptions::from_str("sqlite::memory:")
@@ -1128,6 +1179,7 @@ pub(super) async fn rewind_receipt_v37(connection: &mut SqliteConnection) {
 }
 
 async fn rewind_v53(connection: &mut SqliteConnection) {
+    rewind_v54(connection).await;
     for statement in [
         "DELETE FROM client_schema_migrations WHERE version = 53",
         "DROP TABLE local_plan_execution_bindings",
@@ -1142,6 +1194,19 @@ async fn rewind_v53(connection: &mut SqliteConnection) {
             .execute(&mut *connection)
             .await
             .expect("rewind v53 workflow plan schema");
+    }
+}
+
+async fn rewind_v54(connection: &mut SqliteConnection) {
+    for statement in [
+        "DELETE FROM client_schema_migrations WHERE version = 54",
+        "DROP INDEX local_requirement_workflow_heads_state",
+        "DROP TABLE local_requirement_workflow_heads",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .expect("rewind v54 workflow head schema");
     }
 }
 
