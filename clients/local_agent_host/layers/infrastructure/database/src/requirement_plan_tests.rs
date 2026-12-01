@@ -847,6 +847,131 @@ async fn a_new_turn_binds_the_pending_draft_without_inheriting_execution_authori
 }
 
 #[tokio::test]
+async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
+    let (storage, _) = fixture().await;
+    sqlx::query(
+        "INSERT INTO local_task_graphs(\
+         graph_id,owner_user_id,source_entity_type,source_entity_id,created_at_unix_ms) \
+         VALUES('graph-planning-evidence','user-1','conversation_turn','turn-proposal',4100)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_agent_runs(\
+         run_id,owner_user_id,owner_entity_type,owner_entity_id,profile_key,model_config_ref,\
+         model_config_revision,capability_policy_revision,input_json,status,iteration,\
+         max_iterations,version,terminal_outcome_json,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('run-planning-evidence','user-1','task','task-planning-evidence',\
+         'task_execution','model-1','revision-1','policy-1',\
+         '{\"task_kind\":\"planning\"}','succeeded',1,8,1,?,4200,4300)",
+    )
+    .bind(
+        json!({
+            "content": "已核实 Git 状态：staged 0、tracked unstaged 0、untracked 7；目标分支为 1.0.5。",
+            "task_acceptance": {
+                "result_status": "succeeded",
+                "status": "succeeded"
+            }
+        })
+        .to_string(),
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_tasks(\
+         task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,\
+         capability_policy_revision,input_json,max_iterations,status,active_run_id,version,\
+         created_at_unix_ms,updated_at_unix_ms) VALUES(\
+         'task-planning-evidence','graph-planning-evidence','核实 Git 状态','task_execution',\
+         'model-1','revision-1','policy-1',?,8,'succeeded','run-planning-evidence',1,4200,4300)",
+    )
+    .bind(
+        json!({
+            "task_kind": "planning",
+            "objective": "核实 Git 状态并生成执行方案",
+            "acceptance_report_version": 1,
+            "acceptance_criteria": ["核实 staged、unstaged、untracked 和目标分支"]
+        })
+        .to_string(),
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE local_requirement_workflow_heads SET source_task_id='task-planning-evidence' \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    let mut connection = storage.pool.acquire().await.unwrap();
+    let binding = crate::requirement_plan_store::latest_workflow_binding_for_scope(
+        &mut connection,
+        "user-1",
+        "project-1",
+        "project-chat",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(connection);
+    assert!(binding["verified_task_evidence"]["result_summary"]
+        .as_str()
+        .unwrap()
+        .contains("untracked 7"));
+    storage
+        .confirm_requirement_plan(
+            &idempotency("confirm-with-evidence"),
+            &confirmation(1),
+            5_000,
+        )
+        .await
+        .unwrap();
+    let _resumed = claim(&storage, "run-proposal", "evidence-dispatch", 5_500).await;
+    let mut command = graph("turn-proposal", "evidence-bound");
+    command.tasks[0].input = json!({
+        "prompt": "执行已确认方案。",
+        "objective": "执行已确认方案",
+        "context_summary": "当前用户已确认精确方案 revision 1。",
+        "expected_outputs": ["完成执行"],
+        "acceptance_criteria": ["按确认方案执行"]
+    });
+
+    let created = storage
+        .create_task_graph(
+            &idempotency("graph-with-workflow-evidence"),
+            &command,
+            6_000,
+        )
+        .await
+        .unwrap();
+    let input = &created.tasks[0].input;
+    let summary = input["context_summary"].as_str().unwrap();
+    assert!(summary.contains("Host 已核实的前序工作流证据"));
+    assert!(summary.contains("staged 0、tracked unstaged 0、untracked 7"));
+    assert!(summary.contains("目标分支为 1.0.5"));
+    assert_eq!(
+        input["workflow_evidence"][0]["source_task_id"],
+        "task-planning-evidence"
+    );
+    assert_eq!(
+        input["workflow_evidence"][0]["context_authority"],
+        "host_verified_task_evidence"
+    );
+    assert_eq!(
+        input["context_provenance"][0]["source_run_id"],
+        "run-planning-evidence"
+    );
+    assert!(input["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("staged 0、tracked unstaged 0、untracked 7"));
+}
+
+#[tokio::test]
 async fn current_survey_binding_fences_an_inherited_confirmed_plan() {
     let (storage, old_plan) = fixture().await;
     storage

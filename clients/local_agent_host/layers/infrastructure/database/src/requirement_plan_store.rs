@@ -115,6 +115,14 @@ pub(super) async fn latest_workflow_binding_for_scope(
     let lifecycle_status: Option<String> = row.try_get("lifecycle_status").db()?;
     let consumed_at_unix_ms: Option<i64> = row.try_get("consumed_at_unix_ms").db()?;
     let state: String = row.try_get("state").db()?;
+    let source_task_id: Option<String> = row.try_get("source_task_id").db()?;
+    let verified_task_evidence = if let Some(task_id) = source_task_id.as_deref() {
+        verified_workflow_task_evidence(connection, task_id)
+            .await?
+            .map(|evidence| evidence.value)
+    } else {
+        None
+    };
     Ok(Some(json!({
         "binding_version": row.try_get::<i64, _>("version").db()?,
         "workflow_id": row.try_get::<String, _>("workflow_id").db()?,
@@ -122,7 +130,7 @@ pub(super) async fn latest_workflow_binding_for_scope(
         "revision": u64::try_from(revision)
             .map_err(|_| ClientStorageError::InvalidState("invalid plan revision".into()))?,
         "markdown_sha256": row.try_get::<Option<String>, _>("markdown_sha256").db()?,
-        "source_task_id": row.try_get::<Option<String>, _>("source_task_id").db()?,
+        "source_task_id": source_task_id,
         "source_survey_id": row.try_get::<Option<String>, _>("source_survey_id").db()?,
         "source_run_id": row.try_get::<Option<String>, _>("source_run_id").db()?,
         "state": state,
@@ -133,6 +141,7 @@ pub(super) async fn latest_workflow_binding_for_scope(
         "confirmed_at_unix_ms": row.try_get::<Option<i64>, _>("confirmed_at_unix_ms").db()?,
         "consumed_at_unix_ms": consumed_at_unix_ms,
         "updated_at_unix_ms": row.try_get::<i64, _>("updated_at_unix_ms").db()?,
+        "verified_task_evidence": verified_task_evidence,
         "context_authority": "host_workflow_state_non_authorizing_candidate"
     })))
 }
@@ -816,6 +825,26 @@ pub(super) async fn freeze_for_graph(
         {
             return Err(ClientStorageError::Conflict("requirement plan changed since this Main Chat started; review the current plan in a new turn before creating Tasks".into()));
         }
+        let workflow_source_task_id = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT source_task_id FROM local_requirement_workflow_heads \
+             WHERE owner_user_id = ? AND project_resource_id = ? \
+               AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+               AND state = 'confirmed_ready'",
+        )
+        .bind(&plan.owner_user_id)
+        .bind(&plan.project_resource_id)
+        .bind(&plan.source_conversation_id)
+        .bind(&plan.plan_id)
+        .bind(plan.revision as i64)
+        .fetch_optional(&mut *connection)
+        .await
+        .db()?
+        .flatten();
+        let workflow_evidence = if let Some(task_id) = workflow_source_task_id {
+            verified_workflow_task_evidence(connection, &task_id).await?
+        } else {
+            None
+        };
         let snapshot = serde_json::to_value(&plan)?;
         let hash = format!("{:x}", Sha256::digest(plan.markdown.as_bytes()));
         for task in &mut graph.tasks {
@@ -830,6 +859,9 @@ pub(super) async fn freeze_for_graph(
                 "requirement_plan".into(),
                 json!({"snapshot": snapshot, "markdown_sha256": hash, "task_scope": scope}),
             );
+            if let Some(evidence) = workflow_evidence.as_ref() {
+                append_workflow_task_evidence(object, evidence)?;
+            }
             if serde_json::to_vec(&task.input)?.len() > LOCAL_AGENT_MAX_INPUT_BYTES {
                 return Err(ClientStorageError::InvalidState(
                     "Task input with frozen plan exceeds its byte limit".into(),
@@ -913,6 +945,132 @@ pub(super) async fn freeze_for_graph(
         }
         reject_unbound_snapshot(graph)?;
     }
+    Ok(())
+}
+
+struct VerifiedWorkflowTaskEvidence {
+    value: Value,
+    text: String,
+}
+
+async fn verified_workflow_task_evidence(
+    connection: &mut SqliteConnection,
+    task_id: &str,
+) -> Result<Option<VerifiedWorkflowTaskEvidence>, ClientStorageError> {
+    let row = sqlx::query(
+        "SELECT task.task_id, task.title, task.input_json, run.run_id, \
+                run.terminal_outcome_json \
+         FROM local_tasks task \
+         LEFT JOIN local_agent_runs run ON run.rowid = (\
+           SELECT candidate.rowid FROM local_agent_runs candidate \
+           WHERE candidate.owner_entity_type = 'task' \
+             AND candidate.owner_entity_id = task.task_id \
+             AND candidate.status = 'succeeded' \
+           ORDER BY candidate.updated_at_unix_ms DESC, candidate.created_at_unix_ms DESC, \
+                    candidate.rowid DESC LIMIT 1) \
+         WHERE task.task_id = ? AND task.status = 'succeeded'",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let input: Value = serde_json::from_str(&row.try_get::<String, _>("input_json").db()?)?;
+    let objective = input
+        .get("objective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Prior workflow Task")
+        .to_string();
+    let outcome = row
+        .try_get::<Option<String>, _>("terminal_outcome_json")
+        .db()?
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let result_summary = super::task_callback_display::user_visible_callback_detail(
+        &objective,
+        "task.completed",
+        Some(&outcome),
+        false,
+    )
+    .map(|(_, detail)| detail)
+    .unwrap_or_else(|| "任务已成功完成，但没有可复用的文本结果。".to_string());
+    let acceptance_status = outcome
+        .pointer("/task_acceptance/result_status")
+        .or_else(|| outcome.pointer("/task_acceptance/status"))
+        .and_then(Value::as_str)
+        .unwrap_or("succeeded")
+        .to_string();
+    let task_id: String = row.try_get("task_id").db()?;
+    let run_id: Option<String> = row.try_get("run_id").db()?;
+    let title: String = row.try_get("title").db()?;
+    let digest = format!("{:x}", Sha256::digest(result_summary.as_bytes()));
+    let text = format!(
+        "[Host 已核实的前序工作流证据]\nTask：{title}\n目标：{objective}\n结果：{result_summary}\n验收状态：{acceptance_status}"
+    );
+    Ok(Some(VerifiedWorkflowTaskEvidence {
+        value: json!({
+            "evidence_type": "verified_workflow_task_result",
+            "source_task_id": task_id,
+            "source_run_id": run_id,
+            "title": title,
+            "objective": objective,
+            "status": "succeeded",
+            "result_summary": result_summary,
+            "acceptance_status": acceptance_status,
+            "result_sha256": digest,
+            "context_authority": "host_verified_task_evidence"
+        }),
+        text,
+    }))
+}
+
+fn append_workflow_task_evidence(
+    input: &mut serde_json::Map<String, Value>,
+    evidence: &VerifiedWorkflowTaskEvidence,
+) -> Result<(), ClientStorageError> {
+    const MAX_CONTEXT_CHARS: usize = 16_000;
+    let context = input
+        .get("context_summary")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ClientStorageError::InvalidState(
+                "Task input requires context_summary before workflow evidence is compiled".into(),
+            )
+        })?;
+    let combined = format!("{}\n\n{}", context.trim(), evidence.text);
+    if combined.chars().count() > MAX_CONTEXT_CHARS {
+        return Err(ClientStorageError::InvalidState(
+            "Host-verified workflow evidence does not fit the Task context_summary limit; shorten the model-authored context instead of dropping verified evidence".into(),
+        ));
+    }
+    input.insert("context_summary".into(), Value::String(combined));
+    let prompt = input
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    input.insert(
+        "prompt".into(),
+        Value::String(format!("{}\n\n{}", prompt.trim(), evidence.text)),
+    );
+    input.insert(
+        "workflow_evidence".into(),
+        Value::Array(vec![evidence.value.clone()]),
+    );
+    input.insert(
+        "context_provenance".into(),
+        json!([{
+            "evidence_type": "verified_workflow_task_result",
+            "source_task_id": evidence.value.get("source_task_id"),
+            "source_run_id": evidence.value.get("source_run_id"),
+            "result_sha256": evidence.value.get("result_sha256")
+        }]),
+    );
     Ok(())
 }
 
