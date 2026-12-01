@@ -1578,7 +1578,7 @@ async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
 }
 
 #[tokio::test]
-async fn missing_tool_output_failure_is_requeued_from_durable_invocation() {
+async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     create(&storage, "conversation-tool-recovery").await;
     let initial = turn("conversation-tool-recovery", 1, "tool-recovery");
@@ -1591,10 +1591,17 @@ async fn missing_tool_output_failure_is_requeued_from_durable_invocation() {
     }]}});
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'failed', iteration = 2, version = 4, \
-         checkpoint_json = ?, continuation_input_json = NULL, terminal_outcome_json = ? \
+        checkpoint_json = ?, continuation_input_json = ?, terminal_outcome_json = ? \
          WHERE run_id = ?",
     )
     .bind(serde_json::to_string(&checkpoint).unwrap())
+    .bind(
+        serde_json::to_string(&json!({
+            "type":"guidance",
+            "guidance":[{"message":"try again", "attachments":[]}]
+        }))
+        .unwrap(),
+    )
     .bind(
         serde_json::to_string(&json!({
             "error":"status 400 Bad Request: No tool output found for function call call-stage",
@@ -1642,6 +1649,7 @@ async fn missing_tool_output_failure_is_requeued_from_durable_invocation() {
     let continuation = recovered.continuation_input.expect("tool continuation");
     assert_eq!(continuation["type"], "tool_results");
     assert_eq!(continuation["invocations"][0]["call_id"], "call-stage");
+    assert_eq!(continuation["guidance"][0]["message"], "try again");
     let detail = storage
         .get_conversation("user-1", "conversation-tool-recovery")
         .await

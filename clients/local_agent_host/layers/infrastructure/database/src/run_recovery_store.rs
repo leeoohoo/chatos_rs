@@ -190,11 +190,11 @@ pub(super) async fn recover_expired_claims(
         .db()?;
     }
 
-    // A historical Host could clear a completed tool batch when the following model
-    // request failed before reaching the provider. Once resumed, Responses rejects the
-    // orphaned function_call with "No tool output found". The provider did not execute a
-    // model step, and every tool result remains durable, so restoring those outputs and
-    // requeueing the same Run is replay-safe and avoids executing side effects again.
+    // A resumed Run can reach the provider with guidance but without the completed tool
+    // batch that preceded it. Responses rejects the orphaned function_call with "No tool
+    // output found". The provider did not execute a model step, and every tool result
+    // remains durable, so restore those outputs ahead of any retained guidance and requeue
+    // without executing side effects again.
     let missing_tool_output_rows = sqlx::query(
         "SELECT run.run_id, run.version, turn.turn_id, turn.conversation_id \
          FROM local_agent_runs run \
@@ -202,7 +202,6 @@ pub(super) async fn recover_expired_claims(
          WHERE run.owner_user_id = ? AND run.owner_entity_type = 'conversation_turn' \
            AND run.status = 'failed' AND turn.status = 'failed' \
            AND run.iteration < run.max_iterations \
-           AND run.continuation_input_json IS NULL \
            AND json_extract(run.terminal_outcome_json, '$.detail.phase') = 'model_step' \
            AND json_extract(run.terminal_outcome_json, '$.error') \
              LIKE '%No tool output found for function call%' \

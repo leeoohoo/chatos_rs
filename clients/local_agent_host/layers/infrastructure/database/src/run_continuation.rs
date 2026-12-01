@@ -154,7 +154,35 @@ pub(super) async fn recover_tool_results(
     connection: &mut SqliteConnection,
     run: &LocalAgentRunRecord,
 ) -> Result<Option<Value>, ClientStorageError> {
-    reconstruct_tool_results(connection, run).await
+    let Some(mut tool_results) = reconstruct_tool_results(connection, run).await? else {
+        return Ok(None);
+    };
+    let Some(requested) = run.continuation_input.as_ref() else {
+        return Ok(Some(tool_results));
+    };
+    let ask_user_resume = requested.get("reason").and_then(Value::as_str)
+        == Some("ask_user_submitted")
+        && requested.pointer("/input/source").and_then(Value::as_str) == Some("ask_user");
+    if ask_user_resume {
+        apply_ask_user_answer(&mut tool_results, requested)?;
+        return Ok(Some(tool_results));
+    }
+    match requested.get("type").and_then(Value::as_str) {
+        Some("guidance" | "resume" | "task_graph_recovery") => {
+            merge_resume_guidance(tool_results, requested).map(Some)
+        }
+        Some("tool_results") => {
+            let Some(guidance) = requested.get("guidance").and_then(Value::as_array) else {
+                return Ok(Some(tool_results));
+            };
+            merge_resume_guidance(
+                tool_results,
+                &json!({"type":"guidance", "guidance":guidance}),
+            )
+            .map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn latest_function_calls(checkpoint: &Value) -> Vec<(String, String)> {
