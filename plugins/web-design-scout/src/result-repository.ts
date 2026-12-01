@@ -1,28 +1,41 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { ScoutError } from './errors.js';
 import { objectValue, optionalString, rejectUnknown, stringArray, stringValue } from './source-schema.js';
-import { RESULT_FORMATS, type DesignResult, type DesignResultPage, type ResultFormat, type RuntimeContextView } from './types.js';
+import {
+  RESULT_FORMATS,
+  RESULT_OUTPUT_KINDS,
+  RESULT_VIEWPORTS,
+  type DesignResult,
+  type DesignResultPage,
+  type PublishReceipt,
+  type ResultFormat,
+  type ResultOutputKind,
+  type ResultViewport,
+  type RuntimeContextView
+} from './types.js';
 
-const MAX_PAGE_BYTES = 1_000_000;
-const MAX_RESULT_BYTES = 5_000_000;
-const MAX_PAGES_PER_RESULT = 20;
+const MAX_PAGE_BYTES = 5_000_000;
+const MAX_RESULT_BYTES = 50_000_000;
+const MAX_PAGES_PER_RESULT = 100;
 const MAX_RESULTS_PER_SCOPE = 100;
 
-function scopeKey(context: RuntimeContextView): string {
+function scopeKey(context: RuntimeContextView, hostScopeId?: string): string {
   const identity = context.kind === 'project' && context.projectId
     ? `project:${context.projectId}`
     : context.kind === 'workspace' && context.workspaceId
       ? `workspace:${context.workspaceId}`
-      : 'device';
+      : hostScopeId
+        ? `host:${hostScopeId}`
+        : 'device';
   return createHash('sha256').update(identity).digest('hex').slice(0, 24);
 }
 
 function safePagePath(value: unknown, field: string, format: ResultFormat, fallback: string): string {
-  const pagePath = optionalString(value, field, 240) ?? fallback;
+  const pagePath = optionalString(value, field, 512) ?? fallback;
   const normalized = pagePath.replaceAll('\\', '/').replace(/^\.\//, '');
   if (!normalized || normalized.startsWith('/') || normalized.includes('../') || normalized === '..'
     || /^[a-z][a-z0-9+.-]*:/i.test(normalized) || /[?#\0]/.test(normalized)) {
@@ -30,7 +43,7 @@ function safePagePath(value: unknown, field: string, format: ResultFormat, fallb
   }
   const expected = format === 'svg' ? '.svg' : '.html';
   if (!normalized.toLowerCase().endsWith(expected)) {
-    throw new ScoutError('INVALID_ARGUMENT', `${field} must end with ${expected}.`, { field });
+    throw new ScoutError('PAGE_FORMAT_MISMATCH', `${field} must end with ${expected}.`, { field });
   }
   return normalized;
 }
@@ -47,7 +60,7 @@ function contentValue(value: unknown, format: ResultFormat, field: string): stri
   const content = value.trim();
   const bytes = Buffer.byteLength(content, 'utf8');
   if (bytes < 1 || bytes > MAX_PAGE_BYTES) {
-    throw new ScoutError('INVALID_ARGUMENT', `${field} must be between 1 byte and ${MAX_PAGE_BYTES} bytes.`, { field });
+    throw new ScoutError('PAGE_TOO_LARGE', `${field} must be between 1 byte and ${MAX_PAGE_BYTES} bytes.`, { field });
   }
   if (format === 'svg' && !/(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content)) {
     throw new ScoutError('INVALID_ARGUMENT', `${field} must contain an svg root element.`, { field });
@@ -58,40 +71,78 @@ function contentValue(value: unknown, format: ResultFormat, field: string): stri
   return content;
 }
 
-type PageInput = { title: string; path: string; format: ResultFormat; content: string; summary?: string };
-type ResultInput = { title: string; summary?: string; sourceIds: string[]; pages: PageInput[] };
+type PageInput = {
+  key?: string;
+  title: string;
+  path: string;
+  format: ResultFormat;
+  content: string;
+  pageGroup?: string;
+  viewport?: ResultViewport;
+  summary?: string;
+};
+type ResultInput = {
+  title: string;
+  summary?: string;
+  outputKind?: ResultOutputKind;
+  sourceIds: string[];
+  expectedPageCount?: number;
+  pages: PageInput[];
+};
 
 function resultValue(value: unknown): ResultInput {
   const item = objectValue(value, 'result');
-  rejectUnknown(item, ['title', 'summary', 'sourceIds', 'pages'], 'result');
+  rejectUnknown(item, ['title', 'summary', 'outputKind', 'sourceIds', 'expectedPageCount', 'pages'], 'result');
   const title = stringValue(item.title, 'title', 1, 160);
   if (!Array.isArray(item.pages) || item.pages.length < 1 || item.pages.length > MAX_PAGES_PER_RESULT) {
     throw new ScoutError('INVALID_ARGUMENT', `pages must contain 1 to ${MAX_PAGES_PER_RESULT} pages.`, { field: 'pages' });
   }
   const pages = item.pages.map((entry, index): PageInput => {
     const page = objectValue(entry, `pages[${index}]`);
-    rejectUnknown(page, ['title', 'path', 'format', 'content', 'summary'], `pages[${index}]`);
+    rejectUnknown(page, ['key', 'title', 'path', 'format', 'content', 'pageGroup', 'viewport', 'summary'], `pages[${index}]`);
     const pageTitle = stringValue(page.title, `pages[${index}].title`, 1, 160);
     if (typeof page.format !== 'string' || !RESULT_FORMATS.includes(page.format as ResultFormat)) {
       throw new ScoutError('INVALID_ARGUMENT', `pages[${index}].format must be svg or html.`, { field: `pages[${index}].format` });
     }
     const format = page.format as ResultFormat;
+    const viewport = optionalString(page.viewport, `pages[${index}].viewport`, 32);
+    if (viewport && !RESULT_VIEWPORTS.includes(viewport as ResultViewport)) {
+      throw new ScoutError('INVALID_ARGUMENT', `pages[${index}].viewport is invalid.`, { field: `pages[${index}].viewport` });
+    }
     return {
+      ...(optionalString(page.key, `pages[${index}].key`, 100) ? { key: optionalString(page.key, `pages[${index}].key`, 100) } : {}),
       title: pageTitle,
       path: safePagePath(page.path, `pages[${index}].path`, format, fallbackPagePath(pageTitle, format, index)),
       format,
       content: contentValue(page.content, format, `pages[${index}].content`),
+      ...(optionalString(page.pageGroup, `pages[${index}].pageGroup`, 100) ? { pageGroup: optionalString(page.pageGroup, `pages[${index}].pageGroup`, 100) } : {}),
+      ...(viewport ? { viewport: viewport as ResultViewport } : {}),
       ...(optionalString(page.summary, `pages[${index}].summary`, 500) ? { summary: optionalString(page.summary, `pages[${index}].summary`, 500) } : {})
     };
   });
   const duplicatePath = pages.find((page, index) => pages.findIndex((candidate) => candidate.path.toLowerCase() === page.path.toLowerCase()) !== index);
-  if (duplicatePath) throw new ScoutError('INVALID_ARGUMENT', `Page path ${duplicatePath.path} is duplicated.`, { field: 'pages' });
+  if (duplicatePath) throw new ScoutError('DUPLICATE_PAGE_PATH', `Page path ${duplicatePath.path} is duplicated.`, { field: 'pages' });
+  const duplicateKey = pages.find((page, index) => page.key && pages.findIndex((candidate) => candidate.key?.toLowerCase() === page.key?.toLowerCase()) !== index);
+  if (duplicateKey) throw new ScoutError('DUPLICATE_PAGE_KEY', `Page key ${duplicateKey.key} is duplicated.`, { field: 'pages' });
   const bytes = pages.reduce((total, page) => total + Buffer.byteLength(page.content, 'utf8'), 0);
-  if (bytes > MAX_RESULT_BYTES) throw new ScoutError('INVALID_ARGUMENT', `Combined page content must not exceed ${MAX_RESULT_BYTES} bytes.`, { field: 'pages' });
+  if (bytes > MAX_RESULT_BYTES) throw new ScoutError('RESULT_TOO_LARGE', `Combined page content must not exceed ${MAX_RESULT_BYTES} bytes.`, { field: 'pages' });
+  const outputKind = optionalString(item.outputKind, 'outputKind', 32);
+  if (outputKind && !RESULT_OUTPUT_KINDS.includes(outputKind as ResultOutputKind)) {
+    throw new ScoutError('INVALID_ARGUMENT', 'outputKind must be svg or static-site.', { field: 'outputKind' });
+  }
+  const expectedPageCount = item.expectedPageCount;
+  if (expectedPageCount !== undefined && (!Number.isInteger(expectedPageCount) || (expectedPageCount as number) !== pages.length)) {
+    throw new ScoutError('PAGE_COUNT_MISMATCH', 'expectedPageCount must equal pages.length.', { field: 'expectedPageCount' });
+  }
+  if (outputKind && pages.some((page) => page.format !== (outputKind === 'svg' ? 'svg' : 'html'))) {
+    throw new ScoutError('PAGE_FORMAT_MISMATCH', 'Every page format must match outputKind.', { field: 'pages' });
+  }
   return {
     title,
     ...(optionalString(item.summary, 'summary', 500) ? { summary: optionalString(item.summary, 'summary', 500) } : {}),
+    ...(outputKind ? { outputKind: outputKind as ResultOutputKind } : {}),
     sourceIds: item.sourceIds === undefined ? [] : stringArray(item.sourceIds, 'sourceIds', 5),
+    ...(expectedPageCount !== undefined ? { expectedPageCount: expectedPageCount as number } : {}),
     pages
   };
 }
@@ -107,11 +158,15 @@ function pageMetadataValue(value: unknown, index: number): DesignResultPage {
   }
   return {
     id: stringValue(item.id, 'pageId', 1, 160),
+    ...(optionalString(item.key, 'pageKey', 100) ? { key: optionalString(item.key, 'pageKey', 100) } : {}),
     title: stringValue(item.title, 'pageTitle', 1, 160),
     path: safePagePath(item.path, 'pagePath', format as ResultFormat, ''),
     format: format as ResultFormat,
+    ...(optionalString(item.pageGroup, 'pageGroup', 100) ? { pageGroup: optionalString(item.pageGroup, 'pageGroup', 100) } : {}),
+    ...(optionalString(item.viewport, 'viewport', 32) ? { viewport: optionalString(item.viewport, 'viewport', 32) as ResultViewport } : {}),
     ...(optionalString(item.summary, 'pageSummary', 500) ? { summary: optionalString(item.summary, 'pageSummary', 500) } : {}),
-    bytes: item.bytes as number
+    bytes: item.bytes as number,
+    ...(optionalString(item.sha256, 'sha256', 64) ? { sha256: optionalString(item.sha256, 'sha256', 64) } : {})
   };
 }
 
@@ -131,7 +186,10 @@ function metadataValue(value: unknown): DesignResult[] {
       id: stringValue(item.id, 'id', 1, 160),
       title: stringValue(item.title, 'title', 1, 160),
       ...(optionalString(item.summary, 'summary', 500) ? { summary: optionalString(item.summary, 'summary', 500) } : {}),
+      ...(optionalString(item.outputKind, 'outputKind', 32) ? { outputKind: optionalString(item.outputKind, 'outputKind', 32) as ResultOutputKind } : {}),
       sourceIds: stringArray(item.sourceIds, 'sourceIds', 5),
+      ...(Number.isSafeInteger(item.expectedPageCount) ? { expectedPageCount: item.expectedPageCount as number } : {}),
+      pageCount: pages.length,
       createdAt: new Date(createdAt).toISOString(),
       bytes,
       pages
@@ -144,9 +202,17 @@ export class ResultRepository {
   readonly indexPath: string;
   readonly lockPath: string;
   private mutationQueue: Promise<void> = Promise.resolve();
+  private readonly hostScopeId?: string;
+  private readonly workspaceRoot?: string;
 
-  constructor(dataRoot: string, context: RuntimeContextView) {
-    this.scopeRoot = path.join(path.resolve(dataRoot), 'results', scopeKey(context));
+  constructor(
+    dataRoot: string,
+    context: RuntimeContextView,
+    options: { hostScopeId?: string; workspaceRoot?: string } = {}
+  ) {
+    this.hostScopeId = options.hostScopeId;
+    this.workspaceRoot = options.workspaceRoot;
+    this.scopeRoot = path.join(path.resolve(dataRoot), 'results', scopeKey(context, options.hostScopeId));
     this.indexPath = path.join(this.scopeRoot, 'index.json');
     this.lockPath = path.join(this.scopeRoot, '.results.lock');
   }
@@ -160,19 +226,28 @@ export class ResultRepository {
     return (await this.readIndex()).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }
 
-  async listForModel(value: unknown): Promise<{ totalMatched: number; results: DesignResult[] }> {
+  async listForModel(value: unknown): Promise<{ totalMatched: number; results: DesignResult[]; nextCursor?: string }> {
     const input = objectValue(value, 'results');
-    rejectUnknown(input, ['query', 'limit'], 'results');
+    rejectUnknown(input, ['query', 'cursor', 'limit'], 'results');
     const query = optionalString(input.query, 'query', 160)?.toLowerCase();
     const limit = input.limit === undefined ? 20 : input.limit;
     if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > 20) {
       throw new ScoutError('INVALID_ARGUMENT', 'limit must be an integer between 1 and 20.', { field: 'limit' });
     }
+    const cursor = input.cursor === undefined || input.cursor === null ? 0 : Number(input.cursor);
+    if (!Number.isSafeInteger(cursor) || cursor < 0) {
+      throw new ScoutError('INVALID_ARGUMENT', 'cursor is invalid.', { field: 'cursor' });
+    }
     const matched = (await this.list()).filter((result) => !query
       || result.title.toLowerCase().includes(query)
       || result.summary?.toLowerCase().includes(query)
       || result.pages.some((page) => page.title.toLowerCase().includes(query) || page.path.toLowerCase().includes(query)));
-    return { totalMatched: matched.length, results: matched.slice(0, limit as number) };
+    const end = cursor + (limit as number);
+    return {
+      totalMatched: matched.length,
+      results: matched.slice(cursor, end),
+      ...(end < matched.length ? { nextCursor: String(end) } : {})
+    };
   }
 
   async readForModel(value: unknown): Promise<{ result: DesignResult; page: DesignResultPage; content: string }> {
@@ -185,7 +260,99 @@ export class ResultRepository {
     return { ...found, content: found.content.toString('utf8') };
   }
 
-  async save(value: unknown): Promise<{ operation: 'created'; result: DesignResult }> {
+  async publishProjectFiles(value: unknown): Promise<{ operation: 'created' | 'existing'; result: DesignResult; receipt: PublishReceipt }> {
+    if (!this.hostScopeId || !this.workspaceRoot) {
+      throw new ScoutError('WORKSPACE_ROOT_UNAVAILABLE', 'The Host did not provide a project workspace root.', { retryable: false });
+    }
+    const item = objectValue(value, 'publish');
+    rejectUnknown(item, ['title', 'summary', 'outputKind', 'expectedPageCount', 'sourceIds', 'pages'], 'publish');
+    const outputKind = optionalString(item.outputKind, 'outputKind', 32);
+    if (!outputKind || !RESULT_OUTPUT_KINDS.includes(outputKind as ResultOutputKind)) {
+      throw new ScoutError('INVALID_ARGUMENT', 'outputKind must be svg or static-site.', { field: 'outputKind' });
+    }
+    if (!Array.isArray(item.pages) || item.pages.length < 1 || item.pages.length > MAX_PAGES_PER_RESULT) {
+      throw new ScoutError('INVALID_ARGUMENT', `pages must contain 1 to ${MAX_PAGES_PER_RESULT} pages.`, { field: 'pages' });
+    }
+    if (!Number.isInteger(item.expectedPageCount) || item.expectedPageCount !== item.pages.length) {
+      throw new ScoutError('PAGE_COUNT_MISMATCH', 'expectedPageCount must equal pages.length.', { field: 'expectedPageCount' });
+    }
+
+    const canonicalRoot = await realpath(this.workspaceRoot).catch(() => {
+      throw new ScoutError('WORKSPACE_ROOT_UNAVAILABLE', 'The Host workspace root is unavailable.', { retryable: true });
+    });
+    const pages: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < item.pages.length; index += 1) {
+      const raw = objectValue(item.pages[index], `pages[${index}]`);
+      rejectUnknown(raw, ['key', 'title', 'path', 'format', 'pageGroup', 'viewport', 'summary'], `pages[${index}]`);
+      const key = stringValue(raw.key, `pages[${index}].key`, 1, 100);
+      const title = stringValue(raw.title, `pages[${index}].title`, 1, 160);
+      if (typeof raw.format !== 'string' || !RESULT_FORMATS.includes(raw.format as ResultFormat)) {
+        throw new ScoutError('PAGE_FORMAT_MISMATCH', `pages[${index}].format must be svg or html.`, { field: `pages[${index}].format` });
+      }
+      const format = raw.format as ResultFormat;
+      if (format !== (outputKind === 'svg' ? 'svg' : 'html')) {
+        throw new ScoutError('PAGE_FORMAT_MISMATCH', 'Every page format must match outputKind.', { field: `pages[${index}].format` });
+      }
+      const rawPath = stringValue(raw.path, `pages[${index}].path`, 1, 512).replaceAll('\\', '/').replace(/^\.\//, '');
+      if (rawPath.startsWith('/') || rawPath === '..' || rawPath.includes('../') || /^[a-z][a-z0-9+.-]*:/i.test(rawPath) || /[?#\0]/.test(rawPath)) {
+        throw new ScoutError('PAGE_PATH_OUTSIDE_WORKSPACE', `pages[${index}].path must be project-relative.`, { field: `pages[${index}].path` });
+      }
+      if (rawPath.split('/').some((segment) => segment.toLowerCase() === '_verification')) {
+        throw new ScoutError('VERIFICATION_FILE_FORBIDDEN', 'Verification files cannot be published as design pages.', { field: `pages[${index}].path` });
+      }
+      const pagePath = safePagePath(rawPath, `pages[${index}].path`, format, '');
+      const requested = path.resolve(canonicalRoot, pagePath);
+      const canonicalFile = await realpath(requested).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') {
+          throw new ScoutError('PAGE_FILE_NOT_FOUND', `Page file ${pagePath} was not found.`, { field: `pages[${index}].path` });
+        }
+        throw new ScoutError('PAGE_PATH_OUTSIDE_WORKSPACE', `Page file ${pagePath} is unavailable.`, { field: `pages[${index}].path` });
+      });
+      const relative = path.relative(canonicalRoot, canonicalFile);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+        throw new ScoutError('PAGE_PATH_OUTSIDE_WORKSPACE', `Page file ${pagePath} is outside the project workspace.`, { field: `pages[${index}].path` });
+      }
+      const fileStat = await stat(canonicalFile);
+      if (!fileStat.isFile()) {
+        throw new ScoutError('PAGE_FILE_NOT_FOUND', `Page file ${pagePath} is not a regular file.`, { field: `pages[${index}].path` });
+      }
+      if (fileStat.size < 1 || fileStat.size > MAX_PAGE_BYTES) {
+        throw new ScoutError('PAGE_TOO_LARGE', `Page file ${pagePath} exceeds the size limit.`, { field: `pages[${index}].path` });
+      }
+      const content = contentValue(await readFile(canonicalFile, 'utf8'), format, `pages[${index}].content`);
+      pages.push({
+        key,
+        title,
+        path: pagePath,
+        format,
+        content,
+        ...(optionalString(raw.pageGroup, `pages[${index}].pageGroup`, 100) ? { pageGroup: optionalString(raw.pageGroup, `pages[${index}].pageGroup`, 100) } : {}),
+        ...(optionalString(raw.viewport, `pages[${index}].viewport`, 32) ? { viewport: optionalString(raw.viewport, `pages[${index}].viewport`, 32) } : {}),
+        ...(optionalString(raw.summary, `pages[${index}].summary`, 500) ? { summary: optionalString(raw.summary, `pages[${index}].summary`, 500) } : {})
+      });
+    }
+
+    const saved = await this.save({
+      title: item.title,
+      summary: item.summary,
+      outputKind,
+      expectedPageCount: item.expectedPageCount,
+      sourceIds: item.sourceIds,
+      pages
+    });
+    const receipt: PublishReceipt = {
+      receiptId: `receipt_${randomUUID()}`,
+      resultId: saved.result.id,
+      expectedPageCount: item.expectedPageCount as number,
+      acceptedPageCount: saved.result.pages.length,
+      rejectedPages: [],
+      publishedAt: saved.result.createdAt,
+      verified: true
+    };
+    return { ...saved, receipt };
+  }
+
+  async save(value: unknown): Promise<{ operation: 'created' | 'existing'; result: DesignResult }> {
     const input = resultValue(value);
     const previous = this.mutationQueue;
     let releaseQueue!: () => void;
@@ -194,24 +361,43 @@ export class ResultRepository {
     try {
       return await this.withLock(async () => {
         const index = await this.readIndex();
+        const inputHashes = input.pages.map((page) => createHash('sha256').update(page.content).digest('hex'));
+        const existing = index.find((candidate) =>
+          candidate.title === input.title
+          && candidate.outputKind === input.outputKind
+          && candidate.pages.length === input.pages.length
+          && candidate.pages.every((page, pageIndex) =>
+            page.path === input.pages[pageIndex]!.path
+            && page.format === input.pages[pageIndex]!.format
+            && page.sha256 === inputHashes[pageIndex]
+          )
+        );
+        if (existing) return { operation: 'existing', result: existing };
         if (index.length >= MAX_RESULTS_PER_SCOPE) {
           throw new ScoutError('RESULT_LIMIT_EXCEEDED', `This project already contains ${MAX_RESULTS_PER_SCOPE} saved design result sets.`);
         }
         const id = `result_${randomUUID()}`;
         const createdAt = new Date().toISOString();
-        const pages: DesignResultPage[] = input.pages.map((page) => ({
+        const pages: DesignResultPage[] = input.pages.map((page, pageIndex) => ({
           id: `page_${randomUUID()}`,
+          ...(page.key ? { key: page.key } : {}),
           title: page.title,
           path: page.path,
           format: page.format,
+          ...(page.pageGroup ? { pageGroup: page.pageGroup } : {}),
+          ...(page.viewport ? { viewport: page.viewport } : {}),
           ...(page.summary ? { summary: page.summary } : {}),
-          bytes: Buffer.byteLength(page.content, 'utf8')
+          bytes: Buffer.byteLength(page.content, 'utf8'),
+          sha256: inputHashes[pageIndex]
         }));
         const result: DesignResult = {
           id,
           title: input.title,
           ...(input.summary ? { summary: input.summary } : {}),
+          ...(input.outputKind ? { outputKind: input.outputKind } : {}),
           sourceIds: input.sourceIds,
+          ...(input.expectedPageCount ? { expectedPageCount: input.expectedPageCount } : {}),
+          pageCount: pages.length,
           createdAt,
           bytes: pages.reduce((total, page) => total + page.bytes, 0),
           pages
@@ -242,6 +428,30 @@ export class ResultRepository {
     const page = result?.pages.find((item) => item.id === pageId);
     if (!result || !page) throw new ScoutError('RESULT_NOT_FOUND', `Design result page ${resultId}/${pageId} was not found.`);
     return { result, page, content: await readFile(this.contentPath(result.id, page)) };
+  }
+
+  async delete(resultIdValue: string, expectedCreatedAtValue: string): Promise<{ operation: 'deleted'; deletedResultId: string }> {
+    const resultId = stringValue(resultIdValue, 'resultId', 1, 160);
+    const expectedCreatedAt = stringValue(expectedCreatedAtValue, 'expectedCreatedAt', 1, 64);
+    const previous = this.mutationQueue;
+    let releaseQueue!: () => void;
+    this.mutationQueue = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    await previous;
+    try {
+      return await this.withLock(async () => {
+        const index = await this.readIndex();
+        const result = index.find((item) => item.id === resultId);
+        if (!result) throw new ScoutError('RESULT_NOT_FOUND', `Design result ${resultId} was not found.`);
+        if (result.createdAt !== expectedCreatedAt) {
+          throw new ScoutError('WRITE_CONFLICT', 'The design result changed before it could be deleted.', { retryable: true });
+        }
+        await this.atomicWrite(this.indexPath, `${JSON.stringify(index.filter((item) => item.id !== resultId), null, 2)}\n`);
+        await Promise.all(result.pages.map((page) => unlink(this.contentPath(result.id, page)).catch(() => undefined)));
+        return { operation: 'deleted', deletedResultId: resultId };
+      });
+    } finally {
+      releaseQueue();
+    }
   }
 
   private contentPath(resultId: string, page: Pick<DesignResultPage, 'id' | 'format'>): string {

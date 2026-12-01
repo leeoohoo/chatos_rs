@@ -4,10 +4,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicError, ScoutError } from './errors.js';
-import { readRuntimeContext } from './runtime-context.js';
+import { readRuntimeEnvironment } from './runtime-context.js';
 import { ResultRepository } from './result-repository.js';
 import { SourceRepository, type SearchInput } from './source-repository.js';
-import { SOURCE_KINDS, SOURCE_ORIGINS, SOURCE_VISIBILITIES } from './types.js';
+import { SOURCE_AVAILABILITIES, SOURCE_KINDS, SOURCE_ORIGINS, SOURCE_VISIBILITIES } from './types.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const uiRoot = path.join(packageRoot, 'ui');
@@ -20,9 +20,13 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invali
 if (!['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Settings service must use a loopback host.');
 
 const repository = new SourceRepository({ packageRoot });
-const runtimeContext = Object.freeze(readRuntimeContext());
+const runtime = readRuntimeEnvironment();
+const runtimeContext = Object.freeze(runtime.publicContext);
 await repository.initialize();
-const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext);
+const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext, {
+  hostScopeId: runtime.scopeId,
+  workspaceRoot: runtime.workspaceRoot
+});
 await resultRepository.initialize();
 
 function headers(response: ServerResponse, contentType = 'application/json; charset=utf-8'): void {
@@ -160,15 +164,26 @@ const server = createServer(async (request, response) => {
       const found = await resultRepository.readContent(decodeURIComponent(resultMatch[1]!), decodeURIComponent(resultMatch[2]!));
       sendResult(response, found.page.format, found.content, resultMatch[3] === 'download', found.page.id); return;
     }
+    const resultDeleteMatch = url.pathname.match(/^\/api\/results\/([^/]+)$/);
+    if (resultDeleteMatch && request.method === 'DELETE') {
+      const body = objectBody(await jsonBody(request));
+      send(response, 200, await resultRepository.delete(
+        decodeURIComponent(resultDeleteMatch[1]!),
+        String(body.expectedCreatedAt ?? '')
+      ));
+      return;
+    }
     if (request.method === 'GET' && url.pathname === '/api/sources') {
       const enabled = url.searchParams.get('enabled');
       if (enabled && !['true', 'false', 'all'].includes(enabled)) throw new ScoutError('INVALID_ARGUMENT', 'enabled must be true, false, or all.', { field: 'enabled' });
       const kinds = csv(url.searchParams.get('kind'), SOURCE_KINDS, 'kind');
       const origins = csv(url.searchParams.get('origin'), SOURCE_ORIGINS, 'origin');
       const visibility = csv(url.searchParams.get('visibility'), SOURCE_VISIBILITIES, 'visibility');
+      const availability = csv(url.searchParams.get('availability'), SOURCE_AVAILABILITIES, 'availability');
       const input: SearchInput = {
         ...(url.searchParams.get('q') ? { query: url.searchParams.get('q')! } : {}),
-        ...(kinds ? { kinds } : {}), ...(origins ? { origins } : {}), ...(visibility ? { visibility } : {})
+        ...(kinds ? { kinds } : {}), ...(origins ? { origins } : {}), ...(visibility ? { visibility } : {}),
+        ...(availability ? { availability } : {})
       };
       const result = await repository.listForSettings(input) as { sources: Array<{ enabled: boolean; origin: string; verifiedAt?: string }>; stats: Record<string, number> } & Record<string, unknown>;
       if (enabled && enabled !== 'all') result.sources = result.sources.filter((source) => source.enabled === (enabled === 'true'));

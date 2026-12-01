@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import lockfile from 'proper-lockfile';
 import { ScoutError } from './errors.js';
 import { createSourcePayload, objectValue, rejectUnknown, sourcePayload, storeValue, stringArray, stringValue, timestampValue } from './source-schema.js';
-import { DEFAULT_SETTINGS, SOURCE_KINDS, SOURCE_ORIGINS, SOURCE_VISIBILITIES, type DesignScoutStoreV1, type DesignSource, type ScoutSettings, type SourceKind, type SourceOrigin, type SourceView, type SourceVisibility } from './types.js';
+import { DEFAULT_SETTINGS, SOURCE_AVAILABILITIES, SOURCE_KINDS, SOURCE_ORIGINS, SOURCE_VISIBILITIES, type DesignScoutStoreV1, type DesignSource, type ScoutSettings, type SourceAvailability, type SourceKind, type SourceOrigin, type SourceView, type SourceVisibility } from './types.js';
 import { normalizeSourceUrl } from './url-normalizer.js';
 
 interface RepositoryOptions {
@@ -28,6 +28,7 @@ export interface SearchInput {
   industries?: string[];
   origins?: SourceOrigin[];
   visibility?: SourceVisibility[];
+  availability?: SourceAvailability[];
   enabledOnly?: boolean;
   limit?: number;
 }
@@ -141,6 +142,7 @@ export class SourceRepository {
       .filter((source) => !filters.kinds || filters.kinds.includes(source.kind))
       .filter((source) => !filters.origins || filters.origins.includes(source.origin))
       .filter((source) => !filters.visibility || filters.visibility.includes(source.visibility))
+      .filter((source) => !filters.availability || filters.availability.includes(source.availability))
       .filter((source) => !filters.tags || filters.tags.some((tag) => source.tags.includes(tag)))
       .filter((source) => !filters.industries || filters.industries.some((industry) => source.industries.includes(industry)))
       .map((source) => ({ source, match: this.score(source, queryTokens) }))
@@ -195,6 +197,7 @@ export class SourceRepository {
       .filter((source) => !filters.kinds || filters.kinds.includes(source.kind))
       .filter((source) => !filters.origins || filters.origins.includes(source.origin))
       .filter((source) => !filters.visibility || filters.visibility.includes(source.visibility))
+      .filter((source) => !filters.availability || filters.availability.includes(source.availability))
       .filter((source) => !filters.tags || filters.tags.some((tag) => source.tags.includes(tag)))
       .filter((source) => !filters.industries || filters.industries.some((industry) => source.industries.includes(industry)))
       .map((source) => ({ source, score: this.score(source, queryTokens).score }))
@@ -231,7 +234,7 @@ export class SourceRepository {
     const id = stringValue(sourceId, 'sourceId', 1, 160);
     const expected = timestampValue(expectedUpdatedAt, 'expectedUpdatedAt')!;
     const patch = objectValue(patchValue, 'patch');
-    const allowed = ['url', 'title', 'description', 'kind', 'tags', 'industries', 'languages', 'visibility', 'accessNote', 'usage', 'licenseNote', 'verifiedAt', ...(allowEnabled ? ['enabled'] : [])];
+    const allowed = ['url', 'title', 'description', 'kind', 'tags', 'industries', 'languages', 'visibility', 'availability', 'accessNote', 'usage', 'licenseNote', 'verifiedAt', ...(allowEnabled ? ['enabled'] : [])];
     rejectUnknown(patch, allowed, 'patch');
     if (Object.keys(patch).length === 0) throw new ScoutError('INVALID_ARGUMENT', 'patch must contain at least one field.', { field: 'patch' });
     if ('enabled' in patch && typeof patch.enabled !== 'boolean') throw new ScoutError('INVALID_ARGUMENT', 'enabled must be boolean.', { field: 'enabled' });
@@ -250,6 +253,9 @@ export class SourceRepository {
       const updatedAt = nextTimestamp(this.now(), current.updatedAt);
       const warnings: Array<{ code: string; message: string }> = [];
       const raw = { ...current, ...patch, origin: current.origin, id: current.id, enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled, createdAt: current.createdAt, updatedAt };
+      if ('visibility' in patch && !('availability' in patch)) {
+        raw.availability = patch.visibility === 'full' ? 'available' : patch.visibility === 'unknown' ? 'unavailable' : 'limited';
+      }
       for (const field of OPTIONAL_TEXT_FIELDS) if (patch[field] === null) delete raw[field];
       const next = sourcePayload(raw, current.origin, false);
       next.id = current.id;
@@ -343,7 +349,7 @@ export class SourceRepository {
 
   private validateSearch(input: SearchInput, settings: ScoutSettings): Required<Pick<SearchInput, 'enabledOnly' | 'limit'>> & Omit<SearchInput, 'enabledOnly' | 'limit'> {
     const value = objectValue(input, 'input');
-    rejectUnknown(value, ['query', 'sourceIds', 'kinds', 'tags', 'industries', 'origins', 'visibility', 'enabledOnly', 'limit']);
+    rejectUnknown(value, ['query', 'sourceIds', 'kinds', 'tags', 'industries', 'origins', 'visibility', 'availability', 'enabledOnly', 'limit']);
     const query = value.query === undefined ? undefined : stringValue(value.query, 'query', 0, 500);
     const enumArray = <T extends string>(raw: unknown, field: string, allowed: readonly T[], max: number): T[] | undefined => {
       if (raw === undefined) return undefined;
@@ -363,12 +369,14 @@ export class SourceRepository {
     const kinds = enumArray(value.kinds, 'kinds', SOURCE_KINDS, 9);
     const origins = enumArray(value.origins, 'origins', SOURCE_ORIGINS, 3);
     const visibility = enumArray(value.visibility, 'visibility', SOURCE_VISIBILITIES, 4);
+    const availability = enumArray(value.availability, 'availability', SOURCE_AVAILABILITIES, 3);
     return {
       ...(query ? { query } : {}), ...(sourceIds?.length ? { sourceIds } : {}),
       ...(kinds?.length ? { kinds } : {}),
       ...(tags?.length ? { tags } : {}), ...(industries?.length ? { industries } : {}),
       ...(origins?.length ? { origins } : {}),
       ...(visibility?.length ? { visibility } : {}),
+      ...(availability?.length ? { availability } : {}),
       enabledOnly, limit: limit as number
     };
   }

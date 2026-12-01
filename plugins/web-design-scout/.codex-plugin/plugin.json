@@ -1,6 +1,6 @@
 {
   "name": "web-design-scout",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Research design references before producing SVG or static websites.",
   "author": {
     "name": "Chatos"
@@ -12,7 +12,7 @@
   "interface": {
     "displayName": "Web Design Scout",
     "shortDescription": "Research strong references, then design.",
-    "longDescription": "Curates reusable design references and guides AI to inspect real websites before delivering an original SVG or static website.",
+    "longDescription": "Curates reusable design references, publishes independent SVG or HTML pages to the Design Results tab, and lets AI read them again without asking users for preview URLs.",
     "developerName": "Chatos",
     "category": "Creativity",
     "capabilities": ["Interactive", "Read", "Write"],

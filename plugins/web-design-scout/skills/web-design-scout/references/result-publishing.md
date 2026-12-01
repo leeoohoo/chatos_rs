@@ -1,28 +1,43 @@
 # Result publishing
 
-Read this only after the design has been created and visibly verified. Publishing is the final delivery stage, not a substitute for writing the user's project files or checking the result.
+Read this only after every planned page exists and passes visual verification.
 
-Call `design_scout_save_result` once for the final selected result set. Put every page that belongs to the same website/design direction in `pages`:
+Use design_scout_publish_project_files once for the final result set:
 
-```json
-{
-  "title": "Product landing page",
-  "summary": "Responsive dark product website with a focused conversion path.",
-  "sourceIds": ["builtin:land-book", "builtin:font-in-use"],
-  "pages": [
-    { "title": "Home", "path": "index.html", "format": "html", "content": "<!doctype html><html>...</html>" },
-    { "title": "Pricing", "path": "pricing.html", "format": "html", "content": "<!doctype html><html>...</html>" }
-  ]
-}
-```
+    {
+      "title": "Product website",
+      "summary": "Twelve independent SVG pages.",
+      "outputKind": "svg",
+      "expectedPageCount": 12,
+      "sourceIds": ["builtin:land-book"],
+      "pages": [
+        {
+          "key": "home",
+          "title": "Home",
+          "path": "design/home.svg",
+          "format": "svg",
+          "pageGroup": "home",
+          "viewport": "desktop"
+        }
+      ]
+    }
 
 Rules:
 
-- Save 1–20 pages in one result set. A single-page design is a set with one `pages` item; do not split one website's pages into unrelated result cards.
-- Each page has a user-facing title, optional logical project-relative `path`, `format`, complete content, and optional summary. HTML paths end in `.html`; SVG paths end in `.svg`; paths must be unique in the set.
-- For SVG, pass the complete parseable `<svg>` document. For a static site, keep the normal project files, then publish each page as self-contained HTML with required CSS and small JavaScript inlined.
-- Keep each page at or below 1 MB and the combined result set at or below 5 MB. Use local inline markup, CSS, SVG, and `data:` assets. Do not publish secrets, tokens, local paths, private source material, or third-party code copied from a reference.
-- `sourceIds` is optional and contains at most five source IDs actually used during research.
-- Do not pass project ID, workspace ID, output path, data path, or session ID. The Host injects the current scope.
-- The tool returns result-set metadata plus page IDs, paths, formats, sizes, and created time. The settings page obtains per-page preview/download URLs from its own local API; later conversations can list the set and read pages through `design_scout_list_results` and `design_scout_read_result_page`.
-- If publishing fails, keep the project files and report the failure accurately; do not claim the result is visible in the plugin.
+- Include every PagePlan entry and no verification artifacts.
+- expectedPageCount equals pages.length and the generated count.
+- Paths are project-relative; never pass project IDs, workspace IDs, absolute paths, data paths, scope IDs, or session IDs.
+- The Host injects the authoritative scope and workspace root.
+- SVG output accepts only SVG pages; static-site output accepts only HTML pages.
+- The plugin reads files directly, validates boundaries and formats, computes hashes, and returns metadata plus PublishReceipt without echoing page bodies.
+
+After publishing:
+
+1. Require receipt.acceptedPageCount to equal expectedPageCount.
+2. Call design_scout_list_results and verify the complete page manifest.
+3. Call design_scout_read_result_page for at least one exact page.
+4. Tell the user the result is in the plugin's 设计结果 tab; AI access is through list/read tools.
+
+Do not ask the user for a result-library URL, preview URL, localhost address, or file URL. The resultAccess object returned by the tools is authoritative. Visual verification uses the project files before publishing, not a copied settings-page address.
+
+If any step fails, keep project files and report the exact incomplete stage. Do not claim the result is visible in the plugin.

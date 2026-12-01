@@ -36,6 +36,7 @@ pub struct LocalAgentScheduler {
     owner_user_id: String,
     worker_id: String,
     lease_duration_ms: u64,
+    step_timeout: Duration,
     work_activity: HostWorkActivity,
     hook_coordinator: Option<Arc<LocalHookCoordinator>>,
 }
@@ -66,6 +67,7 @@ impl LocalAgentScheduler {
             owner_user_id: owner_user_id.to_string(),
             worker_id: worker_id.to_string(),
             lease_duration_ms: 300_000,
+            step_timeout: Duration::from_secs(15 * 60),
             work_activity: HostWorkActivity::default(),
             hook_coordinator: None,
         })
@@ -89,6 +91,17 @@ impl LocalAgentScheduler {
             return Err("claim lease must be between 1000 and 300000 milliseconds".to_string());
         }
         self.lease_duration_ms = lease_duration_ms;
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    fn with_step_timeout_ms(mut self, step_timeout_ms: u64) -> Result<Self, String> {
+        if !(50..=3_600_000).contains(&step_timeout_ms) {
+            return Err(
+                "model step timeout must be between 50 and 3600000 milliseconds".to_string(),
+            );
+        }
+        self.step_timeout = Duration::from_millis(step_timeout_ms);
         Ok(self)
     }
 
@@ -212,6 +225,8 @@ impl LocalAgentScheduler {
     ) -> Result<Option<Result<LocalAgentStepOutcome, String>>, LocalAgentRuntimeError> {
         let execution = profile.execute_step(claim);
         tokio::pin!(execution);
+        let timeout = tokio::time::sleep(self.step_timeout);
+        tokio::pin!(timeout);
         let heartbeat_interval = claim_heartbeat_interval(self.lease_duration_ms);
         loop {
             tokio::select! {
@@ -240,6 +255,25 @@ impl LocalAgentScheduler {
                     if !renewed {
                         return Ok(None);
                     }
+                },
+                _ = &mut timeout => {
+                    let attempt = claim.run.model_attempt;
+                    let outcome = if attempt < 3 {
+                        LocalAgentStepOutcome::Retry {
+                            resume_at_unix_ms: chrono::Utc::now().timestamp_millis() + 1_000,
+                            next_model_attempt: attempt + 1,
+                            reason: "model_step_timeout".to_string(),
+                        }
+                    } else {
+                        LocalAgentStepOutcome::Fail {
+                            error: "model_step_timeout".to_string(),
+                            detail: serde_json::json!({
+                                "attempt": attempt,
+                                "timeout_ms": self.step_timeout.as_millis(),
+                            }),
+                        }
+                    };
+                    return Ok(Some(Ok(outcome)));
                 }
             }
         }
@@ -299,6 +333,18 @@ mod tests {
             Ok(LocalAgentStepOutcome::Succeed {
                 output: serde_json::json!({"run_id": claim.run.run_id}),
             })
+        }
+    }
+
+    struct NeverCompletesProfile;
+
+    #[async_trait]
+    impl LocalAgentProfile for NeverCompletesProfile {
+        async fn execute_step(
+            &self,
+            _claim: &LocalAgentRunClaim,
+        ) -> Result<LocalAgentStepOutcome, String> {
+            std::future::pending().await
         }
     }
 
@@ -450,6 +496,69 @@ mod tests {
             panic!("expected committed run")
         };
         assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn scheduler_times_out_and_stops_after_two_retries() {
+        let storage = Arc::new(
+            SqliteClientStorage::connect_memory()
+                .await
+                .expect("storage"),
+        );
+        let runtime = Arc::new(LocalAgentRuntime::new(storage));
+        runtime.initialize("user-1").await.expect("initialize");
+        runtime
+            .try_handle(envelope(
+                HostCommand::CreateRun(CreateRunCommand {
+                    run_id: "run-scheduler-timeout".to_string(),
+                    owner_user_id: "user-1".to_string(),
+                    owner_entity_type: "conversation".to_string(),
+                    owner_entity_id: "conversation-1".to_string(),
+                    profile_key: "never_completes".to_string(),
+                    model_config_ref: "model-1".to_string(),
+                    model_config_revision: "revision-1".to_string(),
+                    capability_policy_revision: "policy-1".to_string(),
+                    input: serde_json::json!({"message": "hello"}),
+                    max_iterations: 4,
+                }),
+                "create-timeout",
+            ))
+            .await
+            .expect("create run");
+        let mut profiles = LocalAgentProfileRegistry::new();
+        profiles
+            .register("never_completes", NeverCompletesProfile)
+            .expect("profile");
+        let scheduler = LocalAgentScheduler::new(runtime, profiles, "user-1", "worker-1")
+            .expect("scheduler")
+            .with_step_timeout_ms(50)
+            .expect("short timeout");
+
+        for expected_attempt in [2, 3] {
+            let SchedulerTick::Committed(run) = scheduler.run_once().await.expect("timeout retry")
+            else {
+                panic!("expected committed retry")
+            };
+            assert_eq!(run.status, LocalAgentRunStatus::RetryScheduled);
+            assert_eq!(run.model_attempt, expected_attempt);
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+        }
+
+        let SchedulerTick::Committed(run) = scheduler.run_once().await.expect("timeout failure")
+        else {
+            panic!("expected committed failure")
+        };
+        assert_eq!(run.status, LocalAgentRunStatus::Failed);
+        assert_eq!(
+            run.terminal_outcome
+                .as_ref()
+                .and_then(|value| value["error"].as_str()),
+            Some("model_step_timeout")
+        );
+        assert_eq!(
+            run.terminal_outcome.as_ref().unwrap()["detail"]["attempt"],
+            3
+        );
     }
 
     #[tokio::test]

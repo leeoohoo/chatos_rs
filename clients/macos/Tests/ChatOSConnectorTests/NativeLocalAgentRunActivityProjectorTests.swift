@@ -84,6 +84,35 @@ final class NativeLocalAgentRunActivityProjectorTests: XCTestCase {
         XCTAssertEqual(activity.detail, "http://127.0.0.1:18081")
     }
 
+    func testCarriesLatestRecordedMilestoneIntoFollowingModelPhase() throws {
+        let value = try run(
+            status: "model_running",
+            extra: [
+                "continuation_input": [
+                    "type": "tool_results",
+                    "invocations": [[
+                        "tool_name": "task_run_process_record_process",
+                        "arguments": [
+                            "operation": "append",
+                            "heading": "正在生成第 14/26 个页面",
+                            "content": "已完成前 13 个独立页面",
+                        ],
+                        "result": ["ok": true],
+                    ], [
+                        "tool_name": "read_file",
+                        "arguments": ["path": "design/page-14.svg"],
+                        "result": ["ok": true],
+                    ]],
+                ],
+            ]
+        )
+        let activity = try XCTUnwrap(
+            NativeLocalAgentRunActivityProjector.project(run: value)
+        )
+        XCTAssertEqual(activity.kind, .runningModel)
+        XCTAssertEqual(activity.detail, "正在生成第 14/26 个页面")
+    }
+
     func testUntrustedLargeNumericArgumentsDoNotTrapActivityProjection() throws {
         let value = try run(
             status: "waiting_tool_result",

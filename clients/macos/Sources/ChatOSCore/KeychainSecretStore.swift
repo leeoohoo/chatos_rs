@@ -1,4 +1,5 @@
 import Foundation
+import ChatOSLegacyKeychain
 import LocalAuthentication
 import Security
 
@@ -267,12 +268,12 @@ public struct KeychainSecretStore: Sendable {
 
     private static func ensureDefaultKeychainAvailable(requiresWriteAccess: Bool) throws {
         var keychain: SecKeychain?
-        let copyStatus = SecKeychainCopyDefault(&keychain)
+        let copyStatus = chatos_sec_keychain_copy_default(&keychain)
         guard copyStatus == errSecSuccess, let keychain else {
             throw KeychainSecretStoreError(status: copyStatus)
         }
         var status: SecKeychainStatus = 0
-        let statusResult = SecKeychainGetStatus(keychain, &status)
+        let statusResult = chatos_sec_keychain_get_status(keychain, &status)
         guard statusResult == errSecSuccess else {
             throw KeychainSecretStoreError(status: statusResult)
         }
@@ -293,10 +294,10 @@ public struct KeychainSecretStore: Sendable {
         // SecItemAdd gives locally signed builds a changing cdhash ACL; an explicit
         // trusted-application ACL remains valid when the same application is rebuilt.
         var trustedApplication: SecTrustedApplication?
-        var status = SecTrustedApplicationCreateFromPath(nil, &trustedApplication)
+        var status = chatos_sec_trusted_application_create_from_path(nil, &trustedApplication)
         guard status == errSecSuccess, let trustedApplication else { return status }
         var access: SecAccess?
-        status = SecAccessCreate(
+        status = chatos_sec_access_create(
             service as CFString,
             [trustedApplication] as CFArray,
             &access
@@ -326,7 +327,7 @@ public struct KeychainSecretStore: Sendable {
                     )
                     return data.withUnsafeBytes { dataBuffer in
                         var item: SecKeychainItem?
-                        let createStatus = SecKeychainItemCreateFromContent(
+                        let createStatus = chatos_sec_keychain_item_create_from_content(
                             genericPasswordItemClass,
                             &attributeList,
                             UInt32(dataBuffer.count),

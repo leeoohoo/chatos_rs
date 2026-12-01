@@ -1,6 +1,6 @@
 {
   "name": "@chatos/web-design-scout",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "AI design-reference library and browser-guided SVG/static-site workflow.",
   "license": "Apache-2.0",
   "type": "module",

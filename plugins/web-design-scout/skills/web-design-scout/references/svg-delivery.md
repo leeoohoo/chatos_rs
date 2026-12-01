@@ -1,12 +1,13 @@
 # SVG delivery
 
-Use SVG for a visual concept, hero direction, or page mockup that does not need real document flow.
+Use SVG for visual concepts and page mockups that do not need real document flow. SVG remains valid for multi-page projects.
 
-- Produce a self-contained UTF-8 `.svg` with a descriptive title, `viewBox`, and explicit major dimensions.
-- Keep important content within the viewBox; use groups and readable IDs for major sections.
-- Use system fallback fonts. Convert text to paths only when the user explicitly needs exact shapes and accepts reduced editability/accessibility.
-- Do not embed scripts or unapproved remote resources. Use gradients, masks, filters, and inline vectors sparingly.
-- Make the concept legible at its intended preview size and preserve text contrast.
-- If depicting a full page, show enough structure to communicate hierarchy without pretending it is an interactive website.
+- Produce one self-contained UTF-8 SVG file per planned page or viewport.
+- Give every document a descriptive title, viewBox, and explicit major dimensions.
+- Keep important content inside the viewBox and use readable IDs for major regions.
+- Use system fallback fonts. Convert text to paths only when exact outlines are explicitly requested.
+- Do not embed scripts or unapproved remote resources.
+- Preserve text contrast and legibility at preview size.
+- Never arrange multiple complete pages inside one published SVG.
 
-Parse or render the saved SVG before delivery and apply `visual-verification.md`.
+Parse and render every file independently, then follow visual-verification.md.

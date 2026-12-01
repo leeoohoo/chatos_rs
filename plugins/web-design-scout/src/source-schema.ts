@@ -1,6 +1,7 @@
 import { ScoutError } from './errors.js';
 import {
   DEFAULT_SETTINGS,
+  SOURCE_AVAILABILITIES,
   SOURCE_KINDS,
   SOURCE_ORIGINS,
   SOURCE_USAGES,
@@ -9,6 +10,7 @@ import {
   type DesignSource,
   type ScoutSettings,
   type SourceKind,
+  type SourceAvailability,
   type SourceOrigin,
   type SourceUsage,
   type SourceVisibility
@@ -69,7 +71,7 @@ export function sourcePayload(value: unknown, origin: SourceOrigin, requireVerif
   const item = objectValue(value, 'source');
   rejectUnknown(item, [
     'id', 'url', 'normalizedUrl', 'title', 'description', 'kind', 'tags', 'industries', 'languages',
-    'visibility', 'accessNote', 'usage', 'licenseNote', 'origin', 'enabled', 'createdAt', 'updatedAt', 'verifiedAt'
+    'visibility', 'availability', 'accessNote', 'usage', 'licenseNote', 'origin', 'enabled', 'createdAt', 'updatedAt', 'verifiedAt'
   ], 'source');
   const now = new Date().toISOString();
   const url = normalizeSourceUrl(stringValue(item.url, 'url', 1, 2048));
@@ -83,6 +85,9 @@ export function sourcePayload(value: unknown, origin: SourceOrigin, requireVerif
     industries: stringArray(item.industries, 'industries', 20),
     languages: stringArray(item.languages, 'languages', 10),
     visibility: enumValue<SourceVisibility>(item.visibility, 'visibility', SOURCE_VISIBILITIES),
+    availability: item.availability === undefined
+      ? (item.visibility === 'full' ? 'available' : item.visibility === 'unknown' ? 'unavailable' : 'limited')
+      : enumValue<SourceAvailability>(item.availability, 'availability', SOURCE_AVAILABILITIES),
     ...(optionalString(item.accessNote, 'accessNote', 500) ? { accessNote: optionalString(item.accessNote, 'accessNote', 500) } : {}),
     usage: enumValue<SourceUsage>(item.usage, 'usage', SOURCE_USAGES),
     ...(optionalString(item.licenseNote, 'licenseNote', 1000) ? { licenseNote: optionalString(item.licenseNote, 'licenseNote', 1000) } : {}),
@@ -100,7 +105,7 @@ export function createSourcePayload(value: unknown, origin: 'ai' | 'user', requi
   const item = objectValue(value, 'source');
   rejectUnknown(item, [
     'url', 'title', 'description', 'kind', 'tags', 'industries', 'languages',
-    'visibility', 'accessNote', 'usage', 'licenseNote', 'verifiedAt'
+    'visibility', 'availability', 'accessNote', 'usage', 'licenseNote', 'verifiedAt'
   ], 'source');
   return sourcePayload(item, origin, requireVerification);
 }
@@ -157,6 +162,7 @@ export function storeValue(value: unknown): DesignScoutStoreV1 {
       ...(override.industries !== undefined ? { industries: stringArray(override.industries, 'industries', 20) } : {}),
       ...(override.languages !== undefined ? { languages: stringArray(override.languages, 'languages', 10) } : {}),
       ...(override.visibility !== undefined ? { visibility: enumValue(override.visibility, 'visibility', SOURCE_VISIBILITIES) } : {}),
+      ...(override.availability !== undefined ? { availability: enumValue(override.availability, 'availability', SOURCE_AVAILABILITIES) } : {}),
       ...(optionalString(override.accessNote, 'accessNote', 500) ? { accessNote: optionalString(override.accessNote, 'accessNote', 500) } : {}),
       ...(override.usage !== undefined ? { usage: enumValue(override.usage, 'usage', SOURCE_USAGES) } : {}),
       ...(optionalString(override.licenseNote, 'licenseNote', 1000) ? { licenseNote: optionalString(override.licenseNote, 'licenseNote', 1000) } : {}),

@@ -1,14 +1,300 @@
 [
-  {"id":"builtin:mobbin","url":"https://mobbin.com/","title":"Mobbin","description":"Mobile and web product flows captured from real products.","kind":"product-ui","tags":["product","mobile","flow"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Useful previews are visible; full browsing and exports may require login or payment.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:pageflows","url":"https://pageflows.com/","title":"Page Flows","description":"Recorded user flows and screen patterns for web and mobile products.","kind":"product-ui","tags":["flow","onboarding","conversion"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Preview content is visible; full access may require a paid account.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:refero","url":"https://refero.design/","title":"Refero","description":"Web and product UI references grouped by patterns and pages.","kind":"product-ui","tags":["web-app","pattern","saas"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Some content and features may require sign-in.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:collect-ui","url":"https://collectui.com/","title":"Collect UI","description":"Daily interface examples organized by common product patterns.","kind":"product-ui","tags":["pattern","screen","interaction"],"industries":["technology"],"languages":["en"],"visibility":"full","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:saasframe","url":"https://www.saasframe.io/","title":"SaaSFrame","description":"SaaS marketing pages and product screens organized by pattern.","kind":"product-ui","tags":["saas","landing","dashboard"],"industries":["technology","marketing"],"languages":["en"],"visibility":"preview","accessNote":"A portion is public; complete access may require payment.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:screens-design","url":"https://screensdesign.com/","title":"ScreensDesign","description":"Product screens and interaction references grouped by platform and pattern.","kind":"product-ui","tags":["interaction","mobile","screen"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Public examples are visible; some features may require an account.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:pttrns","url":"https://pttrns.com/","title":"Pttrns","description":"Long-running library of mobile interface patterns.","kind":"product-ui","tags":["mobile","ios","pattern"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Visible browsing may be limited by subscription prompts.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:ui-patterns","url":"https://ui-patterns.com/","title":"UI Patterns","description":"Established interaction patterns with examples and implementation guidance.","kind":"product-ui","tags":["ux","pattern","interaction"],"industries":["technology"],"languages":["en"],"visibility":"full","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:nicelydone","url":"https://nicelydone.club/","title":"Nicelydone","description":"Curated SaaS product interfaces and user flows.","kind":"product-ui","tags":["saas","dashboard","flow"],"industries":["technology"],"languages":["en"],"visibility":"preview","accessNote":"Public samples are visible; full access may require a subscription.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:empty-states","url":"https://emptystat.es/","title":"Empty States","description":"Focused examples of empty-state product interfaces.","kind":"product-ui","tags":["empty-state","microcopy","product"],"industries":["technology"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:microcopy","url":"https://www.microcopy.me/","title":"Microcopy","description":"Examples of concise interface copy across product moments.","kind":"product-ui","tags":["microcopy","ux-writing","product"],"industries":["technology"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:growth-design","url":"https://growth.design/case-studies","title":"Growth.Design Case Studies","description":"Narrated UX and growth case studies based on product flows.","kind":"product-ui","tags":["case-study","growth","ux"],"industries":["technology","marketing"],"languages":["en"],"visibility":"preview","accessNote":"Case-study previews are visible; some content may require an account.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"}
+  {
+    "id": "builtin:mobbin",
+    "url": "https://mobbin.com/",
+    "title": "Mobbin",
+    "description": "Mobile and web product flows captured from real products.",
+    "kind": "product-ui",
+    "tags": [
+      "product",
+      "mobile",
+      "flow"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Useful previews are visible; full browsing and exports may require login or payment.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:pageflows",
+    "url": "https://pageflows.com/",
+    "title": "Page Flows",
+    "description": "Recorded user flows and screen patterns for web and mobile products.",
+    "kind": "product-ui",
+    "tags": [
+      "flow",
+      "onboarding",
+      "conversion"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Preview content is visible; full access may require a paid account.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:refero",
+    "url": "https://refero.design/",
+    "title": "Refero",
+    "description": "Web and product UI references grouped by patterns and pages.",
+    "kind": "product-ui",
+    "tags": [
+      "web-app",
+      "pattern",
+      "saas"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Some content and features may require sign-in.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:collect-ui",
+    "url": "https://collectui.com/",
+    "title": "Collect UI",
+    "description": "Daily interface examples organized by common product patterns.",
+    "kind": "product-ui",
+    "tags": [
+      "pattern",
+      "screen",
+      "interaction"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:saasframe",
+    "url": "https://www.saasframe.io/",
+    "title": "SaaSFrame",
+    "description": "SaaS marketing pages and product screens organized by pattern.",
+    "kind": "product-ui",
+    "tags": [
+      "saas",
+      "landing",
+      "dashboard"
+    ],
+    "industries": [
+      "technology",
+      "marketing"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "A portion is public; complete access may require payment.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:screens-design",
+    "url": "https://screensdesign.com/",
+    "title": "ScreensDesign",
+    "description": "Product screens and interaction references grouped by platform and pattern.",
+    "kind": "product-ui",
+    "tags": [
+      "interaction",
+      "mobile",
+      "screen"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Public examples are visible; some features may require an account.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:pttrns",
+    "url": "https://pttrns.com/",
+    "title": "Pttrns",
+    "description": "Long-running library of mobile interface patterns.",
+    "kind": "product-ui",
+    "tags": [
+      "mobile",
+      "ios",
+      "pattern"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Visible browsing may be limited by subscription prompts.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:ui-patterns",
+    "url": "https://ui-patterns.com/",
+    "title": "UI Patterns",
+    "description": "Established interaction patterns with examples and implementation guidance.",
+    "kind": "product-ui",
+    "tags": [
+      "ux",
+      "pattern",
+      "interaction"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:nicelydone",
+    "url": "https://nicelydone.club/",
+    "title": "Nicelydone",
+    "description": "Curated SaaS product interfaces and user flows.",
+    "kind": "product-ui",
+    "tags": [
+      "saas",
+      "dashboard",
+      "flow"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Public samples are visible; full access may require a subscription.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:empty-states",
+    "url": "https://emptystat.es/",
+    "title": "Empty States",
+    "description": "Focused examples of empty-state product interfaces.",
+    "kind": "product-ui",
+    "tags": [
+      "empty-state",
+      "microcopy",
+      "product"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:microcopy",
+    "url": "https://www.microcopy.me/",
+    "title": "Microcopy",
+    "description": "Examples of concise interface copy across product moments.",
+    "kind": "product-ui",
+    "tags": [
+      "microcopy",
+      "ux-writing",
+      "product"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:growth-design",
+    "url": "https://growth.design/case-studies",
+    "title": "Growth.Design Case Studies",
+    "description": "Narrated UX and growth case studies based on product flows.",
+    "kind": "product-ui",
+    "tags": [
+      "case-study",
+      "growth",
+      "ux"
+    ],
+    "industries": [
+      "technology",
+      "marketing"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Case-study previews are visible; some content may require an account.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  }
 ]

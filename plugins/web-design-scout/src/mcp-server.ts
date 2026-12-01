@@ -2,16 +2,34 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { publicError, ScoutError } from './errors.js';
-import { readRuntimeContext } from './runtime-context.js';
+import { readRuntimeEnvironment } from './runtime-context.js';
 import { ResultRepository } from './result-repository.js';
 import { SourceRepository } from './source-repository.js';
 import { MODEL_TOOL_NAMES, TOOL_DEFINITIONS } from './tool-definitions.js';
 
 const repository = new SourceRepository();
-const runtimeContext = Object.freeze(readRuntimeContext());
+const runtime = readRuntimeEnvironment();
+const runtimeContext = Object.freeze(runtime.publicContext);
 await repository.initialize();
-const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext);
+const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext, {
+  hostScopeId: runtime.scopeId,
+  workspaceRoot: runtime.workspaceRoot
+});
 await resultRepository.initialize();
+
+const resultAccess = Object.freeze({
+  userSurface: {
+    componentKey: 'design-scout-settings',
+    tab: 'results',
+    label: '设计结果'
+  },
+  modelTools: {
+    list: 'design_scout_list_results',
+    readPage: 'design_scout_read_result_page'
+  },
+  userProvidedUrlRequired: false,
+  guidance: 'Do not ask the user for a result-library or preview URL. Verify project files with Host Browser/service tools; use list and readPage for published-result checks.'
+});
 
 function result(value: Record<string, unknown>, isError = false, text = JSON.stringify(value)) {
   return {
@@ -29,7 +47,7 @@ function argumentsObject(value: unknown): Record<string, unknown> {
 async function callTool(name: string, raw: unknown): Promise<Record<string, unknown>> {
   const input = argumentsObject(raw);
   if (name === 'design_scout_search_sources') {
-    return { ...(await repository.search(input)), runtimeContext };
+    return { ...(await repository.search(input)), resultAccess, runtimeContext };
   }
   if (name === 'design_scout_save_source') {
     if (input.mode === 'create') return repository.createSource(input.source, 'ai');
@@ -40,13 +58,16 @@ async function callTool(name: string, raw: unknown): Promise<Record<string, unkn
   if (name === 'design_scout_delete_source') return repository.deleteSource(String(input.sourceId ?? ''), String(input.expectedUpdatedAt ?? ''));
   if (name === 'design_scout_update_settings') return repository.updateSettings(Number(input.expectedStoreRevision), input.patch);
   if (name === 'design_scout_save_result') {
-    return { ...(await resultRepository.save(input)), runtimeContext };
+    return { ...(await resultRepository.save(input)), resultAccess, runtimeContext };
+  }
+  if (name === 'design_scout_publish_project_files') {
+    return { ...(await resultRepository.publishProjectFiles(input)), resultAccess, runtimeContext };
   }
   if (name === 'design_scout_list_results') {
-    return { ...(await resultRepository.listForModel(input)), runtimeContext };
+    return { ...(await resultRepository.listForModel(input)), resultAccess, runtimeContext };
   }
   if (name === 'design_scout_read_result_page') {
-    return { ...(await resultRepository.readForModel(input)), runtimeContext };
+    return { ...(await resultRepository.readForModel(input)), resultAccess, runtimeContext };
   }
   throw new Error(`Unknown tool: ${name}`);
 }

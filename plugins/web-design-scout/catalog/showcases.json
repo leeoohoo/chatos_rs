@@ -1,14 +1,304 @@
 [
-  {"id":"builtin:awwwards","url":"https://www.awwwards.com/","title":"Awwwards","description":"Awarded websites and agency work across many visual styles.","kind":"showcase","tags":["award","landing","motion"],"industries":["creative","technology"],"languages":["en"],"visibility":"preview","accessNote":"Public listings are visible; some features require an account.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:curated-design","url":"https://curated.design/","title":"Curated Design","description":"Curated website inspiration organized by page type and visual style.","kind":"showcase","tags":["curated","landing","portfolio"],"industries":["creative","technology"],"languages":["en"],"visibility":"full","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:recent-design","url":"https://recent.design/","title":"Recent","description":"Multi-format design inspiration across websites, interfaces, branding, motion, and illustration.","kind":"showcase","tags":["curated","interface","motion"],"industries":["technology","creative"],"languages":["en"],"visibility":"preview","accessNote":"The public gallery is visible; some media may not load in every browser environment.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T00:00:00.000Z","verifiedAt":"2026-11-30T07:00:00.000Z"},
-  {"id":"builtin:land-book","url":"https://land-book.com/","title":"Land-book","description":"Landing pages organized by page type and visual treatment.","kind":"showcase","tags":["landing","saas","ecommerce"],"industries":["technology","commerce"],"languages":["en"],"visibility":"preview","accessNote":"Some filtering or saved collections may require sign-in.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:one-page-love","url":"https://onepagelove.com/","title":"One Page Love","description":"Single-page sites, landing pages, and templates.","kind":"showcase","tags":["one-page","landing","conversion"],"industries":["technology","marketing"],"languages":["en"],"visibility":"preview","accessNote":"Public examples are visible; template downloads may be paid.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:css-design-awards","url":"https://www.cssdesignawards.com/","title":"CSS Design Awards","description":"Daily and special-kudos website award gallery.","kind":"showcase","tags":["award","experimental","interactive"],"industries":["creative","technology"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:minimal-gallery","url":"https://minimal.gallery/","title":"Minimal Gallery","description":"Minimalist websites with restrained typography and layout.","kind":"showcase","tags":["minimal","typography","portfolio"],"industries":["creative"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:brutalist-websites","url":"https://brutalistwebsites.com/","title":"Brutalist Websites","description":"A focused gallery of raw and unconventional web design.","kind":"showcase","tags":["brutalist","experimental","editorial"],"industries":["creative","culture"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:saas-landing-page","url":"https://saaslandingpage.com/","title":"SaaS Landing Page","description":"Curated SaaS landing pages, product pages, and conversion-focused sections.","kind":"showcase","tags":["saas","landing","conversion"],"industries":["technology","marketing"],"languages":["en"],"visibility":"full","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:httpster","url":"https://httpster.net/","title":"Httpster","description":"Curated website examples with eclectic creative direction.","kind":"showcase","tags":["curated","agency","portfolio"],"industries":["creative"],"languages":["en"],"visibility":"unknown","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:footer-design","url":"https://www.footer.design/","title":"Footer Design","description":"Curated website footer examples with varied layouts and calls to action.","kind":"showcase","tags":["footer","layout","conversion"],"industries":["creative","technology"],"languages":["en"],"visibility":"full","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:designspiration","url":"https://www.designspiration.com/","title":"Designspiration","description":"Broad visual discovery spanning web, branding, and graphics.","kind":"showcase","tags":["moodboard","branding","visual"],"industries":["creative"],"languages":["en"],"visibility":"preview","accessNote":"Browsing is visible; saving and deeper personalization may require login.","usage":"inspiration-only","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"}
+  {
+    "id": "builtin:awwwards",
+    "url": "https://www.awwwards.com/",
+    "title": "Awwwards",
+    "description": "Awarded websites and agency work across many visual styles.",
+    "kind": "showcase",
+    "tags": [
+      "award",
+      "landing",
+      "motion"
+    ],
+    "industries": [
+      "creative",
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Public listings are visible; some features require an account.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:curated-design",
+    "url": "https://curated.design/",
+    "title": "Curated Design",
+    "description": "Curated website inspiration organized by page type and visual style.",
+    "kind": "showcase",
+    "tags": [
+      "curated",
+      "landing",
+      "portfolio"
+    ],
+    "industries": [
+      "creative",
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:recent-design",
+    "url": "https://recent.design/",
+    "title": "Recent",
+    "description": "Multi-format design inspiration across websites, interfaces, branding, motion, and illustration.",
+    "kind": "showcase",
+    "tags": [
+      "curated",
+      "interface",
+      "motion"
+    ],
+    "industries": [
+      "technology",
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "The public gallery is visible; some media may not load in every browser environment.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T00:00:00.000Z",
+    "verifiedAt": "2026-11-30T07:00:00.000Z"
+  },
+  {
+    "id": "builtin:land-book",
+    "url": "https://land-book.com/",
+    "title": "Land-book",
+    "description": "Landing pages organized by page type and visual treatment.",
+    "kind": "showcase",
+    "tags": [
+      "landing",
+      "saas",
+      "ecommerce"
+    ],
+    "industries": [
+      "technology",
+      "commerce"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Some filtering or saved collections may require sign-in.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:one-page-love",
+    "url": "https://onepagelove.com/",
+    "title": "One Page Love",
+    "description": "Single-page sites, landing pages, and templates.",
+    "kind": "showcase",
+    "tags": [
+      "one-page",
+      "landing",
+      "conversion"
+    ],
+    "industries": [
+      "technology",
+      "marketing"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Public examples are visible; template downloads may be paid.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:css-design-awards",
+    "url": "https://www.cssdesignawards.com/",
+    "title": "CSS Design Awards",
+    "description": "Daily and special-kudos website award gallery.",
+    "kind": "showcase",
+    "tags": [
+      "award",
+      "experimental",
+      "interactive"
+    ],
+    "industries": [
+      "creative",
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:minimal-gallery",
+    "url": "https://minimal.gallery/",
+    "title": "Minimal Gallery",
+    "description": "Minimalist websites with restrained typography and layout.",
+    "kind": "showcase",
+    "tags": [
+      "minimal",
+      "typography",
+      "portfolio"
+    ],
+    "industries": [
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:brutalist-websites",
+    "url": "https://brutalistwebsites.com/",
+    "title": "Brutalist Websites",
+    "description": "A focused gallery of raw and unconventional web design.",
+    "kind": "showcase",
+    "tags": [
+      "brutalist",
+      "experimental",
+      "editorial"
+    ],
+    "industries": [
+      "creative",
+      "culture"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:saas-landing-page",
+    "url": "https://saaslandingpage.com/",
+    "title": "SaaS Landing Page",
+    "description": "Curated SaaS landing pages, product pages, and conversion-focused sections.",
+    "kind": "showcase",
+    "tags": [
+      "saas",
+      "landing",
+      "conversion"
+    ],
+    "industries": [
+      "technology",
+      "marketing"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:httpster",
+    "url": "https://httpster.net/",
+    "title": "Httpster",
+    "description": "Curated website examples with eclectic creative direction.",
+    "kind": "showcase",
+    "tags": [
+      "curated",
+      "agency",
+      "portfolio"
+    ],
+    "industries": [
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:footer-design",
+    "url": "https://www.footer.design/",
+    "title": "Footer Design",
+    "description": "Curated website footer examples with varied layouts and calls to action.",
+    "kind": "showcase",
+    "tags": [
+      "footer",
+      "layout",
+      "conversion"
+    ],
+    "industries": [
+      "creative",
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:designspiration",
+    "url": "https://www.designspiration.com/",
+    "title": "Designspiration",
+    "description": "Broad visual discovery spanning web, branding, and graphics.",
+    "kind": "showcase",
+    "tags": [
+      "moodboard",
+      "branding",
+      "visual"
+    ],
+    "industries": [
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Browsing is visible; saving and deeper personalization may require login.",
+    "usage": "inspiration-only",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  }
 ]

@@ -52,6 +52,7 @@ Usage:
   scripts/deploy-online.sh plugin computer-use-windows
   scripts/deploy-online.sh plugin document
   scripts/deploy-online.sh plugin diagram-studio
+  scripts/deploy-online.sh plugin web-design-scout
   scripts/deploy-online.sh plugin web-design-studio
   scripts/deploy-online.sh plugin solution-studio
   scripts/deploy-online.sh plugin plan-loop
@@ -255,6 +256,12 @@ build_plugin_artifact() {
       artifact_name="$(cd "$ROOT_DIR/plugins/diagram-studio" && npm pack --pack-destination "$DEPLOY_TMP" | tail -n 1)"
       printf '%s\n' "$DEPLOY_TMP/$artifact_name"
       ;;
+    web-design-scout)
+      echo "[INFO] verifying and building Web Design Scout Plugin"
+      npm --prefix "$ROOT_DIR/plugins/web-design-scout" run pack:verify >&2
+      artifact_name="$(cd "$ROOT_DIR/plugins/web-design-scout" && npm pack --pack-destination "$DEPLOY_TMP" | tail -n 1)"
+      printf '%s\n' "$DEPLOY_TMP/$artifact_name"
+      ;;
     web-design-studio)
       echo "[INFO] verifying and building Web Design Studio Plugin"
       npm --prefix "$ROOT_DIR/plugins/web-design-studio" run pack:verify >&2
@@ -281,7 +288,7 @@ build_plugin_artifact() {
 
 plugin_publisher_json() {
   case "$1" in
-    browser|document|diagram-studio|web-design-studio|solution-studio|plan-loop)
+    browser|document|diagram-studio|web-design-scout|web-design-studio|solution-studio|plan-loop)
       jq -nc '{id:"chatos",name:"Chatos",website:"https://github.com/chatos-ai"}'
       ;;
     computer-use|computer-use-macos)
@@ -382,7 +389,7 @@ deploy_plugins() {
   local plugins=("$@")
   local plugin
   if [[ ${#plugins[@]} -eq 0 ]]; then
-    echo "[ERROR] expected Plugin: all, browser, computer-use-macos, computer-use-windows, document, diagram-studio, web-design-studio, solution-studio, or plan-loop" >&2
+    echo "[ERROR] expected Plugin: all, browser, computer-use-macos, computer-use-windows, document, diagram-studio, web-design-scout, web-design-studio, solution-studio, or plan-loop" >&2
     exit 2
   fi
   if [[ "${plugins[0]}" == "all" ]]; then
@@ -394,7 +401,7 @@ deploy_plugins() {
   fi
   for plugin in "${plugins[@]}"; do
     case "$plugin" in
-      browser|computer-use|computer-use-macos|computer-use-windows|document|diagram-studio|web-design-studio|solution-studio|plan-loop) ;;
+      browser|computer-use|computer-use-macos|computer-use-windows|document|diagram-studio|web-design-scout|web-design-studio|solution-studio|plan-loop) ;;
       *)
         echo "[ERROR] unknown Plugin: $plugin" >&2
         exit 2
@@ -436,6 +443,7 @@ Plugins:
   computer-use-windows
   document
   diagram-studio
+  web-design-scout
   web-design-studio
   solution-studio
   plan-loop

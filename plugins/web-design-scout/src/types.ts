@@ -10,6 +10,8 @@ export const SOURCE_USAGES = ['inspiration-only', 'assets-with-license'] as cons
 export type SourceUsage = typeof SOURCE_USAGES[number];
 export const SOURCE_ORIGINS = ['builtin', 'user', 'ai'] as const;
 export type SourceOrigin = typeof SOURCE_ORIGINS[number];
+export const SOURCE_AVAILABILITIES = ['available', 'limited', 'unavailable'] as const;
+export type SourceAvailability = typeof SOURCE_AVAILABILITIES[number];
 
 export interface DesignSource {
   id: string;
@@ -22,6 +24,7 @@ export interface DesignSource {
   industries: string[];
   languages: string[];
   visibility: SourceVisibility;
+  availability: SourceAvailability;
   accessNote?: string;
   usage: SourceUsage;
   licenseNote?: string;
@@ -41,6 +44,7 @@ export interface SourceOverride {
   industries?: string[];
   languages?: string[];
   visibility?: SourceVisibility;
+  availability?: SourceAvailability;
   accessNote?: string;
   usage?: SourceUsage;
   licenseNote?: string;
@@ -75,26 +79,53 @@ export interface RuntimeContextView {
   projectToolsRoot?: '.';
 }
 
+export interface RuntimeEnvironment {
+  publicContext: RuntimeContextView;
+  scopeId?: string;
+  workspaceRoot?: string;
+}
+
 export const RESULT_FORMATS = ['svg', 'html'] as const;
 export type ResultFormat = typeof RESULT_FORMATS[number];
+export const RESULT_OUTPUT_KINDS = ['svg', 'static-site'] as const;
+export type ResultOutputKind = typeof RESULT_OUTPUT_KINDS[number];
+export const RESULT_VIEWPORTS = ['desktop', 'mobile', 'state', 'unspecified'] as const;
+export type ResultViewport = typeof RESULT_VIEWPORTS[number];
 
 export interface DesignResultPage {
   id: string;
+  key?: string;
   title: string;
   path: string;
   format: ResultFormat;
+  pageGroup?: string;
+  viewport?: ResultViewport;
   summary?: string;
   bytes: number;
+  sha256?: string;
 }
 
 export interface DesignResult {
   id: string;
   title: string;
   summary?: string;
+  outputKind?: ResultOutputKind;
   sourceIds: string[];
+  expectedPageCount?: number;
+  pageCount?: number;
   createdAt: string;
   bytes: number;
   pages: DesignResultPage[];
+}
+
+export interface PublishReceipt {
+  receiptId: string;
+  resultId: string;
+  expectedPageCount: number;
+  acceptedPageCount: number;
+  rejectedPages: string[];
+  publishedAt: string;
+  verified: boolean;
 }
 
 export const DEFAULT_SETTINGS: ScoutSettings = {

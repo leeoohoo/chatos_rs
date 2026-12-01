@@ -1,14 +1,318 @@
 [
-  {"id":"builtin:unsplash","url":"https://unsplash.com/","title":"Unsplash","description":"Large photography catalog with searchable editorial imagery.","kind":"photo","tags":["photography","editorial","hero"],"industries":["travel","lifestyle","business"],"languages":["en"],"visibility":"full","accessNote":"Images are visible; downloads or some actions may prompt for login.","usage":"assets-with-license","licenseNote":"Confirm the current Unsplash license and attribution expectations before use.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:pexels","url":"https://www.pexels.com/","title":"Pexels","description":"Searchable stock photography and video.","kind":"photo","tags":["photography","video","stock"],"industries":["lifestyle","business"],"languages":["en"],"visibility":"full","usage":"assets-with-license","licenseNote":"Confirm the current Pexels license and restrictions for the selected asset.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:nappy","url":"https://nappy.co/","title":"Nappy","description":"Inclusive stock photography featuring Black and Brown people.","kind":"photo","tags":["inclusive","people","lifestyle"],"industries":["lifestyle","business"],"languages":["en"],"visibility":"unknown","usage":"assets-with-license","licenseNote":"Check the current license on each asset before use.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:undraw","url":"https://undraw.co/illustrations","title":"unDraw","description":"Customizable vector illustrations for product and marketing pages.","kind":"illustration","tags":["vector","saas","customizable"],"industries":["technology","business"],"languages":["en"],"visibility":"full","usage":"assets-with-license","licenseNote":"Review the current unDraw license before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:humaaans","url":"https://www.humaaans.com/","title":"Humaaans","description":"Mix-and-match illustrated people and scenes.","kind":"illustration","tags":["people","modular","vector"],"industries":["technology","business"],"languages":["en"],"visibility":"preview","accessNote":"Previews are visible; source downloads may be hosted through external services.","usage":"assets-with-license","licenseNote":"Verify the current asset license and redistribution restrictions.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:open-doodles","url":"https://www.opendoodles.com/","title":"Open Doodles","description":"Loose hand-drawn illustrations with editable source assets.","kind":"illustration","tags":["hand-drawn","playful","open"],"industries":["creative","technology"],"languages":["en"],"visibility":"unknown","usage":"assets-with-license","licenseNote":"Confirm the current Open Doodles license before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:storyset","url":"https://storyset.com/","title":"Storyset","description":"Customizable illustration scenes in several visual styles.","kind":"illustration","tags":["vector","animated","customizable"],"industries":["technology","education","business"],"languages":["en"],"visibility":"full","accessNote":"Previews are visible; license terms vary by plan and attribution choice.","usage":"assets-with-license","licenseNote":"Check the current Freepik/Storyset license for the chosen asset and plan.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:lucide","url":"https://lucide.dev/icons/","title":"Lucide Icons","description":"Consistent open-source outline icon set.","kind":"icon","tags":["outline","interface","open-source"],"industries":["technology"],"languages":["en"],"visibility":"full","usage":"assets-with-license","licenseNote":"Review the current Lucide license before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:phosphor","url":"https://phosphoricons.com/","title":"Phosphor Icons","description":"Flexible icon family with multiple weights.","kind":"icon","tags":["interface","multi-weight","open-source"],"industries":["technology"],"languages":["en"],"visibility":"full","usage":"assets-with-license","licenseNote":"Review the current Phosphor license before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:iconoir","url":"https://iconoir.com/","title":"Iconoir","description":"Large open-source outline icon library.","kind":"icon","tags":["outline","interface","open-source"],"industries":["technology"],"languages":["en"],"visibility":"full","usage":"assets-with-license","licenseNote":"Review the current Iconoir license before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:lottiefiles","url":"https://lottiefiles.com/","title":"LottieFiles","description":"Motion asset gallery and Lottie animation tooling.","kind":"motion","tags":["lottie","animation","microinteraction"],"industries":["technology","creative"],"languages":["en"],"visibility":"preview","accessNote":"Previews are visible; downloads and licenses can depend on account and asset tier.","usage":"assets-with-license","licenseNote":"Check the license attached to the specific animation before use.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"},
-  {"id":"builtin:rive-community","url":"https://rive.app/marketplace/","title":"Rive Marketplace","description":"Interactive animation examples and reusable community files.","kind":"motion","tags":["interactive","animation","state-machine"],"industries":["technology","creative"],"languages":["en"],"visibility":"preview","accessNote":"Marketplace previews are visible; opening or remixing files may require login.","usage":"assets-with-license","licenseNote":"Check each marketplace file's license and creator terms before reuse.","enabled":true,"createdAt":"2026-11-30T00:00:00.000Z","updatedAt":"2026-11-30T07:50:00.000Z","verifiedAt":"2026-11-30T07:50:00.000Z"}
+  {
+    "id": "builtin:unsplash",
+    "url": "https://unsplash.com/",
+    "title": "Unsplash",
+    "description": "Large photography catalog with searchable editorial imagery.",
+    "kind": "photo",
+    "tags": [
+      "photography",
+      "editorial",
+      "hero"
+    ],
+    "industries": [
+      "travel",
+      "lifestyle",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "accessNote": "Images are visible; downloads or some actions may prompt for login.",
+    "usage": "assets-with-license",
+    "licenseNote": "Confirm the current Unsplash license and attribution expectations before use.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:pexels",
+    "url": "https://www.pexels.com/",
+    "title": "Pexels",
+    "description": "Searchable stock photography and video.",
+    "kind": "photo",
+    "tags": [
+      "photography",
+      "video",
+      "stock"
+    ],
+    "industries": [
+      "lifestyle",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Confirm the current Pexels license and restrictions for the selected asset.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:nappy",
+    "url": "https://nappy.co/",
+    "title": "Nappy",
+    "description": "Inclusive stock photography featuring Black and Brown people.",
+    "kind": "photo",
+    "tags": [
+      "inclusive",
+      "people",
+      "lifestyle"
+    ],
+    "industries": [
+      "lifestyle",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Check the current license on each asset before use.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:undraw",
+    "url": "https://undraw.co/illustrations",
+    "title": "unDraw",
+    "description": "Customizable vector illustrations for product and marketing pages.",
+    "kind": "illustration",
+    "tags": [
+      "vector",
+      "saas",
+      "customizable"
+    ],
+    "industries": [
+      "technology",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Review the current unDraw license before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:humaaans",
+    "url": "https://www.humaaans.com/",
+    "title": "Humaaans",
+    "description": "Mix-and-match illustrated people and scenes.",
+    "kind": "illustration",
+    "tags": [
+      "people",
+      "modular",
+      "vector"
+    ],
+    "industries": [
+      "technology",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Previews are visible; source downloads may be hosted through external services.",
+    "usage": "assets-with-license",
+    "licenseNote": "Verify the current asset license and redistribution restrictions.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:open-doodles",
+    "url": "https://www.opendoodles.com/",
+    "title": "Open Doodles",
+    "description": "Loose hand-drawn illustrations with editable source assets.",
+    "kind": "illustration",
+    "tags": [
+      "hand-drawn",
+      "playful",
+      "open"
+    ],
+    "industries": [
+      "creative",
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Confirm the current Open Doodles license before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-12-01T03:38:29.000Z",
+    "verifiedAt": "2026-12-01T03:38:29.000Z"
+  },
+  {
+    "id": "builtin:storyset",
+    "url": "https://storyset.com/",
+    "title": "Storyset",
+    "description": "Customizable illustration scenes in several visual styles.",
+    "kind": "illustration",
+    "tags": [
+      "vector",
+      "animated",
+      "customizable"
+    ],
+    "industries": [
+      "technology",
+      "education",
+      "business"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "accessNote": "Previews are visible; license terms vary by plan and attribution choice.",
+    "usage": "assets-with-license",
+    "licenseNote": "Check the current Freepik/Storyset license for the chosen asset and plan.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:lucide",
+    "url": "https://lucide.dev/icons/",
+    "title": "Lucide Icons",
+    "description": "Consistent open-source outline icon set.",
+    "kind": "icon",
+    "tags": [
+      "outline",
+      "interface",
+      "open-source"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Review the current Lucide license before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:phosphor",
+    "url": "https://phosphoricons.com/",
+    "title": "Phosphor Icons",
+    "description": "Flexible icon family with multiple weights.",
+    "kind": "icon",
+    "tags": [
+      "interface",
+      "multi-weight",
+      "open-source"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Review the current Phosphor license before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:iconoir",
+    "url": "https://iconoir.com/",
+    "title": "Iconoir",
+    "description": "Large open-source outline icon library.",
+    "kind": "icon",
+    "tags": [
+      "outline",
+      "interface",
+      "open-source"
+    ],
+    "industries": [
+      "technology"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "full",
+    "usage": "assets-with-license",
+    "licenseNote": "Review the current Iconoir license before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:lottiefiles",
+    "url": "https://lottiefiles.com/",
+    "title": "LottieFiles",
+    "description": "Motion asset gallery and Lottie animation tooling.",
+    "kind": "motion",
+    "tags": [
+      "lottie",
+      "animation",
+      "microinteraction"
+    ],
+    "industries": [
+      "technology",
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Previews are visible; downloads and licenses can depend on account and asset tier.",
+    "usage": "assets-with-license",
+    "licenseNote": "Check the license attached to the specific animation before use.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  },
+  {
+    "id": "builtin:rive-community",
+    "url": "https://rive.app/marketplace/",
+    "title": "Rive Marketplace",
+    "description": "Interactive animation examples and reusable community files.",
+    "kind": "motion",
+    "tags": [
+      "interactive",
+      "animation",
+      "state-machine"
+    ],
+    "industries": [
+      "technology",
+      "creative"
+    ],
+    "languages": [
+      "en"
+    ],
+    "visibility": "preview",
+    "accessNote": "Marketplace previews are visible; opening or remixing files may require login.",
+    "usage": "assets-with-license",
+    "licenseNote": "Check each marketplace file's license and creator terms before reuse.",
+    "enabled": true,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "updatedAt": "2026-11-30T07:50:00.000Z",
+    "verifiedAt": "2026-11-30T07:50:00.000Z"
+  }
 ]

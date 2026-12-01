@@ -1,4 +1,5 @@
 import Foundation
+import ChatOSLegacyKeychain
 import LocalAuthentication
 import Security
 import Testing
@@ -45,7 +46,7 @@ struct KeychainSecretStoreTests {
         let password = Array("test-password".utf8)
         var keychain: SecKeychain?
         let createStatus = password.withUnsafeBytes { buffer in
-            SecKeychainCreate(
+            chatos_sec_keychain_create(
                 keychainURL.path,
                 UInt32(buffer.count),
                 buffer.baseAddress,
@@ -57,7 +58,7 @@ struct KeychainSecretStoreTests {
         #expect(createStatus == errSecSuccess)
         guard let keychain else { return }
         defer {
-            SecKeychainDelete(keychain)
+            chatos_sec_keychain_delete(keychain)
             try? FileManager.default.removeItem(at: directory)
         }
 
@@ -71,12 +72,12 @@ struct KeychainSecretStoreTests {
         guard let item else { return }
 
         var access: SecAccess?
-        #expect(SecKeychainItemCopyAccess(item, &access) == errSecSuccess)
+        #expect(chatos_sec_keychain_item_copy_access(item, &access) == errSecSuccess)
         guard let access else { return }
         var aclList: CFArray?
-        #expect(SecAccessCopyACLList(access, &aclList) == errSecSuccess)
+        #expect(chatos_sec_access_copy_acl_list(access, &aclList) == errSecSuccess)
         let authorizations = (aclList as? [SecACL] ?? []).flatMap {
-            SecACLCopyAuthorizations($0) as? [String] ?? []
+            chatos_sec_acl_copy_authorizations($0) as? [String] ?? []
         }
         #expect(!authorizations.contains("ACLAuthorizationPartitionID"))
     }

@@ -34,6 +34,11 @@ let package = Package(
             name: "ChatOSProcessRuntime",
             publicHeadersPath: "include"
         ),
+        .target(
+            name: "ChatOSLegacyKeychain",
+            publicHeadersPath: "include",
+            linkerSettings: [.linkedFramework("Security")]
+        ),
         .target(name: "ChatOSWorkerRuntime"),
         .target(name: "ChatOSNetworking"),
         .target(name: "ChatOSMediaWorkerProtocol"),
@@ -71,7 +76,7 @@ let package = Package(
         ),
         .target(
             name: "ChatOSCore",
-            dependencies: ["ChatOSModelCapabilities"],
+            dependencies: ["ChatOSLegacyKeychain", "ChatOSModelCapabilities"],
             resources: [
                 .process("Resources"),
                 .copy("AgentSkills/Skills"),
@@ -164,7 +169,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChatOSCoreTests",
-            dependencies: ["ChatOSCore", "ChatOSModelCapabilities"]
+            dependencies: ["ChatOSCore", "ChatOSLegacyKeychain", "ChatOSModelCapabilities"]
         ),
         .testTarget(
             name: "ChatOSAPITests",

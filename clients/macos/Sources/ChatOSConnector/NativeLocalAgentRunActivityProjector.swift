@@ -140,6 +140,13 @@ enum NativeLocalAgentRunActivityProjector {
     }
 
     private static func recentResultDetail(in value: LocalAgentJSONValue?) -> String? {
+        if let milestone = recentInvocation(
+            in: value,
+            named: "task_run_process_record_process"
+        ) {
+            return string("heading", in: milestone.arguments)
+                ?? string("content", in: milestone.arguments)
+        }
         guard let invocation = recentInvocation(in: value) else { return nil }
         if invocation.toolName == "task_run_process_allocate_service",
            let url = recursiveString("service_url", in: invocation.result) {
@@ -177,12 +184,16 @@ enum NativeLocalAgentRunActivityProjector {
         return nil
     }
 
-    private static func recentInvocation(in value: LocalAgentJSONValue?) -> RecentInvocation? {
+    private static func recentInvocation(
+        in value: LocalAgentJSONValue?,
+        named expectedName: String? = nil
+    ) -> RecentInvocation? {
         guard case let .object(container)? = value,
               case let .array(invocations)? = container["invocations"] else { return nil }
         for invocation in invocations.reversed() {
             guard case let .object(object) = invocation,
                   case let .string(name)? = object["tool_name"] else { continue }
+            if let expectedName, name != expectedName { continue }
             return RecentInvocation(
                 toolName: name,
                 arguments: object["arguments"] ?? .object([:]),
