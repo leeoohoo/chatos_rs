@@ -397,7 +397,23 @@ impl LocalHookCoordinator {
             return Ok(None);
         }
 
-        let has_confirmed_plan = claim
+        let routes = self
+            .runtime
+            .successful_tool_invocations_for_run_for_host_worker(
+                &claim.run.owner_user_id,
+                &claim.run.run_id,
+                DECIDE_TASK_ROUTE_TOOL,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let route_record = routes.first();
+        let route = route_record
+            .and_then(|record| record.arguments.get("route"))
+            .and_then(Value::as_str);
+        let workflow_relation = route_record
+            .and_then(|record| record.arguments.pointer("/workflow/relation"))
+            .and_then(Value::as_str);
+        let has_confirmed_plan = workflow_relation == Some("confirm_exact") || claim
             .run
             .input
             .pointer("/requirement_plan/confirmed_at_unix_ms")
@@ -412,23 +428,13 @@ impl LocalHookCoordinator {
             .pointer("/requirement_plan_binding/state")
             .and_then(Value::as_str)
             == Some("pending_draft");
-        let routes = self
-            .runtime
-            .successful_tool_invocations_for_run_for_host_worker(
-                &claim.run.owner_user_id,
-                &claim.run.run_id,
-                DECIDE_TASK_ROUTE_TOOL,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let route = routes
-            .first()
-            .and_then(|record| record.arguments.get("route"))
-            .and_then(Value::as_str);
         if route == Some("direct_response") {
             return Ok(None);
         }
-        if route == Some("durable_task") && has_pending_draft {
+        if route == Some("durable_task")
+            && has_pending_draft
+            && !matches!(workflow_relation, Some("confirm_exact" | "unrelated"))
+        {
             // The existing workflow must be confirmed, revised, abandoned, or
             // explicitly classified as unrelated. Never force a second
             // Planning Task merely because the current Turn has no confirmed

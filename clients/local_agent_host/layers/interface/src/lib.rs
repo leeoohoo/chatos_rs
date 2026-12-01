@@ -94,7 +94,8 @@ pub use remote_connection::{
 };
 pub use requirement_plan::{
     ConfirmRequirementPlanCommand, GetRequirementPlanCommand, LocalRequirementPlan,
-    SaveRequirementPlanCommand, LOCAL_REQUIREMENT_PLAN_MAX_BYTES,
+    RequirementWorkflowTransition, SaveRequirementPlanCommand,
+    TransitionRequirementWorkflowCommand, LOCAL_REQUIREMENT_PLAN_MAX_BYTES,
     LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
 };
 pub use requirement_survey::{

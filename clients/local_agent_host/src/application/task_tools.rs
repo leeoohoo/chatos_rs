@@ -21,11 +21,13 @@ use super::{
 };
 use crate::LocalToolExecutor;
 use async_trait::async_trait;
-use chatos_local_agent_ports::LocalTaskListFilter;
+use chatos_local_agent_ports::{IdempotentCommand, LocalTaskListFilter};
 use chatos_local_agent_protocol::{
-    HostCommand, HostRequestEnvelope, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
-    LocalAgentToolOutcome, LocalConversationAttachmentSpec, LocalTaskGraphNotificationPolicy,
-    LocalTaskRecord, LocalTaskStatus, LOCAL_AGENT_PROTOCOL_VERSION,
+    ConfirmRequirementPlanCommand, HostCommand, HostRequestEnvelope, HostResult,
+    LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
+    LocalConversationAttachmentSpec, LocalTaskGraphNotificationPolicy, LocalTaskRecord,
+    LocalTaskStatus, RequirementWorkflowTransition, TransitionRequirementWorkflowCommand,
+    LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde::{Deserialize, Serialize};
@@ -112,6 +114,129 @@ impl LocalTaskToolExecutor {
         Ok(selected)
     }
 
+    async fn apply_workflow_decision(
+        &self,
+        invocation: &LocalAgentToolInvocationRecord,
+        parent: &LocalAgentRunRecord,
+        args: &DecideTaskRouteArgs,
+    ) -> Result<Option<Value>, String> {
+        let Some(workflow) = args.workflow.as_ref() else {
+            return Ok(None);
+        };
+        let binding = parent
+            .input
+            .get("requirement_plan_binding")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "workflow relation requires a Host-bound draft".to_string())?;
+        match workflow.relation {
+            WorkflowRelation::Clarify => Ok(Some(json!({"state":"pending_draft"}))),
+            WorkflowRelation::ConfirmExact => {
+                let survey_id = binding
+                    .get("source_survey_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "pending draft is missing source_survey_id".to_string())?;
+                let result = self
+                    .runtime
+                    .try_handle(HostRequestEnvelope {
+                        protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+                        command_id: format!("route-confirm-plan:{}", invocation.invocation_id),
+                        command: HostCommand::ConfirmRequirementPlan(
+                            ConfirmRequirementPlanCommand {
+                                owner_user_id: parent.owner_user_id.clone(),
+                                survey_id: survey_id.to_string(),
+                                expected_revision: workflow.revision,
+                                expected_markdown_sha256: Some(workflow.markdown_sha256.clone()),
+                                expected_binding_version: Some(workflow.binding_version),
+                            },
+                        ),
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let HostResult::RequirementPlan { plan: Some(plan) } = result else {
+                    return Err("exact plan confirmation returned an invalid Host result".into());
+                };
+                Ok(Some(json!({
+                    "state":"confirmed_ready",
+                    "plan_id": plan.plan_id,
+                    "revision": plan.revision
+                })))
+            }
+            relation @ (WorkflowRelation::ReviseExact
+            | WorkflowRelation::AbandonExact
+            | WorkflowRelation::Unrelated) => {
+                let transition = TransitionRequirementWorkflowCommand {
+                    owner_user_id: parent.owner_user_id.clone(),
+                    project_resource_id: binding
+                        .get("project_resource_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            "workflow binding is missing project_resource_id".to_string()
+                        })?
+                        .to_string(),
+                    source_conversation_id: binding
+                        .get("source_conversation_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            "workflow binding is missing source_conversation_id".to_string()
+                        })?
+                        .to_string(),
+                    plan_id: workflow.plan_id.clone(),
+                    expected_revision: workflow.revision,
+                    expected_markdown_sha256: workflow.markdown_sha256.clone(),
+                    expected_binding_version: workflow.binding_version,
+                    transition: match relation {
+                        WorkflowRelation::ReviseExact => RequirementWorkflowTransition::Planning,
+                        WorkflowRelation::AbandonExact => RequirementWorkflowTransition::Abandoned,
+                        WorkflowRelation::Unrelated => RequirementWorkflowTransition::Superseded,
+                        _ => unreachable!(),
+                    },
+                    revision_instruction: (relation == WorkflowRelation::ReviseExact)
+                        .then(|| workflow.current_user_quote.trim().to_string()),
+                };
+                let fingerprint =
+                    serde_json::to_string(&transition).map_err(|error| error.to_string())?;
+                let result = self
+                    .runtime
+                    .transition_requirement_workflow_for_host_worker(
+                        &IdempotentCommand {
+                            command_id: format!(
+                                "route-workflow-transition:{}",
+                                invocation.invocation_id
+                            ),
+                            request_fingerprint: fingerprint,
+                            persist_receipt: true,
+                        },
+                        &transition,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if relation == WorkflowRelation::ReviseExact {
+                    let task_id = binding
+                        .get("source_task_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "pending draft is missing its Planning Task".to_string())?;
+                    let conversation_id = binding
+                        .get("source_conversation_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "pending draft is missing its conversation".to_string())?;
+                    let task = self
+                        .runtime
+                        .get_task_for_conversation(&parent.owner_user_id, conversation_id, task_id)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| {
+                            "Planning Task for pending draft was not found".to_string()
+                        })?;
+                    self.runtime
+                        .start_ready_task_runs_for_graph(&parent.owner_user_id, &task.graph_id)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(Some(result))
+            }
+        }
+    }
+
     async fn replacement_chain(
         &self,
         owner_user_id: &str,
@@ -144,7 +269,7 @@ impl LocalTaskToolExecutor {
     async fn recorded_task_route(
         &self,
         parent: &LocalAgentRunRecord,
-    ) -> Result<Option<TaskRoute>, String> {
+    ) -> Result<Option<RecordedTaskRoute>, String> {
         let records = self
             .runtime
             .successful_tool_invocations_for_run_for_host_worker(
@@ -154,7 +279,7 @@ impl LocalTaskToolExecutor {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let mut route = None;
+        let mut route: Option<RecordedTaskRoute> = None;
         for record in records {
             let current = record
                 .arguments
@@ -163,6 +288,17 @@ impl LocalTaskToolExecutor {
                 .ok_or_else(|| "recorded Task route is missing route".to_string())?;
             let current: TaskRoute = serde_json::from_value(current)
                 .map_err(|error| format!("invalid recorded Task route: {error}"))?;
+            let relation = record
+                .arguments
+                .pointer("/workflow/relation")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| format!("invalid recorded workflow relation: {error}"))?;
+            let current = RecordedTaskRoute {
+                route: current,
+                relation,
+            };
             if route.is_some_and(|existing| existing != current) {
                 return Err("recorded Task route changed within the same Run".to_string());
             }
@@ -257,15 +393,22 @@ impl LocalTaskToolExecutor {
                 if previous.iter().any(|record| {
                     record.arguments.get("route").and_then(Value::as_str)
                         != Some(args.route.as_str())
+                        || record.arguments.get("workflow") != invocation.arguments.get("workflow")
                 }) {
                     return Err(
-                        "decide_task_route cannot change after the Run recorded its route".into(),
+                        "decide_task_route cannot change route or workflow relation after the Run recorded its decision".into(),
                     );
                 }
-                let directive = TaskCreationDirective::for_run(&parent, args.route);
+                let relation = validate_workflow_decision(&parent, &args)?;
+                let workflow_result = self
+                    .apply_workflow_decision(invocation, &parent, &args)
+                    .await?;
+                let directive = TaskCreationDirective::for_run(&parent, args.route, relation);
                 json!({
                     "route": args.route,
                     "reason": reason,
+                    "workflow_relation": relation,
+                    "workflow_result": workflow_result,
                     "creation_mode": directive.as_str(),
                     "task_kind": directive.task_kind(),
                     "next_action": directive.next_action(),
@@ -357,7 +500,9 @@ impl LocalTaskToolExecutor {
                 let requires_route = plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_main_chat_task_route);
-                let route = self.recorded_task_route(&parent).await?;
+                let decision = self.recorded_task_route(&parent).await?;
+                let route = decision.map(|decision| decision.route);
+                let relation = decision.and_then(|decision| decision.relation);
                 if requires_route {
                     let directive = match route {
                         None => {
@@ -366,7 +511,7 @@ impl LocalTaskToolExecutor {
                                     .to_string(),
                             )
                         }
-                        Some(route) => TaskCreationDirective::for_run(&parent, route),
+                        Some(route) => TaskCreationDirective::for_run(&parent, route, relation),
                     };
                     match directive {
                         TaskCreationDirective::DirectResponse => {
@@ -389,8 +534,8 @@ impl LocalTaskToolExecutor {
                 let requires_confirmed_plan = plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution);
-                let has_confirmed_plan =
-                    TaskCreationDirective::has_authoritative_confirmed_plan(&parent);
+                let has_confirmed_plan = relation == Some(WorkflowRelation::ConfirmExact)
+                    || TaskCreationDirective::has_authoritative_confirmed_plan(&parent);
                 if requires_confirmed_plan
                     && !has_confirmed_plan
                     && args.task_kind != TaskKind::Planning
@@ -517,13 +662,15 @@ impl LocalTaskToolExecutor {
                         format!("invalid create_tasks_with_prerequisites input: {error}")
                     })?;
                 let plugin_task_policies = self.active_plugin_task_policies(&parent).await?;
-                let route = self.recorded_task_route(&parent).await?;
+                let decision = self.recorded_task_route(&parent).await?;
+                let route = decision.map(|decision| decision.route);
+                let relation = decision.and_then(|decision| decision.relation);
                 let requires_route = plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_main_chat_task_route);
                 if requires_route {
                     let directive =
-                        route.map(|route| TaskCreationDirective::for_run(&parent, route));
+                        route.map(|route| TaskCreationDirective::for_run(&parent, route, relation));
                     if directive != Some(TaskCreationDirective::Execution) {
                         return Err(match directive {
                             Some(TaskCreationDirective::Planning) => "An active Plugin task policy requires one planning Task before a multi-Task execution graph. Call create_task without task_kind first.".to_string(),
@@ -535,6 +682,7 @@ impl LocalTaskToolExecutor {
                 if plugin_task_policies
                     .iter()
                     .any(|policy| policy.require_confirmed_plan_before_execution)
+                    && relation != Some(WorkflowRelation::ConfirmExact)
                     && !TaskCreationDirective::has_authoritative_confirmed_plan(&parent)
                 {
                     return Err(
@@ -896,6 +1044,93 @@ struct EmptyArgs {}
 struct DecideTaskRouteArgs {
     route: TaskRoute,
     reason: String,
+    #[serde(default)]
+    workflow: Option<WorkflowDecision>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowDecision {
+    relation: WorkflowRelation,
+    plan_id: String,
+    revision: u64,
+    markdown_sha256: String,
+    binding_version: u64,
+    current_user_quote: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum WorkflowRelation {
+    ConfirmExact,
+    ReviseExact,
+    AbandonExact,
+    Unrelated,
+    Clarify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordedTaskRoute {
+    route: TaskRoute,
+    relation: Option<WorkflowRelation>,
+}
+
+fn validate_workflow_decision(
+    parent: &LocalAgentRunRecord,
+    args: &DecideTaskRouteArgs,
+) -> Result<Option<WorkflowRelation>, String> {
+    let Some(workflow) = args.workflow.as_ref() else {
+        if parent
+            .input
+            .pointer("/requirement_plan_binding/state")
+            .and_then(Value::as_str)
+            == Some("pending_draft")
+        {
+            return Err(
+                "a pending draft requires an explicit exact workflow relation for this current message"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    };
+    let binding = parent
+        .input
+        .get("requirement_plan_binding")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "workflow relation requires a current Host workflow binding".to_string())?;
+    if binding.get("state").and_then(Value::as_str) != Some("pending_draft") {
+        return Err("workflow relation requires the exact current pending draft".into());
+    }
+    let exact = binding.get("plan_id").and_then(Value::as_str) == Some(workflow.plan_id.as_str())
+        && binding.get("revision").and_then(Value::as_u64) == Some(workflow.revision)
+        && binding.get("markdown_sha256").and_then(Value::as_str)
+            == Some(workflow.markdown_sha256.as_str())
+        && binding.get("binding_version").and_then(Value::as_u64) == Some(workflow.binding_version);
+    if !exact {
+        return Err(
+            "workflow relation identity does not match the current Host-bound draft".into(),
+        );
+    }
+    let quote = workflow.current_user_quote.trim();
+    let current = source_user_message(parent).unwrap_or_default();
+    if quote.is_empty() || quote.chars().count() > 1_000 || !current.contains(quote) {
+        return Err(
+            "workflow current_user_quote must be copied exactly from the current user message"
+                .into(),
+        );
+    }
+    if matches!(
+        workflow.relation,
+        WorkflowRelation::ConfirmExact
+            | WorkflowRelation::ReviseExact
+            | WorkflowRelation::Unrelated
+    ) && args.route != TaskRoute::DurableTask
+    {
+        return Err(
+            "confirm, revise, and unrelated workflow relations require durable_task".into(),
+        );
+    }
+    Ok(Some(workflow.relation))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -916,10 +1151,32 @@ enum TaskCreationDirective {
 }
 
 impl TaskCreationDirective {
-    fn for_run(parent: &LocalAgentRunRecord, route: TaskRoute) -> Self {
+    fn for_run(
+        parent: &LocalAgentRunRecord,
+        route: TaskRoute,
+        relation: Option<WorkflowRelation>,
+    ) -> Self {
         match route {
             TaskRoute::DirectResponse => Self::DirectResponse,
             TaskRoute::DurableInvestigation => Self::ReadOnlyExecution,
+            TaskRoute::DurableTask if relation == Some(WorkflowRelation::ConfirmExact) => {
+                Self::Execution
+            }
+            TaskRoute::DurableTask if relation == Some(WorkflowRelation::Unrelated) => {
+                Self::Planning
+            }
+            TaskRoute::DurableTask
+                if matches!(
+                    relation,
+                    Some(
+                        WorkflowRelation::ReviseExact
+                            | WorkflowRelation::AbandonExact
+                            | WorkflowRelation::Clarify
+                    )
+                ) =>
+            {
+                Self::AwaitingConfirmation
+            }
             TaskRoute::DurableTask if Self::replan_required(parent) => Self::Planning,
             TaskRoute::DurableTask if Self::has_authoritative_confirmed_plan(parent) => {
                 Self::Execution

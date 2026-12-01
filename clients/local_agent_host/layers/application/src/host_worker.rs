@@ -2,10 +2,25 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use crate::{LocalAgentRuntime, LocalAgentRuntimeError};
+use chatos_local_agent_ports::IdempotentCommand;
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentToolInvocationRecord};
 use serde_json::Value;
 
 impl LocalAgentRuntime {
+    /// Trusted workflow CAS used only by the Main Chat route tool after it has
+    /// matched the current user quote to the exact Host-bound draft identity.
+    #[doc(hidden)]
+    pub async fn transition_requirement_workflow_for_host_worker(
+        &self,
+        idempotency: &IdempotentCommand,
+        transition: &chatos_local_agent_protocol::TransitionRequirementWorkflowCommand,
+    ) -> Result<Value, LocalAgentRuntimeError> {
+        Ok(self
+            .store
+            .transition_requirement_workflow(idempotency, transition, self.now()?)
+            .await?)
+    }
+
     /// Trusted in-process worker lookup. Native callers must use the
     /// owner-scoped `get_run` IPC command instead.
     #[doc(hidden)]

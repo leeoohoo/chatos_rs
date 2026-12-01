@@ -101,6 +101,23 @@ pub fn task_model_tools() -> Vec<Value> {
                         "minLength": 1,
                         "maxLength": 2000,
                         "description": "A concise semantic reason grounded in the user's requested outcome. Do not quote secrets or use keyword-match explanations."
+                    },
+                    "workflow": {
+                        "type": "object",
+                        "description": "Required when Host workflow state exposes a pending draft and the current message confirms, revises, abandons, supersedes, or needs clarification about that exact draft. Identity fields must exactly match the Host binding. current_user_quote must be copied from the current user message; historical assistant text is invalid.",
+                        "properties": {
+                            "relation": {
+                                "type": "string",
+                                "enum": ["confirm_exact", "revise_exact", "abandon_exact", "unrelated", "clarify"]
+                            },
+                            "plan_id": {"type": "string", "minLength": 1},
+                            "revision": {"type": "integer", "minimum": 1},
+                            "markdown_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                            "binding_version": {"type": "integer", "minimum": 1},
+                            "current_user_quote": {"type": "string", "minLength": 1, "maxLength": 1000}
+                        },
+                        "required": ["relation", "plan_id", "revision", "markdown_sha256", "binding_version", "current_user_quote"],
+                        "additionalProperties": false
                     }
                 },
                 "required": ["route", "reason"],

@@ -476,6 +476,134 @@ async fn task_route_is_a_structured_policy_decision_not_a_keyword_match() {
     assert_eq!(output["next_action"], "create_exactly_one_planning_task");
 }
 
+#[test]
+fn task_route_schema_exposes_all_exact_pending_draft_relations() {
+    let route = task_model_tools()
+        .into_iter()
+        .find(|tool| tool["name"] == DECIDE_TASK_ROUTE_TOOL)
+        .expect("decide_task_route schema");
+    assert_eq!(
+        route["parameters"]["properties"]["workflow"]["properties"]["relation"]["enum"],
+        json!([
+            "confirm_exact",
+            "revise_exact",
+            "abandon_exact",
+            "unrelated",
+            "clarify"
+        ])
+    );
+    assert_eq!(
+        route["parameters"]["properties"]["workflow"]["required"],
+        json!([
+            "relation",
+            "plan_id",
+            "revision",
+            "markdown_sha256",
+            "binding_version",
+            "current_user_quote"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn pending_draft_relation_requires_exact_host_identity_and_current_user_quote() {
+    let runtime = runtime_with_parent().await;
+    let mut parent = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
+    parent.input["message"] = json!("按刚才方案执行，但不要推送");
+    parent.input["requirement_plan_binding"] = json!({
+        "state":"pending_draft",
+        "plan_id":"plan-1",
+        "revision":3,
+        "markdown_sha256":"a".repeat(64),
+        "binding_version":7,
+        "source_survey_id":"survey-1",
+        "source_task_id":"planning-task-1",
+        "project_resource_id":"project-1",
+        "source_conversation_id":"conversation-1"
+    });
+    let decision = DecideTaskRouteArgs {
+        route: TaskRoute::DurableTask,
+        reason: "the user revised the exact draft".into(),
+        workflow: Some(WorkflowDecision {
+            relation: WorkflowRelation::ReviseExact,
+            plan_id: "plan-1".into(),
+            revision: 3,
+            markdown_sha256: "a".repeat(64),
+            binding_version: 7,
+            current_user_quote: "但不要推送".into(),
+        }),
+    };
+    assert_eq!(
+        validate_workflow_decision(&parent, &decision).unwrap(),
+        Some(WorkflowRelation::ReviseExact)
+    );
+    let missing_relation = DecideTaskRouteArgs {
+        route: TaskRoute::DirectResponse,
+        reason: "the model omitted the Host workflow decision".into(),
+        workflow: None,
+    };
+    assert!(validate_workflow_decision(&parent, &missing_relation)
+        .unwrap_err()
+        .contains("requires an explicit exact workflow relation"));
+
+    let mut historical_assistant_quote = decision;
+    historical_assistant_quote
+        .workflow
+        .as_mut()
+        .unwrap()
+        .current_user_quote = "assistant previously suggested pushing".into();
+    assert!(
+        validate_workflow_decision(&parent, &historical_assistant_quote)
+            .unwrap_err()
+            .contains("current user message")
+    );
+    historical_assistant_quote
+        .workflow
+        .as_mut()
+        .unwrap()
+        .current_user_quote = "但不要推送".into();
+    historical_assistant_quote
+        .workflow
+        .as_mut()
+        .unwrap()
+        .binding_version = 6;
+    assert!(
+        validate_workflow_decision(&parent, &historical_assistant_quote)
+            .unwrap_err()
+            .contains("does not match")
+    );
+    assert_eq!(
+        TaskCreationDirective::for_run(
+            &parent,
+            TaskRoute::DurableTask,
+            Some(WorkflowRelation::ConfirmExact)
+        ),
+        TaskCreationDirective::Execution
+    );
+    assert_eq!(
+        TaskCreationDirective::for_run(
+            &parent,
+            TaskRoute::DurableTask,
+            Some(WorkflowRelation::Unrelated)
+        ),
+        TaskCreationDirective::Planning
+    );
+    for relation in [
+        WorkflowRelation::ReviseExact,
+        WorkflowRelation::AbandonExact,
+        WorkflowRelation::Clarify,
+    ] {
+        assert_eq!(
+            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, Some(relation)),
+            TaskCreationDirective::AwaitingConfirmation
+        );
+    }
+}
+
 #[tokio::test]
 async fn confirmed_plan_route_defaults_to_execution_and_rejects_a_planning_override() {
     let runtime = runtime_with_parent_requirement_plan(Some(json!({
@@ -555,7 +683,7 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_c
         "state": "pending_draft"
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
 
     assert_eq!(directive, TaskCreationDirective::AwaitingConfirmation);
     assert_eq!(directive.task_kind(), None);
@@ -578,7 +706,7 @@ async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() 
         "state": "consumed"
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
 
     assert_eq!(directive, TaskCreationDirective::Planning);
 }
@@ -608,7 +736,7 @@ async fn replan_recovery_overrides_an_old_confirmed_plan() {
         }]
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
 
     assert_eq!(directive, TaskCreationDirective::Planning);
     assert_eq!(directive.task_kind(), Some(TaskKind::Planning));

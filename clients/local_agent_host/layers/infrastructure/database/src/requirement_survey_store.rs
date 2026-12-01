@@ -97,6 +97,15 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         super::requirement_plan_store::confirm(self, command, confirm, now).await
     }
 
+    async fn transition_requirement_workflow(
+        &self,
+        command: &IdempotentCommand,
+        transition: &chatos_local_agent_protocol::TransitionRequirementWorkflowCommand,
+        now: i64,
+    ) -> Result<serde_json::Value, ClientStorageError> {
+        super::requirement_plan_store::transition_workflow(self, command, transition, now).await
+    }
+
     async fn create_requirement_survey(
         &self,
         command: &IdempotentCommand,

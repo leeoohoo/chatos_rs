@@ -455,6 +455,8 @@ async fn survey_flow(
         owner_user_id: "user-1".into(),
         survey_id: survey_id.clone(),
         expected_revision: 1,
+        expected_markdown_sha256: None,
+        expected_binding_version: None,
     };
     assert!(runtime
         .try_handle(envelope(

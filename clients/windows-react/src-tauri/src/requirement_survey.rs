@@ -304,6 +304,8 @@ pub(crate) async fn confirm_requirement_survey_plan(
                 owner_user_id: input.owner_user_id.clone(),
                 survey_id: input.survey_id.clone(),
                 expected_revision: input.expected_revision,
+                expected_markdown_sha256: None,
+                expected_binding_version: None,
             },
         ))
         .await?;
@@ -400,6 +402,8 @@ pub(crate) async fn adopt_requirement_survey_plan(
                 owner_user_id: input.owner_user_id.clone(),
                 survey_id: input.survey_id.clone(),
                 expected_revision: saved.revision,
+                expected_markdown_sha256: None,
+                expected_binding_version: None,
             },
         ))
         .await?;

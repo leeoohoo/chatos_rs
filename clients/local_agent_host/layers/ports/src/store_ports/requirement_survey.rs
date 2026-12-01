@@ -23,6 +23,13 @@ pub trait LocalRequirementSurveyStore: Send + Sync {
         now_unix_ms: i64,
     ) -> Result<chatos_local_agent_protocol::LocalRequirementPlan, ClientStorageError>;
 
+    async fn transition_requirement_workflow(
+        &self,
+        command: &IdempotentCommand,
+        transition: &chatos_local_agent_protocol::TransitionRequirementWorkflowCommand,
+        now_unix_ms: i64,
+    ) -> Result<serde_json::Value, ClientStorageError>;
+
     async fn create_requirement_survey(
         &self,
         command: &IdempotentCommand,

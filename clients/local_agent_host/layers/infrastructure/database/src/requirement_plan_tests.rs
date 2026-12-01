@@ -9,7 +9,8 @@ use chatos_local_agent_protocol::{
     ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentToolBatch, LocalAgentToolCall,
     LocalAgentToolExecutionRoute, LocalAgentToolOutcome, LocalConversationResourceBinding,
     LocalConversationResourceKind, LocalRequirementPlan, LocalRequirementSurveyStatus,
-    LocalTaskSpec, SaveRequirementPlanCommand, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
+    LocalTaskSpec, RequirementWorkflowTransition, SaveRequirementPlanCommand,
+    TransitionRequirementWorkflowCommand, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
 };
 
 async fn start_project_turn(
@@ -144,6 +145,8 @@ fn confirmation(revision: u64) -> ConfirmRequirementPlanCommand {
         owner_user_id: "user-1".into(),
         survey_id: "survey-1".into(),
         expected_revision: revision,
+        expected_markdown_sha256: None,
+        expected_binding_version: None,
     }
 }
 
@@ -299,6 +302,8 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
                 owner_user_id: "user-1".into(),
                 survey_id: "survey-plan-tool".into(),
                 expected_revision: 1,
+                expected_markdown_sha256: None,
+                expected_binding_version: None,
             },
             3_500,
         )
@@ -445,6 +450,26 @@ async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstr
         .await
         .unwrap();
     assert_eq!(created.tasks[0].input["task_kind"], "planning");
+    let head = sqlx::query(
+        "SELECT state, source_task_id, plan_id, version \
+         FROM local_requirement_workflow_heads WHERE owner_user_id='user-1' \
+           AND project_resource_id='conversation:project-chat' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head.get::<String, _>("state"), "planning");
+    assert_eq!(head.get::<String, _>("source_task_id"), "task-planning");
+    assert_eq!(head.get::<Option<String>, _>("plan_id"), None);
+    let mut duplicate = planning.clone();
+    duplicate.graph_id = "graph-duplicate-planning".into();
+    duplicate.tasks[0].task_id = "task-duplicate-planning".into();
+    let error = storage
+        .create_task_graph(&idempotency("duplicate-planning"), &duplicate, 3_225)
+        .await
+        .expect_err("planning head must prevent a second Planning Task");
+    assert!(error.to_string().contains("already owns planning"));
     finish(
         &storage,
         coordinator_claim,
@@ -481,6 +506,19 @@ async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstr
         )
         .await
         .unwrap();
+    let head = sqlx::query(
+        "SELECT state, source_task_id, plan_id, version \
+         FROM local_requirement_workflow_heads WHERE owner_user_id='user-1' \
+           AND project_resource_id='conversation:project-chat' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head.get::<String, _>("state"), "pending_draft");
+    assert_eq!(head.get::<String, _>("source_task_id"), "task-planning");
+    assert_eq!(head.get::<String, _>("plan_id"), direct.plan_id);
+    assert_eq!(head.get::<i64, _>("version"), 2);
     assert_eq!(direct.source_survey_id, "plan-review:planning-run");
     assert_eq!(direct.project_resource_id, "conversation:project-chat");
     let review = storage
@@ -662,6 +700,444 @@ async fn confirmation_is_versioned_owner_scoped_and_resumes_the_source_workflow(
         resumed.continuation_input.as_ref().unwrap()["reason"],
         "requirement_plan_confirmed"
     );
+}
+
+#[tokio::test]
+async fn exact_workflow_transition_is_cas_protected_and_replayable() {
+    let (storage, plan) = fixture().await;
+    sqlx::query(
+        "INSERT INTO local_task_graphs(\
+         graph_id,owner_user_id,source_entity_type,source_entity_id,created_at_unix_ms\
+         ) VALUES('graph-revise-exact','user-1','conversation_turn','turn-proposal',4500)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_tasks(\
+         task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,\
+         capability_policy_revision,input_json,max_iterations,status,active_run_id,version,\
+         created_at_unix_ms,updated_at_unix_ms\
+         ) VALUES(\
+         'task-revise-exact','graph-revise-exact','Revise exact plan','task_execution',\
+         'model-1','revision-1','policy-1','{\"task_kind\":\"planning\"}',8,\
+         'succeeded',NULL,1,4500,4500)",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE local_requirement_surveys SET source_task_id='task-revise-exact' \
+         WHERE survey_id='survey-1'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE local_requirement_workflow_heads SET \
+         source_task_id='task-revise-exact', source_survey_id='survey-1' \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    let head = sqlx::query(
+        "SELECT markdown_sha256, version FROM local_requirement_workflow_heads \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    let transition = TransitionRequirementWorkflowCommand {
+        owner_user_id: "user-1".into(),
+        project_resource_id: "project-1".into(),
+        source_conversation_id: "project-chat".into(),
+        plan_id: plan.plan_id.clone(),
+        expected_revision: plan.revision,
+        expected_markdown_sha256: head.get("markdown_sha256"),
+        expected_binding_version: head.get::<i64, _>("version") as u64,
+        transition: RequirementWorkflowTransition::Planning,
+        revision_instruction: Some("Change the target branch to release-next".into()),
+    };
+    let changed = storage
+        .transition_requirement_workflow(&idempotency("revise-exact"), &transition, 5_000)
+        .await
+        .unwrap();
+    assert_eq!(changed["state"], "planning");
+    assert_eq!(changed["binding_version"], 2);
+    let revised_task = sqlx::query(
+        "SELECT input_json, status, version FROM local_tasks WHERE task_id='task-revise-exact'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    let revised_input: Value =
+        serde_json::from_str(revised_task.get::<String, _>("input_json").as_str()).unwrap();
+    assert_eq!(revised_task.get::<i64, _>("version"), 2);
+    assert_eq!(revised_task.get::<String, _>("status"), "ready");
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["source_survey_id"],
+        "survey-1"
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["source_task_id"],
+        "task-revise-exact"
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["plan_id"],
+        plan.plan_id
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["revision"],
+        plan.revision
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["markdown_sha256"],
+        transition.expected_markdown_sha256
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["state"],
+        "planning"
+    );
+    assert_eq!(
+        revised_input["requirement_plan_binding"]["revision_instruction"],
+        "Change the target branch to release-next"
+    );
+    let replay = storage
+        .transition_requirement_workflow(&idempotency("revise-exact"), &transition, 6_000)
+        .await
+        .unwrap();
+    assert_eq!(changed, replay);
+    let replayed_version: i64 =
+        sqlx::query_scalar("SELECT version FROM local_tasks WHERE task_id='task-revise-exact'")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        replayed_version, 2,
+        "idempotent replay must not mutate the Task"
+    );
+    let restarted_run = storage
+        .start_next_task_run_for_graph(
+            "user-1",
+            "graph-revise-exact",
+            "run-revise-exact",
+            "start-revise-exact",
+            6_500,
+        )
+        .await
+        .unwrap()
+        .expect("restarted Planning Task Run");
+    assert_eq!(restarted_run.owner_entity_id, "task-revise-exact");
+    assert_eq!(
+        restarted_run.input["requirement_plan_binding"]["source_survey_id"],
+        "survey-1"
+    );
+    let revision_claim = claim(&storage, "run-revise-exact", "revise-exact", 6_600).await;
+    let revised_plan = storage
+        .save_requirement_plan(
+            &idempotency("save-revised-exact-plan"),
+            &SaveRequirementPlanCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: "survey-1".into(),
+                source_run_id: revision_claim.run.run_id,
+                expected_revision: plan.revision,
+                markdown: "## Proposal v2\nTarget release-next instead.".into(),
+            },
+            6_700,
+        )
+        .await
+        .expect("the restarted Planning Task must revise the same plan stream");
+    assert_eq!(revised_plan.plan_id, plan.plan_id);
+    assert_eq!(revised_plan.revision, 2);
+    assert_eq!(revised_plan.source_survey_id, "survey-1");
+    let revised_head = sqlx::query(
+        "SELECT state, source_task_id, source_survey_id, plan_revision, version \
+         FROM local_requirement_workflow_heads WHERE owner_user_id='user-1' \
+           AND project_resource_id='project-1' AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(revised_head.get::<String, _>("state"), "pending_draft");
+    assert_eq!(
+        revised_head.get::<String, _>("source_task_id"),
+        "task-revise-exact"
+    );
+    assert_eq!(
+        revised_head.get::<String, _>("source_survey_id"),
+        "survey-1"
+    );
+    assert_eq!(revised_head.get::<i64, _>("plan_revision"), 2);
+    assert_eq!(revised_head.get::<i64, _>("version"), 3);
+    let planning_task_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_tasks WHERE graph_id='graph-revise-exact'")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        planning_task_count, 1,
+        "revision must reuse the Planning Task"
+    );
+    let mut stale = transition;
+    stale.transition = RequirementWorkflowTransition::Abandoned;
+    assert!(storage
+        .transition_requirement_workflow(&idempotency("stale-abandon"), &stale, 7_000)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn confirming_from_a_newer_turn_does_not_reopen_the_old_coordinator() {
+    let (storage, _) = fixture().await;
+    let newer = start_project_turn(&storage, "project-chat", "newer", 4_500).await;
+    let confirmed = storage
+        .confirm_requirement_plan(&idempotency("confirm-from-newer"), &confirmation(1), 5_000)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.confirmed_at_unix_ms, Some(5_000));
+    let old = storage.get_run("run-proposal").await.unwrap().unwrap();
+    assert_eq!(old.status, LocalAgentRunStatus::Succeeded);
+    let current = storage.get_run(&newer.run.run_id).await.unwrap().unwrap();
+    assert_eq!(current.status, LocalAgentRunStatus::Queued);
+}
+
+#[tokio::test]
+async fn exact_confirmation_from_a_new_turn_authorizes_its_execution_graph() {
+    let (storage, plan) = fixture().await;
+    let newer = start_project_turn(&storage, "project-chat", "confirm-exact", 4_500).await;
+    let binding = newer
+        .run
+        .input
+        .get("requirement_plan_binding")
+        .cloned()
+        .expect("pending draft binding");
+    assert_eq!(binding["state"], "pending_draft");
+    let route_arguments = json!({
+        "route": "durable_task",
+        "reason": "the current user explicitly confirms the exact draft",
+        "workflow": {
+            "relation": "confirm_exact",
+            "plan_id": binding["plan_id"],
+            "revision": binding["revision"],
+            "markdown_sha256": binding["markdown_sha256"],
+            "binding_version": binding["binding_version"],
+            "current_user_quote": "confirm-exact"
+        }
+    });
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+         invocation_id,run_id,batch_id,call_id,tool_name,execution_route,arguments_json,\
+         side_effecting,requires_approval,approval_status,status,result_json,error_text,\
+         version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('route-confirm-exact',?,'batch-confirm-exact','call-confirm-exact',?,'shared',?,\
+         0,0,'not_required','succeeded','{\"recorded\":true}',NULL,2,4600,4600)",
+    )
+    .bind(&newer.run.run_id)
+    .bind(chatos_local_agent_protocol::LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+    .bind(route_arguments.to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let stale_confirmation = ConfirmRequirementPlanCommand {
+        owner_user_id: "user-1".into(),
+        survey_id: "survey-1".into(),
+        expected_revision: plan.revision,
+        expected_markdown_sha256: binding["markdown_sha256"].as_str().map(str::to_string),
+        expected_binding_version: binding["binding_version"]
+            .as_u64()
+            .map(|version| version + 1),
+    };
+    assert!(storage
+        .confirm_requirement_plan(
+            &idempotency("stale-confirm-exact-from-newer"),
+            &stale_confirmation,
+            4_900,
+        )
+        .await
+        .is_err());
+    let confirmed = storage
+        .confirm_requirement_plan(
+            &idempotency("confirm-exact-from-newer"),
+            &ConfirmRequirementPlanCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: "survey-1".into(),
+                expected_revision: plan.revision,
+                expected_markdown_sha256: binding["markdown_sha256"].as_str().map(str::to_string),
+                expected_binding_version: binding["binding_version"].as_u64(),
+            },
+            5_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(confirmed.confirmed_at_unix_ms, Some(5_000));
+
+    let created = storage
+        .create_task_graph(
+            &idempotency("execute-confirmed-from-newer"),
+            &graph(&newer.turn.turn_id, "execute-confirmed-from-newer"),
+            5_100,
+        )
+        .await
+        .expect("the exact confirming Turn must be allowed to execute the confirmed draft");
+    assert_eq!(
+        created.tasks[0].input["requirement_plan"]["snapshot"]["plan_id"],
+        plan.plan_id
+    );
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM local_requirement_workflow_heads \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "consumed");
+}
+
+#[tokio::test]
+async fn exact_abandonment_prevents_the_old_draft_from_becoming_authority() {
+    let (storage, plan) = fixture().await;
+    let head = sqlx::query(
+        "SELECT markdown_sha256, version FROM local_requirement_workflow_heads \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    storage
+        .transition_requirement_workflow(
+            &idempotency("abandon-exact"),
+            &TransitionRequirementWorkflowCommand {
+                owner_user_id: "user-1".into(),
+                project_resource_id: "project-1".into(),
+                source_conversation_id: "project-chat".into(),
+                plan_id: plan.plan_id.clone(),
+                expected_revision: plan.revision,
+                expected_markdown_sha256: head.get("markdown_sha256"),
+                expected_binding_version: head.get::<i64, _>("version") as u64,
+                transition: RequirementWorkflowTransition::Abandoned,
+                revision_instruction: None,
+            },
+            5_000,
+        )
+        .await
+        .unwrap();
+    let newer = start_project_turn(&storage, "project-chat", "after-abandon", 5_100).await;
+    assert!(newer.run.input.get("requirement_plan").is_none());
+    assert_eq!(
+        newer.run.input["requirement_plan_binding"]["state"],
+        "abandoned"
+    );
+    let lifecycle: String = sqlx::query_scalar(
+        "SELECT lifecycle_status FROM local_requirement_plans \
+         WHERE owner_user_id='user-1' AND plan_id=? AND revision=1",
+    )
+    .bind(&plan.plan_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(lifecycle, "abandoned");
+}
+
+#[tokio::test]
+async fn unrelated_request_supersedes_the_draft_and_starts_one_new_planning_workflow() {
+    let (storage, plan) = fixture().await;
+    activate_plan_first_policy(&storage).await;
+    let newer = start_project_turn(&storage, "project-chat", "unrelated-request", 4_500).await;
+    let binding = newer.run.input["requirement_plan_binding"].clone();
+    let route_arguments = json!({
+        "route": "durable_task",
+        "reason": "the current request is unrelated to the pending draft",
+        "workflow": {
+            "relation": "unrelated",
+            "plan_id": binding["plan_id"],
+            "revision": binding["revision"],
+            "markdown_sha256": binding["markdown_sha256"],
+            "binding_version": binding["binding_version"],
+            "current_user_quote": "unrelated-request"
+        }
+    });
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+         invocation_id,run_id,batch_id,call_id,tool_name,execution_route,arguments_json,\
+         side_effecting,requires_approval,approval_status,status,result_json,error_text,\
+         version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('route-unrelated',?,'batch-unrelated','call-unrelated',?,'shared',?,\
+         0,0,'not_required','succeeded','{\"recorded\":true}',NULL,2,4600,4600)",
+    )
+    .bind(&newer.run.run_id)
+    .bind(chatos_local_agent_protocol::LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+    .bind(route_arguments.to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    storage
+        .transition_requirement_workflow(
+            &idempotency("supersede-unrelated"),
+            &TransitionRequirementWorkflowCommand {
+                owner_user_id: "user-1".into(),
+                project_resource_id: "project-1".into(),
+                source_conversation_id: "project-chat".into(),
+                plan_id: plan.plan_id.clone(),
+                expected_revision: plan.revision,
+                expected_markdown_sha256: binding["markdown_sha256"].as_str().unwrap().into(),
+                expected_binding_version: binding["binding_version"].as_u64().unwrap(),
+                transition: RequirementWorkflowTransition::Superseded,
+                revision_instruction: None,
+            },
+            4_700,
+        )
+        .await
+        .unwrap();
+    let mut planning = graph(&newer.turn.turn_id, "unrelated-planning");
+    planning.tasks[0]
+        .input
+        .as_object_mut()
+        .unwrap()
+        .remove("requirement_plan");
+    planning.tasks[0].input["task_kind"] = json!("planning");
+    planning.tasks[0].input["tool_options"] = json!({
+        "requires_execution": true,
+        "enabled_builtin_kinds": [
+            "CodeMaintainerRead",
+            "AskUser",
+            "RequirementSurveyRead",
+            "RequirementSurveyWrite"
+        ]
+    });
+    let created = storage
+        .create_task_graph(&idempotency("unrelated-planning"), &planning, 4_800)
+        .await
+        .unwrap();
+    assert_eq!(created.tasks.len(), 1);
+    let head = sqlx::query(
+        "SELECT state, plan_id, source_task_id FROM local_requirement_workflow_heads \
+         WHERE owner_user_id='user-1' AND project_resource_id='project-1' \
+           AND source_conversation_id='project-chat'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head.get::<String, _>("state"), "planning");
+    assert_eq!(head.get::<Option<String>, _>("plan_id"), None);
+    assert_eq!(
+        head.get::<String, _>("source_task_id"),
+        "task-unrelated-planning"
+    );
+    let old_lifecycle: String = sqlx::query_scalar(
+        "SELECT lifecycle_status FROM local_requirement_plans \
+         WHERE owner_user_id='user-1' AND plan_id=? AND revision=1",
+    )
+    .bind(&plan.plan_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(old_lifecycle, "superseded");
 }
 
 #[tokio::test]
