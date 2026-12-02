@@ -359,8 +359,8 @@ final class ProjectDirectoryViewModel: ObservableObject {
         }
     }
 
-    func create(name: String, directory: Bool) async {
-        guard let parent = creationParentPath,
+    func create(name: String, directory: Bool, parentPath requestedParentPath: String? = nil) async {
+        guard let parent = requestedParentPath ?? creationParentPath,
               let request = beginMutation(kind: .create, path: parent) else { return }
         defer { finishMutation(request) }
         errorMessage = nil
@@ -385,23 +385,29 @@ final class ProjectDirectoryViewModel: ObservableObject {
     }
 
     func deleteSelected() async {
-        guard let selectedPath, selectedPath != rootPath,
-              let request = beginMutation(kind: .delete, path: selectedPath) else { return }
+        guard let selectedPath,
+              let selected = allEntries.first(where: { $0.path == selectedPath }) else { return }
+        await delete(selected)
+    }
+
+    func delete(_ entry: ProjectFileEntry) async {
+        guard entry.path != rootPath,
+              let request = beginMutation(kind: .delete, path: entry.path) else { return }
         defer { finishMutation(request) }
-        let selected = allEntries.first(where: { $0.path == selectedPath })
-        let parent = parentPath(of: selectedPath)
+        let parent = parentPath(of: entry.path)
         do {
             let result = try await mutationUseCase.delete(
-                path: selectedPath,
+                path: entry.path,
                 parentPath: parent,
-                isDirectory: selected?.isDirectory == true
+                isDirectory: entry.isDirectory
             )
             guard acceptsMutation(request) else { return }
             expandedPaths = expandedPaths.filter { path in
-                path != selectedPath && !path.hasPrefix(selectedPath + "/")
+                path != entry.path && !path.hasPrefix(entry.path + "/")
             }
             persistExpandedPaths()
-            if self.selectedPath == selectedPath {
+            if let selectedPath = self.selectedPath,
+               ProjectDirectoryMemoryPolicy.isCachedPath(selectedPath, insideSubtree: entry.path) {
                 self.selectedPath = nil
                 selectedFile = nil
                 selectedLine = nil
@@ -420,13 +426,30 @@ final class ProjectDirectoryViewModel: ObservableObject {
 
     func openSelected(mode: ProjectFileExternalOpenMode) async {
         guard let selectedPath else { return }
-        do { try await service.openExternally(path: selectedPath, mode: mode) }
+        await open(path: selectedPath, mode: mode)
+    }
+
+    func open(_ entry: ProjectFileEntry, mode: ProjectFileExternalOpenMode) async {
+        await open(path: entry.path, mode: mode)
+    }
+
+    func copy(_ entry: ProjectFileEntry) async {
+        do { try await service.copyEntryToPasteboard(path: entry.path) }
         catch { errorMessage = error.localizedDescription }
+    }
+
+    func parentForCreation(relativeTo entry: ProjectFileEntry) -> String? {
+        entry.isDirectory ? entry.path : parentPath(of: entry.path)
     }
 
     func dismissError() { errorMessage = nil }
 
     private var allEntries: [ProjectFileEntry] { childrenByPath.values.flatMap { $0 } }
+
+    private func open(path: String, mode: ProjectFileExternalOpenMode) async {
+        do { try await service.openExternally(path: path, mode: mode) }
+        catch { errorMessage = error.localizedDescription }
+    }
 
     private enum MutationKind: Equatable, Sendable {
         case save

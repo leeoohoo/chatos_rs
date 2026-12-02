@@ -237,6 +237,17 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
         )
     }
 
+    public func copyEntryToPasteboard(path: String) async throws {
+        let resolved = try await connector.resolveProjectPath(path)
+        try await MainActor.run {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.writeObjects([resolved.absoluteURL as NSURL]) else {
+                throw NativeProjectFilesystemError.copyFailed
+            }
+        }
+    }
+
     public func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws {
         let resolved = try await connector.resolveProjectPath(path)
         try await MainActor.run {
@@ -310,11 +321,13 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
 
 private enum NativeProjectFilesystemError: LocalizedError {
     case invalidPayload(String)
+    case copyFailed
     case openFailed
 
     var errorDescription: String? {
         switch self {
         case let .invalidPayload(field): "本机文件系统返回的数据缺少字段：\(field)"
+        case .copyFailed: "无法将项目文件复制到剪贴板"
         case .openFailed: "无法使用默认应用打开文件"
         }
     }

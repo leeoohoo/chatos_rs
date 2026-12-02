@@ -73,6 +73,34 @@ final class ProjectDirectoryMutationLifecycleTests: XCTestCase {
         XCTAssertFalse(model.isMutating)
     }
 
+    func testContextActionsUseTheEntryThatWasRightClicked() async {
+        let service = DeferredProjectFilesystem(suspendsWrites: false)
+        let model = ProjectDirectoryViewModel(
+            projectID: "project",
+            rootPath: "/project",
+            service: service,
+            codeNavigationService: MutationNoopCodeNavigation()
+        )
+        await model.load()
+        let first = entry("/project/first.txt")
+        let second = entry("/project/second.txt")
+
+        await model.toggle(second)
+        await model.create(name: "nested.txt", directory: false, parentPath: "/project/subfolder")
+        await model.copy(first)
+        await model.open(first, mode: .reveal)
+        await model.delete(first)
+
+        XCTAssertEqual(model.selectedPath, second.path)
+        let externalCalls = await service.externalActionCalls
+        XCTAssertEqual(externalCalls, ["copy:/project/first.txt", "open:/project/first.txt:reveal"])
+        let mutationCalls = await service.mutationCalls
+        XCTAssertEqual(mutationCalls, [
+            "create-file:/project/subfolder:nested.txt",
+            "delete:/project/first.txt:false",
+        ])
+    }
+
     private func entry(_ path: String) -> ProjectFileEntry {
         .init(
             name: URL(fileURLWithPath: path).lastPathComponent,
@@ -95,6 +123,7 @@ private actor DeferredProjectFilesystem: ProjectFilesystemServicing {
     private var failsListing = false
     private(set) var writeStarted = false
     private(set) var mutationCalls: [String] = []
+    private(set) var externalActionCalls: [String] = []
 
     init(suspendsWrites: Bool = true) {
         self.suspendsWrites = suspendsWrites
@@ -173,7 +202,13 @@ private actor DeferredProjectFilesystem: ProjectFilesystemServicing {
         files[path] = nil
     }
 
-    func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws {}
+    func copyEntryToPasteboard(path: String) async throws {
+        externalActionCalls.append("copy:\(path)")
+    }
+
+    func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws {
+        externalActionCalls.append("open:\(path):\(mode.rawValue)")
+    }
 
     private func parentPath(_ path: String) -> String {
         URL(fileURLWithPath: path).deletingLastPathComponent().path

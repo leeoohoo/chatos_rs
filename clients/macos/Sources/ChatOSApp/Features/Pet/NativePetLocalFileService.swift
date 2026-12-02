@@ -134,6 +134,17 @@ struct NativePetLocalFileService: ProjectFilesystemServicing, Sendable {
         }
     }
 
+    func copyEntryToPasteboard(path: String) async throws {
+        let url = try Self.validatedFileURL(path)
+        try await MainActor.run {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.writeObjects([url as NSURL]) else {
+                throw NativePetLocalFileError.copyFailed
+            }
+        }
+    }
+
     func listEntries(path: String, forceRefresh: Bool) async throws -> ProjectDirectoryListing {
         throw NativePetLocalFileError.unsupportedOperation
     }
@@ -227,6 +238,7 @@ private enum NativePetLocalFileError: LocalizedError {
     case notFile
     case notWritable
     case fileTooLarge(Int64, Int64)
+    case copyFailed
     case openFailed
     case unsupportedOperation
 
@@ -240,6 +252,8 @@ private enum NativePetLocalFileError: LocalizedError {
             "这个文件不可写"
         case let .fileTooLarge(size, maximum):
             "文件过大（\(size) 字节），当前预览上限为 \(maximum) 字节"
+        case .copyFailed:
+            "无法将文件复制到剪贴板"
         case .openFailed:
             "无法使用默认应用打开文件"
         case .unsupportedOperation:

@@ -94,5 +94,6 @@ private struct Directories: ProjectFilesystemServicing {
     func createFile(parentPath: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func createDirectory(parentPath: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func deleteEntry(path: String, recursive: Bool) async throws { throw URLError(.unsupportedURL) }
+    func copyEntryToPasteboard(path: String) async throws { throw URLError(.unsupportedURL) }
     func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws { throw URLError(.unsupportedURL) }
 }

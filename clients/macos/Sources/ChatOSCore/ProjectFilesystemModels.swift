@@ -129,5 +129,6 @@ public protocol ProjectFilesystemServicing: Sendable {
     func createFile(parentPath: String, name: String) async throws
     func createDirectory(parentPath: String, name: String) async throws
     func deleteEntry(path: String, recursive: Bool) async throws
+    func copyEntryToPasteboard(path: String) async throws
     func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws
 }

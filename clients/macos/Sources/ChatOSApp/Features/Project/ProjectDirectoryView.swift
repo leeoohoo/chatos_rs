@@ -6,7 +6,8 @@ struct ProjectDirectoryView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: ProjectDirectoryViewModel
     @StateObject private var gitViewModel: ProjectGitViewModel
-    @State private var createKind: CreateKind?
+    @State private var createRequest: CreateRequest?
+    @State private var deletionTarget: ProjectFileEntry?
     @State private var createName = ""
     @State private var sidebarMode: ProjectDirectorySidebarMode = .files
 
@@ -51,7 +52,23 @@ struct ProjectDirectoryView: View {
         } message: {
             Text(viewModel.errorMessage ?? model.localized("未知错误", english: "Unknown error"))
         }
-        .sheet(item: $createKind) { kind in createSheet(kind) }
+        .sheet(item: $createRequest) { request in createSheet(request) }
+        .confirmationDialog(
+            deletionTitle,
+            isPresented: deletionPresented,
+            titleVisibility: .visible
+        ) {
+            Button(model.localized("删除", english: "Delete"), role: .destructive) {
+                guard let target = deletionTarget else { return }
+                deletionTarget = nil
+                Task { await viewModel.delete(target) }
+            }
+            Button(model.localized("取消", english: "Cancel"), role: .cancel) {
+                deletionTarget = nil
+            }
+        } message: {
+            Text(deletionMessage)
+        }
     }
 
     private var sidebar: some View {
@@ -113,10 +130,10 @@ struct ProjectDirectoryView: View {
                     .textFieldStyle(.roundedBorder)
                 Menu {
                     Button(model.localized("新建文件", english: "New File"), systemImage: "doc.badge.plus") {
-                        createKind = .file
+                        createRequest = .init(kind: .file, parentPath: nil)
                     }
                     Button(model.localized("新建文件夹", english: "New Folder"), systemImage: "folder.badge.plus") {
-                        createKind = .directory
+                        createRequest = .init(kind: .directory, parentPath: nil)
                     }
                 } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton)
@@ -155,9 +172,18 @@ struct ProjectDirectoryView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
                 ForEach(viewModel.visibleEntries) { item in
-                    ProjectFileTreeRow(item: item, isSelected: viewModel.selectedPath == item.entry.path) {
-                        Task { await viewModel.toggle(item.entry) }
-                    }
+                    ProjectFileTreeRow(
+                        item: item,
+                        isSelected: viewModel.selectedPath == item.entry.path,
+                        isMutating: viewModel.isMutating,
+                        action: { Task { await viewModel.toggle(item.entry) } },
+                        onCreateFile: { beginCreate(.file, relativeTo: item.entry) },
+                        onCreateDirectory: { beginCreate(.directory, relativeTo: item.entry) },
+                        onCopy: { Task { await viewModel.copy(item.entry) } },
+                        onReveal: { Task { await viewModel.open(item.entry, mode: .reveal) } },
+                        onOpen: { Task { await viewModel.open(item.entry, mode: .default) } },
+                        onDelete: { deletionTarget = item.entry }
+                    )
                 }
             }
             .padding(.vertical, 6)
@@ -240,14 +266,14 @@ struct ProjectDirectoryView: View {
         }
     }
 
-    private func createSheet(_ kind: CreateKind) -> some View {
+    private func createSheet(_ request: CreateRequest) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(kind == .file
+            Text(request.kind == .file
                  ? model.localized("新建文件", english: "New File")
                  : model.localized("新建文件夹", english: "New Folder"))
                 .appFont(.title2.weight(.semibold))
             TextField(
-                kind == .file
+                request.kind == .file
                     ? model.localized("例如 README.md", english: "For example, README.md")
                     : model.localized("文件夹名称", english: "Folder name"),
                 text: $createName
@@ -256,14 +282,20 @@ struct ProjectDirectoryView: View {
             HStack {
                 Spacer()
                 Button(model.localized("取消", english: "Cancel")) {
-                    createKind = nil
+                    createRequest = nil
                     createName = ""
                 }
                 Button(model.localized("创建", english: "Create")) {
                     let name = createName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    createKind = nil
+                    createRequest = nil
                     createName = ""
-                    Task { await viewModel.create(name: name, directory: kind == .directory) }
+                    Task {
+                        await viewModel.create(
+                            name: name,
+                            directory: request.kind == .directory,
+                            parentPath: request.parentPath
+                        )
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(
@@ -279,9 +311,50 @@ struct ProjectDirectoryView: View {
     private var errorPresented: Binding<Bool> {
         Binding(get: { viewModel.errorMessage != nil }, set: { if !$0 { viewModel.dismissError() } })
     }
+
+    private var deletionPresented: Binding<Bool> {
+        Binding(
+            get: { deletionTarget != nil },
+            set: { if !$0 { deletionTarget = nil } }
+        )
+    }
+
+    private var deletionTitle: String {
+        guard let target = deletionTarget else {
+            return model.localized("确认删除？", english: "Confirm deletion?")
+        }
+        return model.localized(
+            "删除“\(target.name)”？",
+            english: "Delete “\(target.name)”?"
+        )
+    }
+
+    private var deletionMessage: String {
+        guard let target = deletionTarget else { return "" }
+        return target.isDirectory
+            ? model.localized(
+                "该文件夹及其中全部内容将被永久删除，此操作无法撤销。",
+                english: "This folder and all of its contents will be permanently deleted. This cannot be undone."
+            )
+            : model.localized(
+                "该文件将被永久删除，此操作无法撤销。",
+                english: "This file will be permanently deleted. This cannot be undone."
+            )
+    }
+
+    private func beginCreate(_ kind: CreateKind, relativeTo entry: ProjectFileEntry) {
+        guard let parentPath = viewModel.parentForCreation(relativeTo: entry) else { return }
+        createRequest = .init(kind: kind, parentPath: parentPath)
+    }
 }
 
 private enum CreateKind: String, Identifiable { case file, directory; var id: String { rawValue } }
+
+private struct CreateRequest: Identifiable {
+    let kind: CreateKind
+    let parentPath: String?
+    var id: String { "\(kind.rawValue):\(parentPath ?? "selection")" }
+}
 
 private enum ProjectDirectorySidebarMode: String, Hashable {
     case files
@@ -292,7 +365,14 @@ private struct ProjectFileTreeRow: View {
     @EnvironmentObject private var model: AppModel
     let item: ProjectDirectoryViewModel.VisibleEntry
     let isSelected: Bool
+    let isMutating: Bool
     let action: () -> Void
+    let onCreateFile: () -> Void
+    let onCreateDirectory: () -> Void
+    let onCopy: () -> Void
+    let onReveal: () -> Void
+    let onOpen: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -318,7 +398,34 @@ private struct ProjectFileTreeRow: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 5)
         .contextMenu {
+            Button(
+                model.localized("新建文件", english: "New File"),
+                systemImage: "doc.badge.plus",
+                action: onCreateFile
+            )
+            Button(
+                model.localized("新建文件夹", english: "New Folder"),
+                systemImage: "folder.badge.plus",
+                action: onCreateDirectory
+            )
+            Divider()
+            Button(
+                model.localized("复制", english: "Copy"),
+                systemImage: "doc.on.doc",
+                action: onCopy
+            )
+            Button(
+                model.localized("在 Finder 中显示", english: "Show in Finder"),
+                systemImage: "folder",
+                action: onReveal
+            )
+            Button(
+                model.localized("使用默认应用打开", english: "Open with Default App"),
+                systemImage: "arrow.up.forward.app",
+                action: onOpen
+            )
             if !item.entry.isDirectory {
+                Divider()
                 Button(
                     model.localized("在宠物中查看", english: "View in Pet"),
                     systemImage: "pawprint.fill"
@@ -334,6 +441,14 @@ private struct ProjectFileTreeRow: View {
                     }
                 }
             }
+            Divider()
+            Button(
+                model.localized("删除", english: "Delete"),
+                systemImage: "trash",
+                role: .destructive,
+                action: onDelete
+            )
+            .disabled(isMutating)
         }
     }
 
