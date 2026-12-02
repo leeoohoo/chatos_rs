@@ -191,6 +191,12 @@ async fn cancel_one_task(
             "task changed while cancelling: {task_id}"
         )));
     }
+    super::requirement_plan_store::release_cancelled_planning_head(
+        connection,
+        task_id,
+        now_unix_ms,
+    )
+    .await?;
     // Keep the follow-up gate consistent even when Main Chat uses the ordinary
     // cancel_task tool instead of resolving this candidate with
     // resolve_task_followup. Leaving a cancelled Task in a pending/held review

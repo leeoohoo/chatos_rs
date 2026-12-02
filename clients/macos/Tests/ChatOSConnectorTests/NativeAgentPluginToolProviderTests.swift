@@ -92,13 +92,16 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
             toolSkillBindings: original.toolSkillBindings
         )
         func provider(
-            capabilities: Set<LocalAgentTodoBuiltinCapability>, refs: Set<String>, externalIDs: Set<String> = []
+            capabilities: Set<LocalAgentTodoBuiltinCapability>,
+            refs: Set<String>,
+            externalIDs: Set<String> = [],
+            bundle: LocalAgentSkillBundleSnapshot? = nil
         ) async throws -> any AgentToolProvider {
             try await service.makeTaskExecutionCapabilityToolProvider(
                 ownerUserID: "alice", runID: "frozen-run", conversationID: "contact-1",
                 projectContext: .device, executionRootURL: root,
                 workspaceScopeID: "contact:contact-1", builtinCapabilities: capabilities,
-                pluginSelectionIDs: [], productSkillBundle: frozen,
+                pluginSelectionIDs: [], productSkillBundle: bundle ?? frozen,
                 selectedExternalMCPIDs: externalIDs, preactivatedSkillRefs: refs
             )
         }
@@ -107,6 +110,34 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
             "product-skill:chatos-terminal", "product-skill:unknown",
         ]
         let broker = try await provider(capabilities: [.projectRead], refs: refs)
+        let search = try await broker.execute(.init(
+            id: "search-current", name: "capability_search", arguments: #"{"query":"project files"}"#
+        ))
+        XCTAssertFalse(search.isError)
+        XCTAssertTrue(search.content.contains("builtin_1"))
+        let projectTools = try await readCapabilityTestDefinitions(broker, pluginOption: "builtin_1")
+        XCTAssertTrue(Set(projectTools.compactMap { $0.jsonObject?["name"]?.jsonString })
+            .isSuperset(of: NativeMCPProjectGitReadTools.toolNames))
+
+        let legacy = LocalAgentSkillBundleSnapshot(
+            schemaVersion: original.schemaVersion,
+            bundleRevision: "before-git-tool-bindings",
+            documents: original.documents,
+            toolSkillBindings: original.toolSkillBindings.map { binding in
+                .init(
+                    providerID: binding.providerID, bindingID: binding.bindingID,
+                    toolNames: binding.toolNames.filter { !NativeMCPProjectGitReadTools.toolNames.contains($0) },
+                    routerSkillRef: binding.routerSkillRef, specialistSkillRef: binding.specialistSkillRef,
+                    activationPolicy: binding.activationPolicy
+                )
+            }
+        )
+        let legacyBroker = try await provider(capabilities: [.projectRead], refs: refs, bundle: legacy)
+        let legacyTools = try await readCapabilityTestDefinitions(legacyBroker, pluginOption: "builtin_1")
+        let legacyNames = Set(legacyTools.compactMap { $0.jsonObject?["name"]?.jsonString })
+        XCTAssertTrue(legacyNames.contains("read_file"))
+        XCTAssertTrue(legacyNames.isDisjoint(with: NativeMCPProjectGitReadTools.toolNames))
+
         let activation = try await broker.execute(.init(
             id: "restored-activation", name: "agent_skill_activate",
             arguments: #"{"skill_ref":"product-skill:chatos-project-read"}"#
@@ -277,7 +308,7 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
 
     func testTodoAuthorizationCatalogUsesExecutorRuntimeToolDefinitions() {
         let cases: [(LocalAgentTodoBuiltinCapability, [NativeJSONValue])] = [
-            (.projectRead, NativeMCPCodeReadTools.toolDefinitions),
+            (.projectRead, NativeMCPCodeReadTools.toolDefinitions + NativeMCPProjectGitReadTools.toolDefinitions),
             (.projectWrite, NativeMCPCodeWriteStore.toolDefinitions),
             (.terminal, NativeMCPTerminalStore.toolDefinitions),
         ]

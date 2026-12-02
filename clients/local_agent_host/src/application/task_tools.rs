@@ -281,24 +281,7 @@ impl LocalTaskToolExecutor {
             .map_err(|error| error.to_string())?;
         let mut route: Option<RecordedTaskRoute> = None;
         for record in records {
-            let current = record
-                .arguments
-                .get("route")
-                .cloned()
-                .ok_or_else(|| "recorded Task route is missing route".to_string())?;
-            let current: TaskRoute = serde_json::from_value(current)
-                .map_err(|error| format!("invalid recorded Task route: {error}"))?;
-            let relation = record
-                .arguments
-                .pointer("/workflow/relation")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| format!("invalid recorded workflow relation: {error}"))?;
-            let current = RecordedTaskRoute {
-                route: current,
-                relation,
-            };
+            let current = RecordedTaskRoute::from_invocation(&record)?;
             if route.is_some_and(|existing| existing != current) {
                 return Err("recorded Task route changed within the same Run".to_string());
             }
@@ -390,14 +373,18 @@ impl LocalTaskToolExecutor {
                     )
                     .await
                     .map_err(|error| error.to_string())?;
-                if previous.iter().any(|record| {
-                    record.arguments.get("route").and_then(Value::as_str)
-                        != Some(args.route.as_str())
+                if let Some(record) = previous.first() {
+                    if record.arguments.get("route") != invocation.arguments.get("route")
                         || record.arguments.get("workflow") != invocation.arguments.get("workflow")
-                }) {
-                    return Err(
-                        "decide_task_route cannot change route or workflow relation after the Run recorded its decision".into(),
-                    );
+                    {
+                        return Err(
+                            "decide_task_route cannot change route or workflow relation after the Run recorded its decision".into(),
+                        );
+                    }
+                    return record
+                        .result
+                        .clone()
+                        .ok_or_else(|| "recorded route has no result".into());
                 }
                 let relation = validate_workflow_decision(&parent, &args)?;
                 let workflow_ignored = args.workflow.is_some() && relation.is_none();
@@ -417,6 +404,8 @@ impl LocalTaskToolExecutor {
                     "creation_mode": directive.as_str(),
                     "task_kind": directive.task_kind(),
                     "next_action": directive.next_action(),
+                    "planning_task_id": parent.input.pointer("/requirement_plan_binding/source_task_id")
+                        .filter(|_| directive == TaskCreationDirective::AwaitingPlanning),
                 })
             }
             LIST_TASKS_TOOL => {
@@ -530,6 +519,9 @@ impl LocalTaskToolExecutor {
                                 "The current Requirement Survey owns a newer plan that is not confirmed. Wait for the user to confirm that exact plan before creating Tasks."
                                     .to_string(),
                             )
+                        }
+                        TaskCreationDirective::AwaitingPlanning => {
+                            return Err("This conversation already has a Planning Task. Use the Host-bound planning task id to check its status.".into());
                         }
                         directive => args.apply_creation_directive(directive)?,
                     }
@@ -680,6 +672,7 @@ impl LocalTaskToolExecutor {
                         return Err(match directive {
                             Some(TaskCreationDirective::Planning) => "An active Plugin task policy requires one planning Task before a multi-Task execution graph. Call create_task without task_kind first.".to_string(),
                             Some(TaskCreationDirective::AwaitingConfirmation) => "The current Requirement Survey owns a newer plan that is not confirmed. Wait for the user to confirm that exact plan before creating a multi-Task graph.".to_string(),
+                            Some(TaskCreationDirective::AwaitingPlanning) => "The current Planning Task must finish before creating an execution graph.".to_string(),
                             _ => "A multi-Task graph requires the durable_task execution route; read-only investigations are exactly one Task".to_string(),
                         });
                     }
@@ -1075,9 +1068,39 @@ enum WorkflowRelation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RecordedTaskRoute {
+pub(super) struct RecordedTaskRoute {
     route: TaskRoute,
     relation: Option<WorkflowRelation>,
+}
+
+impl RecordedTaskRoute {
+    pub(super) fn from_invocation(record: &LocalAgentToolInvocationRecord) -> Result<Self, String> {
+        let route = record
+            .result
+            .as_ref()
+            .and_then(|result| result.get("route"))
+            .or_else(|| record.arguments.get("route"))
+            .cloned()
+            .ok_or_else(|| "recorded Task route is missing route".to_string())?;
+        let route = serde_json::from_value(route)
+            .map_err(|error| format!("invalid recorded Task route: {error}"))?;
+        // The executor may have ignored a stale relation. Only its result can
+        // authorize a workflow transition or influence the creation directive.
+        let relation = record
+            .result
+            .as_ref()
+            .and_then(|result| result.get("workflow_relation"))
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("invalid recorded workflow relation: {error}"))?;
+        Ok(Self { route, relation })
+    }
+
+    pub(super) fn directive(self, parent: &LocalAgentRunRecord) -> TaskCreationDirective {
+        TaskCreationDirective::for_run(parent, self.route, self.relation)
+    }
 }
 
 fn validate_workflow_decision(
@@ -1149,10 +1172,11 @@ enum TaskRoute {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TaskCreationDirective {
+pub(super) enum TaskCreationDirective {
     DirectResponse,
     ReadOnlyExecution,
     Planning,
+    AwaitingPlanning,
     AwaitingConfirmation,
     Execution,
 }
@@ -1183,6 +1207,15 @@ impl TaskCreationDirective {
                 ) =>
             {
                 Self::AwaitingConfirmation
+            }
+            TaskRoute::DurableTask
+                if parent
+                    .input
+                    .pointer("/requirement_plan_binding/state")
+                    .and_then(Value::as_str)
+                    == Some("planning") =>
+            {
+                Self::AwaitingPlanning
             }
             TaskRoute::DurableTask if Self::replan_required(parent) => Self::Planning,
             TaskRoute::DurableTask if Self::has_authoritative_confirmed_plan(parent) => {
@@ -1257,6 +1290,7 @@ impl TaskCreationDirective {
             Self::DirectResponse => "direct_response",
             Self::ReadOnlyExecution => "read_only_execution",
             Self::Planning => "planning",
+            Self::AwaitingPlanning => "awaiting_planning",
             Self::AwaitingConfirmation => "awaiting_confirmation",
             Self::Execution => "execution",
         }
@@ -1264,7 +1298,7 @@ impl TaskCreationDirective {
 
     const fn task_kind(self) -> Option<TaskKind> {
         match self {
-            Self::DirectResponse | Self::AwaitingConfirmation => None,
+            Self::DirectResponse | Self::AwaitingConfirmation | Self::AwaitingPlanning => None,
             Self::ReadOnlyExecution | Self::Execution => Some(TaskKind::Execution),
             Self::Planning => Some(TaskKind::Planning),
         }
@@ -1275,18 +1309,9 @@ impl TaskCreationDirective {
             Self::DirectResponse => "answer_in_main_chat",
             Self::ReadOnlyExecution => "create_one_read_only_investigation_task",
             Self::Planning => "create_exactly_one_planning_task",
+            Self::AwaitingPlanning => "check_existing_planning_task",
             Self::AwaitingConfirmation => "wait_for_current_plan_confirmation",
             Self::Execution => "create_execution_task",
-        }
-    }
-}
-
-impl TaskRoute {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::DirectResponse => "direct_response",
-            Self::DurableInvestigation => "durable_investigation",
-            Self::DurableTask => "durable_task",
         }
     }
 }

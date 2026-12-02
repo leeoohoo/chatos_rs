@@ -355,14 +355,19 @@ impl LocalConversationStore for SqliteClientStorage {
                 ));
             }
             let mut bound_run = run.clone();
-            if let Some(resource) = conversation.resource.as_ref().filter(|resource| {
-                resource.kind == chatos_local_agent_protocol::LocalConversationResourceKind::Project
-            }) {
+            if conversation.resource.is_some() {
+                let scope = conversation.resource.as_ref().filter(|resource| {
+                    resource.kind == chatos_local_agent_protocol::LocalConversationResourceKind::Project
+                }).map(|resource| resource.resource_id.clone())
+                    .unwrap_or_else(|| format!("conversation:{}", turn.conversation_id));
+                super::requirement_plan_store::repair_cancelled_planning_head_for_scope(
+                    &mut connection, &turn.owner_user_id, &scope, &turn.conversation_id, now_unix_ms,
+                ).await?;
                 if let Some(binding) =
                     super::requirement_plan_store::latest_workflow_binding_for_scope(
                         &mut connection,
                         &turn.owner_user_id,
-                        &resource.resource_id,
+                        &scope,
                         &turn.conversation_id,
                     )
                     .await?
@@ -377,7 +382,7 @@ impl LocalConversationStore for SqliteClientStorage {
                 if let Some(plan) = super::requirement_plan_store::latest_for_scope(
                     &mut connection,
                     &turn.owner_user_id,
-                    &resource.resource_id,
+                    &scope,
                     &turn.conversation_id,
                 )
                 .await?

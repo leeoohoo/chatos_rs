@@ -497,6 +497,11 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
         })
         XCTAssertEqual(projectRead.activationPolicy, .onDemand)
         XCTAssertTrue(projectRead.toolNames.contains("read_file"))
+        XCTAssertTrue(Set(projectRead.toolNames).isSuperset(of: NativeMCPProjectGitReadTools.toolNames))
+        XCTAssertNoThrow(try NativeLocalTaskBuiltinDiscoveryProvider.validateFrozenSkillPlan(
+            allowedCapabilities: [.projectRead, .projectWrite, .terminal, .requirementSurveyWrite],
+            bundle: snapshot.bundle
+        ))
         let broker = try XCTUnwrap(bindings.first {
             $0.bindingID == ProductToolSkillBindingID.capabilityBroker
         })

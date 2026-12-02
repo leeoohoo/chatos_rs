@@ -223,6 +223,7 @@ public extension ToolSkillCoverageCatalog {
                     toolNames: [
                         "read_file_raw", "read_file_range", "list_dir", "search_text",
                         "read_file", "search_files", "open_file_in_pet",
+                        "project_git_snapshot", "project_git_diff",
                     ],
                     routerSkillName: "chatos-project-files",
                     specialistSkillName: "chatos-project-read"

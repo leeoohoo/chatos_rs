@@ -484,7 +484,7 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
                     "type": "function_call",
                     "call_id": "route-call-1",
                     "name": "decide_task_route",
-                    "arguments": "{\"route\":\"direct_response\",\"reason\":\"test\"}"
+                    "arguments": "{\"route\":\"durable_task\",\"reason\":\"test\"}"
                 }]
             }
         }),
@@ -494,7 +494,7 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
                 "call_id": "route-call-1",
                 "tool_name": "decide_task_route",
                 "status": "succeeded",
-                "result": {"accepted": true}
+                "result": {"creation_mode": "planning", "next_action": "create_exactly_one_planning_task"}
             }]
         })),
     );
@@ -531,6 +531,7 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
     let final_text = final_input.to_string();
     assert!(final_text.contains("[memory_engine_context]"));
     assert!(final_text.contains("fresh verified callback evidence"));
+    assert!(final_text.contains("create_exactly_one_planning_task"));
     assert!(!final_text.contains("stale route snapshot"));
     assert!(!final_text.contains("route-call-1"));
     assert_eq!(

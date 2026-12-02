@@ -527,7 +527,8 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         case .builtIn:
             if !invokeBuiltinsThroughBroker {
                 providers = [NativeLocalTaskBuiltinDiscoveryProvider(
-                    allowedCapabilities: builtinCapabilities
+                    allowedCapabilities: builtinCapabilities,
+                    frozenBundle: productSkillBundle
                 )]
             } else {
                 guard let resolvedProject else {

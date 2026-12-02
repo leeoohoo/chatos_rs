@@ -185,6 +185,31 @@ impl LocalAgentToolStore for SqliteClientStorage {
         })
     }
 
+    async fn unresolved_tool_failure_count(
+        &self,
+        run_id: &str,
+        tool_name: &str,
+        error: Option<&str>,
+    ) -> Result<i64, ClientStorageError> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM local_agent_tool_invocations
+             WHERE run_id = ?1 AND tool_name = ?2 AND status = 'failed'
+               AND (?3 IS NULL OR error_text = ?3)
+               AND rowid > COALESCE((
+                 SELECT MAX(rowid) FROM local_agent_tool_invocations
+                 WHERE run_id = ?1 AND tool_name = ?2 AND status = 'succeeded'
+                   AND COALESCE(json_extract(result_json, '$.is_error'), 0) = 0
+                   AND COALESCE(json_extract(result_json, '$.isError'), 0) = 0
+               ), 0)",
+        )
+        .bind(run_id)
+        .bind(tool_name)
+        .bind(error)
+        .fetch_one(&self.pool)
+        .await
+        .db()
+    }
+
     async fn has_successful_tool_invocation_argument(
         &self,
         run_id: &str,

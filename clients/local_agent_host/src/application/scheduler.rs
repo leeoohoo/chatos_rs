@@ -132,31 +132,48 @@ impl LocalAgentScheduler {
             _ => return Err(LocalAgentSchedulerError::UnexpectedResult("claim")),
         };
         let _activity = self.work_activity.begin();
-        let outcome = match self.profiles.profile_for(&claim.run.profile_key) {
-            Some(profile) => match self.execute_with_heartbeat(profile, &claim).await? {
-                None => {
-                    let current = self
-                        .runtime
-                        .get_run_for_host_worker(&claim.run.run_id)
-                        .await?
-                        .ok_or_else(|| {
-                            LocalAgentRuntimeError::InvalidRunState(format!(
-                                "Run disappeared after its claim was lost: {}",
-                                claim.run.run_id
-                            ))
-                        })?;
-                    return Ok(SchedulerTick::Committed(Box::new(current)));
-                }
-                Some(Ok(outcome)) => outcome,
-                Some(Err(error)) => LocalAgentStepOutcome::NeedsReview {
-                    reason: "Local Agent profile step failed".to_string(),
-                    detail: serde_json::json!({"error": error}),
+        let retry_limit = if let Some(hooks) = self.hook_coordinator.as_ref() {
+            hooks
+                .workflow_retry_limit(&claim)
+                .await
+                .unwrap_or_else(|error| {
+                    Some(LocalAgentStepOutcome::NeedsReview {
+                        reason: "Could not inspect durable workflow retries".into(),
+                        detail: serde_json::json!({"error": error}),
+                    })
+                })
+        } else {
+            None
+        };
+        let outcome = if let Some(outcome) = retry_limit {
+            outcome
+        } else {
+            match self.profiles.profile_for(&claim.run.profile_key) {
+                Some(profile) => match self.execute_with_heartbeat(profile, &claim).await? {
+                    None => {
+                        let current = self
+                            .runtime
+                            .get_run_for_host_worker(&claim.run.run_id)
+                            .await?
+                            .ok_or_else(|| {
+                                LocalAgentRuntimeError::InvalidRunState(format!(
+                                    "Run disappeared after its claim was lost: {}",
+                                    claim.run.run_id
+                                ))
+                            })?;
+                        return Ok(SchedulerTick::Committed(Box::new(current)));
+                    }
+                    Some(Ok(outcome)) => outcome,
+                    Some(Err(error)) => LocalAgentStepOutcome::NeedsReview {
+                        reason: "Local Agent profile step failed".to_string(),
+                        detail: serde_json::json!({"error": error}),
+                    },
                 },
-            },
-            None => LocalAgentStepOutcome::NeedsReview {
-                reason: "Local Agent profile is not registered".to_string(),
-                detail: serde_json::json!({"profile_key": claim.run.profile_key}),
-            },
+                None => LocalAgentStepOutcome::NeedsReview {
+                    reason: "Local Agent profile is not registered".to_string(),
+                    detail: serde_json::json!({"profile_key": claim.run.profile_key}),
+                },
+            }
         };
         let outcome = match self.hook_coordinator.as_ref() {
             Some(hooks) => hooks

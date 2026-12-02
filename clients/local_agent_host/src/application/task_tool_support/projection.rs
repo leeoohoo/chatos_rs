@@ -35,6 +35,7 @@ pub(in crate::application) fn task_for_agent_tool(
     );
     json!({
         "id": task.task_id,
+        "task_kind": task.input.get("task_kind"),
         "title": task.title,
         "description": input.and_then(|input| input.get("description")).cloned().unwrap_or(Value::Null),
         "objective": input.and_then(|input| input.get("objective")).cloned().unwrap_or(Value::Null),

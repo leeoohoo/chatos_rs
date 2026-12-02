@@ -40,11 +40,18 @@ impl LocalAgentRuntime {
             .iter()
             .filter(|binding| binding.tool_names.iter().any(|name| name == tool_name));
         let Some(binding) = bindings.next() else {
-            if bundle.schema_version >= 2 && tool_name.starts_with("external_mcp__") {
+            let missing_binding = if tool_name.starts_with("external_mcp__") {
+                Some("external-mcp.missing-frozen-binding")
+            } else if matches!(tool_name, "project_git_snapshot" | "project_git_diff") {
+                Some("project-read.missing-frozen-binding")
+            } else {
+                None
+            };
+            if let Some(binding_id) = missing_binding.filter(|_| bundle.schema_version >= 2) {
                 return Ok(Err(LocalToolSkillGateDenial {
                     error: "skill_binding_required".into(),
                     tool_name: tool_name.into(),
-                    binding_id: "external-mcp.missing-frozen-binding".into(),
+                    binding_id: binding_id.into(),
                     next_action: None,
                     required_skill_refs: vec![],
                     bundle_revision: bundle.bundle_revision,

@@ -90,6 +90,19 @@ impl LocalAgentRuntime {
     }
 
     #[doc(hidden)]
+    pub async fn unresolved_tool_failure_count_for_host_worker(
+        &self,
+        run_id: &str,
+        tool_name: &str,
+        error: Option<&str>,
+    ) -> Result<i64, LocalAgentRuntimeError> {
+        Ok(self
+            .store
+            .unresolved_tool_failure_count(run_id, tool_name, error)
+            .await?)
+    }
+
+    #[doc(hidden)]
     pub async fn successful_tool_invocations_for_run_for_host_worker(
         &self,
         owner_user_id: &str,

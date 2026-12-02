@@ -59,6 +59,11 @@ pub(super) async fn reconcile_task_after_run(
             run.owner_entity_id
         )));
     }
+    if run.status == LocalAgentRunStatus::Cancelled {
+        super::requirement_plan_store::release_cancelled_planning_head(
+            connection, &run.owner_entity_id, now_unix_ms,
+        ).await?;
+    }
     let graph_id: String = sqlx::query_scalar("SELECT graph_id FROM local_tasks WHERE task_id = ?")
         .bind(&run.owner_entity_id)
         .fetch_one(&mut *connection)

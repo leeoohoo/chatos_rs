@@ -149,6 +149,53 @@ pub(super) async fn latest_workflow_binding_for_scope(
     })))
 }
 
+pub(super) async fn release_cancelled_planning_head(
+    connection: &mut SqliteConnection,
+    task_id: &str,
+    now: i64,
+) -> Result<(), ClientStorageError> {
+    sqlx::query(
+        "UPDATE local_requirement_workflow_heads AS head
+         SET state = 'abandoned', version = version + 1, updated_at_unix_ms = ?
+         WHERE head.state = 'planning' AND head.source_task_id = ?
+           AND EXISTS (
+               SELECT 1 FROM local_tasks task JOIN local_task_graphs graph USING (graph_id)
+               WHERE task.task_id = head.source_task_id AND task.status = 'cancelled'
+                 AND graph.owner_user_id = head.owner_user_id
+           )",
+    )
+    .bind(now)
+    .bind(task_id)
+    .execute(&mut *connection)
+    .await
+    .db()?;
+    Ok(())
+}
+
+pub(super) async fn repair_cancelled_planning_head_for_scope(
+    connection: &mut SqliteConnection,
+    owner: &str,
+    scope: &str,
+    conversation: &str,
+    now: i64,
+) -> Result<(), ClientStorageError> {
+    let task_id: Option<String> = sqlx::query_scalar(
+        "SELECT source_task_id FROM local_requirement_workflow_heads
+         WHERE owner_user_id = ? AND project_resource_id = ? AND source_conversation_id = ?
+           AND state = 'planning' AND source_task_id IS NOT NULL",
+    )
+    .bind(owner)
+    .bind(scope)
+    .bind(conversation)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    if let Some(task_id) = task_id {
+        release_cancelled_planning_head(connection, &task_id, now).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn save(
     store: &SqliteClientStorage,
     command: &IdempotentCommand,
@@ -976,8 +1023,8 @@ pub(super) async fn freeze_for_graph(
     let source_run_id: String = row.try_get("run_id").db()?;
     let plugin_task_policies =
         active_plugin_task_policies(connection, &graph.owner_user_id).await?;
-    let route_arguments_json: Option<String> = sqlx::query_scalar(
-        "SELECT arguments_json \
+    let route_record: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT arguments_json, json_extract(result_json, '$.workflow_relation') \
          FROM local_agent_tool_invocations \
          WHERE run_id = ? AND tool_name = ? AND status = 'succeeded' \
            AND COALESCE(json_extract(result_json, '$.is_error'), 0) = 0 \
@@ -989,20 +1036,20 @@ pub(super) async fn freeze_for_graph(
     .fetch_optional(&mut *connection)
     .await
     .db()?;
-    let route_arguments = route_arguments_json
-        .as_deref()
-        .map(serde_json::from_str::<Value>)
+    let route_arguments = route_record
+        .as_ref()
+        .map(|(arguments, _)| serde_json::from_str::<Value>(arguments))
         .transpose()?;
     let route = route_arguments
         .as_ref()
         .and_then(|arguments| arguments.get("route"))
         .and_then(Value::as_str);
-    if route.as_deref() == Some("direct_response") {
+    if route == Some("direct_response") {
         return Err(ClientStorageError::InvalidState(
             "direct_response cannot create a Task Graph".into(),
         ));
     }
-    if route.as_deref() == Some("durable_investigation") {
+    if route == Some("durable_investigation") {
         validate_read_only_investigation_graph(graph)?;
         return reject_unbound_snapshot(graph);
     }
@@ -1019,6 +1066,14 @@ pub(super) async fn freeze_for_graph(
             return reject_unbound_snapshot(graph);
         }
         validate_planning_graph(graph, &plugin_task_policies)?;
+        repair_cancelled_planning_head_for_scope(
+            connection,
+            &graph.owner_user_id,
+            &plan_scope_id,
+            &source_conversation_id,
+            now,
+        )
+        .await?;
         let task_id = graph.tasks[0].task_id.clone();
         let inserted = sqlx::query(
             "INSERT INTO local_requirement_workflow_heads(\
@@ -1105,6 +1160,10 @@ pub(super) async fn freeze_for_graph(
             .and_then(|value| value.get("binding_version"))
             .and_then(Value::as_u64);
         let exact_route_confirmation = route == Some("durable_task")
+            && route_record
+                .as_ref()
+                .and_then(|(_, relation)| relation.as_deref())
+                == Some("confirm_exact")
             && workflow
                 .and_then(|value| value.get("relation"))
                 .and_then(Value::as_str)

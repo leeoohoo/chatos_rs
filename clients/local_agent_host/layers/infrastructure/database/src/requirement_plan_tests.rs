@@ -540,6 +540,97 @@ async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstr
 }
 
 #[tokio::test]
+async fn cancelled_planning_head_is_released_and_old_orphans_repair_on_the_next_turn() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut project = conversation("project-chat");
+    project.resource = Some(LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Project,
+        resource_id: "project-1".into(),
+    });
+    storage
+        .create_conversation(&idempotency("create-project"), &project, 1_000)
+        .await
+        .unwrap();
+    activate_plan_first_policy(&storage).await;
+    let started = start_project_turn(&storage, "project-chat", "first-planning", 2_000).await;
+    let coordinator = claim(&storage, &started.run.run_id, "first-planning", 2_100).await;
+    let mut planning = graph(&started.turn.turn_id, "first-planning");
+    planning.tasks[0]
+        .input
+        .as_object_mut()
+        .unwrap()
+        .remove("requirement_plan");
+    planning.tasks[0].input["task_kind"] = json!("planning");
+    planning.tasks[0].input["tool_options"] = json!({
+        "requires_execution": true,
+        "enabled_builtin_kinds": [
+            "CodeMaintainerRead", "AskUser", "RequirementSurveyRead", "RequirementSurveyWrite"
+        ],
+    });
+    let first = storage
+        .create_task_graph(&idempotency("first-planning"), &planning, 2_200)
+        .await
+        .unwrap();
+    finish(
+        &storage,
+        coordinator,
+        true,
+        "Planning Task handed off",
+        "first-planning",
+        2_250,
+    )
+    .await;
+    let first_task = &first.tasks[0];
+    storage
+        .cancel_task(
+            &idempotency("cancel-planning"),
+            "user-1",
+            &first_task.task_id,
+            Some(first_task.version),
+            "Planning Task cancelled",
+            &[],
+            "event-cancel-planning",
+            2_300,
+        )
+        .await
+        .unwrap();
+    let head = sqlx::query_as::<_, (String, i64)>(
+        "SELECT state,version FROM local_requirement_workflow_heads WHERE source_task_id = ?",
+    )
+    .bind(&first_task.task_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head, ("abandoned".into(), 2));
+
+    // Recreate a row an older Host could leave behind after the same cancellation.
+    sqlx::query("UPDATE local_requirement_workflow_heads SET state = 'planning', version = 1 WHERE source_task_id = ?")
+        .bind(&first_task.task_id).execute(&storage.pool).await.unwrap();
+    let next = start_project_turn(&storage, "project-chat", "next-planning", 2_400).await;
+    assert_eq!(
+        next.run.input["requirement_plan_binding"]["state"],
+        "abandoned"
+    );
+    assert!(next.run.input.get("requirement_plan").is_none());
+    planning.graph_id = "graph-next-planning".into();
+    planning.source_entity_id = next.turn.turn_id;
+    planning.tasks[0].task_id = "task-next-planning".into();
+    let replacement = storage
+        .create_task_graph(&idempotency("next-planning"), &planning, 2_500)
+        .await
+        .unwrap();
+    assert_eq!(replacement.tasks[0].input["task_kind"], "planning");
+    let head = sqlx::query_as::<_, (String, i64)>(
+        "SELECT state,version FROM local_requirement_workflow_heads WHERE source_task_id = ?",
+    )
+    .bind(&replacement.tasks[0].task_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(head, ("planning".into(), 3));
+}
+
+#[tokio::test]
 async fn durable_investigation_cannot_bypass_database_read_only_enforcement() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut project = conversation("investigation-chat");
@@ -933,7 +1024,7 @@ async fn exact_confirmation_from_a_new_turn_authorizes_its_execution_graph() {
          side_effecting,requires_approval,approval_status,status,result_json,error_text,\
          version,created_at_unix_ms,updated_at_unix_ms) \
          VALUES('route-confirm-exact',?,'batch-confirm-exact','call-confirm-exact',?,'shared',?,\
-         0,0,'not_required','succeeded','{\"recorded\":true}',NULL,2,4600,4600)",
+         0,0,'not_required','succeeded','{\"workflow_relation\":\"confirm_exact\"}',NULL,2,4600,4600)",
     )
     .bind(&newer.run.run_id)
     .bind(chatos_local_agent_protocol::LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)

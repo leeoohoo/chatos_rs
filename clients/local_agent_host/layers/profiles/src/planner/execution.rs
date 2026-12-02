@@ -138,6 +138,35 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
             }
             .to_string();
         }
+        if start_main_phase_after_route {
+            let decision = claim.run.continuation_input.as_ref()
+                .and_then(|input| input.get("invocations"))
+                .and_then(Value::as_array)
+                .into_iter().flatten()
+                .find(|invocation| {
+                    invocation["tool_name"] == LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME
+                        && invocation["status"] == "succeeded"
+                })
+                .and_then(|invocation| invocation.get("result"));
+            if let Some(decision) = decision {
+                let guidance = match decision["creation_mode"].as_str() {
+                    Some("planning") => "Dispatch one Planning Task whose deliverable is a saved proposal for confirmation. Describe the requested implementation as a future phase of the proposal. Omit task_kind and acknowledge the planning handoff after creation.",
+                    Some("awaiting_planning") => "The Host-bound Planning Task already owns this workflow. Check its current status with get_task if needed and report that state.",
+                    Some("awaiting_confirmation") => "Use the Host's current plan workflow. A new execution Task requires confirmation of the exact plan.",
+                    _ => "Follow the Host next_action for this Turn.",
+                };
+                capabilities.prefixed_input_items.push(message_item(
+                    "system",
+                    Value::String(json!({
+                        "type": "host_task_route_decision",
+                        "creation_mode": decision.get("creation_mode"),
+                        "next_action": decision.get("next_action"),
+                        "planning_task_id": decision.get("planning_task_id"),
+                        "guidance": guidance,
+                    }).to_string()),
+                ));
+            }
+        }
         if transient.model_config.supports_images == Some(false) {
             // Do not let an image-producing tool turn a text-only model request
             // into an invalid gateway call or imply that this model saw pixels.

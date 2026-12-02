@@ -431,47 +431,206 @@ async fn plan_first_policy_allows_an_audited_direct_response() {
 
 #[tokio::test]
 async fn read_only_investigation_task_satisfies_the_workflow_gate_without_a_plan() {
+    workflow_handoff_through_schedulers("durable_investigation", "execution").await;
+}
+
+#[tokio::test]
+async fn planning_task_with_implicit_kind_satisfies_the_workflow_gate() {
+    workflow_handoff_through_schedulers("durable_task", "planning").await;
+}
+
+#[tokio::test]
+async fn repeated_workflow_tool_failures_stop_before_the_third_model_call() {
+    struct RepeatingModel(&'static str);
+    #[async_trait]
+    impl LocalAgentProfile for RepeatingModel {
+        async fn execute_step(&self, claim: &LocalAgentRunClaim) -> Result<LocalAgentStepOutcome, String> {
+            assert!(claim.run.iteration <= 2, "the Host must stop before calling the model again");
+            Ok(LocalAgentStepOutcome::WaitForTool {
+                batch_id: format!("batch-{}", claim.run.iteration),
+                tool_calls: vec![LocalAgentToolCall {
+                    call_id: format!("call-{}", claim.run.iteration),
+                    tool_name: self.0.into(),
+                    arguments: json!({"reason": format!("different attempt {}", claim.run.iteration)}),
+                    side_effecting: false,
+                    requires_approval: false,
+                }],
+                checkpoint: Value::Null,
+            })
+        }
+    }
+    struct RejectedTool(&'static str);
+    #[async_trait]
+    impl LocalToolExecutor for RejectedTool {
+        async fn execute_tool(&self, _: &LocalAgentToolInvocationRecord) -> Result<LocalAgentToolOutcome, String> {
+            Ok(LocalAgentToolOutcome::Failed { error: self.0.into(), detail: Value::Null })
+        }
+    }
+    for (name, error) in [
+        (DECIDE_TASK_ROUTE_TOOL, "workflow relation identity does not match the current Host-bound draft"),
+        (CREATE_TASK_TOOL, "storage conflict: an active requirement workflow already owns planning for this conversation"),
+    ] {
+        let (_, runtime, runner) = fixture().await;
+        start_workflow_handoff_turn(&runtime).await;
+        let hooks = Arc::new(LocalHookCoordinator::new(runtime.clone(), runner, None).unwrap());
+        let mut profiles = LocalAgentProfileRegistry::new();
+        profiles.register(MAIN_CHAT_PROFILE_KEY, RepeatingModel(name)).unwrap();
+        let model = LocalAgentScheduler::new(runtime.clone(), profiles, "user-1", "model-worker")
+            .unwrap().with_hook_coordinator(hooks);
+        let mut registry = LocalToolRegistry::new();
+        registry.register(name, RejectedTool(error)).unwrap();
+        let tools = LocalToolScheduler::new(runtime, registry, "user-1", "tool-worker").unwrap();
+        for _ in 0..2 {
+            let SchedulerTick::Committed(run) = model.run_once().await.unwrap() else {
+                panic!("expected a model step");
+            };
+            assert_eq!(run.status, LocalAgentRunStatus::WaitingToolResult);
+            let ToolSchedulerTick::Committed(result) = tools.run_once().await.unwrap() else {
+                panic!("expected a failed tool");
+            };
+            assert_eq!(result.invocation.status, LocalAgentToolStatus::Failed);
+        }
+        let SchedulerTick::Committed(run) = model.run_once().await.unwrap() else {
+            panic!("expected the retry limit to close the Run");
+        };
+        assert_eq!(run.status, LocalAgentRunStatus::NeedsReview);
+        let detail = &run.terminal_outcome.unwrap()["detail"];
+        assert_eq!(detail["reason_code"], "workflow_tool_retry_limit");
+        assert_eq!(detail["failed_attempts"], 2);
+    }
+}
+
+struct WorkflowHandoffModel {
+    route: &'static str,
+}
+
+#[async_trait]
+impl LocalAgentProfile for WorkflowHandoffModel {
+    async fn execute_step(&self, claim: &LocalAgentRunClaim) -> Result<LocalAgentStepOutcome, String> {
+        use crate::application::task_tool_definitions::WAIT_FOR_TASK_COMPLETION_TOOL;
+        let (tool_name, arguments) = match claim.run.iteration {
+            1 => (DECIDE_TASK_ROUTE_TOOL, json!({"route": self.route, "reason": "plan-first fixture"})),
+            2 => (CREATE_TASK_TOOL, json!({
+                "title": "Inspect project evidence",
+                "objective": "Inspect the current project evidence and deliver the requested report",
+                "expected_outputs": ["[R1] Evidence report"],
+                "acceptance_criteria": ["[R1] Report cites inspected evidence"],
+                "context_summary": "The user requested inspection of the current project.",
+                "requirements": [{
+                    "requirement_id": "R1",
+                    "source_quote": "Inspect the current project.",
+                    "interpreted_requirement": "Inspect project evidence and report the findings",
+                    "requires_change": false,
+                }],
+                "requires_execution": false,
+                "enabled_builtin_kinds": ["CodeMaintainerRead"],
+            })),
+            3 => (WAIT_FOR_TASK_COMPLETION_TOOL, json!({})),
+            4 => return Ok(LocalAgentStepOutcome::Succeed {
+                output: json!({"content": "Task arranged", "response_output_items": []}),
+            }),
+            _ => panic!("workflow should have ended after handoff"),
+        };
+        Ok(LocalAgentStepOutcome::WaitForTool {
+            batch_id: format!("batch-{}", claim.run.iteration),
+            tool_calls: vec![LocalAgentToolCall {
+                call_id: format!("call-{}", claim.run.iteration),
+                tool_name: tool_name.into(),
+                arguments,
+                side_effecting: tool_name == CREATE_TASK_TOOL,
+                requires_approval: false,
+            }],
+            checkpoint: json!({"response": {"response_output_items": []}}),
+        })
+    }
+}
+
+async fn start_workflow_handoff_turn(runtime: &LocalAgentRuntime) {
+    use chatos_local_agent_protocol::{LocalConversationResourceBinding, LocalConversationResourceKind};
+    runtime.try_handle(envelope("create-workflow-chat", HostCommand::CreateConversation(
+        CreateConversationCommand {
+            conversation_id: "workflow-chat".into(),
+            owner_user_id: "user-1".into(),
+            title: "Workflow regression".into(),
+            resource: Some(LocalConversationResourceBinding {
+                kind: LocalConversationResourceKind::Project,
+                resource_id: "project-1".into(),
+            }),
+        }
+    ))).await.expect("create conversation");
+    runtime.try_handle(envelope("start-workflow-turn", HostCommand::StartConversationTurn(
+        StartConversationTurnCommand {
+            owner_user_id: "user-1".into(),
+            conversation_id: "workflow-chat".into(),
+            expected_conversation_version: 1,
+            conversation_if_missing: None,
+            turn_id: "workflow-turn".into(),
+            message_id: "workflow-message".into(),
+            run_id: "run-workflow".into(),
+            message: "Inspect the current project.".into(),
+            message_metadata: json!({"agent_id": "jiguli"}),
+            attachments: vec![],
+            model_config_ref: "model-1".into(),
+            model_config_revision: "revision-1".into(),
+            capability_policy_revision: "policy-1".into(),
+            max_iterations: 32,
+        }
+    ))).await.expect("start workflow turn");
+}
+
+async fn workflow_handoff_through_schedulers(route: &'static str, expected_kind: &str) {
+    use crate::application::{
+        task_tool_definitions::WAIT_FOR_TASK_COMPLETION_TOOL, task_tools::LocalTaskToolExecutor,
+    };
     let (storage, runtime, runner) = fixture().await;
     activate_bundle_with_policy(
         &storage,
-        "bundle-read-only-investigation",
+        "bundle-workflow-handoff",
         vec![hook("session", "SessionStart", "context")],
         Some(plan_first_policy()),
     )
     .await;
-    run_with_successful_tool(
-        &runtime,
-        "run-read-only-investigation",
-        DECIDE_TASK_ROUTE_TOOL,
-        json!({"route":"durable_investigation","reason":"inspect project evidence"}),
-    )
-    .await;
-    let routed = continue_with_successful_tool(
-        &runtime,
-        "run-read-only-investigation",
-        CREATE_TASK_TOOL,
-        json!({
-            "task_kind":"execution",
-            "requires_execution":false,
-            "enabled_builtin_kinds":["CodeMaintainerRead"]
-        }),
-    )
-    .await;
-    let coordinator =
-        LocalHookCoordinator::new(runtime, runner, None).expect("workflow coordinator");
-    let output = json!({"content":"Task arranged","response_output_items":[]});
-
-    let gated = coordinator
-        .gate_success_outcome(
-            &claim(routed),
-            LocalAgentStepOutcome::Succeed {
-                output: output.clone(),
-            },
-        )
-        .await
-        .expect("read-only workflow gate");
-
-    assert_eq!(gated, LocalAgentStepOutcome::Succeed { output });
+    start_workflow_handoff_turn(&runtime).await;
+    let hooks = Arc::new(LocalHookCoordinator::new(runtime.clone(), runner, None).unwrap());
+    let mut profiles = LocalAgentProfileRegistry::new();
+    profiles.register(MAIN_CHAT_PROFILE_KEY, WorkflowHandoffModel { route }).unwrap();
+    let model = LocalAgentScheduler::new(runtime.clone(), profiles, "user-1", "model-worker")
+        .unwrap().with_hook_coordinator(hooks.clone());
+    let mut registry = LocalToolRegistry::new();
+    let executor = Arc::new(LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap());
+    for name in [DECIDE_TASK_ROUTE_TOOL, CREATE_TASK_TOOL, WAIT_FOR_TASK_COMPLETION_TOOL] {
+        registry.register_shared(name, executor.clone()).unwrap();
+    }
+    let tools = LocalToolScheduler::new(runtime.clone(), registry, "user-1", "tool-worker")
+        .unwrap().with_hook_coordinator(hooks);
+    for name in [DECIDE_TASK_ROUTE_TOOL, CREATE_TASK_TOOL, WAIT_FOR_TASK_COMPLETION_TOOL] {
+        let SchedulerTick::Committed(run) = model.run_once().await.unwrap() else {
+            panic!("expected a Main Chat model step");
+        };
+        assert_eq!(run.run_id, "run-workflow");
+        assert_eq!(run.status, LocalAgentRunStatus::WaitingToolResult);
+        let ToolSchedulerTick::Committed(result) = tools.run_once().await.unwrap() else {
+            panic!("expected {name} to run");
+        };
+        assert_eq!(result.invocation.tool_name, name);
+        assert_eq!(result.invocation.status, LocalAgentToolStatus::Succeeded, "{:?}", result.invocation.error);
+        if name == CREATE_TASK_TOOL {
+            assert!(result.invocation.arguments.get("task_kind").is_none());
+            assert_eq!(result.invocation.result.unwrap()["task_kind"], expected_kind);
+        }
+    }
+    let SchedulerTick::Committed(run) = model.run_once().await.unwrap() else {
+        panic!("expected a final model step");
+    };
+    assert_eq!(run.run_id, "run-workflow");
+    assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+    assert_eq!(run.iteration, 4);
+    let tasks = runtime.list_tasks_for_conversation(
+        "user-1", "workflow-chat", None, None, None, None, None, Some(&run.run_id), 10, 0,
+    ).await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].input["task_kind"], expected_kind);
+    assert_ne!(tasks[0].status, LocalTaskStatus::Cancelled);
 }
 
 #[test]

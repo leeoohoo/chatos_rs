@@ -195,12 +195,13 @@ extension NativeLocalConnectorService {
 /// Discovery has no execution backend: durable Task tools own all builtin mutations.
 struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
     let allowedCapabilities: Set<LocalAgentTodoBuiltinCapability>
+    let frozenBundle: LocalAgentSkillBundleSnapshot?
 
     static func validateFrozenSkillPlan(
         allowedCapabilities: Set<LocalAgentTodoBuiltinCapability>,
         bundle: LocalAgentSkillBundleSnapshot
     ) throws {
-        let names = authorizedVisibleToolNames(allowedCapabilities: allowedCapabilities)
+        let names = authorizedVisibleToolNames(allowedCapabilities: allowedCapabilities, frozenBundle: bundle)
         for name in names.sorted() {
             guard let authorization = LocalAgentTodoAuthorizationCatalog
                 .taskToolSkillAuthorization(for: name),
@@ -233,7 +234,8 @@ struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
     func definitions() async throws -> [AgentToolDefinition] {
         let taskTools = NativeLocalAgentPlatformToolCatalog.taskExecutionCapabilityTools
         let expectedNames = Self.authorizedVisibleToolNames(
-            allowedCapabilities: allowedCapabilities
+            allowedCapabilities: allowedCapabilities,
+            frozenBundle: frozenBundle
         )
         let definitions = try taskTools.compactMap { value -> AgentToolDefinition? in
             guard case let .object(tool) = value,
@@ -266,7 +268,8 @@ struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
     }
 
     private static func authorizedVisibleToolNames(
-        allowedCapabilities: Set<LocalAgentTodoBuiltinCapability>
+        allowedCapabilities: Set<LocalAgentTodoBuiltinCapability>,
+        frozenBundle: LocalAgentSkillBundleSnapshot?
     ) -> Set<String> {
         let visibleNames = Set(
             NativeLocalAgentPlatformToolCatalog.taskExecutionCapabilityTools.compactMap {
@@ -276,9 +279,16 @@ struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
                 return name
             }
         )
-        return Set(allowedCapabilities.flatMap {
+        var names = Set(allowedCapabilities.flatMap {
             LocalAgentTodoAuthorizationCatalog.descriptor(for: $0).toolNames
         }).intersection(visibleNames)
+        if let frozenBundle {
+            // Older Runs still have an immutable Skill bundle from before Git
+            // tools were bound. Their existing capabilities remain discoverable.
+            let frozenNames = Set(frozenBundle.toolSkillBindings.flatMap(\.toolNames))
+            names.subtract(NativeMCPProjectGitReadTools.toolNames.subtracting(frozenNames))
+        }
+        return names
     }
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {

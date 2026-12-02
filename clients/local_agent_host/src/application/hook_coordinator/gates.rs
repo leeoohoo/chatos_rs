@@ -231,6 +231,49 @@ impl LocalHookCoordinator {
         })
     }
 
+    pub(crate) async fn workflow_retry_limit(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<LocalAgentStepOutcome>, String> {
+        if claim.run.profile_key != MAIN_CHAT_PROFILE_KEY
+            || claim.run.owner_entity_type != "conversation_turn"
+        {
+            return Ok(None);
+        }
+        const PLANNING_CONFLICT: &str =
+            "storage conflict: an active requirement workflow already owns planning for this conversation";
+        for invocation in claim.run.continuation_input.as_ref()
+            .and_then(|input| input.get("invocations"))
+            .and_then(Value::as_array).into_iter().flatten()
+            .filter(|invocation| invocation["status"] == "failed")
+        {
+            let (tool, error, reason) = match invocation["tool_name"].as_str() {
+                Some(DECIDE_TASK_ROUTE_TOOL) => (DECIDE_TASK_ROUTE_TOOL, None,
+                    "Main Chat could not establish a valid workflow route after two attempts."),
+                Some(CREATE_TASK_TOOL) if invocation["error"] == PLANNING_CONFLICT => (
+                    CREATE_TASK_TOOL, Some(PLANNING_CONFLICT),
+                    "The conversation already has a requirement workflow that owns planning.",
+                ),
+                _ => continue,
+            };
+            let failures = self.runtime.unresolved_tool_failure_count_for_host_worker(
+                &claim.run.run_id, tool, error,
+            ).await.map_err(|error| error.to_string())?;
+            if failures >= 2 {
+                return Ok(Some(LocalAgentStepOutcome::NeedsReview {
+                    reason: reason.into(),
+                    detail: json!({
+                        "reason_code": "workflow_tool_retry_limit",
+                        "classification": "failed_internal",
+                        "tool_name": tool,
+                        "failed_attempts": failures,
+                    }),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn gate_success_outcome(
         &self,
         claim: &LocalAgentRunClaim,
@@ -406,99 +449,49 @@ impl LocalHookCoordinator {
             )
             .await
             .map_err(|error| error.to_string())?;
-        let route_record = routes.first();
-        let route = route_record
-            .and_then(|record| record.arguments.get("route"))
-            .and_then(Value::as_str);
-        let workflow_relation = route_record
-            .and_then(|record| record.arguments.pointer("/workflow/relation"))
-            .and_then(Value::as_str);
-        let has_confirmed_plan = workflow_relation == Some("confirm_exact") || claim
-            .run
-            .input
-            .pointer("/requirement_plan/confirmed_at_unix_ms")
-            .is_some_and(|value| !value.is_null());
-        let requires_planning = !has_confirmed_plan
-            && policies
-                .iter()
-                .any(|policy| policy.require_confirmed_plan_before_execution);
-        let has_pending_draft = claim
-            .run
-            .input
-            .pointer("/requirement_plan_binding/state")
-            .and_then(Value::as_str)
-            == Some("pending_draft");
-        if route == Some("direct_response") {
-            return Ok(None);
-        }
-        if route == Some("durable_task")
-            && has_pending_draft
-            && !matches!(workflow_relation, Some("confirm_exact" | "unrelated"))
-        {
-            // The existing workflow must be confirmed, revised, abandoned, or
-            // explicitly classified as unrelated. Never force a second
-            // Planning Task merely because the current Turn has no confirmed
-            // execution snapshot.
-            return Ok(None);
-        }
-        let single_tasks = self
-            .runtime
-            .successful_tool_invocations_for_run_for_host_worker(
-                &claim.run.owner_user_id,
-                &claim.run.run_id,
-                CREATE_TASK_TOOL,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let created_expected_task = if route == Some("durable_investigation") {
-            single_tasks.iter().any(|record| {
-                record.arguments.get("task_kind").and_then(Value::as_str) != Some("planning")
-            })
-        } else if requires_planning {
-            single_tasks.iter().any(|record| {
-                record.arguments.get("task_kind").and_then(Value::as_str) == Some("planning")
-            })
-        } else {
-            let created_single_execution = single_tasks.iter().any(|record| {
-                record.arguments.get("task_kind").and_then(Value::as_str) != Some("planning")
-            });
-            let created_batch = self
-                .runtime
-                .successful_tool_invocation_count_for_host_worker(
-                    &claim.run.run_id,
-                    CREATE_TASKS_TOOL,
-                )
-                .await
-                .map_err(|error| error.to_string())?
-                > 0;
-            created_single_execution || created_batch
-        };
-        if created_expected_task {
-            return Ok(None);
+        let directive = routes.first().map(RecordedTaskRoute::from_invocation)
+            .transpose()?.map(|route| route.directive(&claim.run));
+        if let Some(directive) = directive {
+            let planning = match directive {
+                TaskCreationDirective::DirectResponse
+                | TaskCreationDirective::AwaitingPlanning
+                | TaskCreationDirective::AwaitingConfirmation => return Ok(None),
+                TaskCreationDirective::Planning => true,
+                TaskCreationDirective::ReadOnlyExecution | TaskCreationDirective::Execution => false,
+            };
+            let conversation_id = required_input_string(&claim.run, "conversation_id")?;
+            let tasks = self.runtime.list_tasks_for_conversation(
+                &claim.run.owner_user_id, conversation_id, None, None, None, None, None,
+                Some(&claim.run.run_id), 100, 0,
+            ).await.map_err(|error| error.to_string())?;
+            if tasks.iter().any(|task| {
+                task.status != LocalTaskStatus::Cancelled
+                    && task.replacement_task_ids.is_empty()
+                    && (task.input.get("task_kind").and_then(Value::as_str) == Some("planning")) == planning
+            }) {
+                return Ok(None);
+            }
         }
 
-        let (reason, guidance) = if route == Some("durable_task") {
-            if requires_planning {
-                (
-                    "planning_task_creation_required",
-                    "The Run declared durable_task under an active plan-first policy. Activate the task orchestration Skill, then create exactly one task_kind=planning Task. The Host supplies its Requirement Survey capabilities. Do not answer or ask product questions in Main Chat.",
-                )
-            } else {
-                (
-                    "execution_task_creation_required",
-                    "The Run declared durable_task and already has a confirmed requirement plan. Activate the task orchestration Skill and create the execution Task or Task graph bound to that plan before finishing.",
-                )
-            }
-        } else if route == Some("durable_investigation") {
+        let (reason, guidance) = match directive {
+            Some(TaskCreationDirective::Planning) => (
+                "planning_task_creation_required",
+                "Activate the task orchestration Skill, then call create_task for one Planning Task. Omit task_kind; the Host selects planning. Its deliverable is a proposal for confirmation. The Host supplies its Requirement Survey capabilities.",
+            ),
+            Some(TaskCreationDirective::Execution) => (
+                "execution_task_creation_required",
+                "Activate the task orchestration Skill and create the execution Task or Task graph bound to the current confirmed plan.",
+            ),
+            Some(TaskCreationDirective::ReadOnlyExecution) =>
             (
                 "investigation_task_creation_required",
                 "The Run declared durable_investigation. Activate the Task orchestration Skill, then create exactly one execution Task with requires_execution=false, CodeMaintainerRead as its only built-in capability, and no Plugins, external MCP, or owned paths. Its evidence report is the final requested outcome and must not enter Requirement Survey or plan confirmation.",
-            )
-        } else {
+            ),
+            _ =>
             (
                 "task_route_decision_required",
                 "An active workflow Plugin requires an auditable semantic route before Main Chat can finish. Call decide_task_route exactly once. Choose direct_response when Main Chat can fully answer without a Task; durable_investigation for one strictly read-only project evidence report; durable_task for plans, changes, commands, Plugins, or multi-stage execution. Never decide by keyword matching. Follow the Host-provided next_action.",
-            )
+            ),
         };
         Ok(Some(workflow_completion_outcome(
             &claim.run, output, reason, guidance,
