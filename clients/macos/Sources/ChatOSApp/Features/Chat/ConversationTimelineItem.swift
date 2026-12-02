@@ -36,51 +36,117 @@ enum ConversationTimelineItem: Identifiable {
         unattachedPrompts: [AskUserPrompt]
     ) -> [ConversationTimelineItem] {
         ChatOSPerformanceSignpost.measure(.conversationTimelineBuild) {
-            var items: [ConversationTimelineItem] = []
-            items.reserveCapacity(
+            var messages: [PositionedMessage] = []
+            messages.reserveCapacity(
                 turns.reduce(into: unattachedPrompts.count) {
                     $0 += 1 + $1.additionalUserMessages.count + $1.assistantReplies.count
                         + (promptsByTurnID[$1.id]?.count ?? 0)
                 }
             )
 
-            for (index, turn) in turns.enumerated() {
-                items.append(.user(turn: turn, isFirst: index == 0))
-                // Keep the reply presentation contract (handoff before callbacks),
-                // but insert guidance using durable ordinals, falling back to timestamps
-                // for older history. Ordinals disambiguate writes in the same millisecond.
-                var additionalUsers = turn.additionalUserMessages.enumerated().sorted {
-                    if let lhs = $0.element.storageOrdinal, let rhs = $1.element.storageOrdinal,
-                       lhs != rhs { return lhs < rhs }
-                    if $0.element.createdAt == $1.element.createdAt { return $0.offset < $1.offset }
-                    return $0.element.createdAt < $1.element.createdAt
-                }.map(\.element).makeIterator()
-                var nextUser = additionalUsers.next()
+            for turn in turns {
+                messages.append(PositionedMessage(
+                    item: .user(turn: turn, isFirst: false),
+                    message: turn.userMessage,
+                    fallbackOrdinal: turn.sequence > 0 ? UInt64(turn.sequence) : nil,
+                    insertionIndex: messages.count
+                ))
+                for message in turn.additionalUserMessages {
+                    messages.append(PositionedMessage(
+                        item: .additionalUser(turn: turn, message: message),
+                        message: message,
+                        insertionIndex: messages.count
+                    ))
+                }
                 for reply in replies(for: turn) {
-                    while let message = nextUser, precedesReply(message, reply.message) {
-                        items.append(.additionalUser(turn: turn, message: message))
-                        nextUser = additionalUsers.next()
-                    }
-                    items.append(.reply(turn: turn, reply: reply))
-                }
-                while let message = nextUser {
-                    items.append(.additionalUser(turn: turn, message: message))
-                    nextUser = additionalUsers.next()
-                }
-                for prompt in promptsByTurnID[turn.id] ?? [] {
-                    items.append(.prompt(prompt))
+                    messages.append(PositionedMessage(
+                        item: .reply(turn: turn, reply: reply),
+                        message: reply.message,
+                        insertionIndex: messages.count
+                    ))
                 }
             }
-            items.append(contentsOf: unattachedPrompts.map(Self.prompt))
-            return items
+
+            // A long-running turn can receive callbacks or follow-up user messages after a
+            // newer turn has already started. Grouping the UI by turn therefore produces a
+            // visibly impossible timeline (for example 16:54 before 16:38). Merge every
+            // persisted message globally instead. Storage ordinals are the authoritative
+            // order; timestamps are retained as the legacy fallback.
+            let allMessagesHaveOrdinals = messages.allSatisfy { $0.ordinal != nil }
+            messages.sort {
+                if allMessagesHaveOrdinals, $0.ordinal != $1.ordinal {
+                    return $0.ordinal! < $1.ordinal!
+                }
+                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                if $0.ordinal != $1.ordinal {
+                    return ($0.ordinal ?? .max) < ($1.ordinal ?? .max)
+                }
+                return $0.insertionIndex < $1.insertionIndex
+            }
+
+            var items = messages.map(\.item)
+            let prompts = turns.flatMap { promptsByTurnID[$0.id] ?? [] } + unattachedPrompts
+            for prompt in prompts.sorted(by: promptIsOrderedBefore) {
+                insert(prompt, into: &items, messages: messages)
+            }
+
+            var hasPrimaryUser = false
+            return items.map { item in
+                guard case let .user(turn, _) = item else { return item }
+                defer { hasPrimaryUser = true }
+                return .user(turn: turn, isFirst: !hasPrimaryUser)
+            }
         }
     }
 
-    private static func precedesReply(_ user: ChatMessage, _ reply: ChatMessage) -> Bool {
-        if let userOrdinal = user.storageOrdinal, let replyOrdinal = reply.storageOrdinal {
-            return userOrdinal <= replyOrdinal
+    private struct PositionedMessage {
+        let item: ConversationTimelineItem
+        let ordinal: UInt64?
+        let createdAt: Date
+        let insertionIndex: Int
+
+        init(
+            item: ConversationTimelineItem,
+            message: ChatMessage,
+            fallbackOrdinal: UInt64? = nil,
+            insertionIndex: Int
+        ) {
+            self.item = item
+            self.ordinal = message.storageOrdinal ?? fallbackOrdinal
+            self.createdAt = message.createdAt
+            self.insertionIndex = insertionIndex
         }
-        return user.createdAt <= reply.createdAt
+    }
+
+    private static func promptIsOrderedBefore(_ lhs: AskUserPrompt, _ rhs: AskUserPrompt) -> Bool {
+        let left = lhs.createdAt ?? lhs.updatedAt ?? .distantFuture
+        let right = rhs.createdAt ?? rhs.updatedAt ?? .distantFuture
+        if left != right { return left < right }
+        return lhs.id < rhs.id
+    }
+
+    private static func insert(
+        _ prompt: AskUserPrompt,
+        into items: inout [ConversationTimelineItem],
+        messages: [PositionedMessage]
+    ) {
+        guard let promptDate = prompt.createdAt ?? prompt.updatedAt else {
+            items.append(.prompt(prompt))
+            return
+        }
+        let messageIndex = messages.firstIndex { $0.createdAt > promptDate } ?? messages.endIndex
+        var insertionIndex = 0
+        var seenMessages = 0
+        while insertionIndex < items.count {
+            if case .prompt = items[insertionIndex] {
+                insertionIndex += 1
+                continue
+            }
+            guard seenMessages < messageIndex else { break }
+            seenMessages += 1
+            insertionIndex += 1
+        }
+        items.insert(.prompt(prompt), at: insertionIndex)
     }
 
     private static func replies(for turn: ConversationTurn) -> [ConversationAssistantReply] {

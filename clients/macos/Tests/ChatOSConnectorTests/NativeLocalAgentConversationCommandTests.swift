@@ -653,11 +653,14 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         XCTAssertEqual(visible.map(\.messageID), ["callback", "new-handoff"])
     }
 
-    func testMainChatReplyPrecedesCallbacksAndUserCancellationRemainsVisible() {
+    func testRepliesFollowDurableOrderInsteadOfForcingMainChatBeforeCallbacks() {
         let date = Date(timeIntervalSince1970: 1)
-        let callback: (String, String) -> ConversationAssistantReply = { id, status in
+        let callback: (String, String, UInt64) -> ConversationAssistantReply = { id, status, ordinal in
             ConversationAssistantReply(
-                message: .init(id: id, role: .assistant, text: id, createdAt: date),
+                message: .init(
+                    id: id, role: .assistant, text: id, createdAt: date,
+                    storageOrdinal: ordinal
+                ),
                 taskCallback: .init(taskID: id, status: status)
             )
         }
@@ -666,35 +669,42 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
                 id: "handoff",
                 role: .assistant,
                 text: "我已经安排任务，完成后会回复。",
-                createdAt: date
+                createdAt: date,
+                storageOrdinal: 4
             )
         )
 
         let ordered = NativeLocalAgentConversationService.orderedConversationReplies([
-            callback("task-running", "running"),
-            callback("task-cancelled", "cancelled"),
+            callback("task-running", "running", 2),
+            callback("task-cancelled", "cancelled", 3),
             handoff,
-            callback("task-completed", "completed"),
+            callback("task-completed", "completed", 5),
         ])
 
         XCTAssertEqual(
             ordered.map(\.id),
-            ["handoff", "task-running", "task-cancelled", "task-completed"]
+            ["task-running", "task-cancelled", "handoff", "task-completed"]
         )
-        XCTAssertNil(ordered.first?.taskCallback)
+        XCTAssertNil(ordered[2].taskCallback)
     }
 
     func testGraphDeliveryFollowsProgressAndRetryGenerationsKeepDurableOrder() {
         let date = Date(timeIntervalSince1970: 1)
-        let plain: (String) -> ConversationAssistantReply = { id in
-            .init(message: .init(id: id, role: .assistant, text: id, createdAt: date))
+        let plain: (String, UInt64) -> ConversationAssistantReply = { id, ordinal in
+            .init(message: .init(
+                id: id, role: .assistant, text: id, createdAt: date,
+                storageOrdinal: ordinal
+            ))
         }
-        let progress: (String) -> ConversationAssistantReply = { id in
-            .init(message: .init(id: id, role: .assistant, text: id, createdAt: date),
+        let progress: (String, UInt64) -> ConversationAssistantReply = { id, ordinal in
+            .init(message: .init(
+                id: id, role: .assistant, text: id, createdAt: date,
+                storageOrdinal: ordinal
+            ),
                   taskCallback: .init(taskID: id, status: "completed"))
         }
-        let replies = [progress("first-run"), plain("handoff"), plain("task-graph:graph:1"),
-                       progress("retry-run"), plain("task-graph:graph:2")]
+        let replies = [progress("first-run", 2), plain("handoff", 1), plain("task-graph:graph:1", 3),
+                       progress("retry-run", 4), plain("task-graph:graph:2", 5)]
         let ordered = NativeLocalAgentConversationService.orderedConversationReplies(replies)
         XCTAssertEqual(ordered.map(\.id), ["handoff", "first-run", "task-graph:graph:1", "retry-run", "task-graph:graph:2"])
         XCTAssertNil(ordered.last?.taskCallback)

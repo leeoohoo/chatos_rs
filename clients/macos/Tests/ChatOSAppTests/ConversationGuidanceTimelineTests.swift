@@ -39,6 +39,7 @@ final class ConversationGuidanceTimelineTests: XCTestCase {
 
     func testStorageOrdinalsDisambiguateSameTimestampWrites() {
         var turn = sampleTurn()
+        turn.userMessage.storageOrdinal = 1
         for index in turn.additionalUserMessages.indices {
             turn.additionalUserMessages[index].storageOrdinal = UInt64(index + 3)
             turn.additionalUserMessages[index].createdAt = .distantPast
@@ -50,6 +51,70 @@ final class ConversationGuidanceTimelineTests: XCTestCase {
         XCTAssertEqual(build(turn).map(\.id), [
             "turn-1", "turn-turn-1-reply-reply-1", "turn-turn-1-user-guidance-1",
             "turn-turn-1-user-guidance-2", "turn-turn-1-reply-reply-2"
+        ])
+    }
+
+    func testMessagesFromOverlappingTurnsAreMergedByGlobalStorageOrdinal() {
+        func message(
+            _ id: String,
+            _ ordinal: UInt64,
+            _ role: ChatMessage.Role,
+            _ text: String
+        ) -> ChatMessage {
+            .init(
+                id: id,
+                role: role,
+                text: text,
+                createdAt: Date(timeIntervalSince1970: Double(ordinal)),
+                storageOrdinal: ordinal
+            )
+        }
+        let longRunningTurn = ConversationTurn(
+            id: "turn-1", sessionID: "session-1", sequence: 1, revision: 1,
+            userMessage: message("user-1", 1, .user, "开始长任务"),
+            additionalUserMessages: [message("late-guidance", 6, .user, "确认了")],
+            assistantReplies: [.init(message: message("delivery", 3, .assistant, "阶段交付"))],
+            status: .streaming, startedAt: Date(timeIntervalSince1970: 1)
+        )
+        let newerTurn = ConversationTurn(
+            id: "turn-2", sessionID: "session-1", sequence: 4, revision: 1,
+            userMessage: message("user-2", 4, .user, "做设计图"),
+            assistantReplies: [.init(message: message("reply-2", 5, .assistant, "已开始"))],
+            status: .streaming, startedAt: Date(timeIntervalSince1970: 4)
+        )
+
+        let items = ConversationTimelineItem.build(
+            turns: [longRunningTurn, newerTurn],
+            promptsByTurnID: [:],
+            unattachedPrompts: []
+        )
+
+        XCTAssertEqual(items.map(\.id), [
+            "turn-1", "turn-turn-1-reply-delivery", "turn-2",
+            "turn-turn-2-reply-reply-2", "turn-turn-1-user-late-guidance",
+        ])
+    }
+
+    func testRepliesWithinTurnUseStorageOrdinalNotPresentationCategory() {
+        func message(_ id: String, _ ordinal: UInt64) -> ChatMessage {
+            .init(
+                id: id, role: .assistant, text: id,
+                createdAt: Date(timeIntervalSince1970: 1), storageOrdinal: ordinal
+            )
+        }
+        var turn = sampleTurn()
+        turn.userMessage.storageOrdinal = 1
+        turn.additionalUserMessages = []
+        turn.assistantReplies = [
+            .init(message: message("handoff", 3)),
+            .init(
+                message: message("task-callback", 2),
+                taskCallback: .init(taskID: "task-1", status: "cancelled")
+            ),
+        ]
+
+        XCTAssertEqual(build(turn).map(\.id), [
+            "turn-1", "turn-turn-1-reply-task-callback", "turn-turn-1-reply-handoff",
         ])
     }
 

@@ -609,9 +609,9 @@ public actor NativeLocalAgentConversationService:
                     )
                 }
             }
-            // Preserve the original Task Runner presentation contract: the Main Chat
-            // handoff reply is rendered first, then each Task/Run callback. Storage
-            // ordinals can interleave because local scheduling starts immediately.
+            // Preserve the durable conversation order. Task callbacks can arrive before a
+            // later Main Chat acknowledgement, especially when local scheduling starts
+            // immediately, so presentation categories must not reorder them.
             let replies = Self.orderedConversationReplies(projectedReplies)
             let finalReplies = replies.filter { $0.taskCallback == nil }
             let status = mapStatus(turn.status)
@@ -683,15 +683,21 @@ public actor NativeLocalAgentConversationService:
     static func orderedConversationReplies(
         _ replies: [ConversationAssistantReply]
     ) -> [ConversationAssistantReply] {
-        // Keep the handoff acknowledgement first, but preserve durable ordinal
-        // order among progress messages and graph deliveries. Graph delivery IDs
-        // are minted by the Host (task-graph:<graph>:<generation>), not user text.
-        let isAsyncTaskReply: (ConversationAssistantReply) -> Bool = {
-            $0.taskCallback != nil || $0.id.hasPrefix("task-graph:")
+        let indexed = replies.enumerated()
+        let allRepliesHaveOrdinals = replies.allSatisfy { $0.message.storageOrdinal != nil }
+        return indexed.sorted {
+            let lhs = $0.element.message
+            let rhs = $1.element.message
+            if allRepliesHaveOrdinals, lhs.storageOrdinal != rhs.storageOrdinal {
+                return lhs.storageOrdinal! < rhs.storageOrdinal!
+            }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            if lhs.storageOrdinal != rhs.storageOrdinal {
+                return (lhs.storageOrdinal ?? .max) < (rhs.storageOrdinal ?? .max)
+            }
+            return $0.offset < $1.offset
         }
-        let mainChat = replies.filter { !isAsyncTaskReply($0) }
-        let taskReplies = replies.filter(isAsyncTaskReply)
-        return mainChat + taskReplies
+        .map(\.element)
     }
 
     private func mapMessage(
