@@ -400,15 +400,20 @@ impl LocalTaskToolExecutor {
                     );
                 }
                 let relation = validate_workflow_decision(&parent, &args)?;
-                let workflow_result = self
-                    .apply_workflow_decision(invocation, &parent, &args)
-                    .await?;
+                let workflow_ignored = args.workflow.is_some() && relation.is_none();
+                let workflow_result = if relation.is_some() {
+                    self.apply_workflow_decision(invocation, &parent, &args)
+                        .await?
+                } else {
+                    None
+                };
                 let directive = TaskCreationDirective::for_run(&parent, args.route, relation);
                 json!({
                     "route": args.route,
                     "reason": reason,
                     "workflow_relation": relation,
                     "workflow_result": workflow_result,
+                    "workflow_ignored": workflow_ignored,
                     "creation_mode": directive.as_str(),
                     "task_kind": directive.task_kind(),
                     "next_action": directive.next_action(),
@@ -1093,14 +1098,16 @@ fn validate_workflow_decision(
         }
         return Ok(None);
     };
-    let binding = parent
+    let Some(binding) = parent
         .input
         .get("requirement_plan_binding")
         .and_then(Value::as_object)
-        .ok_or_else(|| "workflow relation requires a current Host workflow binding".to_string())?;
-    if binding.get("state").and_then(Value::as_str) != Some("pending_draft") {
-        return Err("workflow relation requires the exact current pending draft".into());
-    }
+        .filter(|binding| binding.get("state").and_then(Value::as_str) == Some("pending_draft"))
+    else {
+        // Removing a relation can never grant workflow authority. This also gives
+        // older or non-conforming model clients a deterministic recovery path.
+        return Ok(None);
+    };
     let exact = binding.get("plan_id").and_then(Value::as_str) == Some(workflow.plan_id.as_str())
         && binding.get("revision").and_then(Value::as_u64) == Some(workflow.revision)
         && binding.get("markdown_sha256").and_then(Value::as_str)

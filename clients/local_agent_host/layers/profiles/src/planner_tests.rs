@@ -15,6 +15,39 @@ struct OwnerCheckingModelResolver;
 
 struct RouteCapabilityResolver;
 
+fn route_tool_definition() -> Value {
+    json!({
+        "name":"decide_task_route",
+        "parameters":{
+            "type":"object",
+            "properties":{
+                "route":{"type":"string"},
+                "reason":{"type":"string"},
+                "workflow":{
+                    "type":"object",
+                    "properties":{
+                        "relation":{"type":"string"},
+                        "plan_id":{"type":"string"},
+                        "revision":{"type":"integer"},
+                        "markdown_sha256":{"type":"string"},
+                        "binding_version":{"type":"integer"},
+                        "current_user_quote":{"type":"string"}
+                    },
+                    "required":[
+                        "relation",
+                        "plan_id",
+                        "revision",
+                        "markdown_sha256",
+                        "binding_version",
+                        "current_user_quote"
+                    ]
+                }
+            },
+            "required":["route","reason"]
+        }
+    })
+}
+
 #[async_trait]
 impl LocalCapabilityResolver for RouteCapabilityResolver {
     async fn resolve_capabilities(
@@ -25,7 +58,7 @@ impl LocalCapabilityResolver for RouteCapabilityResolver {
     ) -> Result<ResolvedLocalCapabilities, String> {
         Ok(ResolvedLocalCapabilities {
             tools: vec![
-                json!({"name":"decide_task_route","parameters":{"type":"object"}}),
+                route_tool_definition(),
                 json!({"name":"create_task","parameters":{"type":"object"}}),
             ],
             ..ResolvedLocalCapabilities::default()
@@ -345,6 +378,89 @@ async fn required_task_route_uses_memory_as_non_authoritative_context() {
     let contract = route_contract.to_string();
     assert!(contract.contains("only source of new authorization"));
     assert!(contract.contains("historical assistant suggestions"));
+    let workflow_state = prepared
+        .request
+        .prefixed_input_items
+        .iter()
+        .filter_map(|item| item["content"].as_str())
+        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
+        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
+        .expect("authoritative workflow state");
+    assert_eq!(workflow_state["state"], "none");
+    assert!(
+        prepared.request.model_request.tools[0]["parameters"]["properties"]
+            .get("workflow")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn consumed_workflow_is_visible_and_cannot_be_submitted_to_route() {
+    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
+        OwnerCheckingModelResolver,
+        RouteCapabilityResolver,
+    )
+    .with_hook_context_provider(RouteHookProvider { decided: false });
+    let mut current = claim(Value::Null, None);
+    current.run.input["requirement_plan_binding"] = json!({
+        "state":"consumed",
+        "plan_id":"old-plan",
+        "revision":1,
+        "markdown_sha256":"a".repeat(64),
+        "binding_version":1
+    });
+
+    let prepared = planner
+        .prepare_ai_step(&current)
+        .await
+        .expect("prepare consumed workflow route");
+    let workflow_state = prepared
+        .request
+        .prefixed_input_items
+        .iter()
+        .filter_map(|item| item["content"].as_str())
+        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
+        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
+        .expect("authoritative workflow state");
+    assert_eq!(workflow_state["state"], "consumed");
+    assert_eq!(workflow_state["workflow_relation_allowed"], false);
+    assert!(
+        prepared.request.model_request.tools[0]["parameters"]["properties"]
+            .get("workflow")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pending_workflow_is_required_and_its_identity_is_schema_constrained() {
+    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
+        OwnerCheckingModelResolver,
+        RouteCapabilityResolver,
+    )
+    .with_hook_context_provider(RouteHookProvider { decided: false });
+    let mut current = claim(Value::Null, None);
+    current.run.input["requirement_plan_binding"] = json!({
+        "state":"pending_draft",
+        "plan_id":"plan-current",
+        "revision":3,
+        "markdown_sha256":"b".repeat(64),
+        "binding_version":7
+    });
+
+    let prepared = planner
+        .prepare_ai_step(&current)
+        .await
+        .expect("prepare pending workflow route");
+    let parameters = &prepared.request.model_request.tools[0]["parameters"];
+    assert!(parameters["required"]
+        .as_array()
+        .expect("required")
+        .contains(&json!("workflow")));
+    let workflow = &parameters["properties"]["workflow"]["properties"];
+    assert_eq!(workflow["plan_id"]["const"], "plan-current");
+    assert_eq!(workflow["revision"]["const"], 3);
+    assert_eq!(workflow["markdown_sha256"]["const"], "b".repeat(64));
+    assert_eq!(workflow["binding_version"]["const"], 7);
 }
 
 #[tokio::test]

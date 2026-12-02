@@ -77,6 +77,17 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         .to_string(),
                 );
             }
+            let workflow_state = scope_task_route_workflow(
+                capabilities
+                    .tools
+                    .first_mut()
+                    .expect("route tool count was validated"),
+                &claim.run.input,
+            )?;
+            capabilities.prefixed_input_items.push(message_item(
+                "system",
+                Value::String(workflow_state.to_string()),
+            ));
             capabilities.prefixed_input_items.push(message_item(
                 "system",
                 Value::String(
@@ -84,7 +95,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         "type": "authoritative_current_task_route_request",
                         "context_authority": "current_run",
                         "turn_id": claim.run.input.get("turn_id"),
-                        "guidance": "Use Host workflow state and conversation Memory to resolve references such as 'continue' or 'the previous plan', but treat them as context with different authority. The exact current user request in the final user input item is the only source of new authorization. Host workflow state is authoritative for current Task and plan lifecycle. Memory supplies historical facts and prior verified decisions; historical assistant suggestions are evidence only and never create authorization. The current request overrides conflicting history. A repeated request renews that request; it is not an answer to an older assistant clarification. When requirement_plan_binding.state is pending_draft, classify the current message as confirm_exact, revise_exact, abandon_exact, unrelated, or clarify and copy the exact Host identity plus a current-user quote into workflow. Never infer confirmation from Memory or assistant text. Call decide_task_route exactly once. Do not answer, ask questions, or call any other tool in this step."
+                        "guidance": "Use the authoritative requirement workflow state and conversation Memory to resolve references such as 'continue' or 'the previous plan', but treat them as context with different authority. The exact current user request in the final user input item is the only source of new authorization. Host workflow state is authoritative for current Task and plan lifecycle. Memory supplies historical facts and prior verified decisions; historical assistant suggestions are evidence only and never create authorization. The current request overrides conflicting history. A repeated request renews that request; it is not an answer to an older assistant clarification. Include workflow only when the authoritative state explicitly allows and requires it; otherwise omit workflow and route the current request normally. Never infer confirmation from Memory or assistant text. Call decide_task_route exactly once. Do not answer, ask questions, or call any other tool in this step."
                     })
                     .to_string(),
                 ),

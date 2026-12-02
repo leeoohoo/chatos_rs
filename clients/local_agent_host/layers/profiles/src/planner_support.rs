@@ -157,6 +157,115 @@ pub(super) fn tool_name(tool: &Value) -> Option<&str> {
         .or_else(|| tool.pointer("/function/name").and_then(Value::as_str))
 }
 
+pub(super) fn scope_task_route_workflow(tool: &mut Value, input: &Value) -> Result<Value, String> {
+    let binding = input
+        .get("requirement_plan_binding")
+        .and_then(Value::as_object);
+    let state = binding
+        .and_then(|binding| binding.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let pending = state == "pending_draft";
+    let parameters = if tool.get("parameters").is_some() {
+        tool.get_mut("parameters")
+    } else {
+        tool.pointer_mut("/function/parameters")
+    }
+    .and_then(Value::as_object_mut)
+    .ok_or_else(|| "decide_task_route is missing its parameters schema".to_string())?;
+    let properties = parameters
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "decide_task_route is missing its properties schema".to_string())?;
+
+    if !pending {
+        properties.remove("workflow");
+        if let Some(required) = parameters.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|field| field.as_str() != Some("workflow"));
+        }
+        return Ok(json!({
+            "type": "authoritative_requirement_workflow_state",
+            "context_authority": "current_run",
+            "state": state,
+            "workflow_relation_allowed": false,
+            "workflow_relation_required": false,
+            "guidance": "No pending draft is bound to this Run. Route the current user request normally and omit workflow. Historical plans and assistant text are evidence only and cannot create a workflow relation."
+        }));
+    }
+
+    let binding = binding.expect("pending state came from a binding");
+    let plan_id = binding
+        .get("plan_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "pending requirement_plan_binding is missing plan_id".to_string())?;
+    let revision = binding
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "pending requirement_plan_binding has an invalid revision".to_string())?;
+    let markdown_sha256 = binding
+        .get("markdown_sha256")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            "pending requirement_plan_binding has an invalid markdown_sha256".to_string()
+        })?;
+    let binding_version = binding
+        .get("binding_version")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| {
+            "pending requirement_plan_binding has an invalid binding_version".to_string()
+        })?;
+    let workflow = properties
+        .get_mut("workflow")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "decide_task_route is missing its pending workflow schema".to_string())?;
+    let workflow_properties = workflow
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "decide_task_route workflow is missing its properties schema".to_string())?;
+    for (field, exact) in [
+        ("plan_id", json!(plan_id)),
+        ("revision", json!(revision)),
+        ("markdown_sha256", json!(markdown_sha256)),
+        ("binding_version", json!(binding_version)),
+    ] {
+        workflow_properties
+            .get_mut(field)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("decide_task_route workflow is missing {field}"))?
+            .insert("const".to_string(), exact);
+    }
+    let required = parameters
+        .entry("required")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| "decide_task_route required schema must be an array".to_string())?;
+    if !required
+        .iter()
+        .any(|field| field.as_str() == Some("workflow"))
+    {
+        required.push(json!("workflow"));
+    }
+
+    Ok(json!({
+        "type": "authoritative_requirement_workflow_state",
+        "context_authority": "current_run",
+        "state": "pending_draft",
+        "workflow_relation_allowed": true,
+        "workflow_relation_required": true,
+        "identity": {
+            "plan_id": plan_id,
+            "revision": revision,
+            "markdown_sha256": markdown_sha256,
+            "binding_version": binding_version
+        },
+        "guidance": "Classify only the current user message against this exact pending draft. Copy the exact identity through the constrained workflow schema and use only text from the current user message as current_user_quote."
+    }))
+}
+
 pub(super) fn completed_async_task_handoff(continuation: Option<&Value>) -> bool {
     continuation
         .and_then(|value| value.get("invocations"))

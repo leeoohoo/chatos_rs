@@ -16,18 +16,26 @@ pub(super) async fn runtime_with_parent() -> Arc<LocalAgentRuntime> {
 pub(super) async fn runtime_with_parent_requirement_plan(
     requirement_plan: Option<Value>,
 ) -> Arc<LocalAgentRuntime> {
+    runtime_with_parent_workflow(requirement_plan, None).await
+}
+
+async fn runtime_with_parent_workflow(
+    requirement_plan: Option<Value>,
+    requirement_plan_binding: Option<Value>,
+) -> Arc<LocalAgentRuntime> {
     let storage = Arc::new(
         SqliteClientStorage::connect_memory()
             .await
             .expect("storage"),
     );
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
-    initialize_parent(runtime, requirement_plan).await
+    initialize_parent(runtime, requirement_plan, requirement_plan_binding).await
 }
 
 async fn initialize_parent(
     runtime: Arc<LocalAgentRuntime>,
     requirement_plan: Option<Value>,
+    requirement_plan_binding: Option<Value>,
 ) -> Arc<LocalAgentRuntime> {
     runtime.initialize("user-1").await.expect("initialize");
     let mut input = json!({
@@ -53,6 +61,9 @@ async fn initialize_parent(
     });
     if let Some(plan) = requirement_plan {
         input["requirement_plan"] = plan;
+    }
+    if let Some(binding) = requirement_plan_binding {
+        input["requirement_plan_binding"] = binding;
     }
     runtime
         .try_handle(envelope(
@@ -709,6 +720,63 @@ async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() 
     let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
 
     assert_eq!(directive, TaskCreationDirective::Planning);
+    let stale_relation = DecideTaskRouteArgs {
+        route: TaskRoute::DurableTask,
+        reason: "the current request needs new planning".into(),
+        workflow: Some(WorkflowDecision {
+            relation: WorkflowRelation::ReviseExact,
+            plan_id: "old-plan".into(),
+            revision: 1,
+            markdown_sha256: "a".repeat(64),
+            binding_version: 1,
+            current_user_quote: "plan this".into(),
+        }),
+    };
+    assert_eq!(
+        validate_workflow_decision(&parent, &stale_relation).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_stale_consumed_relation_is_ignored_without_retrying_the_route() {
+    let runtime = runtime_with_parent_workflow(
+        None,
+        Some(json!({
+            "state":"consumed",
+            "source_survey_id":"old-survey",
+            "plan_id":"old-plan",
+            "revision":1,
+            "markdown_sha256":"a".repeat(64),
+            "binding_version":1
+        })),
+    )
+    .await;
+    install_plan_first_policy(&runtime, true).await;
+    let executor = LocalTaskToolExecutor::new(runtime, "user-1").unwrap();
+    let mut route = invocation(json!({
+        "route":"durable_task",
+        "reason":"the current request needs a new design task",
+        "workflow":{
+            "relation":"revise_exact",
+            "plan_id":"old-plan",
+            "revision":1,
+            "markdown_sha256":"a".repeat(64),
+            "binding_version":1,
+            "current_user_quote":"plan this"
+        }
+    }));
+    route.tool_name = DECIDE_TASK_ROUTE_TOOL.into();
+
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&route).await.unwrap()
+    else {
+        panic!("a stale non-authorizing relation must not make routing retry")
+    };
+    assert_eq!(output["workflow_relation"], Value::Null);
+    assert_eq!(output["workflow_result"], Value::Null);
+    assert_eq!(output["workflow_ignored"], true);
+    assert_eq!(output["creation_mode"], "planning");
+    assert_eq!(output["next_action"], "create_exactly_one_planning_task");
 }
 
 #[tokio::test]
@@ -1208,7 +1276,7 @@ async fn dispatch_error_after_committed_graph_remains_unknown_not_preparation_fa
             }
         }),
     ));
-    let runtime = initialize_parent(runtime, None).await;
+    let runtime = initialize_parent(runtime, None, None).await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     // The first clock read creates the graph; the next begins Task Run dispatch.
     remaining.store(2, Ordering::SeqCst);
