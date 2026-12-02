@@ -1,23 +1,23 @@
 # Web Design Scout
 
-Web Design Scout is an independent ChatOS plugin for maintaining a reusable design-reference library. Its Skill directs AI to inspect real websites with Host Browser capabilities, synthesize an original direction, and deliver either a self-contained SVG concept or a static HTML/CSS site.
+Web Design Scout maintains a reference library for web design and a project design library. Its Skill guides AI through researching real examples, producing original designs, and reviewing the rendered result.
 
-The plugin itself does not crawl websites or generate designs. It provides nine MCP tools for source management, preferences, and publishing/listing/reading verified results, plus a local settings page. Project and workspace identity are injected by the Host and remain read-only; model inputs never accept local paths or project identifiers.
+The **灵感库** tab shows the bundled catalog and saved sources. Login, subscription and other access conditions describe the source. The AI can use visual references it can legitimately view. Observe the asset-specific license when incorporating material.
 
-## Commands
+The **设计结果** tab shows SVG board sets and static sites. Open a board independently or navigate a site that includes local styles, scripts and assets. AI can save a draft in stages, and a delivered version remains available while the next draft changes. Use a card to attach a page and version to a project conversation for editing or implementation.
+
+## Storage and Host
+
+The Host supplies account and project context. The plugin stores designs under its own data directory in `results-v2`, with a separate index and content storage for each project. A fresh install or an upgrade from 0.1.5 starts with an empty design library. The inspiration catalog remains available.
+
+The macOS Host integration supplies private version and page bindings, handles card actions, and uses an isolated WebKit renderer for actual previews. Browser tools are used to inspect inspiration sites.
+
+## Development
 
 ```sh
 npm install
 npm run typecheck
-npm test
-npm run audit:skill-gates
 npm run pack:verify
 ```
 
-The Host launches `chatos-web-design-scout mcp` for MCP and `chatos-web-design-scout settings` for the settings UI. User data is stored under the Host-provided plugin data directory. Builtin catalog files are immutable; local edits to builtin metadata are saved as overrides. All 60 bundled sources are release-reviewed. Verified results are stored as one-page or multi-page design sets per Host-injected project/workspace. The settings page groups each set's SVG/self-contained HTML pages for preview and download, while later root-model conversations can list a set and read its pages individually for implementation or revision.
-
-Users view published work in the settings UI's **设计结果** tab. Models use `design_scout_list_results` and `design_scout_read_result_page`; no user-provided result-library or preview URL is required.
-
-## Data and access
-
-Sources may be public, preview-only, login-gated, or paid. Access limits are metadata, not automatic exclusions: the Skill can use any legitimately visible design evidence without bypassing controls. Asset reuse remains subject to the current asset-specific license.
+The Host launches `chatos-web-design-scout mcp` and `chatos-web-design-scout settings`.

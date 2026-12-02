@@ -82,7 +82,8 @@ public struct ConversationSendUseCase: Sendable {
                 content: submission.content,
                 attachments: submission.attachments,
                 reasoningEnabled: reasoningEnabled,
-                explicitCapabilitySelection: submission.explicitCapabilitySelection
+                explicitCapabilitySelection: submission.explicitCapabilitySelection,
+                pluginDesignSelection: submission.pluginDesignSelection
             )
         )
     }

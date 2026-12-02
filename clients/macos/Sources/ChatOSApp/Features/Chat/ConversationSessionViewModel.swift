@@ -36,7 +36,12 @@ final class ConversationComposerState: ObservableObject {
     @Published var draft = ""
     @Published var attachments: [ConversationAttachmentDraft] = []
     @Published var attachmentError: String?
-    @Published var selectedCapability: ConversationExplicitCapabilitySelection?
+    @Published var selectedCapability: ConversationExplicitCapabilitySelection? {
+        didSet {
+            if oldValue != selectedCapability { pluginDesignSelection = nil }
+        }
+    }
+    var pluginDesignSelection: PluginDesignSelection?
 }
 
 @MainActor
@@ -102,6 +107,10 @@ final class ConversationSessionViewModel: ObservableObject {
     var selectedCapability: ConversationExplicitCapabilitySelection? {
         get { composerState.selectedCapability }
         set { composerState.selectedCapability = newValue }
+    }
+    var pluginDesignSelection: PluginDesignSelection? {
+        get { composerState.pluginDesignSelection }
+        set { composerState.pluginDesignSelection = newValue }
     }
 
     let historyStore: any ConversationHistoryStoring

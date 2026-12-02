@@ -85,49 +85,6 @@ export interface RuntimeEnvironment {
   workspaceRoot?: string;
 }
 
-export const RESULT_FORMATS = ['svg', 'html'] as const;
-export type ResultFormat = typeof RESULT_FORMATS[number];
-export const RESULT_OUTPUT_KINDS = ['svg', 'static-site'] as const;
-export type ResultOutputKind = typeof RESULT_OUTPUT_KINDS[number];
-export const RESULT_VIEWPORTS = ['desktop', 'mobile', 'state', 'unspecified'] as const;
-export type ResultViewport = typeof RESULT_VIEWPORTS[number];
-
-export interface DesignResultPage {
-  id: string;
-  key?: string;
-  title: string;
-  path: string;
-  format: ResultFormat;
-  pageGroup?: string;
-  viewport?: ResultViewport;
-  summary?: string;
-  bytes: number;
-  sha256?: string;
-}
-
-export interface DesignResult {
-  id: string;
-  title: string;
-  summary?: string;
-  outputKind?: ResultOutputKind;
-  sourceIds: string[];
-  expectedPageCount?: number;
-  pageCount?: number;
-  createdAt: string;
-  bytes: number;
-  pages: DesignResultPage[];
-}
-
-export interface PublishReceipt {
-  receiptId: string;
-  resultId: string;
-  expectedPageCount: number;
-  acceptedPageCount: number;
-  rejectedPages: string[];
-  publishedAt: string;
-  verified: boolean;
-}
-
 export const DEFAULT_SETTINGS: ScoutSettings = {
   maxReferencesPerTask: 5,
   allowAiDiscovery: true,

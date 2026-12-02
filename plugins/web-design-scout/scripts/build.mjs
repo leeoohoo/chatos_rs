@@ -22,7 +22,7 @@ await Promise.all([
   build({ ...common, entryPoints: ['src/settings-server.ts'], outfile: 'dist/settings-server.mjs' }),
   build({ ...common, entryPoints: ['src/source-repository.ts'], outfile: 'dist/source-repository.mjs' }),
   build({ ...common, entryPoints: ['src/runtime-context.ts'], outfile: 'dist/runtime-context.mjs' }),
-  build({ ...common, entryPoints: ['src/result-repository.ts'], outfile: 'dist/result-repository.mjs' })
+  build({ ...common, entryPoints: ['src/design-library.ts'], outfile: 'dist/design-library.mjs' })
 ]);
 await writeFile('dist/version.mjs', `export const version = ${JSON.stringify(packageJson.version)};\n`);
 await chmod('bin/chatos-web-design-scout', 0o755);

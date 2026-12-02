@@ -695,6 +695,16 @@ extension NativeLocalConnectorService {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let interfaceTitle = manifest.interface?.displayName?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        var bridgeCapabilities = contribution.bridgeCapabilities
+        // Both callers verify the installed release before constructing its app descriptor.
+        // These methods belong to the built-in Scout adapter, not to the marketplace bridge API.
+        if record.pluginID.caseInsensitiveCompare(NativeDesignScoutIdentity.pluginID) == .orderedSame,
+           record.pluginKey == NativeDesignScoutIdentity.marketplaceKey,
+           manifest.name == "chatos-web-design-scout",
+           contribution.componentKey == NativeDesignScoutIdentity.applicationKey,
+           contribution.runtime != nil, bridgeCapabilities.contains("host.context.read") {
+            bridgeCapabilities.append(contentsOf: NativeDesignScoutIdentity.bridgeCapabilities)
+        }
         return .init(
             pluginID: record.pluginID,
             componentKey: contribution.componentKey,
@@ -711,7 +721,7 @@ extension NativeLocalConnectorService {
             missingContext: manifest.runtimeContext?.applies(to: contribution.componentKey) == true
                 ? manifest.runtimeContext?.missingContext
                 : nil,
-            bridgeCapabilities: contribution.bridgeCapabilities
+            bridgeCapabilities: bridgeCapabilities
         )
     }
 

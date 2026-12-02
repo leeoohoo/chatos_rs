@@ -4,6 +4,7 @@ public struct ConversationDraftSubmission: Sendable, Equatable {
     public var content: String
     public var attachments: [ConversationAttachmentDraft]
     public var explicitCapabilitySelection: ConversationExplicitCapabilitySelection?
+    public var pluginDesignSelection: PluginDesignSelection? = nil
 
     public init(
         content: String,

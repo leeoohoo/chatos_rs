@@ -65,7 +65,8 @@ actor NativeLocalAgentExecutionWorkspaceStore {
             remoteConnectionID: context.remoteConnectionID,
             sourceProjectRootURL: sourceRoot,
             usesIsolatedWorkspace: true,
-            requirementPlan: context.requirementPlan
+            requirementPlan: context.requirementPlan,
+            sourceRunID: context.sourceRunID
         )
     }
 

@@ -500,13 +500,23 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                 return .failure("用户未批准这次 Plugin 操作。")
             }
             try Task.checkCancellation()
-            let rawResult = try await runtimeStore.call(
-                adapterSessionID: identity.adapterSessionID,
-                invocationID: call.id,
-                toolName: call.name,
-                arguments: arguments,
-                timeout: .milliseconds(policy.timeoutMilliseconds)
-            )
+            let timeout: Duration = .milliseconds(policy.timeoutMilliseconds)
+            let rawResult: NativeJSONValue
+            if identity.pluginID.caseInsensitiveCompare(NativeDesignScoutIdentity.pluginID) == .orderedSame,
+               identity.componentKey == NativeDesignScoutIdentity.componentKey,
+               let project = identity.projectID {
+                rawResult = try await callDesignScout(
+                    call, arguments: arguments, project: project, timeout: timeout
+                )
+            } else {
+                rawResult = try await runtimeStore.call(
+                    adapterSessionID: identity.adapterSessionID,
+                    invocationID: call.id,
+                    toolName: call.name,
+                    arguments: arguments,
+                    timeout: timeout
+                )
+            }
             try Task.checkCancellation()
             let deviceID = try await service.localProjectDeviceID(ownerUserID: ownerUserID)
             guard let deviceID else { return .failure("Plugin 本机设备身份无效。") }
@@ -533,6 +543,8 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             throw CancellationError()
         } catch NativePluginRuntimeError.cancelled {
             throw CancellationError()
+        } catch let error as DesignScoutHostRequest.Failure {
+            return .failure(error.localizedDescription)
         } catch let error as NativePluginRuntimeError {
             return .failure(NativeAgentPluginFailurePresenter.message(
                 for: error,
@@ -541,6 +553,105 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         } catch {
             return .failure("Plugin 工具运行失败，请检查参数后重试。")
         }
+    }
+
+    private func callDesignScout(
+        _ call: AgentToolCall,
+        arguments: NativeJSONValue,
+        project: String,
+        timeout: Duration
+    ) async throws -> NativeJSONValue {
+        let key = NativeDesignScoutBindings.Key(owner: ownerUserID, project: project, run: identity.runID)
+        let bindings = NativeDesignScoutBindings.shared
+        guard await bindings.begin(key) else {
+            throw NativePluginRuntimeError.invalidRequest("当前任务有一个设计操作正在执行，请完成后再调用。")
+        }
+        do {
+            let result = try await performDesignScoutCall(call, arguments: arguments, key: key, timeout: timeout)
+            await bindings.end(key)
+            return result
+        } catch {
+            await bindings.end(key)
+            throw error
+        }
+    }
+
+    private func performDesignScoutCall(
+        _ call: AgentToolCall,
+        arguments: NativeJSONValue,
+        key: NativeDesignScoutBindings.Key,
+        timeout: Duration
+    ) async throws -> NativeJSONValue {
+        let bindings = NativeDesignScoutBindings.shared
+        let previous = await bindings.selection(for: key)
+        var context: [String: NativeJSONValue] = ["protocol": .number(1)]
+        if let previous { context["selection"] = previous.scoutJSON }
+        if call.name == "design_scout_save_site_files" {
+            let names = Set((arguments.jsonObject?["changes"]?.jsonArray ?? []).compactMap {
+                $0.jsonObject?["attachment"]?.jsonString?.trimmingCharacters(in: .whitespacesAndNewlines)
+            })
+            if !names.isEmpty {
+                guard let assets = await bindings.assetMount(for: key) else {
+                    throw NativePluginRuntimeError.invalidRequest("请在使用 Web Design Scout 的当前消息中添加附件，或从设计库导入。")
+                }
+                let values = try await assets.read(names: names)
+                guard call.arguments.utf8.count + NativeJSONValue.array(values).canonicalJSONString.utf8.count < 7_500_000 else {
+                    throw NativePluginRuntimeError.invalidRequest("这批站点文件超出传输上限，请分批保存。")
+                }
+                context["assets"] = .array(values)
+            }
+        }
+        let result = try await runtimeStore.call(
+            adapterSessionID: identity.adapterSessionID,
+            invocationID: call.id,
+            toolName: call.name,
+            arguments: arguments,
+            timeout: timeout,
+            hostMetadata: [NativeDesignScoutIdentity.metadataKey: .object(context)]
+        )
+        guard case var .object(output) = result else { return result }
+        // The side channel remains inside the Host on success and failure.
+        let instruction = output.removeValue(forKey: "_meta")?.jsonObject?[NativeDesignScoutIdentity.metadataKey]?.jsonObject
+        guard output["isError"]?.jsonBool != true, let instruction else { return .object(output) }
+        try Task.checkCancellation()
+        let selection = instruction["selection"].flatMap(PluginDesignSelection.init(scoutJSON:))
+        if let reported = instruction["selection"] {
+            guard reported == .null || selection != nil else {
+                throw NativePluginRuntimeError.invalidMCPResponse("插件返回的设计选择无效。")
+            }
+            if selection != previous { await bindings.setPreview(nil, for: key) }
+            await bindings.set(selection, for: key)
+        }
+        if call.name == "design_scout_open_design_preview",
+           let directive = instruction["render"]?.jsonObject,
+           let selection, let viewport = directive["viewport"]?.jsonString {
+            await bindings.setPreview(nil, for: key)
+            let preview = try await NativeDesignScoutPreview.open(
+                service: service,
+                owner: key.owner,
+                project: key.project,
+                projectRoot: projectRootURL,
+                selection: selection,
+                viewport: viewport,
+                installationSHA256: identity.artifactSHA256
+            )
+            do {
+                let captured = try await preview.capture(firstRender: true)
+                await bindings.setPreview(preview, for: key)
+                return captured
+            } catch {
+                await preview.close()
+                throw error
+            }
+        }
+        if call.name == "design_scout_inspect_design_preview",
+           let inspect = instruction["inspect"]?.jsonObject {
+            guard let preview = await bindings.preview(for: key) else {
+                throw NativePluginRuntimeError.invalidRequest("请先打开当前设计的预览。")
+            }
+            return try await preview.capture(click: inspect["click"]?.jsonString, scroll: inspect["scroll"]?.jsonNumber)
+        }
+        return .object(output)
     }
 
     private static func effect(for tool: NativeJSONValue) -> AgentToolDefinition.Effect {

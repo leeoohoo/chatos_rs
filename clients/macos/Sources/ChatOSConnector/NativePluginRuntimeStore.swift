@@ -269,7 +269,8 @@ actor NativePluginRuntimeStore {
         invocationID: String,
         toolName: String,
         arguments: NativeJSONValue,
-        timeout: Duration
+        timeout: Duration,
+        hostMetadata: [String: NativeJSONValue] = [:]
     ) async throws -> NativeJSONValue {
         guard let session = sessions[adapterSessionID], session.toolNames.contains(toolName) else {
             throw NativePluginRuntimeError.invalidRequest("Plugin MCP 没有发布这个工具")
@@ -326,6 +327,7 @@ actor NativePluginRuntimeStore {
                     name: toolName,
                     arguments: arguments,
                     timeout: timeout,
+                    hostMetadata: hostMetadata,
                     onProgress: onProgress
                 )
             }

@@ -38,7 +38,8 @@ extension ConversationSessionViewModel {
                 turnID: turnID,
                 using: sendUseCase
             )
-        case let .newTurn(submission):
+        case var .newTurn(submission):
+            submission.pluginDesignSelection = pluginDesignSelection
             sendNewTurn(submission, using: sendUseCase)
         }
     }
@@ -231,6 +232,9 @@ extension ConversationSessionViewModel {
         draft = recovery.draft
         attachments = recovery.attachments
         selectedCapability = recovery.explicitCapabilitySelection
+        if selectedCapability == submission.explicitCapabilitySelection {
+            pluginDesignSelection = pluginDesignSelection ?? submission.pluginDesignSelection
+        }
         sendError = error.localizedDescription
     }
 }

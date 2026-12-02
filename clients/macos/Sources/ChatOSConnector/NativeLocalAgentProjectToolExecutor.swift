@@ -27,6 +27,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
     let sourceProjectRootURL: URL?
     let usesIsolatedWorkspace: Bool
     let requirementPlan: NativeMCPCodeWriteAuthoritativePlan?
+    let sourceRunID: String?
 
     init(
         conversationID: String,
@@ -39,7 +40,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         remoteConnectionID: String? = nil,
         sourceProjectRootURL: URL? = nil,
         usesIsolatedWorkspace: Bool = false,
-        requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil
+        requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil,
+        sourceRunID: String? = nil
     ) {
         self.conversationID = conversationID
         self.projectID = projectID
@@ -52,6 +54,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         self.sourceProjectRootURL = sourceProjectRootURL
         self.usesIsolatedWorkspace = usesIsolatedWorkspace
         self.requirementPlan = requirementPlan
+        self.sourceRunID = sourceRunID
     }
 
     func requireProject() throws -> NativeResolvedProjectPath {
@@ -385,7 +388,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             workspaceScopeID: resolvedPath.workspace.id,
             toolAuthorization: authorization,
             remoteConnectionID: Self.string("remote_connection_id", in: input),
-            requirementPlan: requirementPlan
+            requirementPlan: requirementPlan,
+            sourceRunID: Self.string("source_run_id", in: input)
         )
     }
 

@@ -62,7 +62,9 @@ public actor NativeLocalAgentConversationService:
     }
 
     public func reset() async {
+        let owner = context?.ownerUserID
         context = nil
+        if let owner { await NativeDesignScoutBindings.shared.release(owner: owner) }
         await eventHub.reset()
     }
 
@@ -128,20 +130,48 @@ public actor NativeLocalAgentConversationService:
             }
             messageMetadata["explicit_capability_selection"] = .object(explicitSelection)
         }
-        let result = try await client.startTurn(.init(
+        let runID = "run_\(UUID().uuidString.lowercased())"
+        let project = conversation.conversation.resource.flatMap { $0.kind == .project ? $0.resourceID : nil }
+        let designBindingKey = project.map {
+            NativeDesignScoutBindings.Key(owner: context.ownerUserID, project: $0, run: runID)
+        }
+        if let selection = command.pluginDesignSelection {
+            guard selection.isValid,
+                  command.explicitCapabilitySelection?.pluginKey == NativeDesignScoutIdentity.marketplaceKey,
+                  command.explicitCapabilitySelection?.componentKey == NativeDesignScoutIdentity.componentKey,
+                  let designBindingKey else {
+                throw NativeLocalAgentConversationServiceError.notConfigured
+            }
+            await NativeDesignScoutBindings.shared.set(selection, for: designBindingKey)
+        }
+        if let designBindingKey, !attachments.isEmpty,
+           command.explicitCapabilitySelection?.pluginKey == NativeDesignScoutIdentity.marketplaceKey {
+            await NativeDesignScoutBindings.shared.setAssets(.init(
+                attachments: attachments, vault: attachmentVault, client: client,
+                owner: context.ownerUserID, conversation: command.sessionID
+            ), for: designBindingKey)
+        }
+        let request = LocalAgentConversationTurnStartInput(
             ownerUserID: context.ownerUserID,
             conversationID: command.sessionID,
             expectedConversationVersion: conversation.conversation.version,
             turnID: command.turnID,
             messageID: messageID,
-            runID: "run_\(UUID().uuidString.lowercased())",
+            runID: runID,
             message: command.content,
             messageMetadata: .object(messageMetadata),
             attachments: attachments,
             modelConfigRef: runtimeSelection.modelSnapshot.modelConfigRef,
             modelConfigRevision: runtimeSelection.modelSnapshot.modelConfigRevision,
             capabilityPolicyRevision: capability.capabilityPolicyRevision
-        ))
+        )
+        let result: LocalAgentConversationTurnMutation
+        do {
+            result = try await client.startTurn(request)
+        } catch {
+            if designBindingKey != nil { await NativeDesignScoutBindings.shared.release(runID: runID) }
+            throw error
+        }
         await platformToolWorker?.wake()
         return .init(
             accepted: true,

@@ -1,5 +1,7 @@
 # Web Design Scout 产品与实施方案
 
+> 早期产品方案存档。当前设计库、工具、预览和客户端协议见 [设计库方案](RESULTS_WORKFLOW_PLAN.zh-CN.md)。
+
 ## 1. 产品定义
 
 Web Design Scout 是一个让 AI 先观察真实设计参考，再生成网站设计结果的插件。

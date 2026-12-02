@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicError, ScoutError } from './errors.js';
 import { readRuntimeEnvironment } from './runtime-context.js';
-import { ResultRepository } from './result-repository.js';
+import { DesignLibrary, designKind } from './design-library.js';
+import { DesignPreviews } from './design-preview.js';
+import { selectionValue, viewportValue } from './design-tools.js';
 import { SourceRepository, type SearchInput } from './source-repository.js';
 import { SOURCE_AVAILABILITIES, SOURCE_KINDS, SOURCE_ORIGINS, SOURCE_VISIBILITIES } from './types.js';
 
@@ -23,18 +25,15 @@ const repository = new SourceRepository({ packageRoot });
 const runtime = readRuntimeEnvironment();
 const runtimeContext = Object.freeze(runtime.publicContext);
 await repository.initialize();
-const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext, {
-  hostScopeId: runtime.scopeId,
-  workspaceRoot: runtime.workspaceRoot
-});
-await resultRepository.initialize();
+const library = new DesignLibrary(repository.dataRoot, runtimeContext.kind === 'project' ? runtimeContext.projectId : undefined);
+const previews = new DesignPreviews(library, `http://127.0.0.1:${port}`);
 
 function headers(response: ServerResponse, contentType = 'application/json; charset=utf-8'): void {
   response.setHeader('Content-Type', contentType);
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
-  response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
 }
 
 function send(response: ServerResponse, status: number, value: unknown): void {
@@ -43,17 +42,10 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(`${JSON.stringify(value)}\n`);
 }
 
-function sendResult(response: ServerResponse, format: 'svg' | 'html', content: Buffer, download: boolean, id: string): void {
-  response.setHeader('Content-Type', format === 'svg' ? 'image/svg+xml; charset=utf-8' : 'text/html; charset=utf-8');
-  response.setHeader('Cache-Control', 'no-store');
-  response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('Referrer-Policy', 'no-referrer');
-  response.setHeader('Content-Security-Policy', format === 'svg'
-    ? "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
-    : "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:");
-  if (download) response.setHeader('Content-Disposition', `attachment; filename="${id}.${format === 'svg' ? 'svg' : 'html'}"`);
-  response.statusCode = 200;
-  response.end(content);
+function sendBoard(response: ServerResponse, bytes: Buffer): void {
+  headers(response, 'image/svg+xml');
+  response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+  response.end(bytes);
 }
 
 function safeEqual(left: string | undefined, right: string): boolean {
@@ -92,14 +84,14 @@ function sameOrigin(request: IncomingMessage): boolean {
   } catch { return false; }
 }
 
-async function jsonBody(request: IncomingMessage): Promise<unknown> {
+async function jsonBody(request: IncomingMessage, maximum = 65_536): Promise<unknown> {
   if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
     throw new ScoutError('INVALID_ARGUMENT', 'Write requests must use application/json.', { field: 'content-type' });
   }
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of request) {
     const value = Buffer.from(chunk); size += value.length;
-    if (size > 65_536) throw new ScoutError('INVALID_ARGUMENT', 'JSON request body exceeds 64 KiB.');
+    if (size > maximum) throw new ScoutError('INVALID_ARGUMENT', 'JSON request body exceeds the size limit.');
     chunks.push(value);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as unknown; }
@@ -121,7 +113,7 @@ function csv<T extends string>(value: string | null, allowed: readonly T[], fiel
 function statusFor(error: unknown): number {
   if (!(error instanceof ScoutError)) return 500;
   if (error.code === 'INVALID_ARGUMENT' && error.details.field === 'content-type') return 415;
-  if (['SOURCE_NOT_FOUND', 'RESULT_NOT_FOUND'].includes(error.code)) return 404;
+  if (['SOURCE_NOT_FOUND', 'RESULT_NOT_FOUND', 'FILE_NOT_FOUND', 'BOARD_NOT_FOUND'].includes(error.code)) return 404;
   if (['DUPLICATE_URL', 'WRITE_CONFLICT', 'BUILTIN_FIELD_READ_ONLY', 'BUILTIN_SOURCE_DELETE_FORBIDDEN'].includes(error.code)) return 409;
   if (error.code === 'STORE_BUSY') return 423;
   if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) return 503;
@@ -131,7 +123,8 @@ function statusFor(error: unknown): number {
 async function staticAsset(pathname: string, response: ServerResponse): Promise<boolean> {
   const names: Record<string, [string, string]> = {
     '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'],
-    '/app.css': ['app.css', 'text/css; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8']
+    '/app.css': ['app.css', 'text/css; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+    '/designs.js': ['designs.js', 'text/javascript; charset=utf-8']
   };
   const asset = names[pathname];
   if (!asset) return false;
@@ -148,30 +141,63 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && url.pathname === healthPath) { send(response, 200, { ok: true, service: 'web-design-scout' }); return; }
     if (request.method === 'GET' && url.pathname === '/api/context') { send(response, 200, runtimeContext); return; }
     if (request.method === 'GET' && url.pathname === '/api/settings') { send(response, 200, await repository.settingsSnapshot()); return; }
-    if (request.method === 'GET' && url.pathname === '/api/results') {
-      const results = (await resultRepository.list()).map((result) => ({
-        ...result,
-        pages: result.pages.map((page) => ({
-          ...page,
-          previewPath: `/api/results/${encodeURIComponent(result.id)}/pages/${encodeURIComponent(page.id)}/content`,
-          downloadPath: `/api/results/${encodeURIComponent(result.id)}/pages/${encodeURIComponent(page.id)}/download`
-        }))
-      }));
-      send(response, 200, { results }); return;
+    if (request.method === 'GET' && url.pathname === '/api/designs') {
+      const query = url.searchParams.get('q') ?? '';
+      const filter = url.searchParams.get('kind');
+      send(response, 200, { designs: await library.list(query, filter ? designKind(filter) : undefined) }); return;
     }
-    const resultMatch = url.pathname.match(/^\/api\/results\/([^/]+)\/pages\/([^/]+)\/(content|download)$/);
-    if (resultMatch && request.method === 'GET') {
-      const found = await resultRepository.readContent(decodeURIComponent(resultMatch[1]!), decodeURIComponent(resultMatch[2]!));
-      sendResult(response, found.page.format, found.content, resultMatch[3] === 'download', found.page.id); return;
+    const boardRoute = url.pathname.match(/^\/api\/designs\/([a-f0-9-]+)\/(draft|delivered)\/([a-f0-9-]+)\/boards\/([a-f0-9-]+)$/);
+    if (request.method === 'GET' && boardRoute) {
+      const selection = selectionValue({ id: boardRoute[1], version: boardRoute[2], revision: boardRoute[3] });
+      const file = await library.openFile(selection, boardRoute[4]!);
+      if (file.mediaType !== 'image/svg+xml') throw new ScoutError('WRONG_KIND', 'This route serves SVG boards.');
+      sendBoard(response, file.bytes); return;
     }
-    const resultDeleteMatch = url.pathname.match(/^\/api\/results\/([^/]+)$/);
-    if (resultDeleteMatch && request.method === 'DELETE') {
-      const body = objectBody(await jsonBody(request));
-      send(response, 200, await resultRepository.delete(
-        decodeURIComponent(resultDeleteMatch[1]!),
-        String(body.expectedCreatedAt ?? '')
-      ));
-      return;
+    if (request.method === 'POST' && url.pathname === '/api/design/create') {
+      send(response, 201, await library.create(await jsonBody(request))); return;
+    }
+    if (request.method === 'POST' && url.pathname.startsWith('/api/design/')) {
+      const operation = url.pathname.slice('/api/design/'.length);
+      const body = objectBody(await jsonBody(request, operation === 'files' ? 9_000_000 : operation === 'board' ? 2_200_000 : 65_536));
+      if (operation === 'validate-preview' || operation === 'revoke-preview') {
+        if (!token || !safeEqual(typeof request.headers['x-chatos-plugin-token'] === 'string' ? request.headers['x-chatos-plugin-token'] : undefined, token)
+          || typeof body.url !== 'string' || (operation === 'validate-preview' && !previews.hasGrant(body.url))) {
+          send(response, 403, { error: { code: 'PREVIEW_UNAVAILABLE', message: 'This preview has expired or is not available.' } });
+          return;
+        }
+        if (operation === 'revoke-preview') previews.revoke(body.url);
+        send(response, 200, { valid: true }); return;
+      }
+      const selection = selectionValue(body.selection);
+      switch (operation) {
+        case 'validate-selection': send(response, 200, await library.validateSelection(selection)); return;
+        case 'edit': send(response, 200, await library.startEdit(selection)); return;
+        case 'board': send(response, 200, await library.saveSvg(selection, body.board)); return;
+        case 'files': send(response, 200, await library.saveSiteFiles(selection, body.batch, { allowBinary: true })); return;
+        case 'preview': send(response, 200, await previews.open(selection,
+          typeof body.title === 'string' ? body.title : undefined,
+          typeof body.variant === 'string' ? body.variant : undefined,
+          typeof body.route === 'string' ? body.route : undefined)); return;
+        case 'close-preview':
+          if (typeof body.origin === 'string') previews.closeGrant(selection.id, body.origin);
+          send(response, 200, { closed: true }); return;
+        case 'record-render': {
+          if (!token || request.headers['x-chatos-plugin-token'] !== token) {
+            send(response, 403, { error: { code: 'HOST_REQUIRED', message: 'Only the Host can record browser evidence.' } }); return;
+          }
+          const target = typeof body.target === 'string' ? body.target : '';
+          await library.recordRender(selection, target, viewportValue(body.viewport));
+          send(response, 200, { recorded: true }); return;
+        }
+        case 'remove': {
+          if (body.scope !== 'design' && body.scope !== 'draft' && body.scope !== 'board') {
+            throw new ScoutError('INVALID_ARGUMENT', 'Invalid deletion scope.');
+          }
+          const removed = await library.delete(selection, body.scope);
+          previews.close(selection.id);
+          send(response, 200, removed); return;
+        }
+      }
     }
     if (request.method === 'GET' && url.pathname === '/api/sources') {
       const enabled = url.searchParams.get('enabled');
@@ -220,4 +246,4 @@ const server = createServer(async (request, response) => {
 });
 
 server.listen(port, host, () => process.stdout.write(`Web Design Scout is available at http://${host}:${port}\n`));
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => server.close(() => process.exit(0)));
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { previews.close(); server.close(() => process.exit(0)); });

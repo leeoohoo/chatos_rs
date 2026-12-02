@@ -224,11 +224,14 @@ actor NativePluginStdioClient {
         name: String,
         arguments: NativeJSONValue,
         timeout: Duration,
+        hostMetadata: [String: NativeJSONValue] = [:],
         onProgress: (@Sendable (NativePluginProgressUpdate) async -> Void)? = nil
     ) async throws -> NativeJSONValue {
-        try await request(
+        var params: [String: NativeJSONValue] = ["name": .string(name), "arguments": arguments]
+        if !hostMetadata.isEmpty { params["_meta"] = .object(hostMetadata) }
+        return try await request(
             method: "tools/call",
-            params: .object(["name": .string(name), "arguments": arguments]),
+            params: .object(params),
             timeout: timeout,
             timeoutBehavior: .terminateProcess,
             onProgress: onProgress
@@ -296,7 +299,9 @@ actor NativePluginStdioClient {
         }
         var requestParams = params.jsonObject ?? [:]
         if let progressToken {
-            requestParams["_meta"] = .object(["progressToken": .string(progressToken)])
+            var metadata = requestParams["_meta"]?.jsonObject ?? [:]
+            metadata["progressToken"] = .string(progressToken)
+            requestParams["_meta"] = .object(metadata)
         }
         let envelope = NativeJSONValue.object([
             "jsonrpc": .string("2.0"),

@@ -17,16 +17,17 @@ test('runtime context uses only Host-injected identity and never returns paths',
 test('manifest declares project runtime scope and isolated plugin storage', async () => {
   const manifest = JSON.parse(await readFile(path.join(root, 'chatos.plugin.json'), 'utf8'));
   assert.equal(manifest.runtimeContext.scope, 'project');
-  assert.deepEqual(manifest.runtimeContext.optional, ['project.id','workspace.id','workspace.root']);
+  assert.deepEqual(manifest.runtimeContext.optional, ['project.id']);
   assert.equal(manifest.runtimeContext.storageIsolation, 'plugin');
   assert.equal(manifest.runtimeContext.missingContext, 'device');
   assert.equal(manifest.permissions.length, 1);
+  assert.deepEqual(manifest.ui[0].bridgeCapabilities, ['host.context.read']);
 });
 
 test('skill references exist and entrypoint routes progressively', async () => {
   const skillRoot = path.join(root, 'skills/web-design-scout');
   const skill = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
-  const refs = ['tool-contracts.md','source-selection.md','source-discovery.md','design-synthesis.md','page-planning.md','svg-delivery.md','static-site-delivery.md','visual-verification.md','result-publishing.md','result-reuse.md','licensing.md'];
+  const refs = ['tool-contracts.md','source-selection.md','source-discovery.md','design-synthesis.md','page-planning.md','svg-delivery.md','static-site-delivery.md','visual-verification.md','design-quality.md','result-reuse.md','licensing.md'];
   const names = await readdir(path.join(skillRoot, 'references'));
   for (const name of refs) { assert.equal(names.includes(name), true); assert.match(skill, new RegExp(name.replace('.', '\\.'))); }
   assert.match(skill, /Do not load every reference file/);

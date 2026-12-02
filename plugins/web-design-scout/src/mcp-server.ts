@@ -3,7 +3,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { publicError, ScoutError } from './errors.js';
 import { readRuntimeEnvironment } from './runtime-context.js';
-import { ResultRepository } from './result-repository.js';
+import { DesignLibrary, type Viewport } from './design-library.js';
+import { callDesignTool, designToolNames } from './design-tools.js';
 import { SourceRepository } from './source-repository.js';
 import { MODEL_TOOL_NAMES, TOOL_DEFINITIONS } from './tool-definitions.js';
 
@@ -11,11 +12,7 @@ const repository = new SourceRepository();
 const runtime = readRuntimeEnvironment();
 const runtimeContext = Object.freeze(runtime.publicContext);
 await repository.initialize();
-const resultRepository = new ResultRepository(repository.dataRoot, runtimeContext, {
-  hostScopeId: runtime.scopeId,
-  workspaceRoot: runtime.workspaceRoot
-});
-await resultRepository.initialize();
+const library = new DesignLibrary(repository.dataRoot, runtimeContext.kind === 'project' ? runtimeContext.projectId : undefined);
 
 const resultAccess = Object.freeze({
   userSurface: {
@@ -24,11 +21,12 @@ const resultAccess = Object.freeze({
     label: '设计结果'
   },
   modelTools: {
-    list: 'design_scout_list_results',
-    readPage: 'design_scout_read_result_page'
+    list: 'design_scout_list_designs',
+    readSvg: 'design_scout_read_svg',
+    readFile: 'design_scout_read_site_file'
   },
   userProvidedUrlRequired: false,
-  guidance: 'Do not ask the user for a result-library or preview URL. Verify project files with Host Browser/service tools; use list and readPage for published-result checks.'
+  guidance: 'Use the design library tools directly. ChatOS supplies the selected project, design and preview context.'
 });
 
 function result(value: Record<string, unknown>, isError = false, text = JSON.stringify(value)) {
@@ -47,7 +45,8 @@ function argumentsObject(value: unknown): Record<string, unknown> {
 async function callTool(name: string, raw: unknown): Promise<Record<string, unknown>> {
   const input = argumentsObject(raw);
   if (name === 'design_scout_search_sources') {
-    return { ...(await repository.search(input)), resultAccess, runtimeContext };
+    const { projectId: _projectId, workspaceId: _workspaceId, ...context } = runtimeContext;
+    return { ...(await repository.search(input)), resultAccess, runtimeContext: context };
   }
   if (name === 'design_scout_save_source') {
     if (input.mode === 'create') return repository.createSource(input.source, 'ai');
@@ -57,18 +56,6 @@ async function callTool(name: string, raw: unknown): Promise<Record<string, unkn
   if (name === 'design_scout_set_source_enabled') return repository.setEnabled(String(input.sourceId ?? ''), input.enabled as boolean);
   if (name === 'design_scout_delete_source') return repository.deleteSource(String(input.sourceId ?? ''), String(input.expectedUpdatedAt ?? ''));
   if (name === 'design_scout_update_settings') return repository.updateSettings(Number(input.expectedStoreRevision), input.patch);
-  if (name === 'design_scout_save_result') {
-    return { ...(await resultRepository.save(input)), resultAccess, runtimeContext };
-  }
-  if (name === 'design_scout_publish_project_files') {
-    return { ...(await resultRepository.publishProjectFiles(input)), resultAccess, runtimeContext };
-  }
-  if (name === 'design_scout_list_results') {
-    return { ...(await resultRepository.listForModel(input)), resultAccess, runtimeContext };
-  }
-  if (name === 'design_scout_read_result_page') {
-    return { ...(await resultRepository.readForModel(input)), resultAccess, runtimeContext };
-  }
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -80,10 +67,23 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOL_
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (!MODEL_TOOL_NAMES.has(request.params.name)) return result(publicError(new Error('Unknown tool.')), true);
   try {
-    const value = await callTool(request.params.name, request.params.arguments ?? {});
-    return result(value, false, request.params.name === 'design_scout_read_result_page'
-      ? `Loaded saved design result page ${String((value.page as { id?: string } | undefined)?.id ?? '')}.`
-      : JSON.stringify(value));
+    if (designToolNames.has(request.params.name)) {
+      const viewports: Viewport[] = [];
+      if (['design_scout_check_design', 'design_scout_deliver_design'].includes(request.params.name)) {
+        const { settings } = await repository.snapshot();
+        if (settings.verifyDesktop) viewports.push('desktop');
+        if (settings.verifyMobile) viewports.push('mobile');
+        if (!viewports.length) viewports.push('desktop');
+      }
+      const value = await callDesignTool(library, request.params.name, request.params.arguments ?? {}, request.params._meta, viewports);
+      const response = result(value.output);
+      return {
+        ...response,
+        content: value.image ? [...response.content, value.image] : response.content,
+        ...(value.host ? { _meta: { 'chatos/designContext': value.host } } : {})
+      };
+    }
+    return result(await callTool(request.params.name, request.params.arguments ?? {}));
   }
   catch (error) { return result(publicError(error), true); }
 });

@@ -1,20 +1,15 @@
 # Visual verification
 
-Verify rendered artifacts, not only source code.
+Use the design preview tools to observe the saved revision. Source research uses the Browser capability. Saved design previews use the Host's isolated browser and return an actual screenshot and structured diagnostics.
 
-Render project-relative files with Host capabilities. For HTML or SVG that needs HTTP delivery, allocate a Run-scoped service address, start a local server for the workspace, and open that returned service URL in Browser. Never ask the user to provide localhost, file, result-library, or preview URLs.
+## SVG
 
-For every page, confirm identity, first-screen message, hierarchy, absence of clipping and overlap, readable text, useful contrast, and valid assets.
+Open each independently delivered board. Examine the screenshot for text clipping, optical alignment, accurate content, contrast and consistency. Reopen a board after changing it. Use the complement of boards to verify important mobile and state variants.
 
-For static HTML, default to 1440×900 and 390×844 when desktop and mobile checks are enabled. Interact with essential controls, check focus visibility and horizontal overflow, fix material issues, and recheck affected viewports.
+## Static site
 
-For SVG, parse and render every page independently. Confirm viewBox, visible bounds, text fallback, contrast, and absence of broken or unapproved resources.
+Open each required route and viewport. Review the actual screenshot, visible text, document dimensions, resource failures and console diagnostics. Use `inspect_design_preview` with a bounded signed `scroll` distance for lower sections or `click` with a previously observed selector to follow the intended flow. Reopen linked destinations directly to add their render records. Check the narrow layout for horizontal overflow and controls that are off-screen. Check shared resources and behavior after revisions.
 
-A contact sheet may be created under _verification/ for an initial scan, but:
+## Delivery
 
-- it is never a page or publishing input;
-- it never replaces opening every page independently;
-- it never counts toward expectedPageCount;
-- Browser must finish on an independent page. The plugin result gallery may be used only when the Host has already opened it; its internal address is never requested from the user.
-
-Return VerificationSummary with checked pages and viewports, fixed issues, remaining limitations, and pass or fail. If rendering remains unavailable after using Host file/process/browser capabilities, report limited verification and do not claim a visual pass; do not turn the missing internal URL into a user-input request.
+Use `check_design` to see missing references and renders. A preview with runtime errors can still show a screenshot and diagnostics. Fix the cause and reopen the route to record a successful render. Make a visual judgment from the returned images and fix material issues before delivering. Call `deliver_design` when the checks are ready, then read back an affected board or file and compare the listed inventory with the user's request. If a browser or resource fails, state what can already be viewed as a draft and what remains to be checked.

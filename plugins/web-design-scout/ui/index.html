@@ -27,8 +27,14 @@
       <section class="panel results">
         <div class="section-heading">
           <div><p class="eyebrow">DESIGNS</p><h2>当前项目的设计结果</h2></div>
-          <p class="section-help">每套方案可包含多个页面；后续会话中的 AI 能按方案逐页读取并实现。</p>
+          <button id="add-design" class="primary" type="button">新增设计</button>
         </div>
+        <div class="design-filters">
+          <input id="design-search" type="search" maxlength="160" placeholder="搜索设计、画板或页面…" aria-label="搜索设计">
+          <select id="design-kind-filter" aria-label="设计类型"><option value="">全部类型</option><option value="svg">SVG 画板</option><option value="static-site">静态站点</option></select>
+          <button id="design-refresh" class="edit" type="button">刷新</button>
+        </div>
+        <p id="design-host-status" class="result-empty" role="status" hidden>静态站点预览和会话中的 AI 设计需要配套的新版 ChatOS。</p>
         <div id="result-list" class="result-list" aria-live="polite"></div>
       </section>
     </section>
@@ -65,6 +71,35 @@
       </section>
     </section>
   </main>
+
+  <dialog id="design-import" aria-labelledby="design-import-title">
+    <form id="design-import-form">
+      <div class="dialog-heading"><h2 id="design-import-title">新增设计</h2><button class="icon" type="button" data-close="design-import" aria-label="关闭">×</button></div>
+      <div class="form-grid">
+        <label class="wide">名称<input id="design-title" required maxlength="160"></label>
+        <label>类型<select id="design-kind"><option value="svg">SVG 画板集</option><option value="static-site">静态站点</option></select></label>
+        <label id="board-import-label" class="wide">选择 SVG 文件<input id="board-import" type="file" accept=".svg" multiple></label>
+        <label id="site-import-label" class="wide" hidden>选择站点文件夹<input id="site-import" type="file" webkitdirectory multiple></label>
+        <label id="site-entry-label" class="wide" hidden>站点入口<input id="site-entry" value="index.html" maxlength="512"></label>
+        <p id="design-import-error" class="notice wide" role="alert" hidden></p>
+      </div>
+      <footer><span></span><span></span><button type="button" data-close="design-import">取消</button><button id="design-import-save" type="submit" class="primary">保存</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="design-preview" class="design-preview" aria-labelledby="design-preview-title">
+    <header class="dialog-heading"><h2 id="design-preview-title">预览</h2><button class="icon" type="button" data-close="design-preview" aria-label="关闭预览">×</button></header>
+    <div id="design-preview-controls" class="preview-controls"></div>
+    <div id="design-preview-content" class="design-preview-content"></div>
+  </dialog>
+
+  <dialog id="design-remove" aria-labelledby="design-remove-title">
+    <form method="dialog">
+      <h2 id="design-remove-title">删除设计</h2>
+      <p id="design-remove-message"></p>
+      <footer><span></span><span></span><button value="cancel">取消</button><button class="danger" value="remove">删除</button></footer>
+    </form>
+  </dialog>
 
   <dialog id="source-dialog">
     <form id="source-form" method="dialog">

@@ -197,7 +197,8 @@ struct PluginApplicationHostView: View {
                     RestrictedPluginWebView(
                         launch: launch,
                         projectContext: viewModel.bridgeContext,
-                        reloadToken: reloadToken
+                        reloadToken: reloadToken,
+                        onDesignChat: openDesignChat
                     )
                 } else if let errorMessage = viewModel.errorMessage {
                     ContentUnavailableView {
@@ -231,6 +232,39 @@ struct PluginApplicationHostView: View {
             viewModel.activate()
         }
         .onDisappear { viewModel.deactivate() }
+    }
+
+    private func openDesignChat(
+        projectID: String,
+        selection: PluginDesignSelection,
+        label: String,
+        implement: Bool
+    ) async throws {
+        let owner = model.authenticatedUserID
+        let generation = model.workspaceAccountGeneration
+        let sessionID = try await model.ensureProjectConversation(projectID: projectID)
+        guard owner != nil, owner == model.authenticatedUserID,
+              generation == model.workspaceAccountGeneration,
+              viewModel.bridgeContext?.projectID == projectID,
+              model.selection == .pluginApplication(application.pluginID, application.componentKey) else {
+            throw CancellationError()
+        }
+        let conversation = model.conversation(for: sessionID)
+        let shortLabel = String(label.prefix(125))
+        conversation.selectedCapability = .plugin(
+            key: NativeDesignScoutIdentity.marketplaceKey,
+            componentKey: NativeDesignScoutIdentity.componentKey,
+            displayName: application.displayName + " · " + shortLabel
+        )
+        conversation.pluginDesignSelection = selection
+        if conversation.draft.isEmpty {
+            conversation.draft = implement
+                ? model.localized("请按已选中的设计「\(shortLabel)」实现。", english: "Implement the selected design “\(shortLabel)”.")
+                : model.localized("请修改已选中的设计「\(shortLabel)」。", english: "Edit the selected design “\(shortLabel)”.")
+        }
+        model.projectConversation = conversation
+        model.selection = .project(projectID)
+        model.projectTab = .messages
     }
 
     private var selectedProjectName: String? {
@@ -357,14 +391,17 @@ private struct PluginApplicationIcon: View {
 }
 
 private struct RestrictedPluginWebView: NSViewRepresentable {
+    typealias DesignChatAction = @MainActor (String, PluginDesignSelection, String, Bool) async throws -> Void
     var launch: LocalConnectorPluginApplicationLaunch
     var projectContext: PluginApplicationBridgeContext?
     var reloadToken: Int
+    var onDesignChat: DesignChatAction
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             launch: launch,
-            projectContext: projectContext
+            projectContext: projectContext,
+            onDesignChat: onDesignChat
         )
     }
 
@@ -388,12 +425,14 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.update(
             launch: launch,
-            projectContext: projectContext
+            projectContext: projectContext,
+            onDesignChat: onDesignChat
         )
         context.coordinator.load(launch.url, in: webView, reloadToken: reloadToken)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.invalidate()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.handlerName)
         webView.navigationDelegate = nil
     }
@@ -443,27 +482,45 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
         private let adapterSessionID = UUID().uuidString.lowercased()
         private let hostSessionNonce = UUID().uuidString.lowercased() + UUID().uuidString.lowercased()
         private var webView: WKWebView?
+        private var onDesignChat: DesignChatAction
+        private var previewGrants: Set<URL> = []
+
+        private struct DesignCard: Decodable {
+            let selection: PluginDesignSelection
+            let mode: String
+        }
+
+        private struct ValidatedDesign: Decodable {
+            let title: String
+            let targetLabel: String?
+        }
 
         init(
             launch: LocalConnectorPluginApplicationLaunch,
-            projectContext: PluginApplicationBridgeContext?
+            projectContext: PluginApplicationBridgeContext?,
+            onDesignChat: @escaping DesignChatAction
         ) {
             self.launch = launch
             self.projectContext = projectContext
+            self.onDesignChat = onDesignChat
             self.allowedURL = launch.url
         }
 
         func update(
             launch: LocalConnectorPluginApplicationLaunch,
-            projectContext: PluginApplicationBridgeContext?
+            projectContext: PluginApplicationBridgeContext?,
+            onDesignChat: @escaping DesignChatAction
         ) {
+            if self.launch != launch { revokePreviews() }
             self.launch = launch
             self.projectContext = projectContext
+            self.onDesignChat = onDesignChat
             allowedURL = launch.url
         }
 
         func load(_ url: URL, in webView: WKWebView, reloadToken: Int) {
             guard loadedURL != url || loadedReloadToken != reloadToken else { return }
+            revokePreviews()
             loadedURL = url
             loadedReloadToken = reloadToken
             self.webView = webView
@@ -478,6 +535,24 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
                     )
                 }
                 webView.load(request)
+            }
+        }
+
+        func invalidate() {
+            webView = nil
+            revokePreviews()
+        }
+
+        private func revokePreviews() {
+            let grants = previewGrants
+            let launch = launch
+            previewGrants.removeAll()
+            Task {
+                for grant in grants {
+                    if let data = try? JSONEncoder().encode(["url": grant.absoluteString]) {
+                        _ = try? await DesignScoutHostRequest.post("revoke-preview", body: data, launch: launch)
+                    }
+                }
             }
         }
 
@@ -535,6 +610,45 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
                     "projectName": projectContext?.projectName as Any,
                     "capabilities": launch.application.bridgeCapabilities,
                 ]
+            case "host.design.allowPreview":
+                guard let raw = payload["url"] as? String, let url = URL(string: raw),
+                      DesignScoutHostRequest.isPreviewGrant(url),
+                      !DesignScoutHostRequest.sameOrigin(url, launch.url), previewGrants.count < 20 else {
+                    throw ChatOSAPIError.invalidRequest("设计预览地址无效。")
+                }
+                let currentLaunch = launch
+                let currentReloadToken = loadedReloadToken
+                _ = try await DesignScoutHostRequest.post(
+                    "validate-preview", body: JSONEncoder().encode(["url": raw]), launch: currentLaunch
+                )
+                guard webView != nil, currentLaunch == launch, currentReloadToken == loadedReloadToken else {
+                    throw CancellationError()
+                }
+                previewGrants.insert(url)
+                return ["allowed": true]
+            case "host.design.closePreview":
+                if let raw = payload["origin"] as? String, let origin = URL(string: raw) {
+                    previewGrants = previewGrants.filter { !DesignScoutHostRequest.sameOrigin($0, origin) }
+                }
+                return ["closed": true]
+            case "host.design.chat":
+                let card = try JSONDecoder().decode(DesignCard.self, from: JSONSerialization.data(withJSONObject: payload))
+                guard let projectID = projectContext?.projectID, card.selection.isValid,
+                      card.mode == "edit" || (card.mode == "implement" && card.selection.version == "delivered") else {
+                    throw ChatOSAPIError.invalidRequest("请选中一个可用于该操作的项目设计。")
+                }
+                struct Request: Encodable { let selection: PluginDesignSelection }
+                let currentLaunch = launch
+                let currentReloadToken = loadedReloadToken
+                let data = try await DesignScoutHostRequest.post(
+                    "validate-selection", body: JSONEncoder().encode(Request(selection: card.selection)), launch: currentLaunch
+                )
+                guard webView != nil, currentLaunch == launch, currentReloadToken == loadedReloadToken,
+                      projectContext?.projectID == projectID else { throw CancellationError() }
+                let design = try JSONDecoder().decode(ValidatedDesign.self, from: data)
+                let label = [design.title, design.targetLabel].compactMap { $0 }.joined(separator: " · ")
+                try await onDesignChat(projectID, card.selection, label, card.mode == "implement")
+                return ["opened": true]
             default:
                 throw ChatOSAPIError.invalidRequest("宿主能力未实现")
             }
@@ -588,7 +702,16 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(allows(destination) ? .allow : .cancel)
+            let allowed: Bool
+            if navigationAction.targetFrame?.isMainFrame == true {
+                allowed = allows(destination)
+            } else if navigationAction.targetFrame != nil {
+                allowed = destination.absoluteString == "about:blank"
+                    || previewGrants.contains { DesignScoutHostRequest.sameOrigin(destination, $0) }
+            } else {
+                allowed = false
+            }
+            decisionHandler(allowed ? .allow : .cancel)
         }
 
         private func allows(_ destination: URL) -> Bool {

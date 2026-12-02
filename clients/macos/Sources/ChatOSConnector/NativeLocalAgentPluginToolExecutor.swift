@@ -98,6 +98,7 @@ actor NativeLocalAgentPluginToolExecutor {
         suspendExpiration(runID: runID)
         sessions.removeValue(forKey: runID)
         await connector.cancelAgentPluginTools(runID: runID)
+        await NativeDesignScoutBindings.shared.release(runID: runID)
     }
 
     private func provider(
@@ -112,6 +113,18 @@ actor NativeLocalAgentPluginToolExecutor {
                 throw NativeLocalAgentPlatformToolError.invalidRunContext
             }
             return session.provider
+        }
+        if let sourceRunID = context.sourceRunID, let projectID = context.projectID,
+           context.toolAuthorization.pluginSelectionIDs.contains(
+               NativeLocalAgentTaskToolAuthorization.pluginSelectionID(
+                   pluginKey: NativeDesignScoutIdentity.marketplaceKey,
+                   componentKey: NativeDesignScoutIdentity.componentKey
+               )
+           ) {
+            await NativeDesignScoutBindings.shared.inherit(
+                from: sourceRunID,
+                to: .init(owner: ownerUserID, project: projectID, run: runID)
+            )
         }
         let provider = try await connector.makeTaskExecutionCapabilityToolProvider(
             ownerUserID: ownerUserID,

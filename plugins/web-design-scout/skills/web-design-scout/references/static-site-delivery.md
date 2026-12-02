@@ -1,14 +1,12 @@
-# Static site delivery
+# Static sites
 
-Create a small site that runs directly in a browser without a build step.
+A site is a tree of files with an HTML entry and independently navigable HTML routes. Use meaningful names such as `index.html`, `collection/index.html`, `styles/site.css`, `scripts/site.js` and `images/cover.webp`. Use local relative or site-root URLs for site resources. Include a viewport meta tag and sensible semantic landmarks.
 
-- Every planned route has its own complete HTML document and relative path.
-- Prefer semantic landmarks, logical headings, visible keyboard focus, labels, and reduced-motion handling.
-- Use a compact token layer for color, type, spacing, radius, and containers.
-- Use responsive CSS driven by content; prevent clipping and horizontal overflow.
-- Use real content when available and meaningful product-specific copy otherwise.
-- Default to local or system assets. Read licensing.md before reusing third-party assets.
-- Keep JavaScript progressive and small.
-- Published page snapshots must be self-contained so each page previews and can be read independently.
+1. Use `create_design` with `kind: "static-site"` to start. For an existing site, `select_design` and then `start_edit`.
+2. Use `save_site_files` to commit a coherent batch in the draft. Its `changes` can write text, move a path, or remove a file. Change `entry` in the same batch when needed. A draft can have incomplete links while subsequent batches add its pages and resources. The user can import binary assets through the plugin's file picker.
+3. Start with the entry plus shared styles and one meaningful user flow. Render it in the desktop and mobile views. Inspect interactions and resolve errors. Evaluate [design quality](design-quality.md) before building the remaining routes.
+4. For updates, use `list_site_files` to find the relevant files, then `read_site_file` on those paths. Batch changes across files when they depend on each other. When removing or moving a route, update navigation and relative references.
+5. Call `open_design_preview` with each route and required viewport. Use `inspect_design_preview` to scroll or click an observed control in the open preview. Check actual content, page width, local resource errors, transitions and the next screen. Use realistic synthetic data in mock account and payment interactions.
+6. Run `check_design` after edits. A site-file change invalidates its prior render records. Render the final version required by the check, then call `deliver_design`.
 
-Preview every route at the configured viewports, then follow visual-verification.md and result-publishing.md.
+The site preview serves HTML, CSS, scripts and assets from the chosen version. Keep server, database and deployment work for a separate implementation task when requested.
