@@ -32,6 +32,11 @@ fn definitions_preserve_tool_names_and_expose_structured_acceptance() {
             ["maxItems"],
         50
     );
+    assert!(
+        tools[2]["parameters"]["properties"]["blocker"]["properties"]
+            .get("affected_task_ids")
+            .is_none()
+    );
     let prompt = task_process_prompt_item().to_string();
     assert!(prompt.contains("meaningful milestones"));
     assert!(prompt.contains("If any actionable check is failed or not_verified, keep working"));
@@ -266,16 +271,7 @@ fn git_evidence_input() -> Value {
         "prompt": "inspect Git status and diff",
         "acceptance_report_version": 1,
         "acceptance_criteria": ["Git evidence is verified"],
-        "required_evidence": {
-            "schema_version": 1,
-            "git": {
-                "snapshot_tool": "project_git_snapshot",
-                "require_repository": true,
-                "require_complete_snapshot": true,
-                "diff_tool": "project_git_diff",
-                "diff_coverage": "all_current_changes"
-            }
-        }
+        "git_evidence": "snapshot_and_all_current_diffs"
     })
 }
 
@@ -290,6 +286,31 @@ fn successful_git_report() -> Value {
             "evidence": "Snapshot and diffs were read"
         }]
     })
+}
+
+#[tokio::test]
+async fn a_legacy_inferred_git_gate_does_not_block_source_only_acceptance() {
+    let runtime = runtime_with_input("task_execution", "task", json!({
+        "prompt": "只读追踪 DeepSeek 定价到结算，不修改代码或 Git",
+        "acceptance_report_version": 1,
+        "acceptance_criteria": ["实读定价与结算源码"],
+        "required_evidence": {
+            "schema_version": 1,
+            "git": {"snapshot_tool":"project_git_snapshot", "require_repository":true, "diff_coverage":"none"}
+        }
+    })).await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
+    let outcome = executor.execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, json!({
+        "result_status": "succeeded",
+        "reason": "验收已完成",
+        "final_response": "已追踪定价到结算",
+        "acceptance_checks": [{"criterion_index":0, "status":"passed", "evidence":"已读取 price.go 和 tiered_settle.go"}]
+    }))).await.unwrap();
+    let LocalAgentToolOutcome::Succeeded { output } = outcome else {
+        panic!("legacy inferred Git evidence must not block an independent acceptance report");
+    };
+    assert_eq!(output["reported"], true);
+    assert_eq!(output["result_status"], "succeeded");
 }
 
 #[tokio::test]
@@ -805,17 +826,27 @@ async fn plan_bound_blockers_continue_retry_replan_or_wait_by_classification() {
     let mut replan = base.clone();
     replan["blocker"] = json!({
         "classification":"replan_required",
-        "evidence":"The confirmed dependency no longer exposes the required API",
-        "affected_task_ids":["task-1"]
+        "evidence":"The confirmed dependency no longer exposes the required API"
     });
     let LocalAgentToolOutcome::Succeeded { output } = executor
+        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, replan.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("replan blocker must reach graph recovery without a Task ID")
+    };
+    assert_eq!(output["blocker"]["classification"], "replan_required");
+    assert!(output["blocker"].get("affected_task_ids").is_none());
+
+    replan["blocker"]["affected_task_ids"] = json!(["another-task"]);
+    let LocalAgentToolOutcome::Succeeded { output: legacy } = executor
         .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, replan))
         .await
         .unwrap()
     else {
-        panic!("replan blocker must reach graph recovery")
+        panic!("reports from cached tool definitions must still be accepted")
     };
-    assert_eq!(output["blocker"]["classification"], "replan_required");
+    assert_eq!(legacy, output);
 
     let mut user = base.clone();
     user["blocker"] = json!({

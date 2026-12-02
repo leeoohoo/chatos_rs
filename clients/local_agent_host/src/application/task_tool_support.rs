@@ -10,7 +10,8 @@ pub(super) use dependency::{
 };
 pub(super) use input::{
     contact_async_schedule, task_prompt, task_runtime_settings, validate_external_mcp_ids,
-    validate_nonempty_text, validate_plugin_hints, validated_builtin_kinds,
+    validate_git_evidence_capability, validate_nonempty_text, validate_plugin_hints,
+    validated_builtin_kinds,
 };
 pub(super) use projection::{
     batch_creation_value, cancellation_value, task_effective_status_for_agent, task_for_agent_tool,

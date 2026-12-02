@@ -123,7 +123,7 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                     ));
                 }
                 if matches!(args.result_status, ReportedResultStatus::Succeeded) {
-                    if let Err(error) = self.validate_required_evidence(&run).await {
+                    if let Err(error) = self.validate_declared_git_evidence(&run).await {
                         return Ok(rejected_outcome_report(error, &run.input));
                     }
                 }
@@ -279,15 +279,6 @@ fn validate_blocker(
             if !matches!(result_status, ReportedResultStatus::Blocked) {
                 return Err("replan_required must use result_status=blocked".into());
             }
-            if blocker.affected_task_ids.is_empty() {
-                return Err("replan_required requires affected_task_ids".into());
-            }
-            for task_id in &blocker.affected_task_ids {
-                let task_id = task_id.trim();
-                if task_id.is_empty() || task_id.chars().count() > 256 {
-                    return Err("affected_task_ids must contain 1..=256 character IDs".into());
-                }
-            }
         }
         BlockerClassification::UserActionRequired => {
             let planning_uses_requirement_survey = input.get("task_kind").and_then(Value::as_str)
@@ -353,6 +344,7 @@ fn rejected_outcome_report(error: String, input: &Value) -> LocalAgentToolOutcom
                 "acceptance_report_version": input.get("acceptance_report_version"),
                 "acceptance_criteria": input.get("acceptance_criteria"),
                 "expected_outputs": input.get("expected_outputs"),
+                "git_evidence": input.get("git_evidence"),
                 "final_response_max_chars": input.get("final_response_max_chars"),
                 "source_user_message": input.get("source_user_message"),
                 "requirements": input.get("requirements"),

@@ -1219,7 +1219,7 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
             "blocker":{
                 "classification":"replan_required",
                 "evidence":"The confirmed dependency no longer exposes the required API",
-                "affected_task_ids":["auto-recovery-task"]
+                "affected_task_ids":["user-action-task"]
             }
         })),
     )
@@ -1256,6 +1256,7 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
         .find(|task| task["task_id"] == "auto-recovery-task")
         .expect("replan Task");
     assert_eq!(replanned["blocker"]["classification"], "replan_required");
+    assert!(replanned["blocker"].get("affected_task_ids").is_none());
     assert_eq!(replanned["retry_allowed"], true);
     let user_action = tasks
         .iter()

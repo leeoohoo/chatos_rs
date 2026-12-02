@@ -6,7 +6,8 @@ mod task_creation;
 
 use self::task_creation::{
     task_graph_builder::{create_batch_graph, create_single_graph},
-    validate_optional_notepad_selection, validate_task_context_package, TaskPluginReleaseSnapshot,
+    validate_optional_notepad_selection, validate_task_context_package, GitEvidenceRequirement,
+    TaskPluginReleaseSnapshot,
 };
 pub(super) use self::task_creation::{
     CreateTaskItem, RequiredTaskPolicy, TaskPluginHint, TaskRequirement, TaskScheduleArgs,
@@ -562,7 +563,6 @@ impl LocalTaskToolExecutor {
                 task_policy.apply_single(&mut args)?;
                 if route == Some(TaskRoute::DurableInvestigation) {
                     args.validate_read_only_investigation()?;
-                    args.required_evidence = required_investigation_evidence(&parent, &args);
                 }
                 let requirement_refs = args
                     .requirements
@@ -1349,6 +1349,8 @@ struct CreateTaskArgs {
     requires_execution: bool,
     #[serde(default)]
     verification_contract: Option<TaskVerificationContract>,
+    #[serde(default)]
+    git_evidence: Option<GitEvidenceRequirement>,
     enabled_builtin_kinds: Vec<String>,
     #[serde(default)]
     notepad_user_request_quote: Option<String>,
@@ -1358,8 +1360,6 @@ struct CreateTaskArgs {
     plugin_hints: Vec<TaskPluginHint>,
     #[serde(skip)]
     plugin_release_snapshots: Option<Vec<TaskPluginReleaseSnapshot>>,
-    #[serde(skip)]
-    required_evidence: Option<Value>,
     #[serde(default)]
     priority: Option<i64>,
     #[serde(default)]
@@ -1372,42 +1372,6 @@ struct CreateTaskArgs {
     schedule: Option<TaskScheduleArgs>,
     #[serde(default)]
     supersedes_task_ids: Vec<String>,
-}
-
-fn required_investigation_evidence(
-    parent: &LocalAgentRunRecord,
-    args: &CreateTaskArgs,
-) -> Option<Value> {
-    let mut contract = source_user_message(parent).unwrap_or_default();
-    contract.push('\n');
-    contract.push_str(&args.objective);
-    contract.push('\n');
-    contract.push_str(&args.expected_outputs.join("\n"));
-    contract.push('\n');
-    contract.push_str(&args.acceptance_criteria.join("\n"));
-    let lower = contract.to_lowercase();
-    let requires_git = lower
-        .split(|character: char| !character.is_alphanumeric())
-        .any(|token| token == "git")
-        || ["分支", "上游", "远端", "暂存", "未跟踪", "工作区状态"]
-            .iter()
-            .any(|marker| contract.contains(marker));
-    if !requires_git {
-        return None;
-    }
-    let requires_diff = ["diff", "差异", "改动内容", "变更内容"]
-        .iter()
-        .any(|marker| lower.contains(marker));
-    Some(json!({
-        "schema_version": 1,
-        "git": {
-            "snapshot_tool": "project_git_snapshot",
-            "require_repository": true,
-            "require_complete_snapshot": true,
-            "diff_tool": "project_git_diff",
-            "diff_coverage": if requires_diff { "all_current_changes" } else { "none" }
-        }
-    }))
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

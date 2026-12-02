@@ -176,6 +176,16 @@ async fn schedule_graph_recovery(
             let summary = summaries
                 .iter()
                 .find(|summary| summary.get("task_id").and_then(Value::as_str) == Some(&task.task_id));
+            let mut blocker = summary.and_then(|value| value.get("blocker")).cloned();
+            if let Some(fields) = blocker.as_mut().and_then(Value::as_object_mut) {
+                // Older reports may contain model-supplied IDs. Recovery is scoped by task.task_id.
+                fields.remove("affected_task_ids");
+            }
+            let retry_allowed = matches!(task.status, LocalTaskStatus::Failed | LocalTaskStatus::Blocked)
+                && !matches!(
+                    blocker.as_ref().and_then(|value| value.get("classification")).and_then(Value::as_str),
+                    Some("user_action_required" | "unknown_side_effects_needs_review")
+                );
             json!({
                 "task_id": task.task_id,
                 "title": task.title,
@@ -183,10 +193,9 @@ async fn schedule_graph_recovery(
                 "status": task.status,
                 "display_status": summary.and_then(|value| value.get("display_status")),
                 "summary": summary.and_then(|value| value.get("summary")),
-                "blocker": summary.and_then(|value| value.get("blocker")),
+                "blocker": blocker,
                 "version": task.version,
-                "retry_allowed": matches!(task.status, LocalTaskStatus::Failed | LocalTaskStatus::Blocked)
-                    && !matches!(summary.and_then(|value| value.pointer("/blocker/classification")).and_then(Value::as_str), Some("user_action_required" | "unknown_side_effects_needs_review")),
+                "retry_allowed": retry_allowed,
             })
         })
         .collect::<Vec<_>>();
@@ -206,7 +215,7 @@ async fn schedule_graph_recovery(
         "graph_goal": graph.tasks.iter().find_map(|task| task.input.get("graph_goal")),
         "decomposition_rationale": graph.tasks.iter().find_map(|task| task.input.get("decomposition_rationale")),
         "tasks": tasks,
-        "guidance": "This failed or blocked Task Graph has been returned to Main Chat for autonomous recovery. Do not merely relay its blocker or end with a vague blocked message. Follow each structured blocker: retry_with_changed_method uses a different safe method; replan_required creates exactly one task_kind=planning Task and supersedes only affected work; user_action_required handles its one concrete human dependency. For a genuinely missing product decision, create a Requirement Survey from Main Chat and resume this same Turn after submission. A removed optional Plugin is not a user blocker: if the deliverable does not explicitly require it, replan onto available native capabilities without reinstalling it. Never retry needs_review, cancelled work, or unknown side effects. Ask the user only for credentials, permission, a product decision, an external human action, or when no new safe path exists."
+        "guidance": "This failed or blocked Task Graph has been returned to Main Chat for autonomous recovery. Do not merely relay its blocker or end with a vague blocked message. Follow each structured blocker: retry_with_changed_method uses a different safe method; replan_required creates exactly one task_kind=planning Task and supersedes only affected work; user_action_required handles its one concrete human dependency. Use the Host-provided task_id on each recovery entry to locate the Task. Never ask the user for internal identifiers for this recovery. For a genuinely missing product decision, create a Requirement Survey from Main Chat and resume this same Turn after submission. A removed optional Plugin is not a user blocker: if the deliverable does not explicitly require it, replan onto available native capabilities without reinstalling it. Never retry needs_review, cancelled work, or unknown side effects. Ask the user only for credentials, permission, a product decision, an external human action, or when no new safe path exists."
     });
     source_run.input["task_graph_recovery"] = recovery.clone();
     let continuation = crate::run_continuation::for_resume(

@@ -29,6 +29,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
         .collect::<Vec<_>>();
     let enabled_builtin_kinds =
         validated_builtin_kinds(args.requires_execution, args.enabled_builtin_kinds)?;
+    validate_git_evidence_capability(args.git_evidence.is_some(), &enabled_builtin_kinds)?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
     let prompt = task_prompt(
@@ -83,7 +84,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
                     "plugin_release_snapshots": args.plugin_release_snapshots,
                 },
                 "verification_contract": args.verification_contract,
-                "required_evidence": args.required_evidence,
+                "git_evidence": args.git_evidence,
                 "source_conversation_id": source_context.conversation_id.clone(),
                 "source_turn_id": source_context.turn_id.clone(),
                 "source_user_message": source_user_message,
@@ -188,6 +189,7 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
         .await?;
         let enabled_builtin_kinds =
             validated_builtin_kinds(item.requires_execution, item.enabled_builtin_kinds)?;
+        validate_git_evidence_capability(item.git_evidence.is_some(), &enabled_builtin_kinds)?;
         let external_mcp_config_ids = validate_external_mcp_ids(&item.external_mcp_config_ids)?;
         validate_plugin_hints(&item.plugin_hints)?;
         let input_payload = attach_dependency_context_payload(
@@ -256,6 +258,7 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
                     "plugin_release_snapshots": item.plugin_release_snapshots,
                 },
                 "verification_contract": item.verification_contract,
+                "git_evidence": item.git_evidence,
                 "source_conversation_id": source_context.conversation_id.clone(),
                 "source_turn_id": source_context.turn_id.clone(),
                 "source_user_message": source_user_message.clone(),

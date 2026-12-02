@@ -87,29 +87,26 @@ impl LocalTaskProcessToolExecutor {
             }))
     }
 
-    async fn validate_required_evidence(&self, run: &LocalAgentRunRecord) -> Result<(), String> {
-        let Some(git) = run.input.pointer("/required_evidence/git") else {
-            return Ok(());
+    async fn validate_declared_git_evidence(
+        &self,
+        run: &LocalAgentRunRecord,
+    ) -> Result<(), String> {
+        // Historical required_evidence was inferred by the Host. Only the new
+        // model-authored field can impose a Git evidence requirement.
+        let require_all_diffs = match run.input.get("git_evidence") {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => match value.as_str() {
+                Some("snapshot") => false,
+                Some("snapshot_and_all_current_diffs") => true,
+                _ => return Err("The Task's declared git_evidence mode is invalid.".into()),
+            },
         };
-        if run
-            .input
-            .pointer("/required_evidence/schema_version")
-            .and_then(Value::as_u64)
-            != Some(1)
-        {
-            return Err("The Host-owned required evidence contract is invalid.".into());
-        }
-        let snapshot_tool = git
-            .get("snapshot_tool")
-            .and_then(Value::as_str)
-            .filter(|name| *name == "project_git_snapshot")
-            .ok_or_else(|| "The Host-owned Git snapshot contract is invalid.".to_string())?;
         let snapshots = self
             .runtime
             .successful_tool_invocations_for_run_for_host_worker(
                 &run.owner_user_id,
                 &run.run_id,
-                snapshot_tool,
+                "project_git_snapshot",
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -127,15 +124,13 @@ impl LocalTaskProcessToolExecutor {
                     .into(),
             );
         }
-        if git.get("require_repository").and_then(Value::as_bool) == Some(true)
-            && bool_field(snapshot, "is_repository", "isRepository") != Some(true)
-        {
+        if bool_field(snapshot, "is_repository", "isRepository") != Some(true) {
             return Err(
                 "Required Git evidence is unavailable: the Task did not obtain a repository snapshot. Report a blocked/replan outcome instead of success."
                     .into(),
             );
         }
-        if git.get("diff_coverage").and_then(Value::as_str) != Some("all_current_changes") {
+        if !require_all_diffs {
             return Ok(());
         }
         let changes = snapshot
@@ -157,17 +152,12 @@ impl LocalTaskProcessToolExecutor {
                 expected.insert((path.to_string(), false));
             }
         }
-        let diff_tool = git
-            .get("diff_tool")
-            .and_then(Value::as_str)
-            .filter(|name| *name == "project_git_diff")
-            .ok_or_else(|| "The Host-owned Git diff contract is invalid.".to_string())?;
         let diffs = self
             .runtime
             .successful_tool_invocations_for_run_for_host_worker(
                 &run.owner_user_id,
                 &run.run_id,
-                diff_tool,
+                "project_git_diff",
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -404,8 +394,9 @@ struct BlockerReport {
     previous_method: Option<String>,
     #[serde(default)]
     next_method: Option<String>,
-    #[serde(default)]
-    affected_task_ids: Vec<String>,
+    // Cached tool definitions may still send this field. Recovery uses the Host-owned Task identity.
+    #[serde(default, rename = "affected_task_ids", skip_serializing)]
+    _legacy_affected_task_ids: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     user_question: Option<String>,
 }

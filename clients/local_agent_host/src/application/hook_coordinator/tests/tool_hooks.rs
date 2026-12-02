@@ -514,7 +514,7 @@ impl LocalAgentProfile for WorkflowHandoffModel {
                 "title": "Inspect project evidence",
                 "objective": "Inspect the current project evidence and deliver the requested report",
                 "expected_outputs": ["[R1] Evidence report"],
-                "acceptance_criteria": ["[R1] Report cites inspected evidence"],
+                "acceptance_criteria": ["[R1] Report cites inspected evidence without modifying code or Git"],
                 "context_summary": "The user requested inspection of the current project.",
                 "requirements": [{
                     "requirement_id": "R1",
@@ -580,6 +580,7 @@ async fn start_workflow_handoff_turn(runtime: &LocalAgentRuntime) {
 
 async fn workflow_handoff_through_schedulers(route: &'static str, expected_kind: &str) {
     use crate::application::{
+        task_process_tools::{LocalTaskProcessToolExecutor, TASK_OUTCOME_REPORT_TOOL},
         task_tool_definitions::WAIT_FOR_TASK_COMPLETION_TOOL, task_tools::LocalTaskToolExecutor,
     };
     let (storage, runtime, runner) = fixture().await;
@@ -631,6 +632,51 @@ async fn workflow_handoff_through_schedulers(route: &'static str, expected_kind:
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].input["task_kind"], expected_kind);
     assert_ne!(tasks[0].status, LocalTaskStatus::Cancelled);
+    if route == "durable_investigation" {
+        let task_run = runtime.get_run_for_host_worker(
+            tasks[0].active_run_id.as_deref().expect("scheduled investigation"),
+        ).await.unwrap().unwrap();
+        assert!(task_run.input.get("required_evidence").is_none());
+        assert!(task_run.input["git_evidence"].is_null());
+        let report = LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap()
+            .execute_tool(&LocalAgentToolInvocationRecord {
+                invocation_id: "report-invocation".into(),
+                run_id: task_run.run_id,
+                batch_id: "report-batch".into(),
+                call_id: "report-call".into(),
+                tool_name: TASK_OUTCOME_REPORT_TOOL.into(),
+                execution_route: LocalAgentToolExecutionRoute::Shared,
+                arguments: json!({
+                    "result_status": "succeeded",
+                    "reason": "Source investigation complete",
+                    "final_response": "Reported the source trace",
+                    "acceptance_checks": [{
+                        "criterion_index": 0,
+                        "status": "passed",
+                        "evidence": "Source reading traced price.go through tiered_settle.go."
+                    }],
+                }),
+                status: LocalAgentToolStatus::Running,
+                version: 1,
+                result: None,
+                error: None,
+                side_effecting: false,
+                requires_approval: false,
+                approval_status: LocalAgentToolApprovalStatus::NotRequired,
+                approval_decided_by: None,
+                approval_reason: None,
+                approval_decided_at_unix_ms: None,
+                claim_token: None,
+                claim_until_unix_ms: None,
+                created_at_unix_ms: 0,
+                updated_at_unix_ms: 0,
+            }).await.unwrap();
+        let LocalAgentToolOutcome::Succeeded { output } = report else {
+            panic!("source investigation must pass without any Git calls: {report:?}");
+        };
+        assert_eq!(output["reported"], true);
+        assert_eq!(output["result_status"], "succeeded");
+    }
 }
 
 #[test]

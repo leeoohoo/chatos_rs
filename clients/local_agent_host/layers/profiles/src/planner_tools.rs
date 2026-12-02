@@ -160,6 +160,8 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
                     | "search_text"
                     | "read_file"
                     | "search_files"
+                    | "project_git_snapshot"
+                    | "project_git_diff"
                     | "project_list"
                     | "project_read"
                     | "project_search"

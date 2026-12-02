@@ -166,9 +166,10 @@ pub fn task_model_tools() -> Vec<Value> {
                     "thinking_level": thinking_level_override_schema(),
                     "requires_execution": {
                         "type": "boolean",
-                        "description": "Whether this Task needs command execution, tests, builds, Git operations, or file mutation. Project reads remain available without an execution workspace."
+                        "description": "Whether this Task needs command execution, tests, builds, Git mutations, or file mutation. Project reads and the bounded read-only Git tools remain available without an execution workspace."
                     },
                     "verification_contract": verification_contract_schema(),
+                    "git_evidence": git_evidence_schema(),
                     "enabled_builtin_kinds": builtin_kind_selection_schema(),
                     "notepad_user_request_quote": notepad_user_request_quote_schema(),
                     "external_mcp_config_ids": {
@@ -302,6 +303,14 @@ fn task_requirements_schema() -> Value {
             "additionalProperties": false
         },
         "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Prefix every expected_outputs and acceptance_criteria entry with one or more bound markers such as [R1]."
+    })
+}
+
+fn git_evidence_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["snapshot", "snapshot_and_all_current_diffs"],
+        "description": "Optional evidence requirement chosen by the Main Chat model. Set snapshot only when the requested outcome depends on current Git repository state, or snapshot_and_all_current_diffs when it requires inspecting every current change. The Task must collect successful read-only native Git results for the selected mode. Omit for ordinary source investigation, historical Git mentions, and requests that only limit Git use."
     })
 }
 
@@ -455,6 +464,7 @@ fn create_task_item_schema() -> Value {
             "thinking_level": thinking_level_override_schema(),
             "requires_execution": {"type": "boolean"},
             "verification_contract": verification_contract_schema(),
+            "git_evidence": git_evidence_schema(),
             "enabled_builtin_kinds": builtin_kind_selection_schema(),
             "notepad_user_request_quote": notepad_user_request_quote_schema(),
             "external_mcp_config_ids": {

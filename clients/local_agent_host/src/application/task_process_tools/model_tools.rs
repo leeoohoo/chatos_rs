@@ -92,15 +92,11 @@ pub fn task_process_model_tools() -> Vec<Value> {
                             "failure_fingerprint": {"type":"string", "minLength":1, "maxLength":1000},
                             "previous_method": {"type":"string", "minLength":1, "maxLength":1000},
                             "next_method": {"type":"string", "minLength":1, "maxLength":1000},
-                            "affected_task_ids": {
-                                "type":"array", "maxItems":50, "uniqueItems":true,
-                                "items":{"type":"string", "minLength":1, "maxLength":256}
-                            },
                             "user_question": {"type":"string", "minLength":1, "maxLength":1000}
                         },
                         "required": ["classification", "evidence"],
                         "additionalProperties": false,
-                        "description": "Required for a blocked plan-bound Task. retry_with_changed_method also requires fingerprint and distinct previous/next methods; replan_required requires affected_task_ids; user_action_required requires one concrete user_question."
+                        "description": "Required for a blocked plan-bound Task. retry_with_changed_method also requires fingerprint and distinct previous/next methods. For replan_required, report the technical blocker and its evidence. The Host already identifies the current Task from the Run. user_action_required requires one concrete user_question."
                     },
                     "verification_report": {
                         "type": "object",
@@ -151,7 +147,7 @@ pub fn task_process_prompt_item() -> Value {
                 TASK_PROCESS_ALLOCATE_SERVICE_TOOL,
                 TASK_PROCESS_RECORD_TOOL,
                 TASK_OUTCOME_REPORT_TOOL
-            ) + " A structurally rejected report may be corrected without repeating external operations. Never claim passed without evidence."
+            ) + " The Host already knows the current Task's identity. Never ask the user for internal Task identifiers to report an outcome or recover this Task. A structurally rejected report may be corrected without repeating external operations. Never claim passed without evidence."
         }]
     })
 }

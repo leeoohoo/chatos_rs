@@ -39,6 +39,13 @@ pub(in crate::application) struct TaskVerificationContract {
     pub(in crate::application) require_full_rerun: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::application) enum GitEvidenceRequirement {
+    Snapshot,
+    SnapshotAndAllCurrentDiffs,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::application) struct RequiredTaskPolicy {
@@ -208,6 +215,8 @@ pub(in crate::application) struct CreateTaskItem {
     pub(in crate::application) requires_execution: bool,
     #[serde(default)]
     pub(in crate::application) verification_contract: Option<TaskVerificationContract>,
+    #[serde(default)]
+    git_evidence: Option<GitEvidenceRequirement>,
     pub(in crate::application) enabled_builtin_kinds: Vec<String>,
     #[serde(default)]
     pub(in crate::application) notepad_user_request_quote: Option<String>,

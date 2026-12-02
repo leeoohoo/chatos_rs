@@ -1234,6 +1234,8 @@ fn task_tools_are_filtered_to_the_declared_minimum_capabilities() {
     let tools = vec![
         json!({"name": "read_file"}),
         json!({"name": "project_read"}),
+        json!({"name": "project_git_snapshot"}),
+        json!({"name": "project_git_diff"}),
         json!({"name": "commit_edit_session"}),
         json!({"name": "project_write"}),
         json!({"name": "execute_command"}),
@@ -1255,6 +1257,8 @@ fn task_tools_are_filtered_to_the_declared_minimum_capabilities() {
         vec![
             "read_file",
             "project_read",
+            "project_git_snapshot",
+            "project_git_diff",
             "capability_search",
             "task_run_process_record_process"
         ]

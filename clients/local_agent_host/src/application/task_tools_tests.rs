@@ -381,10 +381,10 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let valid = json!({
         "task_kind": "execution",
-        "title": "Inspect Git evidence",
-        "objective": "Inspect Git status and diff without changing the repository",
-        "expected_outputs": ["Git evidence report"],
-        "acceptance_criteria": ["The report cites complete Git status and diff evidence"],
+        "title": "核实官方 DeepSeek 峰谷计费",
+        "objective": "只读追踪 DeepSeek 定价到结算源码",
+        "expected_outputs": ["源码调用链报告"],
+        "acceptance_criteria": ["报告引用定价和结算源码", "只读报告，不运行命令、联网、修改代码或 Git"],
         "requires_execution": false,
         "enabled_builtin_kinds": ["CodeMaintainerRead"]
     });
@@ -456,14 +456,79 @@ async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
         graph.tasks[0].input["tool_options"]["requires_execution"],
         false
     );
+    let task = &graph.tasks[0];
+    assert_eq!(task.title, call.arguments["title"]);
+    for field in ["objective", "expected_outputs", "acceptance_criteria"] {
+        assert_eq!(task.input[field], call.arguments[field]);
+    }
+    assert!(task.input.get("required_evidence").is_none());
+    assert!(task.input["git_evidence"].is_null());
+}
+
+#[tokio::test]
+async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() {
+    let runtime = runtime_with_parent().await;
+    install_plan_first_policy(&runtime, true).await;
+    record_task_route(&runtime, "durable_investigation").await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let mut call = invocation(json!({
+        "title":"Inspect current changes",
+        "objective":"Determine what changed in the working tree and index",
+        "expected_outputs":["Change report"],
+        "acceptance_criteria":["All current changes are supported by native evidence"],
+        "requires_execution":false,
+        "enabled_builtin_kinds":["CodeMaintainerRead"],
+        "git_evidence":"snapshot_and_all_current_diffs"
+    }));
+    call.tool_name = CREATE_TASK_TOOL.into();
+    let error = preparation_error(executor.execute_tool(&call).await.unwrap());
+    assert!(error.contains("cannot verify the native tools selected by git_evidence"));
+    assert!(runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .is_none());
+    runtime
+        .try_handle(envelope(
+            "publish-git-task-tools".into(),
+            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
+                snapshot: LocalCapabilityPolicySnapshot {
+                    owner_user_id: "user-1".into(),
+                    profile_key: "task_execution".into(),
+                    capability_policy_revision: "policy-1".into(),
+                    instructions: None,
+                    prefixed_input_items: vec![],
+                    tools: ["project_git_snapshot", "project_git_diff"]
+                        .map(|name| {
+                            json!({
+                                "type":"function", "name":name, "parameters":{"type":"object"}
+                            })
+                        })
+                        .to_vec(),
+                },
+            }),
+        ))
+        .await
+        .unwrap();
+    let result = executor.execute_tool(&call).await.unwrap();
+    assert!(
+        matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
+        "{result:?}"
+    );
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        graph.tasks[0].input["required_evidence"]["git"]["snapshot_tool"],
-        "project_git_snapshot"
+        graph.tasks[0].input["git_evidence"],
+        "snapshot_and_all_current_diffs"
     );
     assert_eq!(
-        graph.tasks[0].input["required_evidence"]["git"]["diff_coverage"],
-        "all_current_changes"
+        graph.tasks[0].input["acceptance_criteria"],
+        call.arguments["acceptance_criteria"]
     );
+    assert!(graph.tasks[0].input.get("required_evidence").is_none());
 }
 
 #[tokio::test]
@@ -798,8 +863,7 @@ async fn replan_recovery_overrides_an_old_confirmed_plan() {
         "tasks": [{
             "task_id": "blocked-execution",
             "blocker": {
-                "classification": "replan_required",
-                "affected_task_ids": ["blocked-execution"]
+                "classification": "replan_required"
             }
         }]
     });
@@ -1423,7 +1487,18 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
         .is_some_and(|prompt| prompt.starts_with("Task Objective:\nInspect the code")));
     assert!(graph.tasks[0].input["prompt"]
         .as_str()
-        .is_some_and(|prompt| prompt.contains("Project Inspection Evidence Contract")));
+        .is_some_and(|prompt| !prompt.contains("Project Inspection Evidence Contract")));
+    for task in &graph.tasks {
+        let original = invocation.arguments["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["client_ref"] == task.input["client_ref"])
+            .unwrap();
+        for field in ["objective", "expected_outputs", "acceptance_criteria"] {
+            assert_eq!(task.input[field], original[field]);
+        }
+    }
 }
 
 #[tokio::test]
@@ -2104,7 +2179,7 @@ async fn batch_tool_rejects_parallel_writers_with_overlapping_owned_paths() {
 }
 
 #[test]
-fn project_inspection_task_prompt_requires_code_and_validation_evidence() {
+fn project_inspection_task_prompt_does_not_append_a_fixed_checklist() {
     let prompt = task_prompt(
         "检查当前项目",
         "给出项目概览",
@@ -2115,13 +2190,11 @@ fn project_inspection_task_prompt_requires_code_and_validation_evidence() {
     )
     .expect("task prompt");
 
-    assert!(prompt.contains("项目检查最低证据契约"));
-    assert!(prompt.contains("不得只依据 README 或架构文档结束"));
-    assert!(prompt.contains("源码入口"));
-    assert!(prompt.contains("测试或 CI 配置"));
-    assert!(prompt.contains("预期输出"));
-    assert!(prompt.contains("验收标准"));
-    assert!(prompt.contains("精选上下文"));
+    assert_eq!(prompt, concat!(
+        "任务目标：\n检查当前项目\n\n任务说明：\n给出项目概览",
+        "\n\n精选上下文（最小且自包含的来源上下文）：\n无需额外历史信息；以当前项目源码与测试作为依据。",
+        "\n\n预期输出:\n- 项目检查报告\n\n\n验收标准:\n- 报告引用源码与测试证据\n"
+    ));
 }
 
 #[tokio::test]

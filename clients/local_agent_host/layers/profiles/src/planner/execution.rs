@@ -502,6 +502,7 @@ fn task_acceptance_contract_item(input: &Value, profile_key: &str) -> Option<Val
                     "acceptance_report_version":1,
                     "expected_outputs":input.get("expected_outputs"),
                     "acceptance_criteria":input.get("acceptance_criteria"),
+                    "git_evidence":input.get("git_evidence"),
                     "final_response_max_chars":input.get("final_response_max_chars"),
                     "source_user_message":input.get("source_user_message"),
                     "requirements":input.get("requirements"),
