@@ -1187,6 +1187,13 @@ impl TaskCreationDirective {
         route: TaskRoute,
         relation: Option<WorkflowRelation>,
     ) -> Self {
+        // A native confirmation can arrive after the recorded route. Its exact
+        // dispatch supersedes that route's old relation to a different workflow state.
+        let relation = if Self::has_confirmed_dispatch(parent) {
+            None
+        } else {
+            relation
+        };
         match route {
             TaskRoute::DirectResponse => Self::DirectResponse,
             TaskRoute::DurableInvestigation => Self::ReadOnlyExecution,
@@ -1259,6 +1266,22 @@ impl TaskCreationDirective {
                 == plan
                     .and_then(|plan| plan.get("source_survey_id"))
                     .and_then(Value::as_str)
+    }
+
+    fn has_confirmed_dispatch(parent: &LocalAgentRunRecord) -> bool {
+        let binding = &parent.input["requirement_plan_binding"];
+        let plan = &parent.input["requirement_plan"];
+        let confirmed_at = plan["confirmed_at_unix_ms"].as_i64();
+        binding["confirmed_for_this_run"] == Value::Bool(true)
+            && binding["state"] == "confirmed_ready"
+            && binding["plan_id"].as_str().is_some()
+            && binding["plan_id"] == plan["plan_id"]
+            && binding["revision"].as_u64().is_some()
+            && binding["revision"] == plan["revision"]
+            && binding["source_survey_id"].as_str().is_some()
+            && binding["source_survey_id"] == plan["source_survey_id"]
+            && confirmed_at.is_some()
+            && binding["confirmed_at_unix_ms"].as_i64() == confirmed_at
     }
 
     fn has_pending_plan_binding(parent: &LocalAgentRunRecord) -> bool {

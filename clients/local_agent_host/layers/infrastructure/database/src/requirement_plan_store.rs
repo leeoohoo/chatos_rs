@@ -486,16 +486,35 @@ pub(super) async fn confirm(
             )
             .await?;
             if coordinator_is_latest && plan_confirmation_resumes(&mut connection, &source).await? {
+                let mut binding = latest_workflow_binding_for_scope(
+                    &mut connection,
+                    &plan.owner_user_id,
+                    &plan.project_resource_id,
+                    &plan.source_conversation_id,
+                )
+                .await?
+                .ok_or_else(|| ClientStorageError::Conflict(
+                    "confirmed workflow head is missing before dispatch".into(),
+                ))?;
+                binding["confirmed_for_this_run"] = json!(true);
+                // The same confirmation advances both the workflow head and this Run's dispatch.
+                // A stale Turn-start binding must not survive beside the newly confirmed plan.
+                let resolved_replan_task_ids = retire_replans_resolved_by_confirmation(
+                    &mut connection,
+                    &mut coordinator,
+                    &source,
+                ).await?;
                 let plan_value = serde_json::to_value(&plan)?;
-                coordinator
+                let input = coordinator
                 .input
                 .as_object_mut()
                 .ok_or_else(|| {
                     ClientStorageError::InvalidState(
                         "plan coordinator input must be an object".into(),
                     )
-                })?
-                    .insert("requirement_plan".into(), plan_value.clone());
+                })?;
+                input.insert("requirement_plan".into(), plan_value.clone());
+                input.insert("requirement_plan_binding".into(), binding);
                 let requested = json!({
                 "type": "resume",
                 "reason": "requirement_plan_confirmed",
@@ -504,7 +523,8 @@ pub(super) async fn confirm(
                         "type": "requirement_plan_confirmed",
                         "plan_id": plan.plan_id,
                         "revision": plan.revision,
-                        "confirmed_at_unix_ms": plan.confirmed_at_unix_ms
+                        "confirmed_at_unix_ms": plan.confirmed_at_unix_ms,
+                        "resolved_replan_task_ids": resolved_replan_task_ids,
                     },
                     "requirement_plan": plan_value,
                 }
@@ -581,6 +601,56 @@ pub(super) async fn confirm(
         Ok(plan)
     }.await;
     SqliteClientStorage::finish_write(&mut connection, result).await
+}
+
+async fn retire_replans_resolved_by_confirmation(
+    connection: &mut SqliteConnection,
+    coordinator: &mut LocalAgentRunRecord,
+    source: &LocalAgentRunRecord,
+) -> Result<Vec<String>, ClientStorageError> {
+    // Only a confirmed replacement Task can retire a previous Task's replan. A plan
+    // from the same conversation alone says nothing about other outstanding blockers.
+    if source.owner_entity_type != "task" {
+        return Ok(Vec::new());
+    }
+    let Some(recovery) = coordinator.input.get_mut("task_graph_recovery") else {
+        return Ok(Vec::new());
+    };
+    let Some(graph_id) = recovery.get("graph_id").and_then(Value::as_str) else {
+        return Ok(Vec::new());
+    };
+    let Some(graph) = super::task_graph_store::fetch_graph(connection, graph_id).await? else {
+        return Ok(Vec::new());
+    };
+    if graph.owner_user_id != coordinator.owner_user_id
+        || graph.source_entity_type != coordinator.owner_entity_type
+        || graph.source_entity_id != coordinator.owner_entity_id
+    {
+        return Ok(Vec::new());
+    }
+    let Some(tasks) = recovery.get_mut("tasks").and_then(Value::as_array_mut) else {
+        return Ok(Vec::new());
+    };
+    let mut resolved = Vec::new();
+    tasks.retain(|entry| {
+        if entry
+            .pointer("/blocker/classification")
+            .and_then(Value::as_str)
+            != Some("replan_required")
+        {
+            return true;
+        }
+        if let Some(task) = graph.tasks.iter().find(|task| {
+            entry["task_id"].as_str() == Some(task.task_id.as_str())
+                && task.replacement_task_ids.contains(&source.owner_entity_id)
+        }) {
+            resolved.push(task.task_id.clone());
+            return false;
+        }
+        true
+    });
+    // Preserve the generation and terminal signature used to deduplicate graph callbacks.
+    Ok(resolved)
 }
 
 pub(super) async fn transition_workflow(

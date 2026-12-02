@@ -876,6 +876,63 @@ async fn replan_recovery_overrides_an_old_confirmed_plan() {
 }
 
 #[tokio::test]
+async fn native_plan_dispatch_supersedes_the_old_route_relation_but_not_a_fresh_replan() {
+    let runtime = runtime_with_parent_workflow(
+        Some(json!({
+            "plan_id": "new-plan",
+            "revision": 2,
+            "source_survey_id": "new-survey",
+            "confirmed_at_unix_ms": 99
+        })),
+        Some(json!({
+            "confirmed_for_this_run": true,
+            "state": "confirmed_ready",
+            "plan_id": "new-plan",
+            "revision": 2,
+            "source_survey_id": "new-survey",
+            "confirmed_at_unix_ms": 99
+        })),
+    )
+    .await;
+    let mut parent = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
+    for relation in [
+        None,
+        Some(WorkflowRelation::Unrelated),
+        Some(WorkflowRelation::ReviseExact),
+    ] {
+        assert_eq!(
+            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, relation),
+            TaskCreationDirective::Execution,
+        );
+    }
+    parent.input["requirement_plan_binding"]["revision"] = json!(1);
+    assert_eq!(
+        TaskCreationDirective::for_run(
+            &parent,
+            TaskRoute::DurableTask,
+            Some(WorkflowRelation::Unrelated)
+        ),
+        TaskCreationDirective::Planning,
+    );
+    parent.input["requirement_plan_binding"]["revision"] = json!(2);
+    parent.input["task_graph_recovery"] = json!({
+        "type": "task_graph_recovery",
+        "tasks": [{
+            "task_id": "newly-blocked-execution",
+            "blocker": {"classification": "replan_required"}
+        }]
+    });
+    assert_eq!(
+        TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None),
+        TaskCreationDirective::Planning,
+    );
+}
+
+#[tokio::test]
 async fn installed_but_inactive_plugin_task_policy_does_not_change_task_creation() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, false).await;

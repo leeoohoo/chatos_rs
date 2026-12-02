@@ -631,6 +631,211 @@ async fn cancelled_planning_head_is_released_and_old_orphans_repair_on_the_next_
 }
 
 #[tokio::test]
+async fn confirmed_replacement_plan_retires_old_replan_and_dispatches_execution() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut project = conversation("project-chat");
+    project.resource = Some(LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Project,
+        resource_id: "project-1".into(),
+    });
+    storage
+        .create_conversation(&idempotency("create-project"), &project, 1_000)
+        .await
+        .unwrap();
+    activate_plan_first_policy(&storage).await;
+    let started = start_project_turn(&storage, "project-chat", "replan", 2_000).await;
+    let main_run_id = &started.run.run_id;
+    sqlx::query(
+        "UPDATE local_agent_runs SET input_json = json_set(input_json, \
+         '$.requirement_plan_binding', json('{\"state\":\"consumed\",\"source_survey_id\":\"old-consumed-survey\"}')) \
+         WHERE run_id = ?",
+    )
+    .bind(main_run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    let coordinator = claim(&storage, main_run_id, "initial-planning", 2_100).await;
+    let mut planning = graph(&started.turn.turn_id, "blocked-planning");
+    planning.tasks[0].input = json!({
+        "task_kind": "planning",
+        "source_conversation_id": "project-chat",
+        "tool_options": {
+            "requires_execution": true,
+            "enabled_builtin_kinds": [
+                "CodeMaintainerRead", "AskUser", "RequirementSurveyRead", "RequirementSurveyWrite"
+            ]
+        }
+    });
+    let original = storage
+        .create_task_graph(&idempotency("original-planning"), &planning, 2_200)
+        .await
+        .unwrap();
+    finish(
+        &storage,
+        coordinator,
+        true,
+        "Planning started",
+        "initial-planning",
+        2_250,
+    )
+    .await;
+
+    let blocked_run = storage
+        .start_next_task_run_for_graph(
+            "user-1",
+            &original.graph_id,
+            "blocked-planning-run",
+            "start-blocked-planning",
+            2_300,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let blocked = claim(&storage, &blocked_run.run_id, "blocked-planning", 2_350).await;
+    let report = json!({
+        "reported": true,
+        "result_status": "blocked",
+        "reason": "Required read capability is unavailable",
+        "blocker": {"classification": "replan_required", "evidence": "Capability missing"}
+    });
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+         invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,\
+         status,result_json,version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('report-blocked-planning',?,'report-batch','report-call',\
+         'task_run_process_report_outcome','{}',0,'succeeded',?,2,2375,2375)",
+    )
+    .bind(&blocked_run.run_id)
+    .bind(report.to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    finish(
+        &storage,
+        blocked,
+        true,
+        "Replan needed",
+        "blocked-planning",
+        2_400,
+    )
+    .await;
+
+    let recovery = claim(&storage, main_run_id, "recovery", 2_500).await;
+    let original_task_id = &original.tasks[0].task_id;
+    let recovered = &recovery.run.input["task_graph_recovery"];
+    assert_eq!(recovered["tasks"][0]["task_id"], *original_task_id);
+    assert_eq!(
+        recovered["tasks"][0]["blocker"]["classification"],
+        "replan_required"
+    );
+    let signature = recovered["terminal_signature"].clone();
+    storage
+        .cancel_task(
+            &idempotency("cancel-blocked-planning"),
+            "user-1",
+            original_task_id,
+            None,
+            "Replacing blocked planning Task",
+            &[],
+            "blocked-planning-cancelled",
+            2_600,
+        )
+        .await
+        .unwrap();
+    planning.graph_id = "graph-replacement-planning".into();
+    planning.tasks[0].task_id = "task-replacement-planning".into();
+    planning.tasks[0].input["supersedes_task_ids"] = json!([original_task_id]);
+    let replacement = storage
+        .create_task_graph(&idempotency("replacement-planning"), &planning, 2_700)
+        .await
+        .unwrap();
+    finish(
+        &storage,
+        recovery,
+        true,
+        "Replacement started",
+        "recovery",
+        2_750,
+    )
+    .await;
+    let replacement_run = storage
+        .start_next_task_run_for_graph(
+            "user-1",
+            &replacement.graph_id,
+            "replacement-planning-run",
+            "start-replacement",
+            2_800,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let proposal = claim(&storage, &replacement_run.run_id, "replacement", 2_850).await;
+    let markdown =
+        "## Revised plan\nUse the available read capability and deliver the requested work.";
+    let draft = storage
+        .save_requirement_plan(
+            &idempotency("save-replacement-plan"),
+            &SaveRequirementPlanCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: format!("plan-review:{}", replacement_run.run_id),
+                source_run_id: replacement_run.run_id,
+                expected_revision: 0,
+                markdown: markdown.into(),
+            },
+            2_900,
+        )
+        .await
+        .unwrap();
+    finish(&storage, proposal, true, markdown, "replacement", 2_950).await;
+    let mut confirm = confirmation(draft.revision);
+    confirm.survey_id = draft.source_survey_id.clone();
+    storage
+        .confirm_requirement_plan(&idempotency("confirm-replacement"), &confirm, 3_000)
+        .await
+        .unwrap();
+
+    let dispatch = claim(&storage, main_run_id, "dispatch-replacement", 3_100).await;
+    let binding = &dispatch.run.input["requirement_plan_binding"];
+    assert_eq!(binding["state"], "confirmed_ready");
+    assert_eq!(binding["confirmed_for_this_run"], true);
+    assert_eq!(binding["source_survey_id"], draft.source_survey_id);
+    assert_eq!(binding["source_task_id"], replacement.tasks[0].task_id);
+    assert_eq!(
+        dispatch.run.input["task_graph_recovery"]["tasks"],
+        json!([])
+    );
+    assert_eq!(
+        dispatch.run.input["task_graph_recovery"]["terminal_signature"],
+        signature
+    );
+    assert_eq!(
+        dispatch.run.continuation_input.as_ref().unwrap()["input"]["control_event"]
+            ["resolved_replan_task_ids"],
+        json!([original_task_id]),
+    );
+
+    let mut execution_graph = graph(&started.turn.turn_id, "replacement-execution");
+    execution_graph.tasks[0].input["context_summary"] =
+        json!("Deliver the confirmed revised plan.");
+    let execution = storage
+        .create_task_graph(
+            &idempotency("dispatch-replacement"),
+            &execution_graph,
+            3_200,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        execution.tasks[0].input["requirement_plan"]["snapshot"]["plan_id"],
+        draft.plan_id
+    );
+    assert_eq!(
+        execution.tasks[0].input["requirement_plan"]["snapshot"]["markdown"],
+        markdown
+    );
+}
+
+#[tokio::test]
 async fn durable_investigation_cannot_bypass_database_read_only_enforcement() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut project = conversation("investigation-chat");
