@@ -104,7 +104,6 @@ async fn install_plan_first_policy(runtime: &LocalAgentRuntime, activate: bool) 
         task_policy: Some(LocalPluginTaskPolicy {
             policy_id: "plan-first".into(),
             require_main_chat_task_route: true,
-            require_confirmed_plan_before_execution: true,
             planning_task: LocalPluginPlanningTaskTemplate {
                 required_builtin_kinds: vec![
                     "CodeMaintainerRead".into(),
@@ -297,7 +296,7 @@ fn add_requirement_markers(value: Option<&mut Value>) {
 }
 
 #[tokio::test]
-async fn manifest_task_policy_requires_planning_first_and_applies_declared_template() {
+async fn planning_route_applies_the_declared_capability_template() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, true).await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
@@ -314,7 +313,7 @@ async fn manifest_task_policy_requires_planning_first_and_applies_declared_templ
     let error = preparation_error(executor.execute_tool(&call).await.unwrap());
     assert!(error.contains("decide_task_route"));
 
-    record_task_route(&runtime, "durable_task").await;
+    record_task_route(&runtime, "durable_planning").await;
 
     let planning = json!({
         "title": "Research and plan",
@@ -564,7 +563,6 @@ fn task_route_schema_exposes_all_exact_pending_draft_relations() {
             "confirm_exact",
             "revise_exact",
             "abandon_exact",
-            "unrelated",
             "clarify"
         ])
     );
@@ -602,7 +600,8 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
         "source_conversation_id":"conversation-1"
     });
     let decision = DecideTaskRouteArgs {
-        route: TaskRoute::DurableTask,
+        route: TaskRoute::DurablePlanning,
+        task_kind: None,
         reason: "the user revised the exact draft".into(),
         workflow: Some(WorkflowDecision {
             relation: WorkflowRelation::ReviseExact,
@@ -611,6 +610,7 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
             markdown_sha256: "a".repeat(64),
             binding_version: 7,
             current_user_quote: "但不要推送".into(),
+            revision_instruction: Some("Remove the remote push from the plan".into()),
         }),
     };
     assert_eq!(
@@ -619,12 +619,24 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
     );
     let missing_relation = DecideTaskRouteArgs {
         route: TaskRoute::DirectResponse,
-        reason: "the model omitted the Host workflow decision".into(),
+        task_kind: None,
+        reason: "answer a status question about pending work".into(),
         workflow: None,
     };
-    assert!(validate_workflow_decision(&parent, &missing_relation)
+    assert_eq!(validate_workflow_decision(&parent, &missing_relation).unwrap(), None);
+    assert_eq!(
+        TaskCreationDirective::for_run(&parent, TaskRoute::ResumePlan, None, None),
+        TaskCreationDirective::AwaitingConfirmation,
+    );
+    assert_eq!(
+        TaskCreationDirective::for_run(&parent, TaskRoute::DurableExecution, None, None),
+        TaskCreationDirective::Execution,
+    );
+    let mut missing_change = decision.clone();
+    missing_change.workflow.as_mut().unwrap().revision_instruction = None;
+    assert!(validate_workflow_decision(&parent, &missing_change)
         .unwrap_err()
-        .contains("requires an explicit exact workflow relation"));
+        .contains("revision_instruction"));
 
     let mut historical_assistant_quote = decision;
     historical_assistant_quote
@@ -656,7 +668,8 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
         TaskCreationDirective::for_run(
             &parent,
             TaskRoute::DurableTask,
-            Some(WorkflowRelation::ConfirmExact)
+            Some(WorkflowRelation::ConfirmExact),
+            None,
         ),
         TaskCreationDirective::Execution
     );
@@ -664,7 +677,8 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
         TaskCreationDirective::for_run(
             &parent,
             TaskRoute::DurableTask,
-            Some(WorkflowRelation::Unrelated)
+            Some(WorkflowRelation::Unrelated),
+            None,
         ),
         TaskCreationDirective::Planning
     );
@@ -674,7 +688,7 @@ async fn pending_draft_relation_requires_exact_host_identity_and_current_user_qu
         WorkflowRelation::Clarify,
     ] {
         assert_eq!(
-            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, Some(relation)),
+            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, Some(relation), None),
             TaskCreationDirective::AwaitingConfirmation
         );
     }
@@ -759,7 +773,7 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_c
         "state": "pending_draft"
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
 
     assert_eq!(directive, TaskCreationDirective::AwaitingConfirmation);
     assert_eq!(directive.task_kind(), None);
@@ -782,11 +796,12 @@ async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() 
         "state": "consumed"
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
 
     assert_eq!(directive, TaskCreationDirective::Planning);
     let stale_relation = DecideTaskRouteArgs {
         route: TaskRoute::DurableTask,
+        task_kind: None,
         reason: "the current request needs new planning".into(),
         workflow: Some(WorkflowDecision {
             relation: WorkflowRelation::ReviseExact,
@@ -795,6 +810,7 @@ async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() 
             markdown_sha256: "a".repeat(64),
             binding_version: 1,
             current_user_quote: "plan this".into(),
+            revision_instruction: None,
         }),
     };
     assert_eq!(
@@ -868,7 +884,7 @@ async fn replan_recovery_overrides_an_old_confirmed_plan() {
         }]
     });
 
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None);
+    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
 
     assert_eq!(directive, TaskCreationDirective::Planning);
     assert_eq!(directive.task_kind(), Some(TaskKind::Planning));
@@ -905,7 +921,7 @@ async fn native_plan_dispatch_supersedes_the_old_route_relation_but_not_a_fresh_
         Some(WorkflowRelation::ReviseExact),
     ] {
         assert_eq!(
-            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, relation),
+            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, relation, None),
             TaskCreationDirective::Execution,
         );
     }
@@ -914,7 +930,8 @@ async fn native_plan_dispatch_supersedes_the_old_route_relation_but_not_a_fresh_
         TaskCreationDirective::for_run(
             &parent,
             TaskRoute::DurableTask,
-            Some(WorkflowRelation::Unrelated)
+            Some(WorkflowRelation::Unrelated),
+            None,
         ),
         TaskCreationDirective::Planning,
     );
@@ -927,7 +944,7 @@ async fn native_plan_dispatch_supersedes_the_old_route_relation_but_not_a_fresh_
         }]
     });
     assert_eq!(
-        TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None),
+        TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None),
         TaskCreationDirective::Planning,
     );
 }
@@ -2001,7 +2018,7 @@ fn task_model_definitions_are_host_owned_and_closed() {
         .expect("route definition");
     assert_eq!(
         route["parameters"]["properties"]["route"]["enum"],
-        json!(["direct_response", "durable_investigation", "durable_task"])
+        json!(["direct_response", "durable_investigation", "durable_planning", "durable_execution", "resume_plan"])
     );
     assert_eq!(
         create_many["parameters"]["properties"]["tasks"]["maxItems"],

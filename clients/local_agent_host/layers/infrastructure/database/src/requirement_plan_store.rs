@@ -435,16 +435,17 @@ pub(super) async fn confirm(
                     "the plan coordinator is not ready to resume".into(),
                 ));
             }
-            let latest_turn_id: Option<String> = sqlx::query_scalar(
-                "SELECT turn_id FROM local_conversation_turns WHERE conversation_id = ? \
-                 ORDER BY created_at_unix_ms DESC, rowid DESC LIMIT 1",
+            // A completed conversation turn does not invalidate a human confirmation.
+            // The unique active-turn constraint still prevents resuming alongside another turn.
+            let can_resume_coordinator: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT 1 FROM local_conversation_turns
+                 WHERE conversation_id = ? AND turn_id <> ? AND status = 'running')",
             )
             .bind(&coordinator_conversation_id)
-            .fetch_optional(&mut *connection)
+            .bind(&coordinator_turn_id)
+            .fetch_one(&mut *connection)
             .await
             .db()?;
-            let coordinator_is_latest =
-                latest_turn_id.as_deref() == Some(coordinator_turn_id.as_str());
             sqlx::query("UPDATE local_requirement_plans SET confirmed_at_unix_ms = ?, \
                 lifecycle_status = 'confirmed' \
                 WHERE owner_user_id = ? AND plan_id = ? AND revision = ? AND confirmed_at_unix_ms IS NULL")
@@ -485,7 +486,7 @@ pub(super) async fn confirm(
                 now,
             )
             .await?;
-            if coordinator_is_latest && plan_confirmation_resumes(&mut connection, &source).await? {
+            if can_resume_coordinator && plan_confirmation_resumes(&mut connection, &source).await? {
                 let mut binding = latest_workflow_binding_for_scope(
                     &mut connection,
                     &plan.owner_user_id,
@@ -1123,9 +1124,11 @@ pub(super) async fn freeze_for_graph(
         validate_read_only_investigation_graph(graph)?;
         return reject_unbound_snapshot(graph);
     }
-    let requires_confirmed_plan = plugin_task_policies
-        .iter()
-        .any(|policy| policy.require_confirmed_plan_before_execution);
+    if route == Some("durable_execution") {
+        // The model selected an independent execution. The conversation's draft
+        // is not its execution contract and must not be consumed here.
+        return reject_unbound_snapshot(graph);
+    }
     let planning_tasks = graph
         .tasks
         .iter()
@@ -1179,9 +1182,23 @@ pub(super) async fn freeze_for_graph(
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(source_run_id.clone()))?;
     let bound = source.input.get("requirement_plan");
-    let bound_survey_id = source
-        .input
-        .pointer("/requirement_plan_binding/source_survey_id")
+    // A new execution request can coexist with a completed workflow in the same conversation.
+    let direct_execution = route == Some("durable_task")
+        && route_arguments
+            .as_ref()
+            .and_then(|arguments| arguments.get("task_kind"))
+            .and_then(Value::as_str)
+            == Some("execution");
+    let binding = source.input.get("requirement_plan_binding");
+    let bound_survey_id = binding
+        .filter(|binding| {
+            !direct_execution
+                || !matches!(
+                    binding.get("state").and_then(Value::as_str),
+                    Some("consumed" | "abandoned" | "superseded")
+                )
+        })
+        .and_then(|binding| binding.get("source_survey_id"))
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty());
     let bound_plan_id = bound
@@ -1229,7 +1246,7 @@ pub(super) async fn freeze_for_graph(
         let bound_binding_version = binding
             .and_then(|value| value.get("binding_version"))
             .and_then(Value::as_u64);
-        let exact_route_confirmation = route == Some("durable_task")
+        let exact_route_confirmation = matches!(route, Some("resume_plan" | "durable_task"))
             && route_record
                 .as_ref()
                 .and_then(|(_, relation)| relation.as_deref())
@@ -1449,12 +1466,6 @@ pub(super) async fn freeze_for_graph(
         .db()?;
         if count > 0 {
             return Err(ClientStorageError::Conflict("publish a requirement plan with requirement_plan_save and wait for the user's confirmation before creating Tasks".into()));
-        }
-        if requires_confirmed_plan {
-            return Err(ClientStorageError::Conflict(
-                "an active Plugin task policy requires a planning Task before execution Tasks"
-                    .into(),
-            ));
         }
         reject_unbound_snapshot(graph)?;
     }
@@ -1734,7 +1745,7 @@ fn validate_read_only_investigation_graph(
         });
     if unsafe_option {
         return Err(ClientStorageError::InvalidState(
-            "durable_investigation is project-read only; commands, writes, Plugins and external MCP require a confirmed plan"
+            "durable_investigation is project-read only; commands, writes, Plugins and external MCP require an execution route"
                 .into(),
         ));
     }

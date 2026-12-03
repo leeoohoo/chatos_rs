@@ -88,13 +88,13 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": DECIDE_TASK_ROUTE_TOOL,
-            "description": "Make the Host-auditable routing decision required by an active workflow Plugin before Main Chat completes. Choose durable_investigation only when the requested outcome is a read-only evidence report that needs project inspection but no mutation, command execution, Plugin, external MCP, or follow-up implementation. Choose durable_task for plans, changes, commands, Plugins, multi-stage work, or tracked execution that must follow the confirmed-plan workflow. Choose direct_response only when Main Chat can fully answer without a Task. Decide semantically, never by keyword matching. Follow the Host-provided next_action.",
+            "description": "Make the Host-auditable routing decision required by an active workflow Plugin before Main Chat completes. Choose durable_investigation only when the requested outcome is a read-only evidence report that needs project inspection but no mutation, command execution, Plugin, external MCP, or follow-up implementation. Choose durable_planning to produce a proposal, durable_execution to carry out an authorized request directly, or resume_plan to use the current plan as the execution contract. Choose direct_response only when Main Chat can fully answer without a Task. Decide semantically, never by keyword matching. Follow the Host-provided next_action.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "route": {
                         "type": "string",
-                        "enum": ["direct_response", "durable_investigation", "durable_task"]
+                        "enum": ["direct_response", "durable_investigation", "durable_planning", "durable_execution", "resume_plan"]
                     },
                     "reason": {
                         "type": "string",
@@ -104,17 +104,23 @@ pub fn task_model_tools() -> Vec<Value> {
                     },
                     "workflow": {
                         "type": "object",
-                        "description": "Required when Host workflow state exposes a pending draft and the current message confirms, revises, abandons, supersedes, or needs clarification about that exact draft. Identity fields must exactly match the Host binding. current_user_quote must be copied from the current user message; historical assistant text is invalid.",
+                        "description": "Supply only when the current message acts on the exact Host-bound draft. For a status question or a separate request, omit workflow. Identity fields must exactly match the Host binding. current_user_quote must be copied from the current user message; historical assistant text is invalid. Use revise_exact only when the user changes an identifiable goal, scope, constraint, or acceptance condition. A status question or a repeated instruction to execute the same work does not revise the draft.",
                         "properties": {
                             "relation": {
                                 "type": "string",
-                                "enum": ["confirm_exact", "revise_exact", "abandon_exact", "unrelated", "clarify"]
+                                "enum": ["confirm_exact", "revise_exact", "abandon_exact", "clarify"]
                             },
                             "plan_id": {"type": "string", "minLength": 1},
                             "revision": {"type": "integer", "minimum": 1},
                             "markdown_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                             "binding_version": {"type": "integer", "minimum": 1},
-                            "current_user_quote": {"type": "string", "minLength": 1, "maxLength": 1000}
+                            "current_user_quote": {"type": "string", "minLength": 1, "maxLength": 1000},
+                            "revision_instruction": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2000,
+                                "description": "Required for revise_exact with durable_planning. Describe the concrete change requested in the quoted user message."
+                            }
                         },
                         "required": ["relation", "plan_id", "revision", "markdown_sha256", "binding_version", "current_user_quote"],
                         "additionalProperties": false
@@ -134,7 +140,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "task_kind": {
                         "type": "string",
                         "enum": ["planning", "execution"],
-                        "description": "Optional compatibility hint. After decide_task_route, the Host derives the authoritative Task kind from the recorded route and confirmed-plan state. Omit this field normally; an explicit conflicting value is rejected before any Task is created."
+                        "description": "Optional compatibility hint. After decide_task_route, the Host uses the selected Task kind and the current workflow state. Omit this field normally; an explicit conflicting value is rejected before any Task is created."
                     },
                     "after_plan_confirmation": {
                         "type": "string",

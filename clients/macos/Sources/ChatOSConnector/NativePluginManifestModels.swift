@@ -236,7 +236,6 @@ struct NativePluginManifest: Decodable, Sendable {
     struct TaskPolicy: Codable, Sendable, Equatable {
         var policyID: String
         var requireMainChatTaskRoute: Bool
-        var requireConfirmedPlanBeforeExecution: Bool
         var planningTask: PlanningTaskTemplate
 
         init(from decoder: Decoder) throws {
@@ -246,16 +245,12 @@ struct NativePluginManifest: Decodable, Sendable {
                 Bool.self,
                 forKey: .requireMainChatTaskRoute
             ) ?? false
-            requireConfirmedPlanBeforeExecution = try container.decodeIfPresent(
-                Bool.self,
-                forKey: .requireConfirmedPlanBeforeExecution
-            ) ?? false
             planningTask = try container.decode(PlanningTaskTemplate.self, forKey: .planningTask)
         }
 
         private enum CodingKeys: String, CodingKey {
             case policyID = "policyId"
-            case requireMainChatTaskRoute, requireConfirmedPlanBeforeExecution, planningTask
+            case requireMainChatTaskRoute, planningTask
         }
     }
 

@@ -90,7 +90,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             .string("continue"), .string("cancel"), .string("replace"), .string("clarify"),
         ]))
     }
-    func testTaskRouteSchemaIncludesStrictReadOnlyInvestigation() throws {
+    func testTaskRouteSchemaIncludesSeparatePlanningExecutionAndResumeRoutes() throws {
         let tool = try XCTUnwrap(
             NativeLocalAgentPlatformToolCatalog.capabilityTools.first { value in
                 guard case let .object(object) = value else { return false }
@@ -105,8 +105,9 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
         }
         XCTAssertEqual(route["enum"], .array([
             .string("direct_response"), .string("durable_investigation"),
-            .string("durable_task"),
+            .string("durable_planning"), .string("durable_execution"), .string("resume_plan"),
         ]))
+        XCTAssertNil(properties["task_kind"])
     }
     func testAcceptanceSchemaUpgradePreservesExistingCapabilityChoicesAndIsIdempotent() throws {
         for name in ["create_task", "create_tasks_with_prerequisites"] {

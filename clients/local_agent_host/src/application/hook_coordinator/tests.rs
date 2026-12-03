@@ -319,7 +319,6 @@ fn plan_first_policy() -> LocalPluginTaskPolicy {
     LocalPluginTaskPolicy {
         policy_id: "plan-first".to_string(),
         require_main_chat_task_route: true,
-        require_confirmed_plan_before_execution: true,
         planning_task: LocalPluginPlanningTaskTemplate {
             required_builtin_kinds: vec![
                 "CodeMaintainerRead".to_string(),

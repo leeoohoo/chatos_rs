@@ -392,7 +392,7 @@ async fn activate_plan_first_policy(storage: &SqliteClientStorage) {
 }
 
 #[tokio::test]
-async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstrap() {
+async fn legacy_manifest_allows_execution_and_keeps_the_planning_template() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut project = conversation("project-chat");
     project.resource = Some(LocalConversationResourceBinding {
@@ -413,11 +413,11 @@ async fn manifest_task_policy_allows_only_a_capability_complete_planning_bootstr
         .as_object_mut()
         .unwrap()
         .remove("requirement_plan");
-    let error = storage
-        .create_task_graph(&idempotency("execution-first"), &execution, 3_000)
+    let mut connection = storage.pool.acquire().await.unwrap();
+    crate::requirement_plan_store::freeze_for_graph(&mut connection, &mut execution, 3_000)
         .await
-        .expect_err("execution must not bypass planning");
-    assert!(error.to_string().contains("planning Task"));
+        .expect("legacy flag cannot require a plan for an independent execution");
+    drop(connection);
 
     let mut incomplete = execution.clone();
     incomplete.graph_id = "graph-incomplete-planning".into();
@@ -1201,6 +1201,26 @@ async fn confirming_from_a_newer_turn_does_not_reopen_the_old_coordinator() {
 }
 
 #[tokio::test]
+async fn confirming_after_a_finished_status_turn_resumes_the_original_coordinator() {
+    let (storage, _) = fixture().await;
+    let newer = start_project_turn(&storage, "project-chat", "status-check", 4_500).await;
+    let status_claim = claim(&storage, &newer.run.run_id, "status-check", 4_600).await;
+    finish(&storage, status_claim, true, "The plan is waiting for confirmation", "status-check", 4_700)
+        .await;
+
+    let confirmed = storage
+        .confirm_requirement_plan(&idempotency("confirm-after-status"), &confirmation(1), 5_000)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.confirmed_at_unix_ms, Some(5_000));
+    let original = storage.get_run("run-proposal").await.unwrap().unwrap();
+    assert_eq!(original.status, LocalAgentRunStatus::ContinuationReady);
+    assert_eq!(original.input["requirement_plan"]["plan_id"], confirmed.plan_id);
+    let status_run = storage.get_run(&newer.run.run_id).await.unwrap().unwrap();
+    assert_eq!(status_run.status, LocalAgentRunStatus::Succeeded);
+}
+
+#[tokio::test]
 async fn exact_confirmation_from_a_new_turn_authorizes_its_execution_graph() {
     let (storage, plan) = fixture().await;
     let newer = start_project_turn(&storage, "project-chat", "confirm-exact", 4_500).await;
@@ -1212,7 +1232,7 @@ async fn exact_confirmation_from_a_new_turn_authorizes_its_execution_graph() {
         .expect("pending draft binding");
     assert_eq!(binding["state"], "pending_draft");
     let route_arguments = json!({
-        "route": "durable_task",
+        "route": "resume_plan",
         "reason": "the current user explicitly confirms the exact draft",
         "workflow": {
             "relation": "confirm_exact",
@@ -1562,6 +1582,13 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
         13_000,
     )
     .await;
+    // The previous work has finished before the user makes the new request.
+    sqlx::query("UPDATE local_tasks SET status = 'succeeded' WHERE graph_id = ?")
+        .bind(&created.graph_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+
     let unrelated = start_project_turn(&storage, "project-chat", "unrelated", 14_000).await;
     assert!(unrelated.run.input.get("requirement_plan").is_none());
     assert_eq!(
@@ -1580,6 +1607,16 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
             .expect_err("consumed plan must not authorize unrelated work");
     assert!(error.to_string().contains("already consumed"));
     drop(connection);
+
+    record_independent_execution_route(&storage, &unrelated.run.run_id).await;
+    let mut direct = graph(&unrelated.turn.turn_id, "direct-execution");
+    direct.tasks[0].input.as_object_mut().unwrap().remove("requirement_plan");
+    let created = storage
+        .create_task_graph(&idempotency("direct-execution"), &direct, 15_200)
+        .await
+        .unwrap();
+    assert!(created.tasks[0].input.get("requirement_plan").is_none());
+
     let binding_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
             .bind(&plan.plan_id)
@@ -1587,6 +1624,26 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
             .await
             .unwrap();
     assert_eq!(binding_count, 1);
+}
+
+async fn record_independent_execution_route(storage: &SqliteClientStorage, run_id: &str) {
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+         invocation_id,run_id,batch_id,call_id,tool_name,execution_route,arguments_json,\
+         side_effecting,requires_approval,approval_status,status,result_json,error_text,\
+         version,created_at_unix_ms,updated_at_unix_ms) \
+         VALUES('route-direct-execution',?,'batch-route','call-route',?,'shared',?,\
+         0,0,'not_required','succeeded','{}',NULL,2,15100,15100)",
+    )
+    .bind(run_id)
+    .bind(chatos_local_agent_protocol::LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
+    .bind(json!({
+        "route": "durable_execution",
+        "reason": "The user requested a separate execution Task"
+    }).to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1616,6 +1673,35 @@ async fn a_new_turn_binds_the_pending_draft_without_inheriting_execution_authori
         next.run.input["requirement_plan_binding"]["context_authority"],
         "host_workflow_state_non_authorizing_candidate"
     );
+}
+
+#[tokio::test]
+async fn independent_execution_preserves_the_unconfirmed_draft() {
+    let (storage, plan) = fixture().await;
+    let next = start_project_turn(&storage, "project-chat", "independent", 5_000).await;
+    record_independent_execution_route(&storage, &next.run.run_id).await;
+    let mut direct = graph(&next.turn.turn_id, "independent");
+    direct.tasks[0].input.as_object_mut().unwrap().remove("requirement_plan");
+    let created = storage
+        .create_task_graph(&idempotency("independent"), &direct, 15_200)
+        .await
+        .unwrap();
+
+    assert!(created.tasks[0].input.get("requirement_plan").is_none());
+    let stored = storage
+        .get_requirement_plan("user-1", &plan.source_survey_id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, plan);
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM local_requirement_workflow_heads WHERE plan_id = ?",
+    )
+    .bind(&plan.plan_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "pending_draft");
 }
 
 #[tokio::test]

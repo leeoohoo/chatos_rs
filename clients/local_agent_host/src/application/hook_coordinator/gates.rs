@@ -454,6 +454,7 @@ impl LocalHookCoordinator {
         if let Some(directive) = directive {
             let planning = match directive {
                 TaskCreationDirective::DirectResponse
+                | TaskCreationDirective::AwaitingPlanSelection
                 | TaskCreationDirective::AwaitingPlanning
                 | TaskCreationDirective::AwaitingConfirmation => return Ok(None),
                 TaskCreationDirective::Planning => true,
@@ -476,11 +477,11 @@ impl LocalHookCoordinator {
         let (reason, guidance) = match directive {
             Some(TaskCreationDirective::Planning) => (
                 "planning_task_creation_required",
-                "Activate the task orchestration Skill, then call create_task for one Planning Task. Omit task_kind; the Host selects planning. Its deliverable is a proposal for confirmation. The Host supplies its Requirement Survey capabilities.",
+                "Activate the task orchestration Skill, then call create_task for one Planning Task. The recorded route is planning. Its deliverable is a proposal for confirmation. The Host supplies its Requirement Survey capabilities.",
             ),
             Some(TaskCreationDirective::Execution) => (
                 "execution_task_creation_required",
-                "Activate the task orchestration Skill and create the execution Task or Task graph bound to the current confirmed plan.",
+                "Activate the task orchestration Skill and create the execution Task or Task graph for the requested work. Use the Host-bound plan when the Run provides one.",
             ),
             Some(TaskCreationDirective::ReadOnlyExecution) =>
             (
@@ -490,7 +491,7 @@ impl LocalHookCoordinator {
             _ =>
             (
                 "task_route_decision_required",
-                "An active workflow Plugin requires an auditable semantic route before Main Chat can finish. Call decide_task_route exactly once. Choose direct_response when Main Chat can fully answer without a Task; durable_investigation for one strictly read-only project evidence report; durable_task for plans, changes, commands, Plugins, or multi-stage execution. Never decide by keyword matching. Follow the Host-provided next_action.",
+                "An active workflow Plugin requires an auditable semantic route before Main Chat can finish. Call decide_task_route exactly once. Choose direct_response when Main Chat can fully answer without a Task; durable_investigation for one strictly read-only project evidence report; durable_planning for a new proposal, durable_execution for separately authorized work, or resume_plan when the work should use the current plan. Decide from the user’s intent and project context. Follow the Host-provided next_action.",
             ),
         };
         Ok(Some(workflow_completion_outcome(

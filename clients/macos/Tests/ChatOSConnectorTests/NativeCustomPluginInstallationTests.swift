@@ -28,7 +28,6 @@ struct NativeCustomPluginInstallationTests {
         let policy = try #require(imported.manifest.workflow?.taskPolicy)
         #expect(policy.policyID == "plan-first")
         #expect(policy.requireMainChatTaskRoute)
-        #expect(policy.requireConfirmedPlanBeforeExecution)
         #expect(policy.planningTask.requiresExecution)
         #expect(Set(policy.planningTask.requiredBuiltinKinds) == [
             "CodeMaintainerRead",

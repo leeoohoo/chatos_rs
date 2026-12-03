@@ -1,8 +1,8 @@
 {
   "schemaVersion": 3,
   "name": "plan-loop",
-  "version": "0.1.6",
-  "description": "Plan-first task orchestration with requirement discovery and autonomous blocker recovery.",
+  "version": "0.1.7",
+  "description": "Task orchestration with optional planning, requirement discovery, and autonomous blocker recovery.",
   "author": {
     "name": "Chatos"
   },
@@ -28,7 +28,6 @@
     "taskPolicy": {
       "policyId": "plan-first",
       "requireMainChatTaskRoute": true,
-      "requireConfirmedPlanBeforeExecution": true,
       "planningTask": {
         "requiresExecution": true,
         "requiredBuiltinKinds": [
@@ -41,8 +40,8 @@
   },
   "interface": {
     "displayName": "Plan Loop",
-    "shortDescription": "Plan first, keep tasks moving.",
-    "longDescription": "Creates a requirement-aware planning task before execution work, keeps every task bound to the confirmed plan, and recovers technical blockers before asking the user.",
+    "shortDescription": "Choose planning or execution based on the work.",
+    "longDescription": "Guides the agent to execute clear requests directly and plan when the work calls for it. Uses Requirement Survey for decisions that need the user and helps recover from technical blockers.",
     "developerName": "Chatos",
     "category": "Productivity",
     "capabilities": [

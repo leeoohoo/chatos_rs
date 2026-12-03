@@ -24,8 +24,6 @@ pub struct LocalPluginTaskPolicy {
     pub policy_id: String,
     #[serde(default, alias = "requireMainChatTaskRoute")]
     pub require_main_chat_task_route: bool,
-    #[serde(default, alias = "requireConfirmedPlanBeforeExecution")]
-    pub require_confirmed_plan_before_execution: bool,
     #[serde(alias = "planningTask")]
     pub planning_task: LocalPluginPlanningTaskTemplate,
 }
@@ -421,7 +419,6 @@ mod tests {
         bundle.task_policy = Some(LocalPluginTaskPolicy {
             policy_id: "plan-first".to_string(),
             require_main_chat_task_route: true,
-            require_confirmed_plan_before_execution: true,
             planning_task: LocalPluginPlanningTaskTemplate {
                 required_builtin_kinds: vec![
                     "AskUser".to_string(),

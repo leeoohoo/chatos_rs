@@ -27,6 +27,7 @@ pub(super) async fn validate_task_contracts(
     executor: &LocalTaskToolExecutor,
     parent: &LocalAgentRunRecord,
     conversation_id: &str,
+    use_bound_plan: bool,
     requirements: &mut [TaskRequirement],
     tasks: &[TaskContractView<'_>],
 ) -> Result<(), String> {
@@ -43,9 +44,9 @@ pub(super) async fn validate_task_contracts(
     let current_message = current_message_id
         .as_deref()
         .zip(source_user_message(parent));
-    let confirmed_plan_markdown = parent
-        .input
-        .get("requirement_plan")
+    let confirmed_plan_markdown = use_bound_plan
+        .then(|| parent.input.get("requirement_plan"))
+        .flatten()
         .filter(|plan| {
             plan.get("confirmed_at_unix_ms")
                 .is_some_and(|confirmed| !confirmed.is_null())

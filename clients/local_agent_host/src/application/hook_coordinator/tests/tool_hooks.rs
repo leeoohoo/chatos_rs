@@ -435,8 +435,13 @@ async fn read_only_investigation_task_satisfies_the_workflow_gate_without_a_plan
 }
 
 #[tokio::test]
-async fn planning_task_with_implicit_kind_satisfies_the_workflow_gate() {
-    workflow_handoff_through_schedulers("durable_task", "planning").await;
+async fn model_selected_planning_satisfies_the_workflow_gate() {
+    workflow_handoff_through_schedulers("durable_planning", "planning").await;
+}
+
+#[tokio::test]
+async fn model_selected_execution_schedules_without_a_requirement_plan() {
+    workflow_handoff_through_schedulers("durable_execution", "execution").await;
 }
 
 #[tokio::test]
@@ -509,7 +514,10 @@ impl LocalAgentProfile for WorkflowHandoffModel {
     async fn execute_step(&self, claim: &LocalAgentRunClaim) -> Result<LocalAgentStepOutcome, String> {
         use crate::application::task_tool_definitions::WAIT_FOR_TASK_COMPLETION_TOOL;
         let (tool_name, arguments) = match claim.run.iteration {
-            1 => (DECIDE_TASK_ROUTE_TOOL, json!({"route": self.route, "reason": "plan-first fixture"})),
+            1 => (
+                DECIDE_TASK_ROUTE_TOOL,
+                json!({"route": self.route, "reason": "workflow fixture"}),
+            ),
             2 => (CREATE_TASK_TOOL, json!({
                 "title": "Inspect project evidence",
                 "objective": "Inspect the current project evidence and deliver the requested report",
@@ -578,7 +586,10 @@ async fn start_workflow_handoff_turn(runtime: &LocalAgentRuntime) {
     ))).await.expect("start workflow turn");
 }
 
-async fn workflow_handoff_through_schedulers(route: &'static str, expected_kind: &str) {
+async fn workflow_handoff_through_schedulers(
+    route: &'static str,
+    expected_kind: &str,
+) {
     use crate::application::{
         task_process_tools::{LocalTaskProcessToolExecutor, TASK_OUTCOME_REPORT_TOOL},
         task_tool_definitions::WAIT_FOR_TASK_COMPLETION_TOOL, task_tools::LocalTaskToolExecutor,
