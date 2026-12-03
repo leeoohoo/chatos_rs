@@ -190,7 +190,7 @@ async fn model_config_rehydrates_from_sqlite_and_resolves_secret_only_on_demand(
     assert!(Arc::ptr_eq(&runtime.runner, &runner));
     assert_eq!(runtime.model_config.api_key, "resolved-secret");
     assert_eq!(runtime.model_config.model, "model-a");
-    assert_eq!(runtime.model_config.max_output_tokens, Some(4096));
+    assert_eq!(runtime.model_config.max_output_tokens, None);
     assert_eq!(
         runtime.model_config.responses_compaction_threshold,
         Some(170_000)
@@ -204,34 +204,6 @@ async fn model_config_rehydrates_from_sqlite_and_resolves_secret_only_on_demand(
     assert!(runtime.model_config.previous_response_id.is_none());
     assert!(runtime.model_config.request_cwd.is_none());
     assert_eq!(credentials.resolutions.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn model_config_without_an_output_limit_uses_the_local_agent_safety_default() {
-    let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
-            .await
-            .expect("storage"),
-    );
-    let runner = Arc::new(ContextualTurnRunner::new(AiRuntime::default(), None));
-    let credentials = Arc::new(Credentials {
-        resolutions: AtomicUsize::new(0),
-    });
-    let control_plane =
-        LocalControlPlaneSnapshot::new().with_model_store(storage, runner, credentials);
-    let mut snapshot = model_snapshot();
-    snapshot.max_output_tokens = None;
-    control_plane
-        .publish_model_config(&snapshot)
-        .await
-        .expect("publish model config");
-
-    let runtime = control_plane
-        .resolve_model_runtime(OWNER, "default", "revision-1")
-        .await
-        .expect("resolve runtime");
-
-    assert_eq!(runtime.model_config.max_output_tokens, Some(16_384));
 }
 
 fn model_snapshot() -> LocalModelConfigSnapshot {
@@ -276,10 +248,11 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
     );
     let old = model_snapshot();
     control.publish_model_config(&old).await.unwrap();
-    let runtime = control
+    let mut runtime = control
         .resolve_model_runtime(OWNER, "default", "revision-1")
         .await
         .unwrap();
+    runtime.model_config.max_output_tokens = old.max_output_tokens;
     control
         .publish_model_runtime(OWNER, "default", "cached-old", runtime)
         .unwrap();
@@ -287,7 +260,8 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
     current.model_config_revision = "revision-2".into();
     current.model_capability_revision = "current-shared-capacity".into();
     current.context_window_tokens = 913_777;
-    current.output_reserve_tokens = 113_777;
+    current.output_reserve_tokens = 3_777;
+    current.max_output_tokens = None;
     current.tokenizer_id = None;
     current.model = "other-model-settings".into();
     control.publish_model_config(&current).await.unwrap();
@@ -297,10 +271,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
             .await
             .unwrap();
         assert_eq!(runtime.model_config.model, old.model);
-        assert_eq!(
-            runtime.model_config.max_output_tokens,
-            old.max_output_tokens
-        );
+        assert_eq!(runtime.model_config.max_output_tokens, None);
         assert_eq!(
             runtime.model_config.model_capability_revision,
             current.model_capability_revision

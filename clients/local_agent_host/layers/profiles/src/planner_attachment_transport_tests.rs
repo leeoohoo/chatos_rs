@@ -23,6 +23,7 @@ impl LocalModelRuntimeResolver for LoopbackModel {
             "gpt",
         )
         .with_responses_support(self.responses)
+        .with_max_output_tokens(Some(8_192))
         .with_max_transient_retries(Some(0));
         model_config.supports_images = Some(true);
         model_config.model_capability_revision = "test-capability-v1".to_string();
@@ -129,6 +130,10 @@ async fn attachment_pixels_reach_actual_http_for_both_profiles_and_legacy_protoc
                 .await
                 .unwrap();
             let payload = server.join().unwrap();
+            assert!(
+                payload.get("max_output_tokens").is_none(),
+                "a configured output limit must be omitted for both local profiles"
+            );
             let messages = payload["input"].as_array().unwrap_or_else(|| {
                 panic!(
                     "missing message array (responses={responses}); payload keys: {:?}",

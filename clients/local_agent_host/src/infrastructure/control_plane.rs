@@ -19,11 +19,6 @@ use std::{
 
 type RevisionKey = (String, String, String);
 
-// Local task runs can legitimately emit sizeable structured tool arguments, but
-// leaving the provider limit unset allows a malformed response to stream
-// indefinitely while still satisfying the inactivity watchdog.
-const DEFAULT_LOCAL_AGENT_MAX_OUTPUT_TOKENS: i64 = 16_384;
-
 #[async_trait]
 pub trait LocalModelCredentialResolver: Send + Sync {
     /// Resolves one native credential-store reference for a single model
@@ -156,6 +151,8 @@ impl LocalControlPlaneSnapshot {
         model_config_ref: &str,
         mut runtime: TransientLocalModelRuntime,
     ) -> Result<TransientLocalModelRuntime, String> {
+        let config = &mut runtime.model_config;
+        config.max_output_tokens = None;
         if let Some(store) = &self.model_store {
             // These fields transport Configuration Center's shared capacity. They are
             // live policy, not frozen model parameters: an old Run must not keep sending
@@ -165,7 +162,6 @@ impl LocalControlPlaneSnapshot {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "current published capacity is not synchronized".to_string())?;
-            let config = &mut runtime.model_config;
             config.model_capability_revision = current.model_capability_revision;
             config.context_window_tokens = usize::try_from(current.context_window_tokens)
                 .map_err(|_| "context_window_tokens does not fit this platform".to_string())?;
@@ -355,11 +351,7 @@ fn decode_model_config(
         supports_images: snapshot.supports_images,
         instructions: snapshot.instructions,
         temperature: snapshot.temperature,
-        max_output_tokens: Some(
-            snapshot
-                .max_output_tokens
-                .unwrap_or(DEFAULT_LOCAL_AGENT_MAX_OUTPUT_TOKENS),
-        ),
+        max_output_tokens: snapshot.max_output_tokens,
         thinking_level: snapshot.thinking_level,
         prompt_cache_key: None,
         previous_response_id: None,

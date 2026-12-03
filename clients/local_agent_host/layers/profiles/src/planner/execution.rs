@@ -18,6 +18,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 &claim.run.model_config_revision,
             )
             .await?;
+        transient.model_config.max_output_tokens = None;
         transient.model_config.validate_model_capability()?;
         apply_run_thinking_level(&mut transient.model_config, &claim.run.input)?;
         let mut capabilities = self
@@ -458,7 +459,9 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .with_record_options(memory.record_options.clone())
                 .with_user_record(memory.user_record.clone());
         }
-        let request = spec.into_contextual_turn_request();
+        let mut request = spec.into_contextual_turn_request();
+        // Use the provider's output limit for local chat and task requests.
+        request.model_request.max_output_tokens = None;
         Ok(PreparedLocalAiStep {
             runner: transient.runner,
             request,
