@@ -53,13 +53,18 @@ struct RootView: View {
             WorkspaceToolbar(model: model)
         }
         .tint(.accentColor)
-        .sheet(isPresented: $model.isNotepadPresented) {
-            NotepadSheet(
-                service: model.notepadService,
-                eventHub: model.localAgentEventHub,
-                ownerUserID: model.localProjectOwnerUserID
-            ) {
-                model.isNotepadPresented = false
+        .disabled(model.isNotepadPresented)
+        .accessibilityHidden(model.isNotepadPresented)
+        .overlay {
+            if model.isNotepadPresented {
+                // Keep the modal in the workspace's native full-screen Space.
+                NotepadSheet(
+                    service: model.notepadService,
+                    eventHub: model.localAgentEventHub,
+                    ownerUserID: model.localProjectOwnerUserID
+                ) {
+                    model.isNotepadPresented = false
+                }
             }
         }
     }
@@ -165,6 +170,7 @@ struct WorkspaceToolbar: ToolbarContent {
                 Image(systemName: "note.text")
             }
             .help(model.localized("打开记事本", english: "Open Notepad"))
+            .disabled(model.isNotepadPresented)
 
             Menu {
                 Button {
@@ -183,6 +189,7 @@ struct WorkspaceToolbar: ToolbarContent {
                 Image(systemName: "person.crop.circle")
             }
             .help(model.localized("账号", english: "Account"))
+            .disabled(model.isNotepadPresented)
         }
     }
 }

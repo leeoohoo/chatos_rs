@@ -10,7 +10,8 @@ struct NotepadSheet: View {
     @State private var prompt: NotepadPrompt?
     @State private var promptText = ""
     @State private var deleteTarget: NotepadDeleteTarget?
-    @StateObject private var fullScreen = WindowFullscreenCoordinator()
+    @State private var isExpanded = false
+    @FocusState private var isSearchFocused: Bool
     private let eventHub: NativeLocalAgentEventHub?
     private let ownerUserID: String?
     let onClose: () -> Void
@@ -28,6 +29,26 @@ struct NotepadSheet: View {
     }
 
     var body: some View {
+        GeometryReader { geometry in
+            let margin: CGFloat = isExpanded ? 0 : 24
+            let width = isExpanded ? geometry.size.width : min(1_300, geometry.size.width - 2 * margin)
+            let height = isExpanded ? geometry.size.height : min(840, geometry.size.height - 2 * margin)
+
+            ZStack {
+                Color.black.opacity(0.24)
+                    .accessibilityHidden(true)
+                content
+                    .frame(width: max(0, width), height: max(0, height))
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .clipShape(.rect(cornerRadius: isExpanded ? 0 : 12))
+                    .shadow(radius: isExpanded ? 0 : 20)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
+            }
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -38,11 +59,9 @@ struct NotepadSheet: View {
                     .frame(minWidth: 720)
             }
         }
-        .frame(minWidth: 1_120, idealWidth: 1_300, minHeight: 720, idealHeight: 840)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .background(WindowFullscreenReader(coordinator: fullScreen))
         .environment(\.locale, model.interfaceLocale)
         .task {
+            isSearchFocused = true
             viewModel.interfaceLanguage = model.interfaceLanguage
             await viewModel.load()
             while !Task.isCancelled {
@@ -101,9 +120,6 @@ struct NotepadSheet: View {
         } message: {
             Text(deleteTarget?.message(language: model.interfaceLanguage) ?? "")
         }
-        .interactiveDismissDisabled(
-            viewModel.isDirty || viewModel.isSaving || viewModel.isUploadingImage
-        )
     }
 
     private var header: some View {
@@ -116,12 +132,12 @@ struct NotepadSheet: View {
             }
             Spacer()
             Button(
-                fullScreen.isFullScreen ? "退出全屏" : "全屏",
-                systemImage: fullScreen.isFullScreen
+                isExpanded ? "退出全屏" : "全屏",
+                systemImage: isExpanded
                     ? "arrow.down.right.and.arrow.up.left"
                     : "arrow.up.left.and.arrow.down.right"
             ) {
-                fullScreen.toggle()
+                isExpanded.toggle()
             }
             .keyboardShortcut("f", modifiers: [.control, .command])
             Button("刷新", systemImage: "arrow.clockwise") {
@@ -130,6 +146,7 @@ struct NotepadSheet: View {
             .disabled(viewModel.isLoading)
             Button("关闭") { close() }
                 .keyboardShortcut(.cancelAction)
+                .disabled(viewModel.isSaving || viewModel.isUploadingImage)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -141,6 +158,7 @@ struct NotepadSheet: View {
             VStack(spacing: 10) {
                 TextField("搜索标题或文件夹", text: $viewModel.searchQuery)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isSearchFocused)
 
                 HStack {
                     Text(model.localized(
@@ -445,9 +463,9 @@ struct NotepadSheet: View {
     }
 
     private func close() {
+        guard !viewModel.isSaving, !viewModel.isUploadingImage else { return }
         Task {
             if viewModel.isDirty, !(await viewModel.save()) { return }
-            fullScreen.exitFullScreen()
             onClose()
         }
     }
