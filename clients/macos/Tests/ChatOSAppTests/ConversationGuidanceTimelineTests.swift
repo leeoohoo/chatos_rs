@@ -118,6 +118,45 @@ final class ConversationGuidanceTimelineTests: XCTestCase {
         ])
     }
 
+    func testOptimisticTurnUsesTimestampUntilHostAssignsGlobalOrdinal() {
+        func message(
+            _ id: String,
+            _ time: Double,
+            _ role: ChatMessage.Role,
+            _ ordinal: UInt64? = nil
+        ) -> ChatMessage {
+            .init(
+                id: id, role: role, text: id,
+                createdAt: Date(timeIntervalSince1970: time), storageOrdinal: ordinal
+            )
+        }
+        let persisted = ConversationTurn(
+            id: "persisted", sessionID: "session-1", sequence: 1, revision: 3,
+            userMessage: message("user-1", 1, .user, 1),
+            assistantReplies: [
+                .init(message: message("reply-1", 2, .assistant, 20)),
+                .init(message: message("reply-2", 3, .assistant, 21)),
+            ],
+            status: .completed, startedAt: Date(timeIntervalSince1970: 1)
+        )
+        let optimistic = ConversationTurn(
+            id: "optimistic", sessionID: "session-1", sequence: 2, revision: 0,
+            userMessage: message("optimistic-user", 4, .user),
+            status: .streaming, startedAt: Date(timeIntervalSince1970: 4)
+        )
+
+        let items = ConversationTimelineItem.build(
+            turns: [persisted, optimistic],
+            promptsByTurnID: [:],
+            unattachedPrompts: []
+        )
+
+        XCTAssertEqual(items.map(\.id), [
+            "persisted", "turn-persisted-reply-reply-1",
+            "turn-persisted-reply-reply-2", "optimistic",
+        ])
+    }
+
     private func build(_ turn: ConversationTurn) -> [ConversationTimelineItem] {
         ConversationTimelineItem.build(turns: [turn], promptsByTurnID: [:], unattachedPrompts: [])
     }

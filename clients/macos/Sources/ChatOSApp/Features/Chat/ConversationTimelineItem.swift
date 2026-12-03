@@ -48,7 +48,13 @@ enum ConversationTimelineItem: Identifiable {
                 messages.append(PositionedMessage(
                     item: .user(turn: turn, isFirst: false),
                     message: turn.userMessage,
-                    fallbackOrdinal: turn.sequence > 0 ? UInt64(turn.sequence) : nil,
+                    // A revision-zero Turn is only a local optimistic placeholder. Its
+                    // sequence is computed from primary Turns, not from the latest global
+                    // message ordinal, so treating it as durable puts every newly sent
+                    // message ahead of outstanding replies until the Host refresh arrives.
+                    fallbackOrdinal: turn.revision > 0 && turn.sequence > 0
+                        ? UInt64(turn.sequence)
+                        : nil,
                     insertionIndex: messages.count
                 ))
                 for message in turn.additionalUserMessages {
