@@ -432,7 +432,7 @@ async fn consumed_workflow_is_visible_and_cannot_be_submitted_to_route() {
 }
 
 #[tokio::test]
-async fn pending_workflow_is_required_and_its_identity_is_schema_constrained() {
+async fn pending_workflow_is_optional_and_its_identity_is_schema_constrained() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         RouteCapabilityResolver,
@@ -452,10 +452,17 @@ async fn pending_workflow_is_required_and_its_identity_is_schema_constrained() {
         .await
         .expect("prepare pending workflow route");
     let parameters = &prepared.request.model_request.tools[0]["parameters"];
-    assert!(parameters["required"]
-        .as_array()
-        .expect("required")
-        .contains(&json!("workflow")));
+    assert_eq!(parameters["required"], json!(["route", "reason"]));
+    let workflow_state = prepared
+        .request
+        .prefixed_input_items
+        .iter()
+        .filter_map(|item| item["content"].as_str())
+        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
+        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
+        .expect("pending workflow state");
+    assert_eq!(workflow_state["workflow_relation_allowed"], true);
+    assert_eq!(workflow_state["workflow_relation_required"], false);
     let workflow = &parameters["properties"]["workflow"]["properties"];
     assert_eq!(workflow["plan_id"]["const"], "plan-current");
     assert_eq!(workflow["revision"]["const"], 3);

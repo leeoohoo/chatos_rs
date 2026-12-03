@@ -238,16 +238,8 @@ pub(super) fn scope_task_route_workflow(tool: &mut Value, input: &Value) -> Resu
             .ok_or_else(|| format!("decide_task_route workflow is missing {field}"))?
             .insert("const".to_string(), exact);
     }
-    let required = parameters
-        .entry("required")
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| "decide_task_route required schema must be an array".to_string())?;
-    if !required
-        .iter()
-        .any(|field| field.as_str() == Some("workflow"))
-    {
-        required.push(json!("workflow"));
+    if let Some(required) = parameters.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|field| field.as_str() != Some("workflow"));
     }
 
     Ok(json!({
@@ -255,14 +247,14 @@ pub(super) fn scope_task_route_workflow(tool: &mut Value, input: &Value) -> Resu
         "context_authority": "current_run",
         "state": "pending_draft",
         "workflow_relation_allowed": true,
-        "workflow_relation_required": true,
+        "workflow_relation_required": false,
         "identity": {
             "plan_id": plan_id,
             "revision": revision,
             "markdown_sha256": markdown_sha256,
             "binding_version": binding_version
         },
-        "guidance": "Classify only the current user message against this exact pending draft. Copy the exact identity through the constrained workflow schema and use only text from the current user message as current_user_quote."
+        "guidance": "This exact pending draft is available if the current request acts on it. Omit workflow for status questions, restatements of the same request that do not authorize a plan change, and independently authorized work. When the user acts on the draft, copy the constrained identity and quote the exact current user message."
     }))
 }
 
