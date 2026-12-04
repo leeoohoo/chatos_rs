@@ -271,26 +271,81 @@ final class MediaStudioViewModelTests: XCTestCase {
         XCTAssertNil(weakViewModel)
     }
 
-    func testSaveCompletionDoesNotOverwriteNodeAddedWhileSaving() async throws {
+    func testWorkflowSaveReturnsToBrowsingAndCancelDiscardsDraft() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MediaStudioWorkflowSaveTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        let viewModel = MediaStudioViewModel(
-            service: MediaStudioWorkloadCatalogService(),
-            workflowStore: MediaStudioWorkflowStore(root: root)
-        )
+        let store = MediaStudioWorkflowStore(root: root)
+        let viewModel = MediaStudioViewModel(service: MediaStudioWorkloadCatalogService(), workflowStore: store)
         viewModel.bindAccount(userID: "alice")
         viewModel.reloadModels()
         try await waitUntil { !viewModel.isLoadingModels }
         viewModel.createWorkflow()
         try await waitUntil { !viewModel.isSavingWorkflow }
 
+        XCTAssertTrue(viewModel.isEditingWorkflow)
+        XCTAssertTrue(viewModel.addWorkflowNode(.text))
         viewModel.saveSelectedWorkflow()
-        viewModel.addWorkflowNode(.text)
+        XCTAssertFalse(viewModel.addWorkflowNode(.image))
         try await waitUntil { !viewModel.isSavingWorkflow }
 
+        XCTAssertFalse(viewModel.isEditingWorkflow)
+        XCTAssertNotNil(viewModel.workflowSavedAt)
         XCTAssertEqual(viewModel.selectedWorkflow?.nodes.count, 2)
-        XCTAssertNil(viewModel.workflowSavedAt)
+        let saved = try await store.list(owner: "alice")
+        XCTAssertEqual(saved.first?.nodes.count, 2)
+
+        viewModel.beginWorkflowEditing()
+        XCTAssertTrue(viewModel.addWorkflowNode(.image, at: .init(x: 450, y: 280)))
+        viewModel.saveSelectedWorkflow()
+        XCTAssertTrue(viewModel.isEditingWorkflow)
+        XCTAssertNotNil(viewModel.errorMessage)
+        viewModel.cancelWorkflowEditing()
+        XCTAssertFalse(viewModel.isEditingWorkflow)
+        XCTAssertEqual(viewModel.selectedWorkflow, saved.first)
+    }
+
+    func testWorkflowEditingConnectsBranchesAndPersistsInputOrderAndPositions() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MediaStudioWorkflowGraphTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MediaStudioWorkflowStore(root: root)
+        let viewModel = MediaStudioViewModel(service: MediaStudioWorkloadCatalogService(), workflowStore: store)
+        viewModel.bindAccount(userID: "alice")
+        viewModel.reloadModels()
+        try await waitUntil { !viewModel.isLoadingModels }
+        viewModel.createWorkflow()
+        try await waitUntil { !viewModel.isSavingWorkflow }
+
+        let original = try XCTUnwrap(viewModel.selectedWorkflow)
+        let graph = original.resolvedGraph
+        let left = try XCTUnwrap(original.nodes.first?.id)
+        let layout = MediaStudioWorkflowCanvasLayout(workflow: original)
+        XCTAssertLessThan(try XCTUnwrap(layout.centers[graph.startID]?.x),
+                          try XCTUnwrap(layout.centers[graph.endID]?.x))
+        let position = MediaStudioWorkflowPosition(x: 470, y: 330)
+        XCTAssertTrue(viewModel.addWorkflowNode(.image, at: position))
+        let right = try XCTUnwrap(viewModel.selectedWorkflowNodeID)
+        XCTAssertTrue(viewModel.connectWorkflowNodes(from: graph.startID, to: right))
+
+        let terminalEdge = try XCTUnwrap(graph.incomingEdges(to: graph.endID).first)
+        XCTAssertTrue(viewModel.addWorkflowNode(.aggregate, insertingOn: terminalEdge))
+        let merge = try XCTUnwrap(viewModel.selectedWorkflowNodeID)
+        XCTAssertTrue(viewModel.connectWorkflowNodes(from: right, to: merge))
+        XCTAssertFalse(viewModel.connectWorkflowNodes(from: merge, to: left))
+        let rightEdge = MediaStudioWorkflowEdge(sourceID: right, targetID: merge)
+        viewModel.reorderWorkflowInput(rightEdge, by: -1)
+        let draft = try XCTUnwrap(viewModel.selectedWorkflow)
+        XCTAssertEqual(MediaStudioWorkflowCanvasLayout(workflow: draft).centers[right],
+                       CGPoint(x: position.x, y: position.y))
+        viewModel.saveSelectedWorkflow()
+        try await waitUntil { !viewModel.isSavingWorkflow }
+
+        let persisted = try await store.list(owner: "alice")
+        let saved = try XCTUnwrap(persisted.first)
+        XCTAssertEqual(saved.resolvedGraph.incomingEdges(to: merge).map(\.sourceID), [right, left])
+        XCTAssertEqual(saved.resolvedGraph.positions[right], position)
+        XCTAssertFalse(viewModel.isEditingWorkflow)
     }
 
     private func waitUntil(

@@ -58,7 +58,7 @@ struct MediaStudioWorkflowWorkspace: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("工作流")
                         .font(.system(size: 28, weight: .bold))
-                    Text("把文本、图片和视频模型串成可重复运行的创作流程。")
+                    Text("保存并运行由文本、图片和视频节点组成的创作流程。")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -78,7 +78,7 @@ struct MediaStudioWorkflowWorkspace: View {
                 ContentUnavailableView {
                     Label("还没有工作流", systemImage: "point.3.connected.trianglepath.dotted")
                 } description: {
-                    Text("新建一个流程，依次连接文本、图片或视频节点。")
+                    Text("从节点库添加并连接需要的节点。")
                 } actions: {
                     Button("新建工作流", action: viewModel.createWorkflow)
                 }
@@ -119,9 +119,9 @@ struct MediaStudioWorkflowWorkspace: View {
                     .lineLimit(1)
                 HStack(spacing: 7) {
                     ForEach(workflow.nodes.prefix(6)) { node in
-                        Image(systemName: icon(for: node.kind))
+                        Image(systemName: node.kind.workflowIcon)
                             .font(.caption)
-                            .foregroundStyle(color(for: node.kind))
+                            .foregroundStyle(node.kind.workflowColor)
                     }
                     if workflow.nodes.count > 6 { Text("+") }
                     Spacer()
@@ -145,13 +145,18 @@ struct MediaStudioWorkflowWorkspace: View {
         VStack(spacing: 0) {
             editorToolbar
             Divider()
-            HStack(spacing: 0) {
-                flowCanvas
-                Divider()
-                inspector
-                    .frame(width: 520)
+            GeometryReader { viewport in
+                if let workflow = viewModel.selectedWorkflow {
+                    HStack(spacing: 0) {
+                        MediaStudioWorkflowCanvas(workflow: workflow, viewModel: viewModel)
+                        Divider()
+                        inspector(workflow)
+                            .frame(width: min(360, max(210, viewport.size.width * 0.29)))
+                    }
+                }
             }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var editorToolbar: some View {
@@ -159,31 +164,53 @@ struct MediaStudioWorkflowWorkspace: View {
             Button(action: viewModel.closeWorkflow) {
                 Image(systemName: "chevron.left")
             }
-            .disabled(viewModel.isRunningWorkflow || viewModel.isSavingWorkflow)
+            .help("返回工作流列表")
+            .disabled(viewModel.isRunningWorkflow || viewModel.isSavingWorkflow || viewModel.isEditingWorkflow)
 
-            TextField("工作流名称", text: workflowName)
-                .textFieldStyle(.plain)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(maxWidth: 360)
-                .disabled(viewModel.isRunningWorkflow || viewModel.isSavingWorkflow)
-            Spacer()
-            if viewModel.isSavingWorkflow { ProgressView().controlSize(.small) }
-            else if viewModel.workflowSavedAt != nil {
-                Label("已保存", systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
+            if viewModel.isEditingWorkflow {
+                TextField("工作流名称", text: workflowName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(maxWidth: 360)
+                    .disabled(!viewModel.canEditWorkflow)
+            } else {
+                Text(viewModel.selectedWorkflow?.name ?? "")
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
             }
-            Button("保存", action: viewModel.saveSelectedWorkflow)
-                .disabled(viewModel.isSavingWorkflow || viewModel.isRunningWorkflow)
-            if viewModel.isRunningWorkflow {
+            Spacer()
+            if viewModel.isSavingWorkflow {
+                ProgressView().controlSize(.small)
+            } else if viewModel.workflowSavedAt != nil, !viewModel.isRunningWorkflow {
+                Label("已保存", systemImage: "checkmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.isEditingWorkflow {
+                Button("取消编辑", action: viewModel.cancelWorkflowEditing)
+                    .disabled(!viewModel.canEditWorkflow)
+                Button("保存", action: viewModel.saveSelectedWorkflow)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!viewModel.canEditWorkflow)
+            } else if viewModel.isRunningWorkflow {
                 Button("停止", action: viewModel.cancelWorkflowRun)
                     .tint(.red)
             } else {
+                Button("编辑", action: viewModel.beginWorkflowEditing)
+                    .disabled(viewModel.isSavingWorkflow)
                 Button(action: viewModel.runSelectedWorkflow) {
                     Label("运行工作流", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isLoadingModels || viewModel.isLoadingHistory)
+                .disabled(viewModel.isLoadingModels || viewModel.isLoadingHistory || viewModel.isSavingWorkflow)
+                Menu {
+                    Button("删除工作流", role: .destructive) { confirmsWorkflowDeletion = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("工作流操作")
+                .disabled(viewModel.isSavingWorkflow)
             }
         }
         .padding(.horizontal, 18)
@@ -191,134 +218,67 @@ struct MediaStudioWorkflowWorkspace: View {
         .background(.bar)
     }
 
-    private var flowCanvas: some View {
-        ScrollView([.horizontal, .vertical]) {
-            HStack(spacing: 12) {
-                flowStart
-                arrow
-                if let workflow = viewModel.selectedWorkflow {
-                    ForEach(Array(workflow.nodes.enumerated()), id: \.element.id) { index, node in
-                        nodeCard(node, number: index + 1)
-                        if index < workflow.nodes.count - 1 { arrow }
-                    }
-                    if workflow.nodes.last?.kind != .video,
-                       workflow.nodes.count < MediaStudioWorkflowValidator.maximumNodeCount {
-                        arrow
-                        addNodeMenu
-                    }
-                }
-            }
-            .padding(40)
-            .frame(minWidth: 760, minHeight: 420, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.38))
-    }
-
-    private var flowStart: some View {
-        Label("开始", systemImage: "play.fill")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.background, in: Capsule())
-            .overlay { Capsule().stroke(.secondary.opacity(0.25)) }
-    }
-
-    private func nodeCard(_ node: MediaStudioWorkflowNode, number: Int) -> some View {
-        Button { viewModel.selectedWorkflowNodeID = node.id } label: {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Image(systemName: icon(for: node.kind))
-                        .foregroundStyle(color(for: node.kind))
-                    Text("\(number). \(title(for: node.kind))")
-                        .font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    stateBadge(viewModel.workflowNodeStates[node.id])
-                }
-                Text(modelName(node.modelConfigID))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(node.prompt)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                Spacer()
-                Label("\(node.referenceImages.count) 张节点图片", systemImage: "photo.on.rectangle")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-            .flowNodeStyle(
-                selected: viewModel.selectedWorkflowNodeID == node.id,
-                color: color(for: node.kind)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func stateBadge(_ state: MediaStudioViewModel.WorkflowNodeState?) -> some View {
-        switch state {
-        case .running:
-            ProgressView().controlSize(.mini)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed:
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-        case nil:
-            EmptyView()
-        }
-    }
-
-    private var arrow: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(.secondary.opacity(0.45)).frame(width: 24, height: 1)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var addNodeMenu: some View {
-        Menu {
-            Button("文本节点") { viewModel.addWorkflowNode(.text) }
-            Button("图片节点") { viewModel.addWorkflowNode(.image) }
-            Button("视频节点") { viewModel.addWorkflowNode(.video) }
-        } label: {
-            VStack(spacing: 8) {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                Text("添加节点").font(.caption)
-            }
-            .frame(width: 110, height: 92)
-            .background(.background.opacity(0.8), in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(style: .init(dash: [5])) }
-        }
-        .menuStyle(.borderlessButton)
-        .disabled(viewModel.isRunningWorkflow)
-    }
-
-    @ViewBuilder
-    private var inspector: some View {
+    private func inspector(_ workflow: MediaStudioWorkflow) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let node = viewModel.selectedWorkflowNode {
-                    nodeInspector(node)
+            VStack(alignment: .leading, spacing: 16) {
+                let graph = workflow.resolvedGraph
+                if viewModel.selectedWorkflowNodeID == graph.startID {
+                    inspectorTitle("开始", subtitle: "运行时从这里进入已连接的分支。")
+                } else if viewModel.selectedWorkflowNodeID == graph.endID {
+                    inspectorTitle("结束", subtitle: "汇总各分支交付的文本、图片和视频。")
+                    inputOrder(for: graph.endID, in: workflow)
+                    nodeResult(viewModel.workflowNodeStates[graph.endID])
+                } else if let node = viewModel.selectedWorkflowNode {
+                    nodeInspector(node, in: workflow)
+                } else {
+                    Text("选择一个节点查看详情").foregroundStyle(.secondary)
                 }
             }
-            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
         }
-        .disabled(viewModel.isRunningWorkflow || viewModel.isSavingWorkflow)
         .background(.background.opacity(0.75))
     }
 
-    private func nodeInspector(_ node: MediaStudioWorkflowNode) -> some View {
-        Group {
-            inspectorTitle(title(for: node.kind), subtitle: "配置模型、提示词和节点图片")
+    @ViewBuilder
+    private func nodeInspector(_ node: MediaStudioWorkflowNode, in workflow: MediaStudioWorkflow) -> some View {
+        if node.kind == .aggregate {
+            inspectorTitle("聚合节点", subtitle: "等待输入完成，并按下方顺序汇集结果。")
+            inputOrder(for: node.id, in: workflow)
             nodeResult(viewModel.workflowNodeStates[node.id])
+        } else {
+            inspectorTitle(node.kind.workflowTitle, subtitle: modelName(node.modelConfigID))
+            nodeResult(viewModel.workflowNodeStates[node.id])
+            if viewModel.isEditingWorkflow {
+                nodeFields(node, in: workflow)
+                    .disabled(!viewModel.canEditWorkflow)
+            } else {
+                fieldLabel("节点提示词")
+                Text(node.prompt).textSelection(.enabled)
+                if node.kind == .image {
+                    LabeledContent("图片尺寸", value: node.imageSize)
+                } else if node.kind == .video {
+                    LabeledContent("视频设置", value: "\(node.videoSize) · \(node.videoRatio) · \(node.videoSeconds) 秒")
+                }
+                if !node.referenceImages.isEmpty {
+                    fieldLabel("节点参考图")
+                    ForEach(node.referenceImages) { reference in
+                        Label(reference.name, systemImage: "photo").lineLimit(1)
+                    }
+                }
+            }
+        }
+        if viewModel.isEditingWorkflow {
+            Divider()
+            Button("删除节点", role: .destructive, action: viewModel.removeSelectedWorkflowNode)
+                .disabled(!viewModel.canEditWorkflow || workflow.nodes.count <= 1)
+        }
+    }
+
+    private func nodeFields(_ node: MediaStudioWorkflowNode, in workflow: MediaStudioWorkflow) -> some View {
+        Group {
             fieldLabel("节点类型")
-            Picker("", selection: Binding(
+            Picker("节点类型", selection: Binding(
                 get: { node.kind },
                 set: { viewModel.changeSelectedWorkflowNodeKind($0) }
             )) {
@@ -331,9 +291,11 @@ struct MediaStudioWorkflowWorkspace: View {
 
             fieldLabel("模型")
             Picker("模型", selection: nodeModelID) {
-                ForEach(modelOptions(for: node.kind)) { model in
-                    Text(model.name).tag(model.id)
+                let models = viewModel.workflowModels(for: node.kind)
+                if !models.contains(where: { $0.id == node.modelConfigID }) {
+                    Text(modelName(node.modelConfigID)).tag(node.modelConfigID)
                 }
+                ForEach(models) { model in Text(model.name).tag(model.id) }
             }
             .labelsHidden()
 
@@ -351,26 +313,68 @@ struct MediaStudioWorkflowWorkspace: View {
                 .labelsHidden()
             } else if node.kind == .video {
                 videoOptions
+                if node.referenceImages.isEmpty {
+                    videoFirstFrame(node, in: workflow)
+                }
             }
 
             imageSection(references: node.referenceImages, nodeID: node.id)
-            HStack {
-                Button { viewModel.moveSelectedWorkflowNode(by: -1) } label: {
-                    Image(systemName: "arrow.left")
-                }
-                Button { viewModel.moveSelectedWorkflowNode(by: 1) } label: {
-                    Image(systemName: "arrow.right")
-                }
-                Spacer()
-                Button("删除节点", role: .destructive, action: viewModel.removeSelectedWorkflowNode)
-            }
-            .disabled(viewModel.isRunningWorkflow)
-            Divider()
-            Button("删除工作流", role: .destructive) {
-                confirmsWorkflowDeletion = true
-            }
-            .disabled(viewModel.isRunningWorkflow)
         }
+    }
+
+    @ViewBuilder
+    private func videoFirstFrame(_ node: MediaStudioWorkflowNode, in workflow: MediaStudioWorkflow) -> some View {
+        let candidates = (try? workflow.imageInputsByNode()[node.id]) ?? []
+        if !candidates.isEmpty || node.videoFirstFrameSourceID != nil {
+            fieldLabel("上游首帧")
+            Picker("上游首帧", selection: Binding(
+                get: { node.videoFirstFrameSourceID },
+                set: { value in viewModel.editSelectedNode { $0.videoFirstFrameSourceID = value } }
+            )) {
+                Text(candidates.count > 1 ? "选择图片节点" : "自动").tag(nil as UUID?)
+                if let selected = node.videoFirstFrameSourceID, !candidates.contains(selected) {
+                    Text("原连线已断开").tag(Optional(selected))
+                }
+                ForEach(candidates, id: \.self) { source in
+                    Text(nodeName(source, in: workflow)).tag(Optional(source))
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    @ViewBuilder
+    private func inputOrder(for id: UUID, in workflow: MediaStudioWorkflow) -> some View {
+        let edges = workflow.resolvedGraph.incomingEdges(to: id)
+        if !edges.isEmpty {
+            fieldLabel("输入顺序")
+            ForEach(Array(edges.enumerated()), id: \.element.id) { index, edge in
+                HStack {
+                    Text("\(index + 1). \(nodeName(edge.sourceID, in: workflow))")
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if viewModel.isEditingWorkflow {
+                        Button("上移输入", systemImage: "arrow.up") {
+                            viewModel.reorderWorkflowInput(edge, by: -1)
+                        }
+                        .disabled(index == 0 || !viewModel.canEditWorkflow)
+                        Button("下移输入", systemImage: "arrow.down") {
+                            viewModel.reorderWorkflowInput(edge, by: 1)
+                        }
+                        .disabled(index == edges.count - 1 || !viewModel.canEditWorkflow)
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func nodeName(_ id: UUID, in workflow: MediaStudioWorkflow) -> String {
+        if id == workflow.resolvedGraph.startID { return "开始" }
+        guard let index = workflow.nodes.firstIndex(where: { $0.id == id }) else { return "节点" }
+        return "\(index + 1) · \(workflow.nodes[index].kind.workflowTitle)"
     }
 
     @ViewBuilder
@@ -393,24 +397,16 @@ struct MediaStudioWorkflowWorkspace: View {
                 .frame(maxHeight: 220)
             }
         case let .completed(.images(item)):
-            resultContainer {
-                ForEach(Array(item.images.enumerated()), id: \.element.id) { index, asset in
-                    Button {
-                        resultImagePreview = .init(images: item.images, selectedIndex: index)
-                    } label: {
-                        GeneratedMediaAssetView(asset: asset, compact: true)
-                    }
-                    .buttonStyle(.plain)
-                    .help("放大查看图片")
-                }
-            }
+            resultContainer { imageResults(item) }
         case let .completed(.video(item)):
+            resultContainer { videoResult(item) }
+        case let .completed(.outputs(outputs)):
+            resultContainer { collectedResults(outputs) }
+        case let .blocked(outputs):
             resultContainer {
-                Button {
-                    resultVideoPreview = .init(item)
-                } label: {
-                    Label("播放生成视频", systemImage: "play.rectangle.fill")
-                }
+                Label("上游节点失败，未执行", systemImage: "minus.circle.fill")
+                    .foregroundStyle(.orange)
+                collectedResults(outputs)
             }
         case let .failed(message):
             resultContainer {
@@ -420,6 +416,33 @@ struct MediaStudioWorkflowWorkspace: View {
             }
         case nil:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func collectedResults(_ outputs: MediaStudioWorkflowOutputs) -> some View {
+        if !outputs.text.isEmpty { Text(outputs.text).textSelection(.enabled) }
+        ForEach(outputs.images) { output in imageResults(output.value) }
+        ForEach(outputs.videos) { output in videoResult(output.value) }
+    }
+
+    private func imageResults(_ item: MediaStudioImageHistoryItem) -> some View {
+        ForEach(Array(item.images.enumerated()), id: \.element.id) { index, asset in
+            Button {
+                resultImagePreview = .init(images: item.images, selectedIndex: index)
+            } label: {
+                GeneratedMediaAssetView(asset: asset, compact: true)
+            }
+            .buttonStyle(.plain)
+            .help("放大查看图片")
+        }
+    }
+
+    private func videoResult(_ item: MediaStudioVideoHistoryItem) -> some View {
+        Button {
+            resultVideoPreview = .init(item)
+        } label: {
+            Label("播放生成视频", systemImage: "play.rectangle.fill")
         }
     }
 
@@ -515,40 +538,8 @@ struct MediaStudioWorkflowWorkspace: View {
         viewModel.importWorkflowImage(from: url, nodeID: nodeID)
     }
 
-    private func modelOptions(for kind: MediaStudioWorkflowNodeKind) -> [MediaGenerationModel] {
-        switch kind {
-        case .text: viewModel.textModels
-        case .image: viewModel.imageModels
-        case .video: viewModel.videoModels
-        }
-    }
-
     private func modelName(_ id: String) -> String {
-        viewModel.models.first(where: { $0.id == id })?.name ?? "未选择模型"
-    }
-
-    private func icon(for kind: MediaStudioWorkflowNodeKind) -> String {
-        switch kind {
-        case .text: "text.alignleft"
-        case .image: "photo"
-        case .video: "video"
-        }
-    }
-
-    private func title(for kind: MediaStudioWorkflowNodeKind) -> String {
-        switch kind {
-        case .text: "文本节点"
-        case .image: "图片节点"
-        case .video: "视频节点"
-        }
-    }
-
-    private func color(for kind: MediaStudioWorkflowNodeKind) -> Color {
-        switch kind {
-        case .text: .blue
-        case .image: .purple
-        case .video: .orange
-        }
+        viewModel.models.first(where: { $0.id == id })?.name ?? "模型不可用"
     }
 
     private var workflowName: Binding<String> {
@@ -601,18 +592,5 @@ struct MediaStudioWorkflowWorkspace: View {
             get: { viewModel.selectedWorkflowNode?.videoSeconds ?? 4 },
             set: { value in viewModel.editSelectedNode { $0.videoSeconds = value } }
         )
-    }
-}
-
-private extension View {
-    func flowNodeStyle(selected: Bool, color: Color) -> some View {
-        frame(width: 210, height: 150, alignment: .leading)
-            .padding(16)
-            .background(.background, in: RoundedRectangle(cornerRadius: 16))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(selected ? color : .secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
-            }
-            .shadow(color: selected ? color.opacity(0.14) : .black.opacity(0.04), radius: 10, y: 4)
     }
 }

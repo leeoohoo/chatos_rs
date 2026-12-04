@@ -4,6 +4,7 @@ public enum MediaStudioWorkflowNodeKind: String, Codable, CaseIterable, Sendable
     case text
     case image
     case video
+    case aggregate
 }
 
 public struct MediaStudioWorkflowImageReference: Codable, Identifiable, Equatable, Sendable {
@@ -38,6 +39,7 @@ public struct MediaStudioWorkflowNode: Codable, Identifiable, Equatable, Sendabl
     public var videoSize: String
     public var videoRatio: String
     public var videoSeconds: Int
+    public var videoFirstFrameSourceID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -48,7 +50,8 @@ public struct MediaStudioWorkflowNode: Codable, Identifiable, Equatable, Sendabl
         imageSize: String = "1024x1024",
         videoSize: String = "768P",
         videoRatio: String = "16:9",
-        videoSeconds: Int = 4
+        videoSeconds: Int = 4,
+        videoFirstFrameSourceID: UUID? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -59,6 +62,7 @@ public struct MediaStudioWorkflowNode: Codable, Identifiable, Equatable, Sendabl
         self.videoSize = videoSize
         self.videoRatio = videoRatio
         self.videoSeconds = videoSeconds
+        self.videoFirstFrameSourceID = videoFirstFrameSourceID
     }
 }
 
@@ -68,6 +72,19 @@ public struct MediaStudioWorkflow: Codable, Identifiable, Equatable, Sendable {
     public var inputPrompt: String
     public var inputImages: [MediaStudioWorkflowImageReference]
     public var nodes: [MediaStudioWorkflowNode]
+    public var graph: MediaStudioWorkflowGraph?
+
+    public var resolvedGraph: MediaStudioWorkflowGraph {
+        graph ?? .linear(workflowID: id, nodeIDs: nodes.map(\.id))
+    }
+    public func imageInputsByNode() throws -> [UUID: [UUID]] {
+        let graph = resolvedGraph
+        return try graph.imageInputs(
+            nodes: nodes,
+            order: graph.executionOrder(nodeIDs: nodes.map(\.id))
+        )
+    }
+
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -77,6 +94,7 @@ public struct MediaStudioWorkflow: Codable, Identifiable, Equatable, Sendable {
         inputPrompt: String = "",
         inputImages: [MediaStudioWorkflowImageReference] = [],
         nodes: [MediaStudioWorkflowNode] = [],
+        graph: MediaStudioWorkflowGraph? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -85,6 +103,7 @@ public struct MediaStudioWorkflow: Codable, Identifiable, Equatable, Sendable {
         self.inputPrompt = inputPrompt
         self.inputImages = inputImages
         self.nodes = nodes
+        self.graph = graph
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -100,18 +119,32 @@ public enum MediaStudioWorkflowValidationError: LocalizedError, Equatable, Senda
     case tooManyReferences
     case invalidVideoPosition
     case invalidVideoOptions
+    case invalidVideoFirstFrame
+    case invalidEndpoints
+    case invalidConnection
+    case invalidPosition
+    case disconnectedNode
+    case cyclicGraph
+    case requiresAggregation
 
     public var errorDescription: String? {
         switch self {
         case .invalidName: "工作流名称无效。"
         case .invalidPrompt: "节点提示词不能为空或过长。"
-        case .invalidNodeCount: "工作流必须包含 1–8 个模型节点。"
+        case .invalidNodeCount: "工作流至少需要一个模型节点，最多包含 8 个模型或聚合节点。"
         case .duplicateNode: "工作流包含重复节点。"
         case .invalidModel: "节点缺少有效模型。"
         case .invalidReference: "工作流参考图无效。"
         case .tooManyReferences: "文本和图片节点最多 8 张节点参考图，视频节点最多 1 张。"
-        case .invalidVideoPosition: "视频节点只能出现一次并且必须位于流程末尾。"
+        case .invalidVideoPosition: "视频输出只能连到聚合或结束，聚合后的视频也只能交付。"
+        case .invalidEndpoints: "每个工作流必须有一个开始和一个结束。"
+        case .invalidConnection: "工作流包含重复连接、无效端口或丢失的节点。"
+        case .invalidPosition: "节点位置超出了画布。"
+        case .disconnectedNode: "请把所有节点连到从开始通往结束的路径上。"
+        case .cyclicGraph: "连线会形成循环。"
+        case .requiresAggregation: "请先用聚合节点连接多条输入，再传给模型节点。"
         case .invalidVideoOptions: "视频节点尺寸、比例或时长无效。"
+        case .invalidVideoFirstFrame: "视频节点有多张上游图片，或此前的首帧已断开，请选择首帧图片。"
         }
     }
 }
@@ -148,21 +181,40 @@ public enum MediaStudioWorkflowValidator {
         guard !name.isEmpty, name.count <= 128 else {
             throw MediaStudioWorkflowValidationError.invalidName
         }
-        guard workflow.inputPrompt.count <= maximumTextLength,
-              (1...maximumNodeCount).contains(workflow.nodes.count) else {
-            throw workflow.nodes.isEmpty || workflow.nodes.count > maximumNodeCount
-                ? MediaStudioWorkflowValidationError.invalidNodeCount
-                : MediaStudioWorkflowValidationError.invalidPrompt
+        guard (1...maximumNodeCount).contains(workflow.nodes.count),
+              workflow.nodes.contains(where: { $0.kind != .aggregate }) else {
+            throw MediaStudioWorkflowValidationError.invalidNodeCount
+        }
+        guard workflow.inputPrompt.count <= maximumTextLength else {
+            throw MediaStudioWorkflowValidationError.invalidPrompt
         }
         guard Set(workflow.nodes.map(\.id)).count == workflow.nodes.count else {
             throw MediaStudioWorkflowValidationError.duplicateNode
         }
         try validateReferences(workflow.inputImages, maximum: maximumReferenceCount)
-        let videoIndexes = workflow.nodes.indices.filter { workflow.nodes[$0].kind == .video }
-        guard videoIndexes.isEmpty || (videoIndexes.count == 1 && videoIndexes[0] == workflow.nodes.count - 1) else {
-            throw MediaStudioWorkflowValidationError.invalidVideoPosition
-        }
-        for node in workflow.nodes {
+        let graph = workflow.resolvedGraph
+        let order = try graph.executionOrder(nodeIDs: workflow.nodes.map(\.id))
+        let nodesByID = Dictionary(uniqueKeysWithValues: workflow.nodes.map { ($0.id, $0) })
+        let imageInputs = graph.imageInputs(nodes: workflow.nodes, order: order)
+        var containsVideo: Set<UUID> = []
+        for nodeID in order {
+            guard let node = nodesByID[nodeID] else { continue }
+            let sources = graph.incomingEdges(to: nodeID).map(\.sourceID)
+            let hasVideoInput = sources.contains(where: containsVideo.contains)
+            if node.kind == .aggregate {
+                guard node.referenceImages.isEmpty else {
+                    throw MediaStudioWorkflowValidationError.invalidReference
+                }
+                if hasVideoInput { containsVideo.insert(nodeID) }
+                continue
+            }
+            guard sources.count == 1 else {
+                throw MediaStudioWorkflowValidationError.requiresAggregation
+            }
+            guard !hasVideoInput else {
+                throw MediaStudioWorkflowValidationError.invalidVideoPosition
+            }
+            if node.kind == .video { containsVideo.insert(nodeID) }
             guard !node.modelConfigID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw MediaStudioWorkflowValidationError.invalidModel
             }
@@ -179,6 +231,14 @@ public enum MediaStudioWorkflowValidator {
                       supportedVideoRatios.contains(node.videoRatio),
                       supportedVideoDurations.contains(node.videoSeconds) else {
                     throw MediaStudioWorkflowValidationError.invalidVideoOptions
+                }
+                if node.referenceImages.isEmpty {
+                    let candidates = imageInputs[nodeID, default: []]
+                    let valid = node.videoFirstFrameSourceID.map(candidates.contains)
+                        ?? (candidates.count <= 1)
+                    guard valid else {
+                        throw MediaStudioWorkflowValidationError.invalidVideoFirstFrame
+                    }
                 }
             }
         }

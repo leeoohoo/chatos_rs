@@ -53,12 +53,18 @@ actor MediaStudioWorkflowStore {
         let assets = folder.appendingPathComponent("assets", isDirectory: true)
         try createPrivateDirectory(folder)
         try createPrivateDirectory(assets)
+        _ = try resolveImages(
+            workflow.inputImages + workflow.nodes.flatMap(\.referenceImages),
+            workflowID: workflow.id,
+            owner: owner
+        )
         let data = try JSONEncoder().encode(workflow)
         guard data.count <= Self.maximumManifestBytes else {
             throw MediaStudioWorkflowStoreError.invalidManifest
         }
         try data.write(to: manifest, options: .atomic)
-        try cleanupAssets(
+        // Once the manifest is committed, asset cleanup can be retried on a later save.
+        try? cleanupAssets(
             in: assets,
             referencedBy: workflow,
             olderThanOrEqualTo: previousManifestDate
@@ -123,6 +129,38 @@ actor MediaStudioWorkflowStore {
             filename: filename,
             byteCount: byteCount
         )
+    }
+
+    func discardUnreferencedImages(
+        _ references: [MediaStudioWorkflowImageReference],
+        workflowID: UUID,
+        owner ownerInput: String
+    ) throws {
+        guard !references.isEmpty else { return }
+        let owner = try normalizedOwner(ownerInput)
+        let folder = workflowFolder(workflowID, owner: owner)
+        guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("workflow.json").path) else {
+            return
+        }
+        let saved = try load(folder: folder, owner: owner)
+        let filenames = Set((saved.inputImages + saved.nodes.flatMap(\.referenceImages)).map(\.filename))
+        let unsaved = references.filter { !filenames.contains($0.filename) }
+        guard !unsaved.isEmpty else { return }
+        let assets = folder.appendingPathComponent("assets", isDirectory: true)
+        let values = try assets.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw MediaStudioWorkflowStoreError.invalidImage
+        }
+        for reference in unsaved {
+            guard reference.filename == URL(fileURLWithPath: reference.filename).lastPathComponent,
+                  !reference.filename.hasPrefix(".") else {
+                throw MediaStudioWorkflowStoreError.invalidImage
+            }
+            let url = assets.appendingPathComponent(reference.filename)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     func resolveImages(

@@ -57,6 +57,29 @@ final class MediaStudioWorkflowStoreTests: XCTestCase {
         } catch {}
     }
 
+    func testDiscardingDraftImagesPreservesReferencesInSavedWorkflow() async throws {
+        let root = try temporaryDirectory()
+        let store = MediaStudioWorkflowStore(root: root.appendingPathComponent("store"))
+        let source = root.appendingPathComponent("source.png")
+        try Self.png.write(to: source)
+        var workflow = Self.workflow()
+        try await store.save(workflow, owner: "alice")
+        let image = ImageGenerationInputImage(name: "source.png", mimeType: "image/png", fileURL: source)
+        let saved = try await store.importImage(image, workflowID: workflow.id, owner: "alice")
+        workflow.nodes[0].referenceImages = [saved]
+        try await store.save(workflow, owner: "alice")
+        let unsaved = try await store.importImage(image, workflowID: workflow.id, owner: "alice")
+
+        try await store.discardUnreferencedImages([saved, unsaved], workflowID: workflow.id, owner: "alice")
+
+        let persisted = try await store.list(owner: "alice")
+        XCTAssertEqual(persisted, [workflow])
+        do {
+            _ = try await store.resolveImages([unsaved], workflowID: workflow.id, owner: "alice")
+            XCTFail("Discard should remove the unreferenced asset")
+        } catch {}
+    }
+
     func testRejectsEscapingImageFilenameInManifest() async throws {
         let root = try temporaryDirectory()
         let store = MediaStudioWorkflowStore(root: root)

@@ -92,6 +92,80 @@ struct MediaStudioWorkflowModelsTests {
         }
     }
 
+    @Test("a legacy manifest resolves to a stable start and end around its original nodes")
+    func legacyGraphResolvesWithoutChangingTheNodes() throws {
+        let original = MediaStudioWorkflow(
+            name: "Legacy",
+            nodes: [Self.node(.text), Self.node(.image, references: [Self.reference()])]
+        )
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(MediaStudioWorkflow.self, from: data)
+        #expect(decoded.graph == nil)
+        #expect(decoded.nodes == original.nodes)
+        let graph = decoded.resolvedGraph
+        #expect(graph == original.resolvedGraph)
+        #expect(try graph.executionOrder(nodeIDs: original.nodes.map(\.id))
+            == [graph.startID] + original.nodes.map(\.id) + [graph.endID])
+        try MediaStudioWorkflowValidator.validate(decoded)
+    }
+
+    @Test("a detached cycle and a disconnected draft are rejected")
+    func rejectsCycleAndDisconnectedNodes() throws {
+        let a = Self.node(.text)
+        let b = Self.node(.image)
+        let start = UUID()
+        let end = UUID()
+        var workflow = MediaStudioWorkflow(
+            name: "Invalid",
+            nodes: [a, b],
+            graph: .init(startID: start, endID: end, edges: [
+                .init(sourceID: start, targetID: end),
+                .init(sourceID: a.id, targetID: b.id),
+                .init(sourceID: b.id, targetID: a.id),
+            ])
+        )
+        #expect(throws: MediaStudioWorkflowValidationError.cyclicGraph) {
+            try MediaStudioWorkflowValidator.validate(workflow)
+        }
+        workflow.graph?.edges.removeLast()
+        #expect(throws: MediaStudioWorkflowValidationError.disconnectedNode) {
+            try MediaStudioWorkflowValidator.validate(workflow)
+        }
+    }
+
+    @Test("model nodes accept a single input and video selects a stable upstream image")
+    func aggregatesBeforeModelAndRequiresUnambiguousVideoFrame() throws {
+        let left = Self.node(.image)
+        let right = Self.node(.image)
+        let merge = Self.node(.aggregate)
+        let video = Self.node(.video)
+        let start = UUID()
+        let end = UUID()
+        var workflow = MediaStudioWorkflow(
+            name: "Video branches",
+            nodes: [left, right, merge, video],
+            graph: .init(startID: start, endID: end, edges: [
+                .init(sourceID: start, targetID: left.id),
+                .init(sourceID: start, targetID: right.id),
+                .init(sourceID: right.id, targetID: merge.id),
+                .init(sourceID: left.id, targetID: merge.id),
+                .init(sourceID: merge.id, targetID: video.id),
+                .init(sourceID: video.id, targetID: end),
+            ])
+        )
+        #expect(try workflow.imageInputsByNode()[video.id] == [right.id, left.id])
+        #expect(throws: MediaStudioWorkflowValidationError.invalidVideoFirstFrame) {
+            try MediaStudioWorkflowValidator.validate(workflow)
+        }
+        workflow.nodes[3].videoFirstFrameSourceID = left.id
+        try MediaStudioWorkflowValidator.validate(workflow)
+        #expect(!workflow.resolvedGraph.canConnect(from: video.id, to: left.id))
+        workflow.graph?.edges.append(.init(sourceID: right.id, targetID: video.id))
+        #expect(throws: MediaStudioWorkflowValidationError.requiresAggregation) {
+            try MediaStudioWorkflowValidator.validate(workflow)
+        }
+    }
+
     private static func node(
         _ kind: MediaStudioWorkflowNodeKind,
         references: [MediaStudioWorkflowImageReference] = []
