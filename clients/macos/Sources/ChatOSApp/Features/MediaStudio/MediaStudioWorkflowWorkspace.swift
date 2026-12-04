@@ -301,9 +301,8 @@ struct MediaStudioWorkflowWorkspace: View {
 
             fieldLabel("节点提示词")
             TextEditor(text: nodePrompt)
-                .frame(minHeight: 130)
-                .padding(7)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                .multilineFormInputStyle()
+                .frame(minHeight: 144)
 
             if node.kind == .image {
                 fieldLabel("图片尺寸")

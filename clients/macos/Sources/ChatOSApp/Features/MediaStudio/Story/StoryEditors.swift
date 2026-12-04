@@ -262,7 +262,9 @@ struct StoryImagePicker: View {
                     }
                 }
                 Text(appModel.localized("素材描述", english: "Asset Description")).font(.headline)
-                TextEditor(text: $assetPrompt).frame(height: 75)
+                TextEditor(text: $assetPrompt)
+                    .frame(height: 75)
+                    .multilineFormInputStyle()
                 Button(appModel.localized("保存素材描述", english: "Save Asset Description")) {
                     viewModel.updateAssetPrompt(asset.id, prompt: assetPrompt)
                 }.disabled(viewModel.isBusy || viewModel.hasActiveAssetGenerations || assetPrompt == asset.prompt || assetPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -630,7 +632,9 @@ struct StorySegmentEditor: View {
                                               english: "A story segment carries source content and may last 2–15 seconds."))
                         .font(.caption).foregroundStyle(.secondary)
                     Text(appModel.localized("本段剧情", english: "Segment Story")).font(.headline)
-                    TextEditor(text: $segment.synopsis).frame(height: 70)
+                    TextEditor(text: $segment.synopsis)
+                        .frame(height: 70)
+                        .multilineFormInputStyle()
                     resourcePicker
                     relationsEditor
                     if segment.detail != nil { detailEditor }
@@ -725,15 +729,24 @@ struct StorySegmentEditor: View {
     @ViewBuilder private var detailEditor: some View {
         if let detail = segment.detail {
             Text(appModel.localized("首帧提示词", english: "First Frame Prompt")).font(.headline)
-            TextEditor(text: detailBinding(\.firstFramePrompt)).frame(height: 65)
+            TextEditor(text: detailBinding(\.firstFramePrompt))
+                .frame(height: 65)
+                .multilineFormInputStyle()
             Text(appModel.localized("尾帧提示词", english: "Last Frame Prompt")).font(.headline)
             TextEditor(text: Binding(
                 get: { segment.detail?.lastFramePrompt ?? detail.effectiveLastFramePrompt },
                 set: { segment.detail?.lastFramePrompt = $0 }
-            )).frame(height: 65)
+            ))
+            .frame(height: 65)
+            .multilineFormInputStyle()
             ForEach(Array(detail.shots.enumerated()), id: \.offset) { index, shot in
                 Text("\(shot.start)–\(shot.end)s").font(.headline).foregroundStyle(.purple)
-                TextEditor(text: Binding(get: { segment.detail?.shots[index].prompt ?? "" }, set: { segment.detail?.shots[index].prompt = $0 })).frame(height: 65)
+                TextEditor(text: Binding(
+                    get: { segment.detail?.shots[index].prompt ?? "" },
+                    set: { segment.detail?.shots[index].prompt = $0 }
+                ))
+                .frame(height: 65)
+                .multilineFormInputStyle()
             }
             TextField(appModel.localized("入镜衔接", english: "Entry Continuity"), text: detailBinding(\.continuityIn), axis: .vertical)
             TextField(appModel.localized("出镜衔接", english: "Exit Continuity"), text: detailBinding(\.continuityOut), axis: .vertical)

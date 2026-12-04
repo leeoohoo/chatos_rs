@@ -65,6 +65,17 @@ struct SectionLabel: View {
 }
 
 extension View {
+    func multilineFormInputStyle() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return scrollContentBackground(.hidden)
+            .padding(8)
+            .background(Color(nsColor: .textBackgroundColor), in: shape)
+            .overlay {
+                shape.strokeBorder(Color.primary.opacity(0.11))
+                    .allowsHitTesting(false)
+            }
+    }
+
     /// Keeps a top-level workspace stable while its loading, empty, error and
     /// populated states have very different intrinsic sizes.
     func workspaceFill(alignment: Alignment = .center) -> some View {

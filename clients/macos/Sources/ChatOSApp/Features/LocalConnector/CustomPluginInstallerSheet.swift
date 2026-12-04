@@ -196,9 +196,8 @@ struct CustomPluginInstallerSheet: View {
                     .font(.caption.weight(.medium))
                 TextEditor(text: $argumentsText)
                     .font(.system(.body, design: .monospaced))
-                    .frame(height: 82)
-                    .padding(5)
-                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
+                    .multilineFormInputStyle()
+                    .frame(height: 92)
             }
         }
     }
@@ -311,6 +310,7 @@ struct CustomPluginInstallerSheet: View {
             TextEditor(text: $argumentsText)
                 .font(.system(.body, design: .monospaced))
                 .frame(height: 64)
+                .multilineFormInputStyle()
             Picker(model.localized("访问级别", english: "Access Profile"), selection: $accessProfile) {
                 Text(model.localized("受限（仅本地）", english: "Restricted")).tag(LocalConnectorCustomMCPDraft.AccessProfile.restricted)
                 Text(model.localized("网络客户端", english: "Network Client")).tag(LocalConnectorCustomMCPDraft.AccessProfile.networkClient)
