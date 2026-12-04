@@ -773,7 +773,6 @@
 "交付输出" = "Delivery Output";
 "刷新任务图" = "Refresh Task Graph";
 "尚未产生工具调用" = "No Tool Calls Yet";
-"拖动画布 · 滚动缩放 · 点击节点查看详情" = "Drag to Pan · Scroll to Zoom · Click a Node for Details";
 "按发生顺序查看任务、推理与工具节点" = "View Task, Reasoning, and Tool Nodes in Execution Order";
 "插件与工具" = "Plugins and Tools";
 "显示全部节点" = "Show All Nodes";

@@ -63,15 +63,6 @@ struct MessageTaskGraphCanvas: View {
             }
             .simultaneousGesture(panGesture)
             .simultaneousGesture(magnifyGesture(container: proxy.size))
-            .overlay(alignment: .topLeading) {
-                Label("拖动画布 · 滚动缩放 · 点击节点查看详情", systemImage: "cursorarrow.motionlines")
-                    .appFont(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(12)
-            }
             .overlay(alignment: .bottomTrailing) {
                 zoomControls(container: proxy.size, content: layout.contentSize)
                     .padding(12)
