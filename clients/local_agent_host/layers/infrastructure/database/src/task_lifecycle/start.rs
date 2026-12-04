@@ -55,7 +55,7 @@ pub(super) async fn start_next_task_run(
          WHERE g.owner_user_id = ? AND (? IS NULL OR t.graph_id = ?) \
          AND t.status = 'ready' AND t.active_run_id IS NULL \
          AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-           WHERE f.task_id = t.task_id AND f.state IN ('pending','held')) \
+           WHERE f.task_id = t.task_id AND f.state = 'held') \
          AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
               OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?) \
          ORDER BY t.created_at_unix_ms, t.task_id",

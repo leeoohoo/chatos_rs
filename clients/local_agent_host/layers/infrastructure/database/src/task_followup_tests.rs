@@ -169,62 +169,63 @@ async fn blocked(storage: &SqliteClientStorage) {
         .await
         .unwrap()
         .is_none());
-    // Main Chat can still review; the task's invalidated computation cannot restart.
+    // Main Chat remains runnable while explicitly held Tasks stay paused.
     let main = claim(storage, "review-main", 11_000).await.unwrap();
     assert_eq!(main.run.profile_key, "main_chat");
-    assert_eq!(main.run.input["task_followup_review"]["pending"], true);
+    assert_eq!(main.run.input["task_followup_review"]["pending"], false);
     assert!(claim(storage, "blocked-task", 12_000).await.is_none());
 }
 
+async fn hold_all(storage: &SqliteClientStorage, message: &str, now: i64) {
+    storage.resolve_task_followup(
+        &idempotency(&format!("hold-{message}")),
+        &review("run-original", message, &[
+            ("root", TaskFollowupAction::Clarify),
+            ("child", TaskFollowupAction::Clarify),
+            ("spare", TaskFollowupAction::Clarify),
+        ]),
+        now,
+    ).await.unwrap();
+}
+
 #[tokio::test]
-async fn same_turn_guidance_holds_model_ready_and_pending_descendants_atomically() {
+async fn advisory_candidates_do_not_pause_existing_work_or_block_a_new_graph() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let old_claim = fixture(&storage).await;
     guide(&storage, "followup-1").await;
-    blocked(&storage).await;
-    let stale = storage
-        .apply_transition(
-            &idempotency("stale"),
-            &transition(&old_claim, LocalAgentRunStatus::Succeeded, "stale"),
-        )
-        .await;
-    assert!(matches!(stale, Err(ClientStorageError::Conflict(_))));
     let current = storage.get_run("run-task").await.unwrap().unwrap();
-    assert_eq!(current.status, LocalAgentRunStatus::ContinuationReady);
-    assert!(current.claim_token.is_none());
-    let work = storage
-        .get_task_graph("user-1", "graph-original")
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(work
-        .tasks
-        .iter()
-        .all(|task| task.input["followup_review_state"] == "pending"));
-    assert!(work.tasks.iter().all(|task| task.version > 1));
-    let invalid_new = graph("bypass", "turn-original", &["new"]);
-    assert!(storage
-        .create_task_graph(&idempotency("bypass"), &invalid_new, 12_000)
-        .await
-        .is_err());
-    let output = storage
-        .resolve_task_followup(&idempotency("release"), &unchanged("followup-1"), 13_000)
-        .await
-        .unwrap();
-    assert_eq!(output["reviewed"], true);
-    let task = claim(&storage, "resumed-task", 14_000).await.unwrap();
-    assert_eq!(task.run.run_id, old_claim.run.run_id);
-    assert_eq!(task.run.iteration, old_claim.run.iteration);
-    let ready = storage
-        .start_next_task_run("user-1", "run-spare", "spare-start", 15_000)
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(current.status, LocalAgentRunStatus::ModelRunning);
+    assert_eq!(current.claim_token, Some(old_claim.claim_token.clone()));
+
+    let new = graph("independent", "turn-original", &["new"]);
+    let created = storage.create_task_graph(&idempotency("independent"), &new, 12_000)
+        .await.unwrap();
+    assert_eq!(created.tasks[0].status, LocalTaskStatus::Ready);
+    let main = claim(&storage, "review-main", 12_100).await.unwrap();
+    let review_state = &main.run.input["task_followup_review"];
+    assert_eq!(review_state["pending"], true);
+    assert!(review_state["tasks"].as_array().unwrap().iter().all(|task| task["needs_decision"] == true));
+
+    let output = storage.resolve_task_followup(
+        &idempotency("hold-root"),
+        &review("run-original", "followup-1", &[("root", TaskFollowupAction::Clarify)]),
+        13_000,
+    ).await.unwrap();
+    assert_eq!(output["tasks"][0]["state"], "held");
+    let stale = storage.apply_transition(
+        &idempotency("stale"), &transition(&old_claim, LocalAgentRunStatus::Succeeded, "stale"),
+    ).await;
+    assert!(matches!(stale, Err(ClientStorageError::Conflict(_))));
+    let original = storage.get_task_graph("user-1", "graph-original").await.unwrap().unwrap();
+    assert_eq!(original.tasks.iter().find(|task| task.task_id == "root").unwrap().input["followup_review_state"], "held");
+    assert!(original.tasks.iter().filter(|task| task.task_id != "root").all(|task| task.input.get("followup_review_state").is_none()));
+    let ready = storage.start_next_task_run("user-1", "run-spare", "spare-start", 15_000)
+        .await.unwrap().unwrap();
     assert_eq!(ready.owner_entity_id, "spare");
 }
 
 #[tokio::test]
-async fn guarded_followup_failure_is_requeued_without_leaving_tasks_frozen() {
+async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "followup-recovery").await;
@@ -234,17 +235,12 @@ async fn guarded_followup_failure_is_requeued_without_leaving_tasks_frozen() {
     assert_eq!(main.run.profile_key, "main_chat");
     assert_eq!(main.run.input["task_followup_review"]["pending"], true);
 
-    let failed = storage
-        .apply_transition(
-            &idempotency("omitted-followup-review"),
-            &transition(
-                &main,
-                LocalAgentRunStatus::Succeeded,
-                "omitted-followup-review",
-            ),
-        )
-        .await
-        .unwrap();
+    let mut legacy = transition(&main, LocalAgentRunStatus::Failed, "omitted-followup-review");
+    legacy.event_type = "task_followup_review_required".into();
+    legacy.event_payload = json!({"attempted_status":"succeeded"});
+    legacy.terminal_outcome = Some(json!({"error":"A previous Host required review."}));
+    let failed = storage.apply_transition(&idempotency("omitted-followup-review"), &legacy)
+        .await.unwrap();
     assert_eq!(failed.status, LocalAgentRunStatus::Failed);
     assert_eq!(
         sqlx::query_scalar::<_, String>(
@@ -303,7 +299,7 @@ async fn guarded_followup_failure_is_requeued_without_leaving_tasks_frozen() {
         .unwrap();
     assert_eq!(retried.run.run_id, main.run.run_id);
     assert_eq!(retried.run.input["task_followup_review"]["pending"], true);
-    assert!(claim(&storage, "tasks-remain-held", 23_000).await.is_none());
+    assert_eq!(storage.get_run("run-task").await.unwrap().unwrap().status, LocalAgentRunStatus::ModelRunning);
 }
 
 #[tokio::test]
@@ -381,11 +377,10 @@ async fn new_turn_review_is_exact_conversation_scoped_and_cancels_before_replace
         .all(|task| task["state"] == "cancelled"));
     let old = storage.get_run("run-task").await.unwrap().unwrap();
     assert_eq!(old.status, LocalAgentRunStatus::Cancelled);
+    let unrelated = graph("separate", "turn-new", &["unrelated"]);
+    storage.create_task_graph(&idempotency("unrelated"), &unrelated, 12_000)
+        .await.unwrap();
     let mut replacement = graph("replacement", "turn-new", &["corrected"]);
-    assert!(storage
-        .create_task_graph(&idempotency("ordinary-bypass"), &replacement, 12_000)
-        .await
-        .is_err());
     replacement.tasks[0].input["supersedes_task_ids"] = json!(["root", "child"]);
     storage
         .create_task_graph(&idempotency("replacement"), &replacement, 12_000)
@@ -399,12 +394,11 @@ async fn new_turn_review_is_exact_conversation_scoped_and_cancels_before_replace
 }
 
 #[tokio::test]
-async fn incomplete_foreign_duplicate_and_stale_decisions_do_not_release_any_task() {
+async fn foreign_duplicate_and_stale_decisions_do_not_change_candidates() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "review-old").await;
     for (name, actions) in [
-        ("missing", vec![("root", TaskFollowupAction::Cancel)]),
         (
             "foreign",
             vec![
@@ -446,9 +440,7 @@ async fn incomplete_foreign_duplicate_and_stale_decisions_do_not_release_any_tas
         .unwrap()
         .unwrap()
         .tasks;
-    assert!(tasks
-        .iter()
-        .all(|task| task.input["followup_review_state"] == "pending"));
+    assert!(tasks.iter().all(|task| task.input.get("followup_review_state").is_none()));
     assert!(tasks
         .iter()
         .all(|task| task.status != LocalTaskStatus::Cancelled));
@@ -566,6 +558,7 @@ async fn replacement_holds_old_work_until_graph_creation_commits_both_changes() 
 
     let mut replacement = graph("replacement", "turn-original", &["corrected"]);
     replacement.tasks[0].input["supersedes_task_ids"] = json!(["root", "child", "spare"]);
+    replacement.tasks[0].input["followup_message_id"] = json!("replace-followup");
     storage
         .create_task_graph(&idempotency("create-replacement"), &replacement, 12_000)
         .await
@@ -593,6 +586,43 @@ async fn replacement_holds_old_work_until_graph_creation_commits_both_changes() 
 }
 
 #[tokio::test]
+async fn replacement_stops_only_selected_tasks_and_checks_the_review_message() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    fixture(&storage).await;
+    guide(&storage, "selected-review").await;
+    storage.resolve_task_followup(
+        &idempotency("select-two"),
+        &review("run-original", "selected-review", &[
+            ("root", TaskFollowupAction::Replace),
+            ("spare", TaskFollowupAction::Replace),
+        ]),
+        11_000,
+    ).await.unwrap();
+
+    let unrelated = graph("unrelated", "turn-original", &["unrelated"]);
+    storage.create_task_graph(&idempotency("unrelated"), &unrelated, 12_000)
+        .await.unwrap();
+    let mut replacement = graph("replacement", "turn-original", &["new-spare"]);
+    replacement.tasks[0].input["supersedes_task_ids"] = json!(["spare"]);
+    replacement.tasks[0].input["followup_message_id"] = json!("stale-review");
+    let error = storage.create_task_graph(&idempotency("stale"), &replacement, 13_000)
+        .await.unwrap_err();
+    assert!(error.to_string().contains("without a current replacement decision"), "{error}");
+    replacement.tasks[0].input["followup_message_id"] = json!("selected-review");
+    storage.create_task_graph(&idempotency("replace-spare"), &replacement, 14_000)
+        .await.unwrap();
+
+    let old = storage.get_task_graph("user-1", "graph-original").await.unwrap().unwrap();
+    let root = old.tasks.iter().find(|task| task.task_id == "root").unwrap();
+    assert_eq!(root.status, LocalTaskStatus::Running);
+    assert_eq!(root.input["followup_review_state"], "held");
+    assert!(root.replacement_task_ids.is_empty());
+    let spare = old.tasks.iter().find(|task| task.task_id == "spare").unwrap();
+    assert_eq!(spare.status, LocalTaskStatus::Cancelled);
+    assert_eq!(spare.replacement_task_ids, ["new-spare"]);
+}
+
+#[tokio::test]
 async fn failed_replacement_insert_rolls_back_old_task_cancellation() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
@@ -616,6 +646,7 @@ async fn failed_replacement_insert_rolls_back_old_task_cancellation() {
 
     let mut invalid = graph("graph-original", "turn-original", &["corrected"]);
     invalid.tasks[0].input["supersedes_task_ids"] = json!(["root", "child", "spare"]);
+    invalid.tasks[0].input["followup_message_id"] = json!("replace-followup");
     assert!(storage
         .create_task_graph(&idempotency("duplicate-replacement"), &invalid, 12_000)
         .await
@@ -641,7 +672,7 @@ async fn failed_replacement_insert_rolls_back_old_task_cancellation() {
 }
 
 #[tokio::test]
-async fn omitted_review_is_visible_failure_and_clarification_holds_until_next_message() {
+async fn status_reply_does_not_end_a_clarification_hold_or_block_independent_creation() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "followup").await;
@@ -653,16 +684,12 @@ async fn omitted_review_is_visible_failure_and_clarification_holds_until_next_me
         )
         .await
         .unwrap();
-    assert_eq!(final_run.status, LocalAgentRunStatus::Failed);
+    assert_eq!(final_run.status, LocalAgentRunStatus::Succeeded);
     let detail = storage
         .get_conversation("user-1", "conversation-1")
         .await
         .unwrap()
         .unwrap();
-    assert!(detail
-        .messages
-        .iter()
-        .any(|message| message.content.to_string().contains("尚未完成关联任务审查")));
     start(
         &storage,
         &turn("conversation-1", detail.conversation.version, "clarify"),
@@ -709,6 +736,12 @@ async fn omitted_review_is_visible_failure_and_clarification_holds_until_next_me
     )
     .await
     .unwrap();
+    let state = storage.get_run("run-confirmed").await.unwrap().unwrap().input;
+    assert!(state["task_followup_review"]["tasks"].as_array().unwrap().iter()
+        .any(|task| task["task_id"] == "root" && task["review_state"] == "held" && task["needs_decision"] == true));
+    let independent = graph("independent-while-held", "turn-confirmed", &["independent-task"]);
+    storage.create_task_graph(&idempotency("independent-while-held"), &independent, 25_100)
+        .await.unwrap();
     let confirm = review(
         "run-confirmed",
         "message-confirmed",

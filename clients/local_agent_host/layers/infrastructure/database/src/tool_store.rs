@@ -430,7 +430,7 @@ impl LocalAgentToolStore for SqliteClientStorage {
                 " AND status = 'waiting_tool_result' \
                   AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                     WHERE local_agent_runs.owner_entity_type = 'task' \
-                      AND f.task_id = local_agent_runs.owner_entity_id AND f.state IN ('pending','held'))\
+                      AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held')\
                  )",
             );
             if let Some(tool_names) = include_tool_names {

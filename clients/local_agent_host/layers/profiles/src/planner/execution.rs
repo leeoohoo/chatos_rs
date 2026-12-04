@@ -289,29 +289,14 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 ),
             ));
         }
-        if let Some(review) = pending_review {
-            // Program-owned facts only. New Runs get behavior from their frozen Product Skill.
-            let mut authoritative_review = review.clone();
-            if let Some(object) = authoritative_review.as_object_mut() {
-                object.insert("context_authority".into(), json!("current_run"));
-                object.insert(
-                    "supersedes_all_prior_task_followup_reviews".into(),
-                    json!(true),
-                );
-                object.insert(
-                    "guidance".into(),
-                    json!("This is the only authoritative current follow-up review. Ignore every older task_followup_review retained in conversation or checkpoint history. Copy this review_message_id and decide every task whose review_state is pending exactly once before creating or reusing work."),
-                );
-            }
-            capabilities.prefixed_input_items.push(message_item(
-                "system",
-                Value::String(authoritative_review.to_string()),
-            ));
+        if self.profile_key == MAIN_CHAT_PROFILE_KEY {
+            refresh_task_followup_review(&mut current_input_items, pending_review);
         }
         let async_handoff_confirmed = self.profile_key == MAIN_CHAT_PROFILE_KEY
             && completed_async_task_handoff(claim.run.continuation_input.as_ref())
-            && pending_review
-                .is_none_or(|review| review.get("pending").and_then(Value::as_bool) != Some(true))
+            && pending_review.is_none_or(|review| {
+                review.get("replacement_pending").and_then(Value::as_bool) != Some(true)
+            })
             && !claim.run.continuation_input.as_ref().is_some_and(|value| {
                 value
                     .get("guidance")
@@ -402,6 +387,54 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .unwrap_or_default(),
         })
     }
+}
+
+fn refresh_task_followup_review(items: &mut Vec<Value>, review: Option<&Value>) {
+    // Older checkpoints can include a repair prompt from a formerly required
+    // review. Its constraint has ended, or belongs to a previous replacement.
+    let waiting_for_replacement = review.is_some_and(|review| review["replacement_pending"] == true);
+    items.retain(|item| {
+        if item["role"] != "system" {
+            return true;
+        }
+        let text = item["content"].as_str().unwrap_or_default();
+        !text.starts_with("[Task Follow-up Review Required]\n")
+            && (waiting_for_replacement || !text.starts_with("[Task Replacement Required]\n"))
+    });
+    let is_review = |item: &Value| {
+        item["role"] == "system" && message_has_json_type(item, "task_followup_review")
+    };
+    let last_compaction = items.iter().rposition(|item| item["type"] == "compaction");
+    let has_previous_review = items.iter().any(is_review);
+    if review.is_none() && !has_previous_review && last_compaction.is_none() {
+        return;
+    }
+    let mut state = review.cloned().unwrap_or_else(|| {
+        json!({"type":"task_followup_review", "pending":false, "replacement_pending":false, "tasks":[]})
+    });
+    state["context_authority"] = json!("current_run");
+    state["supersedes_all_prior_task_followup_reviews"] = json!(true);
+    state["guidance"] = if waiting_for_replacement {
+        json!("Create the requested replacement using supersedes_task_ids for the held Tasks it replaces. Apply other follow-up decisions only to affected Tasks, and use the creation tools directly for independent work.")
+    } else if state["pending"] == true {
+        json!("These are current Task candidates. Apply decisions for the existing Tasks affected by the latest request. For independent work use the creation tools directly, and for status use list_tasks or get_task. Candidates continue with their existing scope unless held or stopped.")
+    } else {
+        json!("No Task is awaiting a review decision or replacement. Create the remaining work the user authorized using the available Task creation tools. Released Tasks can continue with their existing scope.")
+    };
+    let snapshot = message_item("system", Value::String(state.to_string()));
+    let mut matching = items.iter().enumerate().filter(|(_, item)| is_review(item));
+    if let Some((index, previous)) = matching.next() {
+        if previous == &snapshot
+            && last_compaction.is_none_or(|compaction| index > compaction)
+            && matching.next().is_none()
+        {
+            return;
+        }
+    }
+    // The runtime replays durable history without its freshly built prefix.
+    // Replace only Host review metadata in the outgoing request. Keep tool pairs intact.
+    items.retain(|item| !is_review(item));
+    items.push(snapshot);
 }
 
 fn task_graph_context_item(input: &Value, profile_key: &str) -> Option<Value> {

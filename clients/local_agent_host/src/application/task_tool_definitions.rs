@@ -185,7 +185,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CANCEL_TASK_TOOL,
-            "description": "Cancel a pending or running task from the current conversation/project because it conflicts with the user's latest intent. When the current Run contains a pending task_followup_review, prefer resolve_task_followup so every candidate is decided together. A direct cancellation is reconciled atomically with that Task's review, but every remaining pending candidate must still be resolved before replacement work can be created.",
+            "description": "Cancel a pending or running task from the current conversation/project because it conflicts with the user's latest intent. Resolve specific Tasks together with resolve_task_followup when useful. A direct cancellation reconciles that Task's review.",
             "parameters": {
                 "type": "object",
                 "properties": {

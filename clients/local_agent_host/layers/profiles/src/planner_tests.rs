@@ -159,7 +159,7 @@ fn pending_draft_keeps_survey_and_task_tools_for_independent_requests() {
 }
 
 #[test]
-fn pending_followup_review_hides_conflicting_task_mutations() {
+fn pending_followup_candidates_keep_task_tools_available() {
     let tools = vec![
         json!({"name": "list_tasks"}),
         json!({"name": "get_task"}),
@@ -176,6 +176,9 @@ fn pending_followup_review_hides_conflicting_task_mutations() {
         vec![
             "list_tasks",
             "get_task",
+            "create_task",
+            "create_tasks_with_prerequisites",
+            "cancel_task",
             "resolve_task_followup",
             "agent_skill_read_resource"
         ]
@@ -183,7 +186,7 @@ fn pending_followup_review_hides_conflicting_task_mutations() {
 }
 
 #[test]
-fn retry_task_keeps_the_main_chat_tool_prefix_stable_but_is_hidden_during_review() {
+fn review_candidates_keep_the_retry_task_tool_in_scope() {
     let tools = vec![json!({"name": "list_tasks"}), json!({"name": "retry_task"})];
     assert_eq!(
         main_chat_scoped_tools(tools.clone(), &json!({}))
@@ -213,7 +216,7 @@ fn retry_task_keeps_the_main_chat_tool_prefix_stable_but_is_hidden_during_review
         .iter()
         .filter_map(tool_name)
         .collect::<Vec<_>>(),
-        vec!["list_tasks"]
+        vec!["list_tasks", "retry_task"]
     );
 }
 
@@ -1921,7 +1924,7 @@ impl LocalCapabilityResolver for ManagedFollowupCapabilities {
 }
 
 #[tokio::test]
-async fn managed_prompt_is_authoritative_and_pending_review_prevents_handoff_closure() {
+async fn managed_prompt_is_authoritative_and_pending_replacement_prevents_handoff_closure() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         ManagedFollowupCapabilities,
@@ -1936,7 +1939,7 @@ async fn managed_prompt_is_authoritative_and_pending_review_prevents_handoff_clo
             "tool_name": "wait_for_task_completion", "status": "succeeded", "result": {"accepted": true}
         }]})),
     );
-    let review = json!({"type": "task_followup_review", "review_message_id": "latest", "pending": true, "tasks": [{"task_id": "old"}]});
+    let review = json!({"type": "task_followup_review", "review_message_id": "latest", "pending": false, "replacement_pending": true, "tasks": [{"task_id": "old"}]});
     pending.run.input["task_followup_review"] = review.clone();
     let prepared = planner.prepare_ai_step(&pending).await.unwrap();
     assert_eq!(
@@ -1949,7 +1952,7 @@ async fn managed_prompt_is_authoritative_and_pending_review_prevents_handoff_clo
     );
     let authoritative = prepared
         .request
-        .prefixed_input_items
+        .current_input_items
         .iter()
         .filter_map(|item| item["content"].as_str())
         .filter_map(|text| serde_json::from_str::<Value>(text).ok())
@@ -1965,4 +1968,76 @@ async fn managed_prompt_is_authoritative_and_pending_review_prevents_handoff_clo
         authoritative["supersedes_all_prior_task_followup_reviews"],
         true
     );
+}
+
+#[tokio::test]
+async fn review_tool_resume_sends_fresh_review_with_the_actual_task_tools() {
+    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
+        OwnerCheckingModelResolver,
+        OwnerCheckingCapabilityResolver,
+    )
+    .with_local_tools(
+        ["resolve_task_followup", "create_task", "create_tasks_with_prerequisites"]
+            .map(|name| json!({"type":"function", "name":name, "parameters":{}}))
+            .to_vec(),
+    )
+    .unwrap();
+    let pending = json!({
+        "type": "task_followup_review", "context_authority": "current_run",
+        "review_message_id": "follow-up", "pending": true, "replacement_pending": false,
+        "tasks": [{"task_id":"registration", "review_state":"pending"}],
+    });
+    let old_snapshot = message_item("system", Value::String(pending.to_string()));
+    let call = json!({
+        "type":"function_call", "id":"fc-review", "call_id":"review-call",
+        "name":"resolve_task_followup", "arguments":"{}",
+    });
+    let checkpoint = json!({"response": {
+        "request_input_items": [old_snapshot, message_item("user", json!("Finish the remaining repairs."))],
+        "response_output_items": [call],
+    }});
+    for applied in [true, false] {
+        let result = if applied {
+            json!({"reviewed":true,"tasks":[{"task_id":"registration","state":"released"}]})
+        } else {
+            json!(null)
+        };
+        let mut resumed = claim(checkpoint.clone(), Some(json!({
+            "type":"tool_results", "invocations":[{
+                "call_id":"review-call", "tool_name":"resolve_task_followup",
+                "status": if applied {"succeeded"} else {"failed"},
+                "result": result, "error": if applied {None} else {Some("stale review message")},
+            }],
+        })));
+        let mut state = pending.clone();
+        state["pending"] = json!(!applied);
+        if applied {
+            state["tasks"][0]["review_state"] = json!("released");
+            state["tasks"][0]["decision_action"] = json!("continue");
+        }
+        resumed.run.input["task_followup_review"] = state;
+        let prepared = planner.prepare_ai_step(&resumed).await.unwrap();
+        let request = prepared.request;
+        let tools = request.model_request.tools.iter().filter_map(tool_name).collect::<Vec<_>>();
+        assert!(tools.contains(&"create_task"));
+        assert!(tools.contains(&"create_tasks_with_prerequisites"));
+
+        let input = build_contextual_input(
+            None, None, &request.prefixed_input_items, &request.current_input_items,
+            request.model_request.input, None,
+        ).await.unwrap();
+        let items = input.as_array().unwrap();
+        let snapshots = items.iter()
+            .filter(|item| item["role"] == "system")
+            .filter_map(|item| item["content"].as_str())
+            .filter_map(|content| serde_json::from_str::<Value>(content).ok())
+            .filter(|content| content["type"] == "task_followup_review")
+            .collect::<Vec<_>>();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0]["pending"], !applied);
+        assert_eq!(snapshots[0]["tasks"][0]["review_state"], if applied {"released"} else {"pending"});
+        assert_eq!(items[items.len()-3], call);
+        assert_eq!(items[items.len()-2]["type"], "function_call_output");
+        assert_eq!(items[items.len()-2]["call_id"], "review-call");
+    }
 }

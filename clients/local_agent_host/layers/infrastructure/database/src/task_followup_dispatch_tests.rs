@@ -4,7 +4,7 @@
 use super::*;
 
 #[tokio::test]
-async fn resume_message_also_requires_task_review_and_iteration_exhaustion_is_visible() {
+async fn resume_message_surfaces_candidates_and_an_explicit_replacement_cannot_be_omitted() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
     let main = storage.get_run("run-original").await.unwrap().unwrap();
@@ -51,6 +51,11 @@ async fn resume_message_also_requires_task_review_and_iteration_exhaustion_is_vi
         main.run.input["task_followup_review"]["review_message_id"],
         "resumed-message"
     );
+    storage.resolve_task_followup(
+        &idempotency("replace-resumed"),
+        &review("run-original", "resumed-message", &[("root", TaskFollowupAction::Replace)]),
+        22_500,
+    ).await.unwrap();
     let stopped = storage
         .apply_transition(
             &idempotency("exhausted-review"),
@@ -67,12 +72,12 @@ async fn resume_message_also_requires_task_review_and_iteration_exhaustion_is_vi
     assert!(history
         .messages
         .iter()
-        .any(|message| message.content.to_string().contains("尚未完成关联任务审查")));
+        .any(|message| message.content.to_string().contains("替换任务尚未创建")));
     assert!(claim(&storage, "still-held", 23_000).await.is_none());
 }
 
 #[tokio::test]
-async fn dispatched_tool_result_is_preserved_but_pending_tool_cannot_dispatch_until_review() {
+async fn dispatched_tool_result_is_preserved_during_an_explicit_hold() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let task = fixture(&storage).await;
     let batch = LocalAgentToolBatch {
@@ -113,6 +118,7 @@ async fn dispatched_tool_result_is_preserved_but_pending_tool_cannot_dispatch_un
         .unwrap()
         .unwrap();
     guide(&storage, "tool-review").await;
+    hold_all(&storage, "tool-review", 10_100).await;
     storage
         .commit_tool(
             &idempotency("commit-one"),
@@ -145,10 +151,11 @@ async fn dispatched_tool_result_is_preserved_but_pending_tool_cannot_dispatch_un
         .await
         .unwrap()
         .is_none());
+    guide(&storage, "tool-release").await;
     storage
         .resolve_task_followup(
             &idempotency("continue-tools"),
-            &unchanged("tool-review"),
+            &unchanged("tool-release"),
             13_000,
         )
         .await
@@ -225,17 +232,20 @@ async fn review_gate_survives_database_reopen() {
     let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
     fixture(&storage).await;
     guide(&storage, "restart-review").await;
+    hold_all(&storage, "restart-review", 10_100).await;
     storage.pool.close().await;
     let reopened = SqliteClientStorage::connect_file(&path).await.unwrap();
     blocked(&reopened).await;
+    guide(&reopened, "restart-release-review").await;
     reopened
         .resolve_task_followup(
             &idempotency("restart-release"),
-            &unchanged("restart-review"),
+            &unchanged("restart-release-review"),
             13_000,
         )
         .await
         .unwrap();
+    assert_eq!(claim(&reopened, "restart-main", 13_500).await.unwrap().run.run_id, "run-original");
     assert_eq!(
         claim(&reopened, "restart-task", 14_000)
             .await

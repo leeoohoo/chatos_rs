@@ -5,7 +5,7 @@
 mod task_creation;
 
 use self::task_creation::{
-    task_graph_builder::{create_batch_graph, create_single_graph},
+    task_graph_builder::{create_batch_graph, create_single_graph, source_task_request_sha256},
     validate_optional_notepad_selection, validate_task_context_package, GitEvidenceRequirement,
     TaskPluginReleaseSnapshot,
 };
@@ -299,9 +299,12 @@ impl LocalTaskToolExecutor {
                     source_user_message(&parent).as_deref(),
                 )?;
                 let existing = self
-                    .reusable_source_graph(&parent, conversation_id, &args.supersedes_task_ids)
-                    .await?
-                    .filter(|graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()));
+                    .reusable_source_graph(
+                        &parent, conversation_id, &args.supersedes_task_ids,
+                        &source_task_request_sha256(invocation),
+                        |graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()),
+                    )
+                    .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_single(&mut args)?;
                 let requirement_refs = args
@@ -417,9 +420,12 @@ impl LocalTaskToolExecutor {
                     )?;
                 }
                 let existing = self
-                    .reusable_source_graph(&parent, conversation_id, &args.supersedes_task_ids)
-                    .await?
-                    .filter(|graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()));
+                    .reusable_source_graph(
+                        &parent, conversation_id, &args.supersedes_task_ids,
+                        &source_task_request_sha256(invocation),
+                        |graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()),
+                    )
+                    .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_batch(&mut args)?;
                 let contract_views = args

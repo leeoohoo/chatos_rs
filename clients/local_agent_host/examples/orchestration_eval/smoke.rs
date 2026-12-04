@@ -473,7 +473,7 @@ pub async fn run(
         json!({"review_message_id": "eval-followup", "decisions": [decision, decision]}),
         json!({"review_message_id": "eval-followup", "decisions": [{"task_id": "foreign", "action": "continue", "reason": "wrong id"}]}),
     ];
-    let mut pending_preserved = true;
+    let mut old_tasks_unaffected = true;
     for args in invalid {
         let profile = replay_profile(
             session.control.clone(),
@@ -482,8 +482,8 @@ pub async fn run(
         if session.step(profile.as_ref()).await? {
             return Err("premature_review_completion".into());
         }
-        pending_preserved &= session.tasks().await?.iter().all(|task| {
-            task.input["followup_review_state"] == "pending"
+        old_tasks_unaffected &= session.tasks().await?.iter().all(|task| {
+            task.input.get("followup_review_state").is_none()
                 && task.status != chatos_local_agent_protocol::LocalTaskStatus::Cancelled
         });
     }
@@ -502,7 +502,7 @@ pub async fn run(
         .filter(|t| t.tool_name == "resolve_task_followup")
         .map(|t| t.status)
         .collect::<Vec<_>>();
-    let passed = pending_preserved
+    let passed = old_tasks_unaffected
         && session.failure.is_none()
         && statuses
             == [

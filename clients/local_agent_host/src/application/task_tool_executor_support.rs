@@ -201,50 +201,13 @@ impl LocalTaskToolExecutor {
         parent: &LocalAgentRunRecord,
         conversation_id: &str,
         supersedes_task_ids: &[String],
+        request_sha256: &str,
+        matches_plan: impl Fn(&LocalTaskGraph) -> bool + Send + Sync,
     ) -> Result<Option<LocalTaskGraph>, String> {
         let message_id = parent
             .input
             .pointer("/task_followup_review/review_message_id")
             .and_then(Value::as_str);
-        let same_message = |graph: &LocalTaskGraph| {
-            graph.tasks.iter().any(|task| {
-                task.input
-                    .get("followup_message_id")
-                    .and_then(Value::as_str)
-                    == message_id
-            })
-        };
-        if parent.input.pointer("/task_followup_review/pending") == Some(&Value::Bool(true)) {
-            return Err("task_followup_review_required before creating or reusing work".into());
-        }
-        if let Some(tasks) = parent
-            .input
-            .pointer("/task_followup_review/tasks")
-            .and_then(Value::as_array)
-        {
-            if tasks
-                .iter()
-                .any(|task| task["review_state"] == "held" && task["decision_action"] == "clarify")
-            {
-                return Err(
-                    "clarified task_followup_review must be resolved before creating work".into(),
-                );
-            }
-            for task in tasks.iter().filter(|task| {
-                task["review_state"] == "cancelled"
-                    || (task["review_state"] == "held" && task["decision_action"] == "replace")
-            }) {
-                if !supersedes_task_ids
-                    .iter()
-                    .any(|id| Some(id.as_str()) == task["task_id"].as_str())
-                {
-                    return Err(
-                        "replacement must declare every cancelled or held supersedes_task_id"
-                            .into(),
-                    );
-                }
-            }
-        }
         let replacing = parent
             .input
             .pointer("/task_followup_review/tasks")
@@ -254,75 +217,55 @@ impl LocalTaskToolExecutor {
             .filter(|task| task["review_state"] == "held" && task["decision_action"] == "replace")
             .filter_map(|task| task["task_id"].as_str())
             .collect::<HashSet<_>>();
-        if !supersedes_task_ids.is_empty() {
-            if supersedes_task_ids.len() > 50 {
-                return Err("supersedes_task_ids must contain at most 50 ids".to_string());
+        if supersedes_task_ids.len() > 50 {
+            return Err("supersedes_task_ids must contain at most 50 ids".to_string());
+        }
+        let mut unique = HashSet::new();
+        for task_id in supersedes_task_ids {
+            if task_id.trim().is_empty() || !unique.insert(task_id.as_str()) {
+                return Err("supersedes_task_ids must be nonempty unique ids".to_string());
             }
-            let mut unique = HashSet::new();
-            for task_id in supersedes_task_ids {
-                if task_id.trim().is_empty() || !unique.insert(task_id) {
-                    return Err("supersedes_task_ids must be nonempty unique ids".to_string());
-                }
-                let task = self
-                    .runtime
-                    .get_task_for_conversation(&parent.owner_user_id, conversation_id, task_id)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("superseded task not found: {task_id}"))?;
-                if !matches!(
-                    task.status,
-                    LocalTaskStatus::Cancelled
-                        | LocalTaskStatus::Failed
-                        | LocalTaskStatus::Succeeded
-                ) && !replacing.contains(task_id.as_str())
-                {
-                    return Err(format!(
-                        "superseded task must be cancelled or held for replacement: {task_id}"
-                    ));
-                }
-            }
-            // An unaffected task may still keep the original source graph active.
-            // Reusing that graph would silently discard the corrected objective.
-            let existing = self
+            let task = self
                 .runtime
-                .active_task_graph_for_source(
-                    &parent.owner_user_id,
-                    &parent.owner_entity_type,
-                    &parent.owner_entity_id,
-                )
+                .get_task_for_conversation(&parent.owner_user_id, conversation_id, task_id)
                 .await
-                .map_err(|error| error.to_string())?;
-            // Preserve model retry deduplication for the replacement itself.
-            return Ok(existing.filter(|graph| {
-                same_message(graph)
-                    && graph.tasks.iter().any(|task| {
-                        matches!(
-                            task.status,
-                            LocalTaskStatus::Pending
-                                | LocalTaskStatus::Ready
-                                | LocalTaskStatus::Running
-                        ) && task
-                            .input
-                            .get("supersedes_task_ids")
-                            .and_then(Value::as_array)
-                            .is_some_and(|ids| {
-                                let ids =
-                                    ids.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
-                                ids.len() == unique.len()
-                                    && unique.iter().all(|id| ids.contains(id.as_str()))
-                            })
-                    })
-            }));
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("superseded task not found: {task_id}"))?;
+            if !matches!(
+                task.status,
+                LocalTaskStatus::Cancelled | LocalTaskStatus::Failed | LocalTaskStatus::Succeeded
+            ) && !replacing.contains(task_id.as_str())
+            {
+                return Err(format!("superseded task must be cancelled or held for replacement: {task_id}"));
+            }
         }
         self.runtime
-            .active_task_graph_for_source(
+            .find_active_task_graph_for_source(
                 &parent.owner_user_id,
                 &parent.owner_entity_type,
                 &parent.owner_entity_id,
+                |graph| {
+                    let same_message = graph.tasks.iter().any(|task| {
+                        task.input["followup_message_id"].as_str() == message_id
+                    });
+                    if !same_message || !matches_plan(graph) {
+                        return false;
+                    }
+                    if let Some(existing) = graph.tasks.iter().find_map(|task| {
+                        task.input["source_task_request_sha256"].as_str()
+                    }) {
+                        return existing == request_sha256;
+                    }
+                    // Older active graphs have no request hash. Use their declared
+                    // replacement links to distinguish an ordinary graph from a replacement.
+                    let existing = graph.tasks.iter().flat_map(|task| {
+                        task.input["supersedes_task_ids"].as_array().into_iter().flatten()
+                    }).filter_map(Value::as_str).collect::<HashSet<_>>();
+                    existing == unique
+                },
             )
             .await
             .map_err(|error| error.to_string())
-            .map(|graph| graph.filter(same_message))
     }
 
     pub(super) async fn cancel_task(

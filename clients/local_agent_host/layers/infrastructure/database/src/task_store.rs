@@ -93,7 +93,6 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
             }
-            super::task_followup_gate::guard_creation(&mut connection, graph).await?;
             super::task_followup_gate::cancel_replaced_tasks(&mut connection, graph, now_unix_ms)
                 .await?;
             super::task_replacement_validation::validate_stopped_sources(&mut connection, graph)
@@ -423,7 +422,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
                  JOIN local_tasks p ON p.task_id = d.prerequisite_task_id \
                  WHERE d.task_id = t.task_id AND p.status <> 'succeeded'))) \
              AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-               WHERE f.task_id = t.task_id AND f.state IN ('pending','held')) \
+               WHERE f.task_id = t.task_id AND f.state = 'held') \
              AND t.active_run_id IS NULL LIMIT 1",
         )
         .bind(owner_user_id)

@@ -142,37 +142,46 @@ impl LocalAgentRuntime {
             .await?)
     }
 
-    /// Returns the active Task Graph already created for one source turn.
-    ///
-    /// The server Task Runner treated the source user message as the durable
-    /// idempotency boundary. Keep that behavior after moving execution on
-    /// device so a retried model/tool call cannot create a second plan for the
-    /// same user turn merely because it received a new tool invocation id.
-    pub async fn active_task_graph_for_source(
+    /// Find active work matching a retry's source turn and creation request.
+    pub async fn find_active_task_graph_for_source(
         &self,
         owner_user_id: &str,
         source_entity_type: &str,
         source_entity_id: &str,
+        matches_request: impl Fn(&LocalTaskGraph) -> bool + Send,
     ) -> Result<Option<LocalTaskGraph>, LocalAgentRuntimeError> {
-        let page = self
-            .store
-            .list_task_graphs(
-                owner_user_id,
-                chatos_local_agent_protocol::LocalTaskGraphListScope::Active,
-                Some(source_entity_type),
-                Some(source_entity_id),
-                None,
-                None,
-                1,
-            )
-            .await?;
-        let Some(summary) = page.graphs.into_iter().next() else {
-            return Ok(None);
-        };
-        Ok(self
-            .store
-            .get_task_graph(owner_user_id, &summary.graph_id)
-            .await?)
+        let mut before_updated_at = None;
+        let mut before_graph_id = None;
+        loop {
+            let page = self
+                .store
+                .list_task_graphs(
+                    owner_user_id,
+                    chatos_local_agent_protocol::LocalTaskGraphListScope::Active,
+                    Some(source_entity_type),
+                    Some(source_entity_id),
+                    before_updated_at,
+                    before_graph_id.as_deref(),
+                    25,
+                )
+                .await?;
+            for summary in page.graphs {
+                if let Some(graph) = self
+                    .store
+                    .get_task_graph(owner_user_id, &summary.graph_id)
+                    .await?
+                {
+                    if matches_request(&graph) {
+                        return Ok(Some(graph));
+                    }
+                }
+            }
+            before_updated_at = page.next_before_updated_at_unix_ms;
+            before_graph_id = page.next_before_graph_id;
+            if before_updated_at.is_none() || before_graph_id.is_none() {
+                return Ok(None);
+            }
+        }
     }
 
     pub async fn task_graph_by_id(

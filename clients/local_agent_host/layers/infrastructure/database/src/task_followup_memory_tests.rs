@@ -43,7 +43,7 @@ async fn staged_count(storage: &SqliteClientStorage) -> i64 {
 }
 
 #[tokio::test]
-async fn followup_discards_old_memory_before_or_after_model_reply_and_reuses_iteration() {
+async fn explicit_hold_discards_old_memory_before_or_after_model_reply_and_reuses_iteration() {
     for reply_before_interrupt in [true, false] {
         let storage = SqliteClientStorage::connect_memory().await.unwrap();
         let old = fixture(&storage).await;
@@ -55,16 +55,19 @@ async fn followup_discards_old_memory_before_or_after_model_reply_and_reuses_ite
             assert_not_syncable(&storage, 8_000).await;
         }
         guide(&storage, "followup-memory").await;
+        hold_all(&storage, "followup-memory", 10_001).await;
         assert_eq!(staged_count(&storage).await, 0);
         assert!(matches!(
             stage(&storage, &old, "late obsolete reply", 10_001).await,
             Err(ClientStorageError::Conflict(_))
         ));
         blocked(&storage).await;
+        guide(&storage, "release-memory-review").await;
+        assert_eq!(claim(&storage, "release-memory-main", 12_100).await.unwrap().run.run_id, "run-original");
         storage
             .resolve_task_followup(
                 &idempotency("release-memory"),
-                &unchanged("followup-memory"),
+                &unchanged("release-memory-review"),
                 13_000,
             )
             .await

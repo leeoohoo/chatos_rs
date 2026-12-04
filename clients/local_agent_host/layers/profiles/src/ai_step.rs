@@ -297,24 +297,6 @@ fn reduce_ai_step_outcome_for_claim(
     } else {
         outcome
     };
-    let outcome = if pending_task_followup_review(claim) {
-        match outcome {
-            AiSingleStepOutcome::Final(response) => {
-                return Ok(LocalAgentStepOutcome::Continue {
-                    checkpoint: response_checkpoint(
-                        response,
-                        Some(json!({
-                            "reason": "task_followup_review_required",
-                            "input_items": [task_followup_review_required_message()]
-                        })),
-                    ),
-                });
-            }
-            outcome => outcome,
-        }
-    } else {
-        outcome
-    };
     if claim.run.profile_key == "task_execution"
         && claim.run.owner_entity_type == "task"
         && claim
@@ -401,27 +383,7 @@ fn task_replacement_required_message() -> Value {
     message_item(
         "system",
         Value::String(
-            "[Task Replacement Required]\nThe follow-up review marked one or more outdated Tasks for replacement. Do not finish this turn or revive the old contract. Create the corrected Task or Task graph now and include every held replacement candidate in supersedes_task_ids. Graph creation atomically cancels the held old Tasks, inserts the replacements, and records the replacement chain."
-                .to_string(),
-        ),
-    )
-}
-
-fn pending_task_followup_review(claim: &LocalAgentRunClaim) -> bool {
-    claim.run.profile_key == "main_chat"
-        && claim
-            .run
-            .input
-            .pointer("/task_followup_review/pending")
-            .and_then(Value::as_bool)
-            == Some(true)
-}
-
-fn task_followup_review_required_message() -> Value {
-    message_item(
-        "system",
-        Value::String(
-            "[Task Follow-up Review Required]\nThe previous response cannot finish this Main Chat turn because the current task_followup_review is still pending. Do not repeat or defend that response. Call `resolve_task_followup` now with the authoritative current review_message_id and exactly one decision for every pending candidate. Use the user's latest message and current Task facts to choose continue, cancel, replace, or clarify; choose replace when changed work is still wanted, and do not create replacement work until the review succeeds."
+            "[Task Replacement Required]\nThe follow-up review marked one or more outdated Tasks for replacement. Do not finish this turn or revive the old contract. Create the corrected Task or Task graph now and name the held Tasks it replaces in supersedes_task_ids. Graph creation atomically cancels the held old Tasks, inserts the replacements, and records the replacement chain."
                 .to_string(),
         ),
     )

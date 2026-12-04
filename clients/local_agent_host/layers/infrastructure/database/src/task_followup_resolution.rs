@@ -30,13 +30,14 @@ pub(super) async fn resolve(
         }
         let rows = sqlx::query(
             "SELECT task_id FROM local_task_followup_reviews \
-             WHERE main_chat_run_id = ? AND review_message_id = ? AND state = 'pending'",
+             WHERE main_chat_run_id = ? AND review_message_id = ?
+               AND (state = 'pending' OR (state = 'held' AND decision_action IS NULL))",
         ).bind(&review.run_id).bind(&review.review_message_id).fetch_all(&mut *connection).await.db()?;
         let expected = rows.iter().map(|row| row.try_get::<String, _>("task_id").db())
             .collect::<Result<HashSet<_>, _>>()?;
         let supplied = review.decisions.iter().map(|decision| decision.task_id.clone()).collect::<HashSet<_>>();
-        if expected.is_empty() || expected != supplied {
-            return Err(ClientStorageError::Conflict("review must decide every current candidate exactly once; stale or foreign task ids are rejected".into()));
+        if !supplied.is_subset(&expected) {
+            return Err(ClientStorageError::Conflict("review decisions must reference current undecided task candidates".into()));
         }
         for decision in &review.decisions {
             if decision.action != TaskFollowupAction::Cancel { continue; }
@@ -57,8 +58,9 @@ pub(super) async fn resolve(
         }
         let mut results = Vec::new();
         for decision in &review.decisions {
-            let status: String = sqlx::query_scalar("SELECT status FROM local_tasks WHERE task_id = ?")
+            let task = sqlx::query("SELECT status, active_run_id FROM local_tasks WHERE task_id = ?")
                 .bind(&decision.task_id).fetch_one(&mut *connection).await.db()?;
+            let status: String = task.try_get("status").db()?;
             let state = if status == "cancelled" { "cancelled" }
                 else if matches!(decision.action, TaskFollowupAction::Clarify | TaskFollowupAction::Replace) { "held" }
                 else { "released" };
@@ -73,6 +75,18 @@ pub(super) async fn resolve(
                 .execute(&mut *connection).await.db()?;
             sqlx::query("UPDATE local_tasks SET version = version + 1, updated_at_unix_ms = ? WHERE task_id = ?")
                 .bind(now).bind(&decision.task_id).execute(&mut *connection).await.db()?;
+            if state == "held" {
+                if let Some(active_run_id) = task.try_get::<Option<String>, _>("active_run_id").db()? {
+                    // A hold invalidates an in-flight model computation. Already dispatched
+                    // tools can still commit their results against the existing checkpoint.
+                    sqlx::query(
+                        "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1,
+                         claim_token = NULL, claim_until_unix_ms = NULL,
+                         iteration = MAX(iteration - 1, 0), updated_at_unix_ms = ?
+                         WHERE run_id = ? AND status = 'model_running'",
+                    ).bind(now).bind(active_run_id).execute(&mut *connection).await.db()?;
+                }
+            }
             results.push(json!({"task_id": decision.task_id, "state": state, "status": status, "reason": decision.reason}));
         }
         let output = json!({"reviewed": true, "review_message_id": review.review_message_id, "tasks": results});

@@ -175,13 +175,13 @@ fn composer_selected_plugin_cannot_finish_before_task_handoff() {
 }
 
 #[test]
-fn pending_followup_review_cannot_finish_before_resolution() {
+fn status_reply_can_finish_with_advisory_review_candidates() {
     let mut claim = task_claim();
     claim.run.owner_entity_type = "conversation_turn".to_string();
     claim.run.owner_entity_id = "turn-1".to_string();
     claim.run.profile_key = "main_chat".to_string();
     claim.run.input = json!({
-        "message": "Make the running work match this correction",
+        "message": "How is the running work going?",
         "task_followup_review": {
             "type": "task_followup_review",
             "review_message_id": "message-followup",
@@ -201,31 +201,7 @@ fn pending_followup_review_cannot_finish_before_resolution() {
     )
     .expect("reduce pending follow-up final");
 
-    let LocalAgentStepOutcome::Continue { checkpoint } = outcome else {
-        panic!("pending follow-up review must continue until it is resolved")
-    };
-    assert_eq!(
-        checkpoint["continuation"]["reason"],
-        "task_followup_review_required"
-    );
-    let guidance = checkpoint["continuation"]["input_items"][0]["content"]
-        .as_str()
-        .expect("corrective guidance");
-    assert!(guidance.contains("resolve_task_followup"));
-    assert!(guidance.contains("every pending candidate"));
-    assert!(guidance.contains("choose replace"));
-
-    claim.run.input["task_followup_review"]["pending"] = json!(false);
-    assert!(matches!(
-        reduce_ai_step_outcome_for_claim(
-            AiSingleStepOutcome::Final(response(None)),
-            &claim,
-            10_000,
-            &ConservativeToolSafetyPolicy,
-        )
-        .expect("reduce resolved follow-up final"),
-        LocalAgentStepOutcome::Succeed { .. }
-    ));
+    assert!(matches!(outcome, LocalAgentStepOutcome::Succeed { .. }));
 }
 
 #[test]

@@ -13,7 +13,16 @@ use chatos_local_agent_protocol::{
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+
+pub(in crate::application::task_tools) fn source_task_request_sha256(
+    invocation: &LocalAgentToolInvocationRecord,
+) -> String {
+    let mut arguments = invocation.arguments.clone();
+    arguments.sort_all_objects();
+    format!("{:x}", Sha256::digest(arguments.to_string().as_bytes()))
+}
 
 pub(in crate::application::task_tools) fn create_single_graph(
     invocation: &LocalAgentToolInvocationRecord,
@@ -43,6 +52,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
     let schedule = contact_async_schedule(args.schedule)?;
     let runtime_settings = task_runtime_settings(args.thinking_level.as_deref())?;
     let graph_id = format!("local-task-graph-{}", invocation.invocation_id);
+    let request_sha256 = source_task_request_sha256(invocation);
     let source_context = source_conversation_context(parent);
     let source_user_message = source_user_message(parent);
     let (source_agent_id, source_agent_name, source_project_id) = source_memory_identity(parent)?;
@@ -99,6 +109,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "supersedes_task_ids": args.supersedes_task_ids,
                 "confirmed_plan_ref": args.confirmed_plan_ref,
                 "followup_message_id": parent.input.pointer("/task_followup_review/review_message_id"),
+                "source_task_request_sha256": request_sha256,
                 "schedule": schedule
             }),
             max_iterations,
@@ -165,6 +176,7 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
                 .unwrap_or_default(),
         })
         .collect();
+    let request_sha256 = source_task_request_sha256(invocation);
     let source_context = source_conversation_context(parent);
     let source_user_message = source_user_message(parent);
     let (source_agent_id, source_agent_name, source_project_id) = source_memory_identity(parent)?;
@@ -274,6 +286,7 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
                 "supersedes_task_ids": args.supersedes_task_ids,
                 "confirmed_plan_ref": args.confirmed_plan_ref,
                 "followup_message_id": parent.input.pointer("/task_followup_review/review_message_id"),
+                "source_task_request_sha256": request_sha256,
                 "schedule": schedule
             }),
             max_iterations,

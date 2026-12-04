@@ -197,10 +197,7 @@ async fn cancel_one_task(
         now_unix_ms,
     )
     .await?;
-    // Keep the follow-up gate consistent even when Main Chat uses the ordinary
-    // cancel_task tool instead of resolving this candidate with
-    // resolve_task_followup. Leaving a cancelled Task in a pending/held review
-    // blocks every replacement graph and can strand sibling Tasks forever.
+    // Reconcile any review candidate or hold for the Task being cancelled.
     sqlx::query(
         "UPDATE local_task_followup_reviews SET state = 'cancelled', \
          reason = ?, updated_at_unix_ms = ? \

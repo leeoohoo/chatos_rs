@@ -262,7 +262,7 @@ extension NativeLocalAgentPlatformToolCatalog {
     taskTool(
       name: resolveTaskFollowupToolName,
       description:
-        "Commit one decision for every current task_followup_review candidate. Use replace when changed work is still wanted; it holds old work until the replacement graph commits atomically.",
+        "Apply follow-up decisions to the existing Tasks affected by the current request. Independent work can be created directly. A replace decision holds that Task until the graph that explicitly replaces it commits.",
       properties: [
         "review_message_id": .object(["type": .string("string"), "minLength": .number(1)]),
         "decisions": .object([

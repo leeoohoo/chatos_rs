@@ -151,7 +151,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                     (status = 'retry_scheduled' AND next_attempt_at_unix_ms <= ?)\
                  ) AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                    WHERE local_agent_runs.owner_entity_type = 'task' \
-                     AND f.task_id = local_agent_runs.owner_entity_id AND f.state IN ('pending','held')) \
+                     AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
                  AND (json_extract(input_json, '$.task_graph_recovery.type') IS NULL OR EXISTS (\
                    SELECT 1 FROM local_conversation_turns recovery_turn \
                    WHERE recovery_turn.run_id = local_agent_runs.run_id \
@@ -315,7 +315,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                  WHERE owner_user_id = ? AND status = 'retry_scheduled' \
                    AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                      WHERE local_agent_runs.owner_entity_type = 'task' \
-                       AND f.task_id = local_agent_runs.owner_entity_id AND f.state IN ('pending','held')) \
+                       AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
                UNION ALL \
                SELECT MIN(claim_until_unix_ms) AS deadline FROM local_agent_runs \
                  WHERE owner_user_id = ? AND status = 'model_running' \
@@ -353,7 +353,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
              ) AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                WHERE local_agent_runs.owner_entity_type = 'task' \
                  AND f.task_id = local_agent_runs.owner_entity_id \
-                 AND f.state IN ('pending','held'))",
+                 AND f.state = 'held')",
         )
         .bind(owner_user_id)
         .bind(now_unix_ms)
@@ -365,7 +365,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
              INNER JOIN local_task_graphs g ON g.graph_id = t.graph_id \
              WHERE g.owner_user_id = ? AND t.status = 'ready' AND t.active_run_id IS NULL \
              AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-               WHERE f.task_id = t.task_id AND f.state IN ('pending','held')) \
+               WHERE f.task_id = t.task_id AND f.state = 'held') \
              AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
                OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)",
         )
@@ -386,7 +386,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
               AND r.status = 'waiting_tool_result' \
               AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                 WHERE r.owner_entity_type = 'task' AND f.task_id = r.owner_entity_id \
-                  AND f.state IN ('pending','held'))",
+                  AND f.state = 'held')",
         );
         if let Some(tool_names) = include_tool_names {
             tool_query.push(" AND i.tool_name IN (");

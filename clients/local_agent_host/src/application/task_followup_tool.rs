@@ -45,7 +45,7 @@ pub(super) async fn resolve(
         .as_array()
         .ok_or("invalid pending follow-up review")?
         .iter()
-        .filter(|t| t["review_state"] == "pending")
+        .filter(|task| task["needs_decision"] == true || task["review_state"] == "pending")
         .map(|t| t["task_id"].as_str().ok_or("invalid pending review task"))
         .collect::<Result<HashSet<_>, _>>()?;
     let supplied = command
@@ -55,7 +55,7 @@ pub(super) async fn resolve(
         .collect::<HashSet<_>>();
     if review["review_message_id"] != command.review_message_id
         || expected.is_empty()
-        || expected != supplied
+        || !supplied.is_subset(&expected)
     {
         let mut pending_task_ids = expected.into_iter().collect::<Vec<_>>();
         pending_task_ids.sort_unstable();
@@ -64,7 +64,7 @@ pub(super) async fn resolve(
             "pending_task_ids": pending_task_ids,
         });
         return Err(format!(
-            "review must decide every current candidate exactly once; stale or foreign task ids are rejected. Retry with this authoritative current review: {current}"
+            "review decisions must reference current undecided task candidates. Current review: {current}"
         ));
     }
     *side_effects_started = true;
@@ -97,7 +97,7 @@ pub(super) async fn resolve(
 pub(super) fn definition() -> Value {
     json!({
         "type": "function", "name": "resolve_task_followup",
-        "description": "Use ONLY when the current Run context contains task_followup_review with pending=true. The context marked context_authority=current_run supersedes every historical review in retained conversation or checkpoint data. Copy its review_message_id and decide every pending candidate exactly once; never invent a token or reuse historical task ids. For status questions without a pending review, use list_tasks/get_task instead. continue releases unchanged work; cancel stops work without replacement; clarify holds work for user confirmation; replace holds old work until create_task/create_tasks_with_prerequisites atomically cancels it and creates a graph declaring its id in supersedes_task_ids. Choose replace whenever the user's latest request changes objective, deliverables, acceptance criteria, or decomposition; never continue an outdated contract merely because a later Task might cover the difference. Old review tokens and omitted or foreign tasks are rejected with the current token and candidate ids so the call can be corrected.",
+        "description": "Apply a follow-up decision to specific existing Tasks named by the current task_followup_review. Copy its review_message_id and include the undecided Tasks the user wants to continue, stop, replace, or hold for a decision. A status inquiry can use list_tasks/get_task directly, and independent new work can use the creation tools. cancel stops the named Task, clarify holds it, continue releases an existing hold, and replace holds it until a new graph explicitly names it in supersedes_task_ids. Stale, decided, or foreign candidates are rejected.",
         "parameters": {
             "type": "object", "additionalProperties": false,
             "properties": {
