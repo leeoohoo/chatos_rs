@@ -22,6 +22,7 @@ pub struct LocalPluginPlanningTaskTemplate {
 pub struct LocalPluginTaskPolicy {
     #[serde(alias = "policyId")]
     pub policy_id: String,
+    /// Retained for decoding and hashing installed packages from earlier Hosts.
     #[serde(default, alias = "requireMainChatTaskRoute")]
     pub require_main_chat_task_route: bool,
     #[serde(alias = "planningTask")]

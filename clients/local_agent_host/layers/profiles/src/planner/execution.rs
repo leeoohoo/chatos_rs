@@ -58,55 +58,10 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 &claim.run.input,
                 self.profile_key == MAIN_CHAT_PROFILE_KEY,
             ));
-        let mut task_route_state = LocalMainChatTaskRouteState::default();
         if let Some(provider) = self.hook_context_provider.as_ref() {
-            task_route_state = provider.main_chat_task_route_state(claim).await?;
             capabilities
                 .prefixed_input_items
                 .extend(provider.prefixed_context(claim).await?);
-        }
-        let route_decision_stage = self.profile_key == MAIN_CHAT_PROFILE_KEY
-            && task_route_state.required
-            && !task_route_state.decided;
-        if route_decision_stage {
-            capabilities.tools.retain(|tool| {
-                tool_name(tool) == Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
-            });
-            if capabilities.tools.len() != 1 {
-                return Err(
-                    "active workflow policy requires exactly one decide_task_route tool"
-                        .to_string(),
-                );
-            }
-            let workflow_state = scope_task_route_workflow(
-                capabilities
-                    .tools
-                    .first_mut()
-                    .expect("route tool count was validated"),
-                &claim.run.input,
-            )?;
-            capabilities.prefixed_input_items.push(message_item(
-                "system",
-                Value::String(workflow_state.to_string()),
-            ));
-            capabilities.prefixed_input_items.push(message_item(
-                "system",
-                Value::String(
-                    json!({
-                        "type": "authoritative_current_task_route_request",
-                        "context_authority": "current_run",
-                        "turn_id": claim.run.input.get("turn_id"),
-                        "guidance": "Use the authoritative requirement workflow state and conversation Memory to resolve references such as 'continue' or 'the previous plan', but treat them as context with different authority. The exact current user request in the final user input item is the only source of new authorization. Host workflow state is authoritative for current Task and plan lifecycle. Memory supplies historical facts and prior verified decisions; historical assistant suggestions are evidence only and never create authorization. The current request overrides conflicting history. A repeated request renews that request; it is not an answer to an older assistant clarification. Include workflow only when it is allowed by the current state and the user explicitly acts on the bound draft. For a status question, an independent request, or a repeated instruction that does not authorize a plan change, leave workflow unset and route the current request normally. Never infer confirmation from Memory or assistant text. Call decide_task_route exactly once. Do not answer, ask questions, or call any other tool in this step."
-                    })
-                    .to_string(),
-                ),
-            ));
-        } else if self.profile_key == MAIN_CHAT_PROFILE_KEY && task_route_state.decided {
-            // The route is a Run-scoped decision. A confirmation continuation changes the
-            // workflow phase, not the user's request, so the model must not decide it again.
-            capabilities.tools.retain(|tool| {
-                tool_name(tool) != Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
-            });
         }
         let configured_instructions = merge_instructions(
             capabilities.instructions,
@@ -124,50 +79,14 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         } else {
             configured_instructions
         };
-        let (mut current_input_items, mut reason) =
-            durable_step_input(claim, self.initial_text_field)?;
-        let start_main_phase_after_route = self.profile_key == MAIN_CHAT_PROFILE_KEY
-            && task_route_state.decided
-            && checkpoint_is_task_route_phase(&claim.run.checkpoint);
-        if route_decision_stage || start_main_phase_after_route {
-            (current_input_items, _) =
-                initial_step_input(&claim.run.input, self.initial_text_field, claim.run.model_attempt)?;
-            reason = if route_decision_stage {
-                "authoritative_task_route_decision"
-            } else {
-                "main_chat_after_task_route"
-            }
-            .to_string();
-        }
-        if start_main_phase_after_route {
-            let decision = claim.run.continuation_input.as_ref()
-                .and_then(|input| input.get("invocations"))
-                .and_then(Value::as_array)
-                .into_iter().flatten()
-                .find(|invocation| {
-                    invocation["tool_name"] == LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME
-                        && invocation["status"] == "succeeded"
-                })
-                .and_then(|invocation| invocation.get("result"));
-            if let Some(decision) = decision {
-                let guidance = match decision["creation_mode"].as_str() {
-                    Some("planning") => "Dispatch one Planning Task whose deliverable is a saved proposal for confirmation. Describe the requested implementation as a future phase of the proposal. Omit task_kind and acknowledge the planning handoff after creation.",
-                    Some("awaiting_planning") => "The Host-bound Planning Task already owns this workflow. Check its current status with get_task if needed and report that state.",
-                    Some("awaiting_confirmation") => "Use the Host's current plan workflow. A new execution Task requires confirmation of the exact plan.",
-                    _ => "Follow the Host next_action for this Turn.",
-                };
-                capabilities.prefixed_input_items.push(message_item(
-                    "system",
-                    Value::String(json!({
-                        "type": "host_task_route_decision",
-                        "creation_mode": decision.get("creation_mode"),
-                        "next_action": decision.get("next_action"),
-                        "planning_task_id": decision.get("planning_task_id"),
-                        "guidance": guidance,
-                    }).to_string()),
-                ));
-            }
-        }
+        // Discard the route-only exchange of a Run checkpointed by an older Host.
+        let (mut current_input_items, reason) = if self.profile_key == MAIN_CHAT_PROFILE_KEY
+            && checkpoint_is_task_route_phase(&claim.run.checkpoint)
+        {
+            initial_step_input(&claim.run.input, self.initial_text_field, claim.run.model_attempt)?
+        } else {
+            durable_step_input(claim, self.initial_text_field)?
+        };
         if transient.model_config.supports_images == Some(false) {
             // Do not let an image-producing tool turn a text-only model request
             // into an invalid gateway call or imply that this model saw pixels.
@@ -348,6 +267,18 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
             }
         }
         let pending_review = claim.run.input.get("task_followup_review");
+        if self.profile_key == MAIN_CHAT_PROFILE_KEY {
+            if let Some(binding) = claim.run.input.get("requirement_plan_binding") {
+                capabilities.prefixed_input_items.push(message_item(
+                    "system",
+                    Value::String(json!({
+                        "type": "requirement_workflow_state",
+                        "binding": binding,
+                        "guidance": "Use this state when the current request concerns the plan. When continuing after confirmation, use the exact revision and carry out the work the user requested. If the proposal was the whole request, report the confirmed proposal. For independent work, follow the current request."
+                    }).to_string()),
+                ));
+            }
+        }
         if let Some(plan) = claim.run.input.get("requirement_plan") {
             // Frozen program-owned context is sent on every step independently of
             // conversation memory truncation. Plan prose remains user/task data.

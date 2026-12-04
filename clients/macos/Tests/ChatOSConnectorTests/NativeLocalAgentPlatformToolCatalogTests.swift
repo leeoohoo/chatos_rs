@@ -66,7 +66,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
               case let .object(delivery)? = properties["delivery"] else { return XCTFail("missing image schema") }
         XCTAssertEqual(delivery["default"], .string("model"))
         XCTAssertEqual(delivery["enum"], .array([.string("model"), .string("content")]))
-        XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.count, 10)
+        XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.count, 9)
         XCTAssertFalse(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.contains("local_attachment_read"))
         let snapshot = try NativeLocalConnectorService.mainChatTaskSkillSnapshot()
         XCTAssertTrue(snapshot.instructions.contains("screenshot interpretation"))
@@ -90,24 +90,21 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             .string("continue"), .string("cancel"), .string("replace"), .string("clarify"),
         ]))
     }
-    func testTaskRouteSchemaIncludesSeparatePlanningExecutionAndResumeRoutes() throws {
-        let tool = try XCTUnwrap(
-            NativeLocalAgentPlatformToolCatalog.capabilityTools.first { value in
-                guard case let .object(object) = value else { return false }
-                return object["name"] == .string("decide_task_route")
-            }
-        )
-        guard case let .object(definition) = tool,
-              case let .object(parameters)? = definition["parameters"],
-              case let .object(properties)? = parameters["properties"],
-              case let .object(route)? = properties["route"] else {
-            return XCTFail("missing Task route schema")
+    func testTaskToolsExposePlanReferenceWithoutRoutingTool() throws {
+        let definitions = NativeLocalAgentPlatformToolCatalog.capabilityTools.compactMap {
+            guard case let .object(tool) = $0 else { return nil as [String: LocalAgentJSONValue]? }
+            return tool
         }
-        XCTAssertEqual(route["enum"], .array([
-            .string("direct_response"), .string("durable_investigation"),
-            .string("durable_planning"), .string("durable_execution"), .string("resume_plan"),
-        ]))
-        XCTAssertNil(properties["task_kind"])
+        XCTAssertFalse(definitions.contains { $0["name"] == .string("decide_task_route") })
+        for name in ["create_task", "create_tasks_with_prerequisites"] {
+            let definition = try XCTUnwrap(definitions.first { $0["name"] == .string(name) })
+            guard case let .object(parameters)? = definition["parameters"],
+                  case let .object(properties)? = parameters["properties"],
+                  case let .object(reference)? = properties["confirmed_plan_ref"] else {
+                return XCTFail("missing confirmed plan reference schema")
+            }
+            XCTAssertEqual(reference["required"], .array([.string("plan_id"), .string("revision")]))
+        }
     }
     func testAcceptanceSchemaUpgradePreservesExistingCapabilityChoicesAndIsIdempotent() throws {
         for name in ["create_task", "create_tasks_with_prerequisites"] {
@@ -435,17 +432,12 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             "product-skill:chatos-main-chat-invariants",
             "product-skill:chatos-requirement-discovery",
         ])
-        let routingBinding = try XCTUnwrap(snapshot.bundle.toolSkillBindings.first {
-            $0.bindingID == ProductToolSkillBindingID.taskRouting
-        })
-        XCTAssertEqual(routingBinding.activationPolicy, .controlPlane)
-        XCTAssertEqual(routingBinding.toolNames, ["decide_task_route"])
         let taskBinding = try XCTUnwrap(snapshot.bundle.toolSkillBindings.first {
             $0.bindingID == ProductToolSkillBindingID.taskOrchestration
         })
         XCTAssertEqual(taskBinding.activationPolicy, .onDemand)
         XCTAssertEqual(
-            Set(taskBinding.toolNames).union(routingBinding.toolNames),
+            Set(taskBinding.toolNames),
             Set(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames)
         )
         let controlBinding = try XCTUnwrap(snapshot.bundle.toolSkillBindings.first {
@@ -457,7 +449,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
         })
         XCTAssertEqual(surveyBinding.activationPolicy, .onDemand)
         XCTAssertEqual(Set(surveyBinding.toolNames), Set(["requirement_survey_create", "requirement_plan_save"]))
-        XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.count, 10)
+        XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.count, 9)
         XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.capabilityTools.filter { tool in
             guard case let .object(value) = tool else { return false }
             return value["name"] == .string("requirement_survey_create")

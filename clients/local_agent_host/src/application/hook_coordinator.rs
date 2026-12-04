@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::task_tool_definitions::{CREATE_TASK_TOOL, DECIDE_TASK_ROUTE_TOOL};
-use super::task_tools::{RecordedTaskRoute, TaskCreationDirective};
 use crate::infrastructure::{LocalHookInvocation, LocalHookInvocationResult, LocalHookRunner};
 use async_trait::async_trait;
 use chatos_agent_profiles::{
-    LocalHookContextProvider, LocalMainChatTaskRouteState, LocalToolHookGate,
-    MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
+    LocalHookContextProvider, LocalToolHookGate, MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
 };
 use chatos_ai_runtime::message_item;
 use chatos_local_agent_ports::{
@@ -17,8 +14,8 @@ use chatos_local_agent_ports::{
 use chatos_local_agent_protocol::{
     LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentStepOutcome, LocalAgentToolCall,
     LocalAgentToolInvocationRecord, LocalAgentToolOutcome, LocalPluginHookBundleRecord,
-    LocalPluginHookDefinition, LocalTaskStatus, ResolveAgentTeamHookContextCommand,
-    StartConversationTurnCommand, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
+    LocalPluginHookDefinition, ResolveAgentTeamHookContextCommand,
+    StartConversationTurnCommand,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use futures::future::join_all;

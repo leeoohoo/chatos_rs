@@ -97,6 +97,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "attachments": args.selected_attachments,
                 "prerequisite_task_ids": args.prerequisite_task_ids,
                 "supersedes_task_ids": args.supersedes_task_ids,
+                "confirmed_plan_ref": args.confirmed_plan_ref,
                 "followup_message_id": parent.input.pointer("/task_followup_review/review_message_id"),
                 "schedule": schedule
             }),
@@ -271,6 +272,7 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
                 "attachments": item.selected_attachments,
                 "prerequisite_task_ids": item.prerequisite_task_ids,
                 "supersedes_task_ids": args.supersedes_task_ids,
+                "confirmed_plan_ref": args.confirmed_plan_ref,
                 "followup_message_id": parent.input.pointer("/task_followup_review/review_message_id"),
                 "schedule": schedule
             }),

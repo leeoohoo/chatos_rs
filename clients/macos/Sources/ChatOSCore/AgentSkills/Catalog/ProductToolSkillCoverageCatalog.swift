@@ -26,7 +26,6 @@ public enum ProductToolSkillBindingID {
     public static let todoExecution = "agent-chat.todo-execution"
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
-    public static let taskRouting = "main-chat.task-routing"
     public static let taskOrchestration = "main-chat.task-orchestration"
     public static let requirementDiscovery = "project.requirement-discovery"
     public static let projectTeamCatalog = "project-team.catalog"
@@ -86,14 +85,6 @@ public extension ToolSkillCoverageCatalog {
                     routerSkillName: "chatos-remote-connection",
                     specialistSkillName: "chatos-remote-connection",
                     activationPolicy: .runBound
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.taskRouting,
-                    providerID: ProductToolProviderID.mainChatTask,
-                    toolNames: ["decide_task_route"],
-                    routerSkillName: "chatos-async-task-orchestration",
-                    specialistSkillName: "chatos-async-task-orchestration",
-                    activationPolicy: .controlPlane
                 ),
                 .init(
                     id: ProductToolSkillBindingID.taskOrchestration,

@@ -518,7 +518,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 transition.occurred_at_unix_ms,
             )
             .await?;
-            super::requirement_plan_store::capture_source_reply(
+            super::requirement_plan_store::link_survey_evidence_for_saved_plan(
                 &mut connection,
                 &run,
                 transition.occurred_at_unix_ms,

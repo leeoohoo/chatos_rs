@@ -195,8 +195,8 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 95)
-        XCTAssertEqual(Set(providerTools).count, 95)
+        XCTAssertEqual(providerTools.count, 96)
+        XCTAssertEqual(Set(providerTools).count, providerTools.count)
         // The two agent_skill_* names are intentionally shared by Main Chat and the
         // Task Execution capability broker; provider identity selects their source.
         for toolName in [
@@ -207,7 +207,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
                 [ProductToolProviderID.localAgentChat, ProductToolProviderID.capabilityBroker]
             )
         }
-        XCTAssertEqual(nativeBuiltinTools.count, 27)
+        XCTAssertEqual(nativeBuiltinTools.count, 29)
         XCTAssertEqual(localAgentChatTools.count, 36)
         XCTAssertEqual(Set(localAgentChatTools).count, 36)
         XCTAssertEqual(
@@ -224,7 +224,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
         )
     }
 
-    func testMainChatRoutingIsControlPlaneAndTaskOperationsStayOnDemand() {
+    func testMainChatTaskOperationsStayOnDemand() {
         let expectedOperations = Set([
             "list_tasks", "get_task", "create_task",
             "create_tasks_with_prerequisites", "cancel_task",
@@ -232,17 +232,11 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             "wait_for_task_completion", "get_task_dependency_graph",
             "resolve_task_followup",
         ])
-        let routing = ToolSkillCoverageCatalog.product.binding(
-            providerID: ProductToolProviderID.mainChatTask,
-            skillBindingID: ProductToolSkillBindingID.taskRouting
-        )
         let operations = ToolSkillCoverageCatalog.product.binding(
             providerID: ProductToolProviderID.mainChatTask,
             skillBindingID: ProductToolSkillBindingID.taskOrchestration
         )
 
-        XCTAssertEqual(routing?.toolNames, ["decide_task_route"])
-        XCTAssertEqual(routing?.activationPolicy, .controlPlane)
         XCTAssertEqual(operations?.toolNames, expectedOperations)
         XCTAssertEqual(operations?.activationPolicy, .onDemand)
         XCTAssertEqual(operations?.specialistSkillName, "chatos-async-task-orchestration")

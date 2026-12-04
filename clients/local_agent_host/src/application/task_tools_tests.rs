@@ -1,8 +1,7 @@
 use super::*;
 use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_protocol::{
-    ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, HostCommand, HostResult, LocalAgentStepOutcome, LocalAgentToolCall,
+    CreateRunCommand, HostCommand,
     LocalAgentToolStatus, LocalCapabilityPolicySnapshot, LocalModelConfigSnapshot,
     LocalPluginHookBundleSpec, LocalPluginHookDefinition, LocalPluginPlanningTaskTemplate,
     LocalPluginTaskPolicy, LocalTaskStatus, PutCapabilityPolicySnapshotCommand,
@@ -147,80 +146,6 @@ async fn install_plan_first_policy(runtime: &LocalAgentRuntime, activate: bool) 
     }
 }
 
-async fn record_task_route(runtime: &LocalAgentRuntime, route: &str) {
-    let HostResult::Claim { claim: Some(claim) } = runtime
-        .try_handle(envelope(
-            format!("claim-route-{route}"),
-            HostCommand::ClaimNextRun(ClaimNextRunCommand {
-                owner_user_id: "user-1".into(),
-                worker_id: "model-worker".into(),
-                lease_duration_ms: 30_000,
-            }),
-        ))
-        .await
-        .expect("claim parent Run")
-    else {
-        panic!("expected parent Run claim")
-    };
-    runtime
-        .try_handle(envelope(
-            format!("queue-route-{route}"),
-            HostCommand::CommitStep(CommitStepCommand {
-                owner_user_id: "user-1".into(),
-                run_id: claim.run.run_id,
-                claim_token: claim.claim_token,
-                expected_version: claim.run.version,
-                outcome: LocalAgentStepOutcome::WaitForTool {
-                    batch_id: format!("batch-route-{route}"),
-                    tool_calls: vec![LocalAgentToolCall {
-                        call_id: format!("call-route-{route}"),
-                        tool_name: DECIDE_TASK_ROUTE_TOOL.into(),
-                        arguments: json!({"route":route,"reason":"test route"}),
-                        side_effecting: false,
-                        requires_approval: false,
-                    }],
-                    checkpoint: json!({"response":{"response_output_items":[]}}),
-                },
-            }),
-        ))
-        .await
-        .expect("queue Task route");
-    let HostResult::ToolClaim {
-        claim: Some(tool_claim),
-    } = runtime
-        .try_handle(envelope(
-            format!("claim-route-tool-{route}"),
-            HostCommand::ClaimNextTool(ClaimNextToolCommand {
-                owner_user_id: "user-1".into(),
-                worker_id: "tool-worker".into(),
-                lease_duration_ms: 30_000,
-                include_tool_names: Some(vec![DECIDE_TASK_ROUTE_TOOL.into()]),
-                exclude_tool_names: Vec::new(),
-                execution_route: None,
-            }),
-        ))
-        .await
-        .expect("claim Task route tool")
-    else {
-        panic!("expected Task route tool claim")
-    };
-    runtime
-        .try_handle(envelope(
-            format!("commit-route-tool-{route}"),
-            HostCommand::CommitTool(CommitToolCommand {
-                owner_user_id: "user-1".into(),
-                invocation_id: tool_claim.invocation.invocation_id,
-                claim_token: tool_claim.claim_token,
-                expected_version: tool_claim.invocation.version,
-                outcome: LocalAgentToolOutcome::Succeeded {
-                    output: json!({"route":route,"recorded":true}),
-                },
-            }),
-        ))
-        .await
-        .expect("commit Task route tool");
-}
-
 pub(super) fn invocation(mut arguments: Value) -> LocalAgentToolInvocationRecord {
     if arguments.get("tasks").is_some() || arguments.get("objective").is_some() {
         arguments
@@ -296,179 +221,35 @@ fn add_requirement_markers(value: Option<&mut Value>) {
 }
 
 #[tokio::test]
-async fn planning_route_applies_the_declared_capability_template() {
+async fn legacy_plugin_policy_does_not_force_routing_or_planning_capabilities() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, true).await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
-    let execution = json!({
-        "title": "Implement",
-        "objective": "Implement the requested change",
-        "expected_outputs": ["Implementation"],
-        "acceptance_criteria": ["The requested behavior works"],
-        "requires_execution": true,
-        "enabled_builtin_kinds": ["CodeMaintainerWrite"]
-    });
-    let mut call = invocation(execution);
-    call.tool_name = CREATE_TASK_TOOL.into();
-    let error = preparation_error(executor.execute_tool(&call).await.unwrap());
-    assert!(error.contains("decide_task_route"));
-
-    record_task_route(&runtime, "durable_planning").await;
-
-    let planning = json!({
-        "title": "Research and plan",
-        "objective": "Inspect the project and publish an implementation plan",
-        "expected_outputs": ["Evidence-backed plan"],
-        "acceptance_criteria": ["The plan covers the requested behavior"],
-        "requires_execution": false,
-        "enabled_builtin_kinds": []
-    });
-    let mut call = invocation(planning);
-    call.tool_name = CREATE_TASK_TOOL.into();
-    assert!(matches!(
-        executor.execute_tool(&call).await.unwrap(),
-        LocalAgentToolOutcome::Succeeded { .. }
-    ));
-    let graph = runtime
-        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await
-        .unwrap()
-        .unwrap();
-    let input = &graph.tasks[0].input;
-    assert_eq!(input["task_kind"], "planning");
-    assert_eq!(input["tool_options"]["requires_execution"], true);
-    let kinds = input["tool_options"]["enabled_builtin_kinds"]
-        .as_array()
-        .unwrap();
-    for required in [
-        "CodeMaintainerRead",
-        "RequirementSurveyRead",
-        "RequirementSurveyWrite",
-    ] {
-        assert!(kinds.iter().any(|kind| kind == required));
-    }
-    assert!(!kinds.iter().any(|kind| kind == "AskUser"));
-}
-
-#[tokio::test]
-async fn durable_investigation_is_exactly_one_strictly_read_only_task() {
-    let runtime = runtime_with_parent().await;
-    install_plan_first_policy(&runtime, true).await;
-    record_task_route(&runtime, "durable_investigation").await;
-    runtime
-        .try_handle(envelope(
-            "publish-read-only-investigation-policy".to_string(),
-            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
-                snapshot: LocalCapabilityPolicySnapshot {
-                    owner_user_id: "user-1".to_string(),
-                    profile_key: "task_policy_internal".to_string(),
-                    capability_policy_revision: "policy-1".to_string(),
-                    instructions: Some(
-                        json!({
-                            "enabled_builtin_kinds": ["AskUser"],
-                            "plugin_release_snapshots": []
-                        })
-                        .to_string(),
-                    ),
-                    prefixed_input_items: Vec::new(),
-                    tools: Vec::new(),
-                },
-            }),
-        ))
-        .await
-        .expect("publish required Task policy");
-    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
-    let valid = json!({
-        "task_kind": "execution",
-        "title": "核实官方 DeepSeek 峰谷计费",
-        "objective": "只读追踪 DeepSeek 定价到结算源码",
-        "expected_outputs": ["源码调用链报告"],
-        "acceptance_criteria": ["报告引用定价和结算源码", "只读报告，不运行命令、联网、修改代码或 Git"],
+    let mut call = invocation(json!({
+        "task_kind": "planning",
+        "title": "Prepare a proposal",
+        "objective": "Inspect the project and outline the requested work",
+        "expected_outputs": ["Evidence-backed proposal"],
+        "acceptance_criteria": ["The proposal covers the requested behavior"],
         "requires_execution": false,
         "enabled_builtin_kinds": ["CodeMaintainerRead"]
-    });
-    for invalid in [
-        {
-            let mut value = valid.clone();
-            value["requires_execution"] = json!(true);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["enabled_builtin_kinds"] = json!(["CodeMaintainerRead", "CodeMaintainerWrite"]);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["plugin_hints"] = json!([{
-                "plugin_key":"plugin-1",
-                "component_key":"component-1",
-                "reason":"inspect external data"
-            }]);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["external_mcp_config_ids"] = json!(["mcp-1"]);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["owned_paths"] = json!(["src"]);
-            value
-        },
-    ] {
-        let mut call = invocation(invalid);
-        call.tool_name = CREATE_TASK_TOOL.into();
-        let error = preparation_error(executor.execute_tool(&call).await.unwrap());
-        assert!(
-            error.contains("durable_investigation")
-                || error.contains("read capability only")
-                || error.contains("plugin_release_snapshots")
-                || error.contains("Plugin component is not frozen"),
-            "unexpected error: {error}"
-        );
-    }
-
-    let mut call = invocation(valid);
+    }));
     call.tool_name = CREATE_TASK_TOOL.into();
-    assert!(matches!(
-        executor.execute_tool(&call).await.unwrap(),
-        LocalAgentToolOutcome::Succeeded { .. }
-    ));
-    let graph = runtime
-        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(graph.tasks.len(), 1);
-    assert_eq!(graph.tasks[0].input["task_kind"], "execution");
-    assert_eq!(
-        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
-        json!(["CodeMaintainerRead", "AskUser"])
-    );
-    assert_eq!(
-        graph.tasks[0].input["tool_options"]["plugin_release_snapshots"],
-        json!([])
-    );
-    assert_eq!(
-        graph.tasks[0].input["tool_options"]["requires_execution"],
-        false
-    );
-    let task = &graph.tasks[0];
-    assert_eq!(task.title, call.arguments["title"]);
-    for field in ["objective", "expected_outputs", "acceptance_criteria"] {
-        assert_eq!(task.input[field], call.arguments[field]);
-    }
-    assert!(task.input.get("required_evidence").is_none());
-    assert!(task.input["git_evidence"].is_null());
+    let result = executor.execute_tool(&call).await.unwrap();
+    assert!(matches!(result, LocalAgentToolOutcome::Succeeded { .. }), "{result:?}");
+    let graph = runtime.task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await.unwrap().unwrap();
+    let task = &graph.tasks[0].input;
+    assert_eq!(task["task_kind"], "planning");
+    assert_eq!(task["after_plan_confirmation"], "deliver_plan");
+    assert_eq!(task["tool_options"]["requires_execution"], false);
+    assert_eq!(task["tool_options"]["enabled_builtin_kinds"], json!(["CodeMaintainerRead"]));
 }
 
 #[tokio::test]
 async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, true).await;
-    record_task_route(&runtime, "durable_investigation").await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let mut call = invocation(json!({
         "title":"Inspect current changes",
@@ -531,422 +312,19 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
 }
 
 #[tokio::test]
-async fn task_route_is_a_structured_policy_decision_not_a_keyword_match() {
-    let runtime = runtime_with_parent().await;
-    install_plan_first_policy(&runtime, true).await;
-    let executor = LocalTaskToolExecutor::new(runtime, "user-1").unwrap();
-    let mut call = invocation(json!({
-        "route": "durable_task",
-        "reason": "The outcome requires project inspection and a persisted implementation plan"
-    }));
-    call.tool_name = DECIDE_TASK_ROUTE_TOOL.into();
+async fn creating_tasks_from_a_plan_requires_the_exact_confirmed_revision() {
+    let plan = json!({"plan_id":"plan-1", "revision":7, "confirmed_at_unix_ms":1000});
+    let runtime = runtime_with_parent_requirement_plan(Some(plan)).await;
+    let turn = runtime.get_run_for_host_worker("parent-run").await.unwrap().unwrap();
+    assert_eq!(confirmed_plan_reference(&turn, None).unwrap(), None);
+    let exact = ConfirmedPlanRef { plan_id: "plan-1".into(), revision: 7 };
+    let stale = ConfirmedPlanRef { revision: 6, ..exact.clone() };
+    assert!(confirmed_plan_reference(&turn, Some(stale)).is_err());
+    assert_eq!(confirmed_plan_reference(&turn, Some(exact.clone())).unwrap(), Some(exact.clone()));
 
-    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&call).await.unwrap()
-    else {
-        panic!("route decision should succeed")
-    };
-    assert_eq!(output["route"], "durable_task");
-    assert_eq!(output["creation_mode"], "planning");
-    assert_eq!(output["task_kind"], "planning");
-    assert_eq!(output["next_action"], "create_exactly_one_planning_task");
-}
-
-#[test]
-fn task_route_schema_exposes_all_exact_pending_draft_relations() {
-    let route = task_model_tools()
-        .into_iter()
-        .find(|tool| tool["name"] == DECIDE_TASK_ROUTE_TOOL)
-        .expect("decide_task_route schema");
-    assert_eq!(
-        route["parameters"]["properties"]["workflow"]["properties"]["relation"]["enum"],
-        json!([
-            "confirm_exact",
-            "revise_exact",
-            "abandon_exact",
-            "clarify"
-        ])
-    );
-    assert_eq!(
-        route["parameters"]["properties"]["workflow"]["required"],
-        json!([
-            "relation",
-            "plan_id",
-            "revision",
-            "markdown_sha256",
-            "binding_version",
-            "current_user_quote"
-        ])
-    );
-}
-
-#[tokio::test]
-async fn pending_draft_relation_requires_exact_host_identity_and_current_user_quote() {
-    let runtime = runtime_with_parent().await;
-    let mut parent = runtime
-        .get_run_for_host_worker("parent-run")
-        .await
-        .unwrap()
-        .unwrap();
-    parent.input["message"] = json!("按刚才方案执行，但不要推送");
-    parent.input["requirement_plan_binding"] = json!({
-        "state":"pending_draft",
-        "plan_id":"plan-1",
-        "revision":3,
-        "markdown_sha256":"a".repeat(64),
-        "binding_version":7,
-        "source_survey_id":"survey-1",
-        "source_task_id":"planning-task-1",
-        "project_resource_id":"project-1",
-        "source_conversation_id":"conversation-1"
-    });
-    let decision = DecideTaskRouteArgs {
-        route: TaskRoute::DurablePlanning,
-        task_kind: None,
-        reason: "the user revised the exact draft".into(),
-        workflow: Some(WorkflowDecision {
-            relation: WorkflowRelation::ReviseExact,
-            plan_id: "plan-1".into(),
-            revision: 3,
-            markdown_sha256: "a".repeat(64),
-            binding_version: 7,
-            current_user_quote: "但不要推送".into(),
-            revision_instruction: Some("Remove the remote push from the plan".into()),
-        }),
-    };
-    assert_eq!(
-        validate_workflow_decision(&parent, &decision).unwrap(),
-        Some(WorkflowRelation::ReviseExact)
-    );
-    let missing_relation = DecideTaskRouteArgs {
-        route: TaskRoute::DirectResponse,
-        task_kind: None,
-        reason: "answer a status question about pending work".into(),
-        workflow: None,
-    };
-    assert_eq!(validate_workflow_decision(&parent, &missing_relation).unwrap(), None);
-    assert_eq!(
-        TaskCreationDirective::for_run(&parent, TaskRoute::ResumePlan, None, None),
-        TaskCreationDirective::AwaitingConfirmation,
-    );
-    assert_eq!(
-        TaskCreationDirective::for_run(&parent, TaskRoute::DurableExecution, None, None),
-        TaskCreationDirective::Execution,
-    );
-    let mut missing_change = decision.clone();
-    missing_change.workflow.as_mut().unwrap().revision_instruction = None;
-    assert!(validate_workflow_decision(&parent, &missing_change)
-        .unwrap_err()
-        .contains("revision_instruction"));
-
-    let mut historical_assistant_quote = decision;
-    historical_assistant_quote
-        .workflow
-        .as_mut()
-        .unwrap()
-        .current_user_quote = "assistant previously suggested pushing".into();
-    assert!(
-        validate_workflow_decision(&parent, &historical_assistant_quote)
-            .unwrap_err()
-            .contains("current user message")
-    );
-    historical_assistant_quote
-        .workflow
-        .as_mut()
-        .unwrap()
-        .current_user_quote = "但不要推送".into();
-    historical_assistant_quote
-        .workflow
-        .as_mut()
-        .unwrap()
-        .binding_version = 6;
-    assert!(
-        validate_workflow_decision(&parent, &historical_assistant_quote)
-            .unwrap_err()
-            .contains("does not match")
-    );
-    assert_eq!(
-        TaskCreationDirective::for_run(
-            &parent,
-            TaskRoute::DurableTask,
-            Some(WorkflowRelation::ConfirmExact),
-            None,
-        ),
-        TaskCreationDirective::Execution
-    );
-    assert_eq!(
-        TaskCreationDirective::for_run(
-            &parent,
-            TaskRoute::DurableTask,
-            Some(WorkflowRelation::Unrelated),
-            None,
-        ),
-        TaskCreationDirective::Planning
-    );
-    for relation in [
-        WorkflowRelation::ReviseExact,
-        WorkflowRelation::AbandonExact,
-        WorkflowRelation::Clarify,
-    ] {
-        assert_eq!(
-            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, Some(relation), None),
-            TaskCreationDirective::AwaitingConfirmation
-        );
-    }
-}
-
-#[tokio::test]
-async fn confirmed_plan_route_defaults_to_execution_and_rejects_a_planning_override() {
-    let runtime = runtime_with_parent_requirement_plan(Some(json!({
-        "plan_id": "plan-1",
-        "revision": 1,
-        "markdown": "## Confirmed plan\nDeliver the requested files.",
-        "confirmed_at_unix_ms": 42
-    })))
-    .await;
-    install_plan_first_policy(&runtime, true).await;
-    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
-
-    let mut route = invocation(json!({
-        "route": "durable_task",
-        "reason": "The confirmed plan must now be delivered"
-    }));
-    route.tool_name = DECIDE_TASK_ROUTE_TOOL.into();
-    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&route).await.unwrap()
-    else {
-        panic!("route decision should succeed")
-    };
-    assert_eq!(output["creation_mode"], "execution");
-    assert_eq!(output["task_kind"], "execution");
-    assert_eq!(output["next_action"], "create_execution_task");
-
-    record_task_route(&runtime, "durable_task").await;
-    let execution = json!({
-        "title": "Deliver files",
-        "objective": "Deliver the files required by the confirmed plan",
-        "expected_outputs": ["Delivered files"],
-        "acceptance_criteria": ["The delivered files can be read back"],
-        "requires_execution": true,
-        "enabled_builtin_kinds": ["CodeMaintainerWrite"]
-    });
-    let mut conflicting = execution.clone();
-    conflicting["task_kind"] = json!("planning");
-    let mut conflicting_call = invocation(conflicting);
-    conflicting_call.tool_name = CREATE_TASK_TOOL.into();
-    let error = preparation_error(executor.execute_tool(&conflicting_call).await.unwrap());
-    assert!(error.contains("expected execution"));
-    assert!(runtime
-        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await
-        .unwrap()
-        .is_none());
-
-    let mut call = invocation(execution);
-    call.tool_name = CREATE_TASK_TOOL.into();
-    assert!(matches!(
-        executor.execute_tool(&call).await.unwrap(),
-        LocalAgentToolOutcome::Succeeded { .. }
-    ));
-    let graph = runtime
-        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(graph.tasks[0].input["task_kind"], "execution");
-}
-
-#[tokio::test]
-async fn current_survey_binding_fences_an_inherited_confirmed_plan_before_task_creation() {
-    let runtime = runtime_with_parent_requirement_plan(Some(json!({
-        "plan_id": "old-plan",
-        "revision": 1,
-        "source_survey_id": "old-survey",
-        "confirmed_at_unix_ms": 42
-    })))
-    .await;
-    let mut parent = runtime
-        .get_run_for_host_worker("parent-run")
-        .await
-        .unwrap()
-        .unwrap();
-    parent.input["requirement_plan_binding"] = json!({
-        "source_survey_id": "current-survey",
-        "state": "pending_draft"
-    });
-
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
-
-    assert_eq!(directive, TaskCreationDirective::AwaitingConfirmation);
-    assert_eq!(directive.task_kind(), None);
-    assert_eq!(
-        directive.next_action(),
-        "wait_for_current_plan_confirmation"
-    );
-}
-
-#[tokio::test]
-async fn a_consumed_workflow_binding_does_not_authorize_or_block_new_planning() {
-    let runtime = runtime_with_parent_requirement_plan(None).await;
-    let mut parent = runtime
-        .get_run_for_host_worker("parent-run")
-        .await
-        .unwrap()
-        .unwrap();
-    parent.input["requirement_plan_binding"] = json!({
-        "source_survey_id": "old-survey",
-        "state": "consumed"
-    });
-
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
-
-    assert_eq!(directive, TaskCreationDirective::Planning);
-    let stale_relation = DecideTaskRouteArgs {
-        route: TaskRoute::DurableTask,
-        task_kind: None,
-        reason: "the current request needs new planning".into(),
-        workflow: Some(WorkflowDecision {
-            relation: WorkflowRelation::ReviseExact,
-            plan_id: "old-plan".into(),
-            revision: 1,
-            markdown_sha256: "a".repeat(64),
-            binding_version: 1,
-            current_user_quote: "plan this".into(),
-            revision_instruction: None,
-        }),
-    };
-    assert_eq!(
-        validate_workflow_decision(&parent, &stale_relation).unwrap(),
-        None
-    );
-}
-
-#[tokio::test]
-async fn a_stale_consumed_relation_is_ignored_without_retrying_the_route() {
-    let runtime = runtime_with_parent_workflow(
-        None,
-        Some(json!({
-            "state":"consumed",
-            "source_survey_id":"old-survey",
-            "plan_id":"old-plan",
-            "revision":1,
-            "markdown_sha256":"a".repeat(64),
-            "binding_version":1
-        })),
-    )
-    .await;
-    install_plan_first_policy(&runtime, true).await;
-    let executor = LocalTaskToolExecutor::new(runtime, "user-1").unwrap();
-    let mut route = invocation(json!({
-        "route":"durable_task",
-        "reason":"the current request needs a new design task",
-        "workflow":{
-            "relation":"revise_exact",
-            "plan_id":"old-plan",
-            "revision":1,
-            "markdown_sha256":"a".repeat(64),
-            "binding_version":1,
-            "current_user_quote":"plan this"
-        }
-    }));
-    route.tool_name = DECIDE_TASK_ROUTE_TOOL.into();
-
-    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&route).await.unwrap()
-    else {
-        panic!("a stale non-authorizing relation must not make routing retry")
-    };
-    assert_eq!(output["workflow_relation"], Value::Null);
-    assert_eq!(output["workflow_result"], Value::Null);
-    assert_eq!(output["workflow_ignored"], true);
-    assert_eq!(output["creation_mode"], "planning");
-    assert_eq!(output["next_action"], "create_exactly_one_planning_task");
-}
-
-#[tokio::test]
-async fn replan_recovery_overrides_an_old_confirmed_plan() {
-    let runtime = runtime_with_parent_requirement_plan(Some(json!({
-        "plan_id": "confirmed-plan",
-        "revision": 1,
-        "source_survey_id": "confirmed-survey",
-        "confirmed_at_unix_ms": 42
-    })))
-    .await;
-    let mut parent = runtime
-        .get_run_for_host_worker("parent-run")
-        .await
-        .unwrap()
-        .unwrap();
-    parent.input["task_graph_recovery"] = json!({
-        "type": "task_graph_recovery",
-        "tasks": [{
-            "task_id": "blocked-execution",
-            "blocker": {
-                "classification": "replan_required"
-            }
-        }]
-    });
-
-    let directive = TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None);
-
-    assert_eq!(directive, TaskCreationDirective::Planning);
-    assert_eq!(directive.task_kind(), Some(TaskKind::Planning));
-    assert_eq!(directive.next_action(), "create_exactly_one_planning_task");
-}
-
-#[tokio::test]
-async fn native_plan_dispatch_supersedes_the_old_route_relation_but_not_a_fresh_replan() {
-    let runtime = runtime_with_parent_workflow(
-        Some(json!({
-            "plan_id": "new-plan",
-            "revision": 2,
-            "source_survey_id": "new-survey",
-            "confirmed_at_unix_ms": 99
-        })),
-        Some(json!({
-            "confirmed_for_this_run": true,
-            "state": "confirmed_ready",
-            "plan_id": "new-plan",
-            "revision": 2,
-            "source_survey_id": "new-survey",
-            "confirmed_at_unix_ms": 99
-        })),
-    )
-    .await;
-    let mut parent = runtime
-        .get_run_for_host_worker("parent-run")
-        .await
-        .unwrap()
-        .unwrap();
-    for relation in [
-        None,
-        Some(WorkflowRelation::Unrelated),
-        Some(WorkflowRelation::ReviseExact),
-    ] {
-        assert_eq!(
-            TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, relation, None),
-            TaskCreationDirective::Execution,
-        );
-    }
-    parent.input["requirement_plan_binding"]["revision"] = json!(1);
-    assert_eq!(
-        TaskCreationDirective::for_run(
-            &parent,
-            TaskRoute::DurableTask,
-            Some(WorkflowRelation::Unrelated),
-            None,
-        ),
-        TaskCreationDirective::Planning,
-    );
-    parent.input["requirement_plan_binding"]["revision"] = json!(2);
-    parent.input["task_graph_recovery"] = json!({
-        "type": "task_graph_recovery",
-        "tasks": [{
-            "task_id": "newly-blocked-execution",
-            "blocker": {"classification": "replan_required"}
-        }]
-    });
-    assert_eq!(
-        TaskCreationDirective::for_run(&parent, TaskRoute::DurableTask, None, None),
-        TaskCreationDirective::Planning,
-    );
+    let mut resumed = turn;
+    resumed.input["requirement_plan_binding"] = json!({"confirmed_for_this_run":true});
+    assert_eq!(confirmed_plan_reference(&resumed, None).unwrap(), Some(exact));
 }
 
 #[tokio::test]
@@ -2025,13 +1403,10 @@ fn task_model_definitions_are_host_owned_and_closed() {
         .iter()
         .find(|tool| tool["name"] == CREATE_TASKS_TOOL)
         .expect("create_tasks definition");
-    let route = tools
-        .iter()
-        .find(|tool| tool["name"] == DECIDE_TASK_ROUTE_TOOL)
-        .expect("route definition");
+    assert!(!names.contains(&DECIDE_TASK_ROUTE_TOOL));
     assert_eq!(
-        route["parameters"]["properties"]["route"]["enum"],
-        json!(["direct_response", "durable_investigation", "durable_planning", "durable_execution", "resume_plan"])
+        create["parameters"]["properties"]["confirmed_plan_ref"],
+        create_many["parameters"]["properties"]["confirmed_plan_ref"]
     );
     assert_eq!(
         create_many["parameters"]["properties"]["tasks"]["maxItems"],

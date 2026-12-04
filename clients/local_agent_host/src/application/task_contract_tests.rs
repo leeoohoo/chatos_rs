@@ -226,7 +226,7 @@ async fn notepad_execution_owns_a_change_requirement() {
 
 #[tokio::test]
 async fn confirmed_requirement_plan_is_an_authoritative_quote_source() {
-    for confirmed_at in [Some(42), None] {
+    for (confirmed_at, selected) in [(Some(42), false), (Some(42), true), (None, true)] {
         let runtime = runtime_with_parent_requirement_plan(Some(json!({
             "plan_id":"plan-1", "revision":1,
             "markdown":"## Approved plan\nImplement the frozen workflow.",
@@ -245,12 +245,16 @@ async fn confirmed_requirement_plan_is_an_authoritative_quote_source() {
             "requires_execution":true, "enabled_builtin_kinds":["CodeMaintainerWrite"]
         }));
         call.tool_name = CREATE_TASK_TOOL.into();
-        let outcome = executor.execute_tool(&call).await.unwrap();
-        if confirmed_at.is_some() {
-            assert!(matches!(outcome, LocalAgentToolOutcome::Succeeded { .. }));
-        } else {
-            assert!(preparation_error(outcome).contains("exact excerpt"));
+        if selected {
+            call.arguments["confirmed_plan_ref"] = json!({"plan_id":"plan-1","revision":1});
         }
+        let expected = match (confirmed_at, selected) {
+            (Some(_), true) => "requires its source conversation",
+            (None, true) => "No confirmed plan",
+            _ => "exact excerpt",
+        };
+        let error = preparation_error(executor.execute_tool(&call).await.unwrap());
+        assert!(error.contains(expected), "{error}");
     }
 }
 

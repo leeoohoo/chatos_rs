@@ -9,6 +9,17 @@ extension NativeLocalAgentPlatformToolCatalog {
     ),
   ])
 
+  private static let confirmedPlanRef: LocalAgentJSONValue = .object([
+    "type": .string("object"),
+    "description": .string("Reference the exact confirmed plan when the user requests work from it. The Host supplies it when resuming after confirmation."),
+    "properties": .object([
+      "plan_id": .object(["type": .string("string"), "minLength": .number(1)]),
+      "revision": .object(["type": .string("integer"), "minimum": .number(1)]),
+    ]),
+    "required": .array([.string("plan_id"), .string("revision")]),
+    "additionalProperties": .bool(false),
+  ])
+
   private static let baseCapabilityTools: [LocalAgentJSONValue] = [
     taskTool(
       name: listTasksToolName,
@@ -47,31 +58,20 @@ extension NativeLocalAgentPlatformToolCatalog {
       description: "Get one durable task created from the current conversation/project."
     ),
     taskTool(
-      name: decideTaskRouteToolName,
-      description:
-        "Make the Host-auditable semantic routing decision required by an active workflow Plugin before Main Chat completes. Choose direct_response when Main Chat can finish without a Task, durable_investigation for one strictly read-only project evidence report, durable_planning for a proposal, durable_execution for an authorized request, or resume_plan to execute against the current plan. Follow the Host-provided next action.",
-      properties: [
-        "route": .object([
-          "type": .string("string"),
-          "enum": .array([
-            .string("direct_response"), .string("durable_investigation"),
-            .string("durable_planning"), .string("durable_execution"), .string("resume_plan"),
-          ]),
-        ]),
-        "reason": .object([
-          "type": .string("string"), "minLength": .number(1), "maxLength": .number(2_000),
-          "description": .string(
-            "A concise semantic reason grounded in the requested outcome; never a keyword-match explanation."
-          ),
-        ]),
-      ],
-      required: ["route", "reason"]
-    ),
-    taskTool(
       name: createTaskToolName,
       description:
         "Create one coherent durable task. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
       properties: [
+        "task_kind": .object([
+          "type": .string("string"),
+          "enum": .array([.string("planning"), .string("execution")]),
+        ]),
+        "after_plan_confirmation": .object([
+          "type": .string("string"),
+          "enum": .array([.string("deliver_plan"), .string("execute_plan")]),
+          "default": .string("deliver_plan"),
+        ]),
+        "confirmed_plan_ref": confirmedPlanRef,
         "title": .object(["type": .string("string"), "minLength": .number(1)]),
         "objective": .object(["type": .string("string"), "minLength": .number(1)]),
         "expected_outputs": taskContractList(
@@ -111,6 +111,7 @@ extension NativeLocalAgentPlatformToolCatalog {
       "parameters": .object([
         "type": .string("object"),
         "properties": .object([
+          "confirmed_plan_ref": confirmedPlanRef,
           "supersedes_task_ids": supersedesTaskIDs,
           "graph_goal": .object([
             "type": .string("string"), "minLength": .number(1),

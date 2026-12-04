@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "name": "plan-loop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Task orchestration with optional planning, requirement discovery, and autonomous blocker recovery.",
   "author": {
     "name": "Chatos"
@@ -24,20 +24,6 @@
       "source": "hooks/plan-loop-hooks.json"
     }
   ],
-  "workflow": {
-    "taskPolicy": {
-      "policyId": "plan-first",
-      "requireMainChatTaskRoute": true,
-      "planningTask": {
-        "requiresExecution": true,
-        "requiredBuiltinKinds": [
-          "CodeMaintainerRead",
-          "RequirementSurveyRead",
-          "RequirementSurveyWrite"
-        ]
-      }
-    }
-  },
   "interface": {
     "displayName": "Plan Loop",
     "shortDescription": "Choose planning or execution based on the work.",

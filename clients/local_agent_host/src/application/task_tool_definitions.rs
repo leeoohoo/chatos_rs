@@ -35,10 +35,9 @@ const TASK_SELECTABLE_BUILTIN_KIND_VALUES: [&str; 7] = [
     "RequirementSurveyWrite",
     "Notepad",
 ];
-pub const TASK_READ_ONLY_TOOLS: [&str; 5] = [
+pub const TASK_READ_ONLY_TOOLS: [&str; 4] = [
     LIST_TASKS_TOOL,
     GET_TASK_TOOL,
-    DECIDE_TASK_ROUTE_TOOL,
     WAIT_FOR_TASK_COMPLETION_TOOL,
     GET_TASK_DEPENDENCY_GRAPH_TOOL,
 ];
@@ -87,51 +86,6 @@ pub fn task_model_tools() -> Vec<Value> {
         }),
         json!({
             "type": "function",
-            "name": DECIDE_TASK_ROUTE_TOOL,
-            "description": "Make the Host-auditable routing decision required by an active workflow Plugin before Main Chat completes. Choose durable_investigation only when the requested outcome is a read-only evidence report that needs project inspection but no mutation, command execution, Plugin, external MCP, or follow-up implementation. Choose durable_planning to produce a proposal, durable_execution to carry out an authorized request directly, or resume_plan to use the current plan as the execution contract. Choose direct_response only when Main Chat can fully answer without a Task. Decide semantically, never by keyword matching. Follow the Host-provided next_action.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "route": {
-                        "type": "string",
-                        "enum": ["direct_response", "durable_investigation", "durable_planning", "durable_execution", "resume_plan"]
-                    },
-                    "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 2000,
-                        "description": "A concise semantic reason grounded in the user's requested outcome. Do not quote secrets or use keyword-match explanations."
-                    },
-                    "workflow": {
-                        "type": "object",
-                        "description": "Supply only when the current message acts on the exact Host-bound draft. For a status question or a separate request, omit workflow. Identity fields must exactly match the Host binding. current_user_quote must be copied from the current user message; historical assistant text is invalid. Use revise_exact only when the user changes an identifiable goal, scope, constraint, or acceptance condition. A status question or a repeated instruction to execute the same work does not revise the draft.",
-                        "properties": {
-                            "relation": {
-                                "type": "string",
-                                "enum": ["confirm_exact", "revise_exact", "abandon_exact", "clarify"]
-                            },
-                            "plan_id": {"type": "string", "minLength": 1},
-                            "revision": {"type": "integer", "minimum": 1},
-                            "markdown_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                            "binding_version": {"type": "integer", "minimum": 1},
-                            "current_user_quote": {"type": "string", "minLength": 1, "maxLength": 1000},
-                            "revision_instruction": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 2000,
-                                "description": "Required for revise_exact with durable_planning. Describe the concrete change requested in the quoted user message."
-                            }
-                        },
-                        "required": ["relation", "plan_id", "revision", "markdown_sha256", "binding_version", "current_user_quote"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["route", "reason"],
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "type": "function",
             "name": CREATE_TASK_TOOL,
             "description": "Create one coherent durable task for the current conversation/project. Write a self-contained, user-facing Task description, compile the minimum relevant prior context into context_summary, and explicitly select any required attachment_refs. The Task cannot inspect Main Chat history or retained Memory. Never dump the whole conversation, embed base64, or copy secrets. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance. The Rust Local Agent Host binds, validates, persists, schedules, and writes the result back locally.",
             "parameters": {
@@ -140,14 +94,15 @@ pub fn task_model_tools() -> Vec<Value> {
                     "task_kind": {
                         "type": "string",
                         "enum": ["planning", "execution"],
-                        "description": "Optional compatibility hint. After decide_task_route, the Host uses the selected Task kind and the current workflow state. Omit this field normally; an explicit conflicting value is rejected before any Task is created."
+                        "description": "Choose planning if the Task will prepare a proposal. Execution is the default and also covers investigation, verification, and delivery work."
                     },
                     "after_plan_confirmation": {
                         "type": "string",
                         "enum": ["deliver_plan", "execute_plan"],
-                        "default": "execute_plan",
+                        "default": "deliver_plan",
                         "description": "For task_kind=planning, use deliver_plan when the user's requested outcome is the plan itself; confirmation then closes the workflow without creating a delivery Task. Use execute_plan only when the user already requested implementation or another durable action after confirmation. Ignored for execution Tasks."
                     },
+                    "confirmed_plan_ref": confirmed_plan_ref_schema(),
                     "requirements": task_requirements_schema(),
                     "title": {"type": "string", "minLength": 1},
                     "objective": {"type": "string", "minLength": 1},
@@ -201,6 +156,7 @@ pub fn task_model_tools() -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "confirmed_plan_ref": confirmed_plan_ref_schema(),
                     "requirements": task_requirements_schema(),
                     "supersedes_task_ids": supersedes_task_ids_schema(),
                     "graph_goal": {"type": "string", "minLength": 1, "maxLength": 8000},
@@ -350,6 +306,19 @@ fn verification_contract_schema() -> Value {
         "required": ["subject_identity", "workflow_entry", "checks", "require_full_rerun"],
         "additionalProperties": false,
         "description": "Optional frozen multi-check workflow. The project Skill, Plugin, or configuration supplies the authoritative workflow entry and check graph; do not invent a universal check list."
+    })
+}
+
+fn confirmed_plan_ref_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Select the exact confirmed plan only when the user requests work from it. Omit for independent work. The Host supplies the reference automatically when resuming after the user confirms a plan for execution.",
+        "properties": {
+            "plan_id": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1}
+        },
+        "required": ["plan_id", "revision"],
+        "additionalProperties": false
     })
 }
 

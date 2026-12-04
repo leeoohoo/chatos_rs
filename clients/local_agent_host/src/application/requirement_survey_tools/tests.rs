@@ -111,7 +111,7 @@ async fn survey_tool_commit_suspends_and_resolution_resumes_the_source_run() {
 }
 
 #[tokio::test]
-async fn main_chat_survey_suspends_and_resumes_without_creating_a_task() {
+async fn main_chat_survey_resumes_and_dispatches_only_the_confirmed_plan() {
     survey_flow(true, true, false, false, false).await;
 }
 
@@ -516,7 +516,7 @@ async fn survey_flow(
     } = runtime
         .try_handle(envelope(
             "confirm-proposal",
-            HostCommand::ConfirmRequirementPlan(confirm),
+            HostCommand::ConfirmRequirementPlan(confirm.clone()),
         ))
         .await
         .unwrap()
@@ -552,5 +552,44 @@ async fn survey_flow(
             "submission updates the original notice, generation adds one final reply"
         );
         assert_eq!(conversation.messages[1].content["status"], "plan_confirmed");
+
+        let replay = runtime.try_handle(envelope(
+            "confirm-proposal",
+            HostCommand::ConfirmRequirementPlan(confirm),
+        )).await.unwrap();
+        let HostResult::RequirementPlan { plan: Some(replayed) } = replay else {
+            panic!("confirmation replay");
+        };
+        assert_eq!(replayed, confirmed);
+
+        let task_executor = crate::LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+        let mut dispatch = publish.clone();
+        dispatch.invocation_id = "dispatch-confirmed-plan".into();
+        dispatch.tool_name = crate::CREATE_TASK_TOOL.into();
+        dispatch.arguments = json!({
+            "title": "Prepare prototype checks",
+            "objective": "Deliver the local-only prototype checks agreed in the confirmed proposal.",
+            "context_summary": "The requester confirmed revision 1 of the fictional finance proposal.",
+            "attachment_refs": [],
+            "requirements": [{
+                "requirement_id":"R1",
+                "source_quote":"Local-only prototype.",
+                "interpreted_requirement":"Provide checks for the local-only prototype",
+                "requires_change":false
+            }],
+            "expected_outputs": ["[R1] Prototype checklist"],
+            "acceptance_criteria": ["[R1] The checklist is limited to fictional data"],
+            "requires_execution":false,
+            "enabled_builtin_kinds":["CodeMaintainerRead"]
+        });
+        let dispatched = task_executor.execute_tool(&dispatch).await.unwrap();
+        assert!(matches!(dispatched, LocalAgentToolOutcome::Succeeded { .. }), "{dispatched:?}");
+        let graph = runtime.task_graph_by_id("user-1", "local-task-graph-dispatch-confirmed-plan")
+            .await.unwrap().unwrap();
+        let snapshot = &graph.tasks[0].input["requirement_plan"]["snapshot"];
+        assert_eq!(snapshot["plan_id"], confirmed.plan_id);
+        assert_eq!(snapshot["revision"], 1);
+        assert_eq!(snapshot["markdown"], markdown);
+
     }
 }

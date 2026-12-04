@@ -489,7 +489,7 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
 }
 
 #[tokio::test]
-async fn planning_task_cannot_report_success_before_publishing_its_plan() {
+async fn planning_task_can_report_an_accepted_proposal_without_publishing_it() {
     let executor = LocalTaskProcessToolExecutor::new(
         runtime_with_input(
             "task_execution",
@@ -497,8 +497,8 @@ async fn planning_task_cannot_report_success_before_publishing_its_plan() {
             json!({
                 "task_kind":"planning",
                 "acceptance_report_version":1,
-                "acceptance_criteria":["Publish the complete proposal"],
-                "expected_outputs":["A saved requirement plan"]
+                "acceptance_criteria":["Deliver the requested proposal"],
+                "expected_outputs":["A proposal in the Task result"]
             }),
         )
         .await,
@@ -506,7 +506,7 @@ async fn planning_task_cannot_report_success_before_publishing_its_plan() {
     )
     .unwrap();
 
-    let LocalAgentToolOutcome::Failed { error, detail } = executor
+    let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation(
             TASK_OUTCOME_REPORT_TOOL,
             json!({
@@ -523,10 +523,9 @@ async fn planning_task_cannot_report_success_before_publishing_its_plan() {
         .await
         .unwrap()
     else {
-        panic!("an unsaved planning result must be rejected")
+        panic!("expected the proposal to be accepted")
     };
-    assert!(error.contains("requirement_plan_save"));
-    assert_eq!(detail["reported"], false);
+    assert_eq!(output["reported"], true);
 }
 
 #[tokio::test]
@@ -879,7 +878,7 @@ async fn plan_bound_blockers_continue_retry_replan_or_wait_by_classification() {
 }
 
 #[tokio::test]
-async fn requirement_survey_planning_task_cannot_shift_internal_blocker_to_user() {
+async fn planning_task_can_report_a_concrete_external_user_action() {
     let executor = LocalTaskProcessToolExecutor::new(
         runtime_with_input(
             "task_execution",
@@ -901,33 +900,31 @@ async fn requirement_survey_planning_task_cannot_shift_internal_blocker_to_user(
         "user-1",
     )
     .unwrap();
-    let LocalAgentToolOutcome::Failed { error, .. } = executor
+    let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation(
             TASK_OUTCOME_REPORT_TOOL,
             json!({
                 "result_status":"blocked",
-                "reason":"The declared survey capability was unavailable",
-                "final_response":"Please configure the Task capability.",
+                "reason":"The vendor contract is only available to the requester",
+                "final_response":"Please attach the vendor contract.",
                 "acceptance_checks":[{
                     "criterion_index":0,
                     "status":"blocked",
-                    "evidence":"The capability could not be activated"
+                    "evidence":"The contract is absent from the project and task attachments"
                 }],
                 "blocker":{
                     "classification":"user_action_required",
-                    "evidence":"The Task capability could not be activated",
-                    "user_question":"Please configure the Task capability."
+                    "evidence":"The requested proposal requires pricing terms in the missing contract",
+                    "user_question":"Please attach the vendor contract."
                 }
             }),
         ))
         .await
         .unwrap()
     else {
-        panic!("planning capability mismatch must not become a user blocker")
+        panic!("expected the concrete external blocker to be accepted")
     };
-    assert!(
-        error.contains("classify unavailable or inconsistent Task capabilities as replan_required")
-    );
+    assert_eq!(output["result_status"], "blocked");
 }
 
 #[tokio::test]

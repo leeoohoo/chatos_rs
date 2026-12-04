@@ -70,18 +70,6 @@ where
 pub trait LocalHookContextProvider: Send + Sync {
     async fn prefixed_context(&self, claim: &LocalAgentRunClaim) -> Result<Vec<Value>, String>;
 
-    async fn main_chat_task_route_state(
-        &self,
-        _claim: &LocalAgentRunClaim,
-    ) -> Result<LocalMainChatTaskRouteState, String> {
-        Ok(LocalMainChatTaskRouteState::default())
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LocalMainChatTaskRouteState {
-    pub required: bool,
-    pub decided: bool,
 }
 
 #[async_trait]
@@ -93,10 +81,4 @@ where
         (**self).prefixed_context(claim).await
     }
 
-    async fn main_chat_task_route_state(
-        &self,
-        claim: &LocalAgentRunClaim,
-    ) -> Result<LocalMainChatTaskRouteState, String> {
-        (**self).main_chat_task_route_state(claim).await
-    }
 }

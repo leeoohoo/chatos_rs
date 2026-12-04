@@ -1,10 +1,9 @@
 # Plan Loop
 
-Plan Loop is a persistent ChatOS workflow plugin for macOS. It routes simple
-read-only project investigations to one constrained evidence Task. Its guidance
-helps the agent choose direct execution for clearly authorized requests or
-planning when a proposal or a consequential decision is needed. When execution
-follows a confirmed plan, it uses that exact version.
+Plan Loop guides the agent to execute clear, authorized requests, check existing
+work, or prepare a proposal when the request calls for one. Independent work can
+continue while a draft awaits approval. When the user authorizes execution from
+a saved plan, the Host provides the confirmed revision.
 
 ## Included components
 
@@ -15,4 +14,4 @@ follows a confirmed plan, it uses that exact version.
   the plugin is enabled. A separate Codex Hook manifest is included only for
   Codex-compatible installation.
 
-Version `0.1.7` supports macOS. Windows support is intentionally deferred.
+Version `0.1.8` supports macOS.

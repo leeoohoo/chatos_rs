@@ -25,15 +25,8 @@ struct NativeCustomPluginInstallationTests {
         let hook = try #require(imported.manifest.hooks.first)
         #expect(hook.componentKey == "plan-loop-hooks")
         #expect(hook.dialect == "chatos_v1")
-        let policy = try #require(imported.manifest.workflow?.taskPolicy)
-        #expect(policy.policyID == "plan-first")
-        #expect(policy.requireMainChatTaskRoute)
-        #expect(policy.planningTask.requiresExecution)
-        #expect(Set(policy.planningTask.requiredBuiltinKinds) == [
-            "CodeMaintainerRead",
-            "RequirementSurveyRead",
-            "RequirementSurveyWrite",
-        ])
+        #expect(imported.manifest.version == "0.1.8")
+        #expect(imported.manifest.workflow?.taskPolicy == nil)
         let bundle = try NativePluginHookBundleParser.load(
             contribution: hook,
             installationRoot: staging

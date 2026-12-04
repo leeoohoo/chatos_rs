@@ -4,10 +4,10 @@
 use super::{ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
     ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentRunRecord,
-    LocalAgentRunStatus, LocalPluginTaskPolicy, LocalRequirementPlan,
+    LocalAgentRunStatus, LocalRequirementPlan,
     RequirementWorkflowTransition, SaveRequirementPlanCommand,
-    TransitionRequirementWorkflowCommand, LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
-    LOCAL_AGENT_MAX_INPUT_BYTES, LOCAL_REQUIREMENT_PLAN_MAX_BYTES,
+    TransitionRequirementWorkflowCommand,
+    LOCAL_AGENT_MAX_INPUT_BYTES,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -342,12 +342,9 @@ async fn ensure_direct_plan_review_survey(
     if run.profile_key != "task_execution"
         || run.owner_entity_type != "task"
         || run.input.get("task_kind").and_then(Value::as_str) != Some("planning")
-        || active_plugin_task_policies(connection, &save.owner_user_id)
-            .await?
-            .is_empty()
     {
         return Err(ClientStorageError::InvalidState(
-            "direct plan publishing requires a planning Task authorized by an active Plugin task policy".into(),
+            "direct plan publishing requires a planning Task".into(),
         ));
     }
     let source = sqlx::query(
@@ -979,9 +976,8 @@ async fn coordinator_for_plan(
     Ok((run, turn_id, conversation_id))
 }
 
-/// Legacy/ordinary final replies remain in conversation history. Only a resolved
-/// survey's exact successful source Run produces the initial unconfirmed draft.
-pub(super) async fn capture_source_reply(
+/// Associate additional survey answers with a plan that the Run explicitly saved.
+pub(super) async fn link_survey_evidence_for_saved_plan(
     connection: &mut SqliteConnection,
     run: &LocalAgentRunRecord,
     now: i64,
@@ -989,70 +985,24 @@ pub(super) async fn capture_source_reply(
     if run.status != LocalAgentRunStatus::Succeeded {
         return Ok(());
     }
-    let Some(markdown) = run.terminal_outcome.as_ref().and_then(|outcome| {
-        ["content", "answer", "text", "output"]
-            .iter()
-            .find_map(|key| {
-                outcome
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.trim().is_empty())
-            })
-    }) else {
+    let Some(plan) = canonical_for_source_run(connection, &run.owner_user_id, &run.run_id).await?
+    else {
         return Ok(());
     };
-    if markdown.len() > LOCAL_REQUIREMENT_PLAN_MAX_BYTES || markdown.contains('\0') {
-        return Ok(());
-    }
-    let surveys = sqlx::query("SELECT survey_id, project_resource_id, source_conversation_id, title \
-        FROM local_requirement_surveys WHERE owner_user_id = ? AND source_run_id = ? AND status = 'resolved'")
-        .bind(&run.owner_user_id).bind(&run.run_id).fetch_all(&mut *connection).await.db()?;
-    let mut canonical: Option<LocalRequirementPlan> = None;
-    for survey in &surveys {
-        let survey_id: String = survey.try_get("survey_id").db()?;
-        if let Some(plan) = get(connection, &run.owner_user_id, &survey_id, None).await? {
-            canonical = Some(plan);
-            break;
-        }
-    }
-    for survey in surveys {
-        let survey_id: String = survey.try_get("survey_id").db()?;
-        if let Some(plan) = &canonical {
-            attach_evidence(
-                connection,
-                &run.owner_user_id,
-                &survey_id,
-                &plan.plan_id,
-                &plan.plan_id,
-                now,
-            )
-            .await?;
-            continue;
-        }
-        let plan = LocalRequirementPlan {
-            plan_id: format!("requirement-plan:{survey_id}"),
-            revision: 1,
-            owner_user_id: run.owner_user_id.clone(),
-            project_resource_id: survey.try_get("project_resource_id").db()?,
-            source_conversation_id: survey.try_get("source_conversation_id").db()?,
-            source_survey_id: survey_id,
-            source_run_id: run.run_id.clone(),
-            title: survey.try_get("title").db()?,
-            markdown: markdown.trim().into(),
-            created_at_unix_ms: now,
-            confirmed_at_unix_ms: None,
-        };
-        insert(connection, &plan).await?;
+    let survey_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT survey_id FROM local_requirement_surveys
+         WHERE owner_user_id = ? AND source_run_id = ? AND status = 'resolved'",
+    )
+    .bind(&run.owner_user_id)
+    .bind(&run.run_id)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    for survey_id in survey_ids {
         attach_evidence(
-            connection,
-            &plan.owner_user_id,
-            &plan.source_survey_id,
-            &plan.plan_id,
-            &plan.plan_id,
-            now,
+            connection, &run.owner_user_id, &survey_id, &plan.plan_id, &plan.plan_id, now,
         )
         .await?;
-        canonical = Some(plan);
     }
     Ok(())
 }
@@ -1064,15 +1014,36 @@ pub(super) async fn freeze_for_graph(
     graph: &mut CreateTaskGraphCommand,
     now: i64,
 ) -> Result<(), ClientStorageError> {
+    reject_unbound_snapshot(graph)?;
+    let selected = graph
+        .tasks
+        .first()
+        .and_then(|task| task.input.get("confirmed_plan_ref"))
+        .filter(|value| !value.is_null());
+    if graph.tasks.iter().any(|task| {
+        task.input
+            .get("confirmed_plan_ref")
+            .filter(|value| !value.is_null())
+            != selected
+    }) {
+        return Err(ClientStorageError::InvalidState(
+            "a Task graph must reference the same confirmed plan throughout".into(),
+        ));
+    }
+    let Some(selected) = selected else {
+        return Ok(());
+    };
     if graph.source_entity_type != "conversation_turn" {
-        return reject_unbound_snapshot(graph);
+        return Err(ClientStorageError::InvalidState(
+            "a confirmed plan reference requires its source conversation".into(),
+        ));
     }
     let row = sqlx::query(
-        "SELECT CASE WHEN c.resource_kind = 'project' THEN c.resource_id \
-                     ELSE 'conversation:' || c.conversation_id END AS plan_scope_id, \
-                t.run_id \
-         FROM local_conversation_turns t \
-         JOIN local_conversations c ON c.conversation_id = t.conversation_id \
+        "SELECT c.conversation_id, t.run_id,
+                CASE WHEN c.resource_kind = 'project' THEN c.resource_id
+                     ELSE 'conversation:' || c.conversation_id END AS plan_scope_id
+         FROM local_conversation_turns t
+         JOIN local_conversations c ON c.conversation_id = t.conversation_id
          WHERE t.turn_id = ? AND c.owner_user_id = ?",
     )
     .bind(&graph.source_entity_id)
@@ -1080,395 +1051,182 @@ pub(super) async fn freeze_for_graph(
     .fetch_optional(&mut *connection)
     .await
     .db()?;
-    let Some(row) = row else {
-        return reject_unbound_snapshot(graph);
-    };
-    let plan_scope_id: String = row.try_get("plan_scope_id").db()?;
-    let source_conversation_id: String = sqlx::query_scalar(
-        "SELECT conversation_id FROM local_conversation_turns WHERE turn_id = ?",
-    )
-    .bind(&graph.source_entity_id)
-    .fetch_one(&mut *connection)
-    .await
-    .db()?;
+    let row = row.ok_or_else(|| {
+        ClientStorageError::InvalidState(
+            "a confirmed plan reference requires its source conversation".into(),
+        )
+    })?;
     let source_run_id: String = row.try_get("run_id").db()?;
-    let plugin_task_policies =
-        active_plugin_task_policies(connection, &graph.owner_user_id).await?;
-    let route_record: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT arguments_json, json_extract(result_json, '$.workflow_relation') \
-         FROM local_agent_tool_invocations \
-         WHERE run_id = ? AND tool_name = ? AND status = 'succeeded' \
-           AND COALESCE(json_extract(result_json, '$.is_error'), 0) = 0 \
-           AND COALESCE(json_extract(result_json, '$.isError'), 0) = 0 \
-         ORDER BY updated_at_unix_ms, created_at_unix_ms, invocation_id LIMIT 1",
-    )
-    .bind(&source_run_id)
-    .bind(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME)
-    .fetch_optional(&mut *connection)
-    .await
-    .db()?;
-    let route_arguments = route_record
-        .as_ref()
-        .map(|(arguments, _)| serde_json::from_str::<Value>(arguments))
-        .transpose()?;
-    let route = route_arguments
-        .as_ref()
-        .and_then(|arguments| arguments.get("route"))
-        .and_then(Value::as_str);
-    if route == Some("direct_response") {
-        return Err(ClientStorageError::InvalidState(
-            "direct_response cannot create a Task Graph".into(),
-        ));
-    }
-    if route == Some("durable_investigation") {
-        validate_read_only_investigation_graph(graph)?;
-        return reject_unbound_snapshot(graph);
-    }
-    if route == Some("durable_execution") {
-        // The model selected an independent execution. The conversation's draft
-        // is not its execution contract and must not be consumed here.
-        return reject_unbound_snapshot(graph);
-    }
-    let planning_tasks = graph
-        .tasks
-        .iter()
-        .filter(|task| task.input.get("task_kind").and_then(Value::as_str) == Some("planning"))
-        .count();
-    if planning_tasks > 0 {
-        if plugin_task_policies.is_empty() {
-            return reject_unbound_snapshot(graph);
-        }
-        validate_planning_graph(graph, &plugin_task_policies)?;
-        repair_cancelled_planning_head_for_scope(
-            connection,
-            &graph.owner_user_id,
-            &plan_scope_id,
-            &source_conversation_id,
-            now,
-        )
-        .await?;
-        let task_id = graph.tasks[0].task_id.clone();
-        let inserted = sqlx::query(
-            "INSERT INTO local_requirement_workflow_heads(\
-               owner_user_id,project_resource_id,source_conversation_id,workflow_id,\
-               plan_id,plan_revision,markdown_sha256,source_task_id,source_run_id,\
-               source_survey_id,state,version,updated_at_unix_ms) \
-             VALUES(?,?,?,'planning:' || ?,NULL,NULL,NULL,?,?,NULL,'planning',1,?) \
-             ON CONFLICT(owner_user_id,project_resource_id,source_conversation_id) DO UPDATE SET \
-               workflow_id=excluded.workflow_id,plan_id=NULL,plan_revision=NULL,\
-               markdown_sha256=NULL,source_task_id=excluded.source_task_id,\
-               source_run_id=excluded.source_run_id,source_survey_id=NULL,state='planning',\
-               version=local_requirement_workflow_heads.version+1,updated_at_unix_ms=excluded.updated_at_unix_ms \
-             WHERE local_requirement_workflow_heads.state IN ('consumed','abandoned','superseded')",
-        )
-        .bind(&graph.owner_user_id)
-        .bind(&plan_scope_id)
-        .bind(&source_conversation_id)
-        .bind(&task_id)
-        .bind(&task_id)
-        .bind(&source_run_id)
-        .bind(now)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-        if inserted.rows_affected() != 1 {
-            return Err(ClientStorageError::Conflict(
-                "an active requirement workflow already owns planning for this conversation".into(),
-            ));
-        }
-        return reject_unbound_snapshot(graph);
-    }
     let source = SqliteClientStorage::fetch_run_on(connection, &source_run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(source_run_id.clone()))?;
-    let bound = source.input.get("requirement_plan");
-    // A new execution request can coexist with a completed workflow in the same conversation.
-    let direct_execution = route == Some("durable_task")
-        && route_arguments
-            .as_ref()
-            .and_then(|arguments| arguments.get("task_kind"))
-            .and_then(Value::as_str)
-            == Some("execution");
-    let binding = source.input.get("requirement_plan_binding");
-    let bound_survey_id = binding
-        .filter(|binding| {
-            !direct_execution
-                || !matches!(
-                    binding.get("state").and_then(Value::as_str),
-                    Some("consumed" | "abandoned" | "superseded")
-                )
-        })
-        .and_then(|binding| binding.get("source_survey_id"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty());
-    let bound_plan_id = bound
-        .and_then(|value| value.get("plan_id"))
-        .and_then(Value::as_str);
-    let bound_revision = bound
-        .and_then(|value| value.get("revision"))
-        .and_then(Value::as_u64);
-    let plan = match bound_survey_id {
-        Some(survey_id) => get(connection, &graph.owner_user_id, survey_id, None).await?,
-        None => match (bound_plan_id, bound_revision) {
-            (Some(plan_id), Some(revision)) => {
-                get_by_identity(connection, &graph.owner_user_id, plan_id, revision).await?
-            }
-            _ => None,
-        },
+    let bound = &source.input["requirement_plan"];
+    let (Some(plan_id), Some(revision), Some(confirmed_at)) = (
+        bound["plan_id"].as_str(),
+        bound["revision"].as_u64(),
+        bound["confirmed_at_unix_ms"].as_i64(),
+    ) else {
+        return Err(ClientStorageError::Conflict(
+            "no confirmed plan is bound to the source turn".into(),
+        ));
     };
-    if let Some(plan) = plan {
-        if bound_survey_id.is_some_and(|survey_id| survey_id != plan.source_survey_id) {
-            return Err(ClientStorageError::Conflict(
-                "the current Requirement Survey no longer matches its plan; reload the workflow before creating Tasks".into(),
-            ));
-        }
-        if plan.confirmed_at_unix_ms.is_none() {
-            return Err(ClientStorageError::Conflict("requirement plan is not confirmed; ask the user to review and confirm its current revision in Requirement Survey before creating Tasks".into()));
-        }
-        let hash = format!("{:x}", Sha256::digest(plan.markdown.as_bytes()));
-        let binding = source
+    if selected["plan_id"].as_str() != Some(plan_id)
+        || selected["revision"].as_u64() != Some(revision)
+    {
+        return Err(ClientStorageError::Conflict(
+            "the requested plan does not match the source turn's confirmed revision".into(),
+        ));
+    }
+    let plan = get_by_identity(connection, &graph.owner_user_id, plan_id, revision)
+        .await?
+        .ok_or_else(|| ClientStorageError::NotFound(plan_id.to_string()))?;
+    let plan_scope_id: String = row.try_get("plan_scope_id").db()?;
+    let source_conversation_id: String = row.try_get("conversation_id").db()?;
+    if plan.confirmed_at_unix_ms != Some(confirmed_at)
+        || plan.source_conversation_id != source_conversation_id
+        || plan.project_resource_id != plan_scope_id
+        || source
             .input
-            .get("requirement_plan_binding")
-            .and_then(Value::as_object);
-        let workflow = route_arguments
-            .as_ref()
-            .and_then(|arguments| arguments.get("workflow"));
-        let current_user_message = source
-            .input
-            .get("message")
+            .pointer("/requirement_plan_binding/source_survey_id")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        let current_user_quote = workflow
-            .and_then(|value| value.get("current_user_quote"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        let bound_binding_version = binding
-            .and_then(|value| value.get("binding_version"))
-            .and_then(Value::as_u64);
-        let exact_route_confirmation = matches!(route, Some("resume_plan" | "durable_task"))
-            && route_record
-                .as_ref()
-                .and_then(|(_, relation)| relation.as_deref())
-                == Some("confirm_exact")
-            && workflow
-                .and_then(|value| value.get("relation"))
-                .and_then(Value::as_str)
-                == Some("confirm_exact")
-            && !current_user_quote.is_empty()
-            && current_user_message.contains(current_user_quote)
-            && binding
-                .and_then(|value| value.get("state"))
-                .and_then(Value::as_str)
-                == Some("pending_draft")
-            && binding
-                .and_then(|value| value.get("project_resource_id"))
-                .and_then(Value::as_str)
-                == Some(plan.project_resource_id.as_str())
-            && binding
-                .and_then(|value| value.get("source_conversation_id"))
-                .and_then(Value::as_str)
-                == Some(plan.source_conversation_id.as_str())
-            && binding
-                .and_then(|value| value.get("source_survey_id"))
-                .and_then(Value::as_str)
-                == Some(plan.source_survey_id.as_str())
-            && binding
-                .and_then(|value| value.get("plan_id"))
-                .and_then(Value::as_str)
-                == Some(plan.plan_id.as_str())
-            && binding
-                .and_then(|value| value.get("revision"))
-                .and_then(Value::as_u64)
-                == Some(plan.revision)
-            && binding
-                .and_then(|value| value.get("markdown_sha256"))
-                .and_then(Value::as_str)
-                == Some(hash.as_str())
-            && workflow
-                .and_then(|value| value.get("plan_id"))
-                .and_then(Value::as_str)
-                == Some(plan.plan_id.as_str())
-            && workflow
-                .and_then(|value| value.get("revision"))
-                .and_then(Value::as_u64)
-                == Some(plan.revision)
-            && workflow
-                .and_then(|value| value.get("markdown_sha256"))
-                .and_then(Value::as_str)
-                == Some(hash.as_str())
-            && bound_binding_version.is_some()
-            && workflow
-                .and_then(|value| value.get("binding_version"))
-                .and_then(Value::as_u64)
-                == bound_binding_version;
-        let latest_revision: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(revision) FROM local_requirement_plans \
-             WHERE owner_user_id = ? AND plan_id = ?",
-        )
-        .bind(&plan.owner_user_id)
-        .bind(&plan.plan_id)
-        .fetch_one(&mut *connection)
-        .await
+            .is_some_and(|survey_id| plan.source_survey_id != survey_id)
+    {
+        return Err(ClientStorageError::Conflict(
+            "the confirmed plan does not match the source conversation or revision".into(),
+        ));
+    }
+    let hash = format!("{:x}", Sha256::digest(plan.markdown.as_bytes()));
+    let latest_revision: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(revision) FROM local_requirement_plans \
+         WHERE owner_user_id = ? AND plan_id = ?",
+    )
+    .bind(&plan.owner_user_id)
+    .bind(&plan.plan_id)
+    .fetch_one(&mut *connection)
+    .await
+    .db()?;
+    let lifecycle = sqlx::query(
+        "SELECT lifecycle_status, consumed_at_unix_ms FROM local_requirement_plans \
+         WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
+    )
+    .bind(&plan.owner_user_id)
+    .bind(&plan.plan_id)
+    .bind(plan.revision as i64)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?;
+    let lifecycle_status = lifecycle
+        .as_ref()
+        .map(|row| row.try_get::<String, _>("lifecycle_status"))
+        .transpose()
         .db()?;
-        let lifecycle = sqlx::query(
-            "SELECT lifecycle_status, consumed_at_unix_ms FROM local_requirement_plans \
-             WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
-        )
-        .bind(&plan.owner_user_id)
-        .bind(&plan.plan_id)
-        .bind(plan.revision as i64)
-        .fetch_optional(&mut *connection)
-        .await
-        .db()?;
-        let lifecycle_status = lifecycle
-            .as_ref()
-            .map(|row| row.try_get::<String, _>("lifecycle_status"))
-            .transpose()
-            .db()?;
-        let consumed_at_unix_ms = lifecycle
-            .as_ref()
-            .map(|row| row.try_get::<Option<i64>, _>("consumed_at_unix_ms"))
-            .transpose()
-            .db()?
-            .flatten();
-        if latest_revision != Some(plan.revision as i64)
-            || lifecycle_status.as_deref() != Some("confirmed")
-            || consumed_at_unix_ms.is_some()
-        {
-            return Err(ClientStorageError::Conflict(
-                "requirement plan changed or was already consumed since this Main Chat started; review the current workflow in a new turn before creating Tasks".into(),
-            ));
-        }
-        if !exact_route_confirmation
-            && (bound
-                .and_then(|value| value.get("plan_id"))
-                .and_then(Value::as_str)
-                != Some(plan.plan_id.as_str())
-                || bound
-                    .and_then(|value| value.get("revision"))
-                    .and_then(Value::as_u64)
-                    != Some(plan.revision)
-                || bound
-                    .and_then(|value| value.get("confirmed_at_unix_ms"))
-                    .and_then(Value::as_i64)
-                    != plan.confirmed_at_unix_ms)
-        {
-            return Err(ClientStorageError::Conflict("requirement plan changed since this Main Chat started; review the current plan in a new turn before creating Tasks".into()));
-        }
-        let workflow_source_task_id = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT source_task_id FROM local_requirement_workflow_heads \
-             WHERE owner_user_id = ? AND project_resource_id = ? \
-               AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
-               AND state = 'confirmed_ready'",
-        )
-        .bind(&plan.owner_user_id)
-        .bind(&plan.project_resource_id)
-        .bind(&plan.source_conversation_id)
-        .bind(&plan.plan_id)
-        .bind(plan.revision as i64)
-        .fetch_optional(&mut *connection)
-        .await
+    let consumed_at_unix_ms = lifecycle
+        .as_ref()
+        .map(|row| row.try_get::<Option<i64>, _>("consumed_at_unix_ms"))
+        .transpose()
         .db()?
         .flatten();
-        let workflow_evidence = if let Some(task_id) = workflow_source_task_id {
-            verified_workflow_task_evidence(connection, &task_id).await?
-        } else {
-            None
-        };
-        let snapshot = serde_json::to_value(&plan)?;
-        for task in &mut graph.tasks {
-            let object = task.input.as_object_mut().ok_or_else(|| {
-                ClientStorageError::InvalidState(
-                    "Task input must be an object when binding a plan".into(),
-                )
-            })?;
-            let scope = json!({"title": task.title, "prompt": object.get("prompt"),
-                "expected_outputs": object.get("expected_outputs"), "acceptance_criteria": object.get("acceptance_criteria")});
-            object.insert(
-                "requirement_plan".into(),
-                json!({"snapshot": snapshot, "markdown_sha256": hash, "task_scope": scope}),
-            );
-            if let Some(evidence) = workflow_evidence.as_ref() {
-                append_workflow_task_evidence(object, evidence)?;
-            }
-            if serde_json::to_vec(&task.input)?.len() > LOCAL_AGENT_MAX_INPUT_BYTES {
-                return Err(ClientStorageError::InvalidState(
-                    "Task input with frozen plan exceeds its byte limit".into(),
-                ));
-            }
-        }
-        sqlx::query(
-            "UPDATE local_requirement_plans SET consumed_at_unix_ms = COALESCE(consumed_at_unix_ms, ?) \
-             WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
-        )
-        .bind(now)
-        .bind(&plan.owner_user_id)
-        .bind(&plan.plan_id)
-        .bind(
-            i64::try_from(plan.revision)
-                .map_err(|_| ClientStorageError::InvalidState("plan revision overflow".into()))?,
-        )
-        .execute(&mut *connection)
-        .await
-        .db()?;
-        let consumed = sqlx::query(
-            "UPDATE local_requirement_workflow_heads \
-             SET state = 'consumed', version = version + 1, updated_at_unix_ms = ? \
-             WHERE owner_user_id = ? AND project_resource_id = ? \
-               AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
-               AND state = 'confirmed_ready'",
-        )
-        .bind(now)
-        .bind(&plan.owner_user_id)
-        .bind(&plan.project_resource_id)
-        .bind(&plan.source_conversation_id)
-        .bind(&plan.plan_id)
-        .bind(plan.revision as i64)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-        if consumed.rows_affected() != 1 {
-            return Err(ClientStorageError::Conflict(
-                "requirement workflow head changed before Task Graph creation".into(),
-            ));
-        }
-        sqlx::query(
-            "INSERT INTO local_plan_execution_bindings(\
-            graph_id, owner_user_id, source_run_id, plan_id, revision, confirmed_at_unix_ms, \
-            markdown_sha256, created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&graph.graph_id)
-        .bind(&graph.owner_user_id)
-        .bind(&source_run_id)
-        .bind(&plan.plan_id)
-        .bind(plan.revision as i64)
-        .bind(plan.confirmed_at_unix_ms.expect("confirmed plan"))
-        .bind(&hash)
-        .bind(now)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-    } else {
-        if bound_survey_id.is_some() {
-            return Err(ClientStorageError::Conflict(
-                "publish the plan bound to the current Requirement Survey and wait for its confirmation before creating Tasks".into(),
-            ));
-        }
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM local_requirement_surveys \
-            WHERE owner_user_id = ? AND source_run_id = ? AND status = 'resolved'",
-        )
-        .bind(&graph.owner_user_id)
-        .bind(source_run_id)
-        .fetch_one(&mut *connection)
-        .await
-        .db()?;
-        if count > 0 {
-            return Err(ClientStorageError::Conflict("publish a requirement plan with requirement_plan_save and wait for the user's confirmation before creating Tasks".into()));
-        }
-        reject_unbound_snapshot(graph)?;
+    if latest_revision != Some(plan.revision as i64)
+        || lifecycle_status.as_deref() != Some("confirmed")
+        || consumed_at_unix_ms.is_some()
+    {
+        return Err(ClientStorageError::Conflict(
+            "requirement plan changed or was already consumed since this Main Chat started; review the current workflow in a new turn before creating Tasks".into(),
+        ));
     }
+    let workflow_source_task_id = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT source_task_id FROM local_requirement_workflow_heads \
+         WHERE owner_user_id = ? AND project_resource_id = ? \
+           AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+           AND state = 'confirmed_ready'",
+    )
+    .bind(&plan.owner_user_id)
+    .bind(&plan.project_resource_id)
+    .bind(&plan.source_conversation_id)
+    .bind(&plan.plan_id)
+    .bind(plan.revision as i64)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?
+    .flatten();
+    let workflow_evidence = if let Some(task_id) = workflow_source_task_id {
+        verified_workflow_task_evidence(connection, &task_id).await?
+    } else {
+        None
+    };
+    let snapshot = serde_json::to_value(&plan)?;
+    for task in &mut graph.tasks {
+        let object = task.input.as_object_mut().ok_or_else(|| {
+            ClientStorageError::InvalidState(
+                "Task input must be an object when binding a plan".into(),
+            )
+        })?;
+        let scope = json!({"title": task.title, "prompt": object.get("prompt"),
+            "expected_outputs": object.get("expected_outputs"), "acceptance_criteria": object.get("acceptance_criteria")});
+        object.insert(
+            "requirement_plan".into(),
+            json!({"snapshot": snapshot, "markdown_sha256": hash, "task_scope": scope}),
+        );
+        if let Some(evidence) = workflow_evidence.as_ref() {
+            append_workflow_task_evidence(object, evidence)?;
+        }
+        if serde_json::to_vec(&task.input)?.len() > LOCAL_AGENT_MAX_INPUT_BYTES {
+            return Err(ClientStorageError::InvalidState(
+                "Task input with frozen plan exceeds its byte limit".into(),
+            ));
+        }
+    }
+    sqlx::query(
+        "UPDATE local_requirement_plans SET consumed_at_unix_ms = COALESCE(consumed_at_unix_ms, ?) \
+         WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
+    )
+    .bind(now)
+    .bind(&plan.owner_user_id)
+    .bind(&plan.plan_id)
+    .bind(
+        i64::try_from(plan.revision)
+            .map_err(|_| ClientStorageError::InvalidState("plan revision overflow".into()))?,
+    )
+    .execute(&mut *connection)
+    .await
+    .db()?;
+    let consumed = sqlx::query(
+        "UPDATE local_requirement_workflow_heads \
+         SET state = 'consumed', version = version + 1, updated_at_unix_ms = ? \
+         WHERE owner_user_id = ? AND project_resource_id = ? \
+           AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+           AND state = 'confirmed_ready'",
+    )
+    .bind(now)
+    .bind(&plan.owner_user_id)
+    .bind(&plan.project_resource_id)
+    .bind(&plan.source_conversation_id)
+    .bind(&plan.plan_id)
+    .bind(plan.revision as i64)
+    .execute(&mut *connection)
+    .await
+    .db()?;
+    if consumed.rows_affected() != 1 {
+        return Err(ClientStorageError::Conflict(
+            "requirement workflow head changed before Task Graph creation".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO local_plan_execution_bindings(\
+        graph_id, owner_user_id, source_run_id, plan_id, revision, confirmed_at_unix_ms, \
+        markdown_sha256, created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&graph.graph_id)
+    .bind(&graph.owner_user_id)
+    .bind(&source_run_id)
+    .bind(&plan.plan_id)
+    .bind(plan.revision as i64)
+    .bind(plan.confirmed_at_unix_ms.expect("confirmed plan"))
+    .bind(&hash)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .db()?;
     Ok(())
 }
 
@@ -1595,160 +1353,6 @@ fn append_workflow_task_evidence(
             "result_sha256": evidence.value.get("result_sha256")
         }]),
     );
-    Ok(())
-}
-
-async fn active_plugin_task_policies(
-    connection: &mut SqliteConnection,
-    owner_user_id: &str,
-) -> Result<Vec<LocalPluginTaskPolicy>, ClientStorageError> {
-    let specs: Vec<String> = sqlx::query_scalar(
-        "SELECT bundle.spec_json FROM local_plugin_hook_bundles bundle \
-         JOIN local_plugin_hook_activations active \
-           ON active.owner_user_id = bundle.owner_user_id \
-          AND active.bundle_id = bundle.bundle_id \
-         WHERE bundle.owner_user_id = ? \
-           AND coalesce(json_extract(bundle.spec_json, '$.enabled'), 1) = 1 \
-           AND json_type(bundle.spec_json, '$.task_policy') = 'object' \
-         ORDER BY bundle.bundle_id",
-    )
-    .bind(owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
-    specs
-        .into_iter()
-        .map(|spec| {
-            let value: Value = serde_json::from_str(&spec)?;
-            let policy = serde_json::from_value::<LocalPluginTaskPolicy>(
-                value.get("task_policy").cloned().ok_or_else(|| {
-                    ClientStorageError::InvalidState(
-                        "active Plugin task policy is missing task_policy".into(),
-                    )
-                })?,
-            )?;
-            policy
-                .validate()
-                .map_err(ClientStorageError::InvalidState)?;
-            Ok(policy)
-        })
-        .collect()
-}
-
-fn validate_planning_graph(
-    graph: &CreateTaskGraphCommand,
-    policies: &[LocalPluginTaskPolicy],
-) -> Result<(), ClientStorageError> {
-    if graph.tasks.len() != 1 {
-        return Err(ClientStorageError::InvalidState(
-            "a Plugin-authorized planning graph must contain exactly one Task".into(),
-        ));
-    }
-    let task = &graph.tasks[0];
-    let options = task
-        .input
-        .get("tool_options")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            ClientStorageError::InvalidState(
-                "a Plugin-authorized planning Task requires tool_options".into(),
-            )
-        })?;
-    if policies
-        .iter()
-        .any(|policy| policy.planning_task.requires_execution)
-        && options.get("requires_execution").and_then(Value::as_bool) != Some(true)
-    {
-        return Err(ClientStorageError::InvalidState(
-            "the active Plugin planning template requires execution".into(),
-        ));
-    }
-    let enabled = options
-        .get("enabled_builtin_kinds")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ClientStorageError::InvalidState(
-                "a Plugin-authorized planning Task requires enabled_builtin_kinds".into(),
-            )
-        })?;
-    for required in policies
-        .iter()
-        .flat_map(|policy| &policy.planning_task.required_builtin_kinds)
-    {
-        if !enabled
-            .iter()
-            .any(|value| value.as_str() == Some(required.as_str()))
-        {
-            return Err(ClientStorageError::InvalidState(format!(
-                "the active Plugin planning template requires {required}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_read_only_investigation_graph(
-    graph: &CreateTaskGraphCommand,
-) -> Result<(), ClientStorageError> {
-    if graph.tasks.len() != 1 {
-        return Err(ClientStorageError::InvalidState(
-            "durable_investigation must contain exactly one Task".into(),
-        ));
-    }
-    let task = &graph.tasks[0];
-    if task.input.get("task_kind").and_then(Value::as_str) != Some("execution")
-        || task
-            .input
-            .get("owned_paths")
-            .and_then(Value::as_array)
-            .is_some_and(|values| !values.is_empty())
-    {
-        return Err(ClientStorageError::InvalidState(
-            "durable_investigation cannot plan or own writable paths".into(),
-        ));
-    }
-    let options = task
-        .input
-        .get("tool_options")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            ClientStorageError::InvalidState(
-                "durable_investigation requires frozen tool_options".into(),
-            )
-        })?;
-    let enabled = options
-        .get("enabled_builtin_kinds")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ClientStorageError::InvalidState(
-                "durable_investigation requires enabled_builtin_kinds".into(),
-            )
-        })?;
-    let unsafe_option = options.get("requires_execution").and_then(Value::as_bool) != Some(false)
-        || !enabled
-            .iter()
-            .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
-        || enabled
-            .iter()
-            .any(|kind| !matches!(kind.as_str(), Some("CodeMaintainerRead" | "AskUser")))
-        || [
-            "external_mcp_config_ids",
-            "plugin_hints",
-            "plugin_release_snapshots",
-        ]
-        .iter()
-        .any(|key| {
-            options
-                .get(*key)
-                .and_then(Value::as_array)
-                .is_some_and(|values| !values.is_empty())
-        });
-    if unsafe_option {
-        return Err(ClientStorageError::InvalidState(
-            "durable_investigation is project-read only; commands, writes, Plugins and external MCP require an execution route"
-                .into(),
-        ));
-    }
     Ok(())
 }
 

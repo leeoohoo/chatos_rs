@@ -35,10 +35,9 @@ pub const LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME: &str = "resolve_task_foll
 
 /// Host-owned Task tools share one cross-layer identity so persistence, the in-process
 /// scheduler, and external clients cannot silently disagree about who executes them.
-pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 10] = [
+pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 9] = [
     LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_TOOL_NAME,
-    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
     LOCAL_AGENT_CREATE_TASK_TOOL_NAME,
     LOCAL_AGENT_CREATE_TASKS_TOOL_NAME,
     LOCAL_AGENT_CANCEL_TASK_TOOL_NAME,

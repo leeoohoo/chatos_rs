@@ -66,10 +66,6 @@ impl LocalCapabilityResolver for RouteCapabilityResolver {
     }
 }
 
-struct RouteHookProvider {
-    decided: bool,
-}
-
 async fn route_memory_composer(
     memory_text: &str,
 ) -> (MemoryContextComposer, tokio::task::JoinHandle<()>) {
@@ -120,23 +116,6 @@ async fn route_memory_composer(
     (composer, server)
 }
 
-#[async_trait]
-impl LocalHookContextProvider for RouteHookProvider {
-    async fn prefixed_context(&self, _claim: &LocalAgentRunClaim) -> Result<Vec<Value>, String> {
-        Ok(Vec::new())
-    }
-
-    async fn main_chat_task_route_state(
-        &self,
-        _claim: &LocalAgentRunClaim,
-    ) -> Result<LocalMainChatTaskRouteState, String> {
-        Ok(LocalMainChatTaskRouteState {
-            required: true,
-            decided: self.decided,
-        })
-    }
-}
-
 #[test]
 fn plugin_installer_main_chat_exposes_installer_and_attachment_tools() {
     let tools = vec![
@@ -160,7 +139,7 @@ fn plugin_installer_main_chat_exposes_installer_and_attachment_tools() {
 }
 
 #[test]
-fn pending_draft_removes_duplicate_survey_creation_from_main_chat() {
+fn pending_draft_keeps_survey_and_task_tools_for_independent_requests() {
     let tools = vec![
         json!({"name": "requirement_survey_create"}),
         json!({"name": "requirement_plan_save"}),
@@ -176,7 +155,7 @@ fn pending_draft_removes_duplicate_survey_creation_from_main_chat() {
         }),
     );
     let names = scoped.iter().filter_map(tool_name).collect::<Vec<_>>();
-    assert_eq!(names, vec!["requirement_plan_save", "create_task"]);
+    assert_eq!(names, vec!["requirement_survey_create", "requirement_plan_save", "create_task"]);
 }
 
 #[test]
@@ -329,154 +308,36 @@ async fn planner_resolves_control_plane_state_for_the_run_owner() {
 }
 
 #[tokio::test]
-async fn required_task_route_uses_memory_as_non_authoritative_context() {
+async fn main_chat_exposes_task_tools_and_current_draft_state_in_the_first_step() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         RouteCapabilityResolver,
-    )
-    .with_hook_context_provider(RouteHookProvider { decided: false })
-    .with_memory_source_id("chatos")
-    .unwrap();
-
-    let mut current = claim(Value::Null, None);
-    current.run.input["agent_id"] = json!("jiguli");
-    let prepared = planner
-        .prepare_ai_step(&current)
-        .await
-        .expect("prepare contextual route decision");
-
-    assert_eq!(prepared.reason, "authoritative_task_route_decision");
-    assert!(prepared.request.memory_scope.is_some());
-    assert_eq!(
-        prepared
-            .request
-            .model_request
-            .tools
-            .iter()
-            .filter_map(tool_name)
-            .collect::<Vec<_>>(),
-        vec!["decide_task_route"]
     );
-    assert!(prepared
-        .request
-        .current_input_items
-        .iter()
-        .any(|item| { item.to_string().contains("hello") }));
-    assert!(prepared.request.prefixed_input_items.iter().any(|item| {
-        item.to_string()
-            .contains("authoritative_current_task_route_request")
-    }));
-    let route_contract = prepared
-        .request
-        .prefixed_input_items
-        .iter()
-        .find(|item| {
-            item.to_string()
-                .contains("authoritative_current_task_route_request")
-        })
-        .expect("route authority contract");
-    let contract = route_contract.to_string();
-    assert!(contract.contains("only source of new authorization"));
-    assert!(contract.contains("historical assistant suggestions"));
-    let workflow_state = prepared
-        .request
-        .prefixed_input_items
-        .iter()
-        .filter_map(|item| item["content"].as_str())
-        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
-        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
-        .expect("authoritative workflow state");
-    assert_eq!(workflow_state["state"], "none");
-    assert!(
-        prepared.request.model_request.tools[0]["parameters"]["properties"]
-            .get("workflow")
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn consumed_workflow_is_visible_and_cannot_be_submitted_to_route() {
-    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
-        OwnerCheckingModelResolver,
-        RouteCapabilityResolver,
-    )
-    .with_hook_context_provider(RouteHookProvider { decided: false });
     let mut current = claim(Value::Null, None);
     current.run.input["requirement_plan_binding"] = json!({
-        "state":"consumed",
-        "plan_id":"old-plan",
-        "revision":1,
-        "markdown_sha256":"a".repeat(64),
-        "binding_version":1
-    });
-
-    let prepared = planner
-        .prepare_ai_step(&current)
-        .await
-        .expect("prepare consumed workflow route");
-    let workflow_state = prepared
-        .request
-        .prefixed_input_items
-        .iter()
-        .filter_map(|item| item["content"].as_str())
-        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
-        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
-        .expect("authoritative workflow state");
-    assert_eq!(workflow_state["state"], "consumed");
-    assert_eq!(workflow_state["workflow_relation_allowed"], false);
-    assert!(
-        prepared.request.model_request.tools[0]["parameters"]["properties"]
-            .get("workflow")
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn pending_workflow_is_optional_and_its_identity_is_schema_constrained() {
-    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
-        OwnerCheckingModelResolver,
-        RouteCapabilityResolver,
-    )
-    .with_hook_context_provider(RouteHookProvider { decided: false });
-    let mut current = claim(Value::Null, None);
-    current.run.input["requirement_plan_binding"] = json!({
-        "state":"pending_draft",
         "plan_id":"plan-current",
-        "revision":3,
-        "markdown_sha256":"b".repeat(64),
-        "binding_version":7
+        "revision":7,
+        "state":"pending_draft"
     });
-
-    let prepared = planner
-        .prepare_ai_step(&current)
-        .await
-        .expect("prepare pending workflow route");
-    let parameters = &prepared.request.model_request.tools[0]["parameters"];
-    assert_eq!(parameters["required"], json!(["route", "reason"]));
-    let workflow_state = prepared
-        .request
-        .prefixed_input_items
-        .iter()
+    let prepared = planner.prepare_ai_step(&current).await.unwrap();
+    assert_eq!(
+        prepared.request.model_request.tools.iter().filter_map(tool_name).collect::<Vec<_>>(),
+        vec!["create_task"]
+    );
+    let state = prepared.request.prefixed_input_items.iter()
         .filter_map(|item| item["content"].as_str())
-        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
-        .find(|content| content["type"] == "authoritative_requirement_workflow_state")
-        .expect("pending workflow state");
-    assert_eq!(workflow_state["workflow_relation_allowed"], true);
-    assert_eq!(workflow_state["workflow_relation_required"], false);
-    let workflow = &parameters["properties"]["workflow"]["properties"];
-    assert_eq!(workflow["plan_id"]["const"], "plan-current");
-    assert_eq!(workflow["revision"]["const"], 3);
-    assert_eq!(workflow["markdown_sha256"]["const"], "b".repeat(64));
-    assert_eq!(workflow["binding_version"]["const"], 7);
+        .filter_map(|item| serde_json::from_str::<Value>(item).ok())
+        .find(|item| item["type"] == "requirement_workflow_state").unwrap();
+    assert_eq!(state["binding"]["plan_id"], "plan-current");
+    assert_eq!(state["binding"]["state"], "pending_draft");
 }
 
 #[tokio::test]
-async fn decided_task_route_restores_normal_memory_and_tools() {
+async fn legacy_route_checkpoint_restores_normal_memory_and_tools() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         RouteCapabilityResolver,
     )
-    .with_hook_context_provider(RouteHookProvider { decided: true })
     .with_memory_source_id("chatos")
     .unwrap();
 
@@ -512,7 +373,6 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
         .expect("prepare normal Main Chat step");
 
     assert!(prepared.request.memory_scope.is_some());
-    assert_eq!(prepared.reason, "main_chat_after_task_route");
     assert_eq!(prepared.request.current_input_items.len(), 1);
     let current_input = prepared.request.current_input_items[0].to_string();
     assert!(current_input.contains("hello"));
@@ -538,7 +398,7 @@ async fn decided_task_route_restores_normal_memory_and_tools() {
     let final_text = final_input.to_string();
     assert!(final_text.contains("[memory_engine_context]"));
     assert!(final_text.contains("fresh verified callback evidence"));
-    assert!(final_text.contains("create_exactly_one_planning_task"));
+    assert!(!final_text.contains("create_exactly_one_planning_task"));
     assert!(!final_text.contains("stale route snapshot"));
     assert!(!final_text.contains("route-call-1"));
     assert_eq!(

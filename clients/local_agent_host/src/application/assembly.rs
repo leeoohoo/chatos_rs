@@ -6,7 +6,7 @@ use super::{
     task_model_tools, task_process_model_tools, task_process_prompt_item, tool_result_model_tools,
     LocalAskUserToolExecutor, LocalNotepadToolExecutor, LocalRequirementSurveyToolExecutor,
     LocalSkillToolExecutor, LocalTaskProcessToolExecutor, LocalToolResultReader,
-    AGENT_SKILL_APPROVAL_EXEMPT_TOOLS, AGENT_SKILL_READ_ONLY_TOOLS, AGENT_SKILL_TOOL_NAMES,
+    AGENT_SKILL_APPROVAL_EXEMPT_TOOLS, AGENT_SKILL_READ_ONLY_TOOLS,
     ASK_USER_TOOL_NAMES, NOTEPAD_APPROVAL_EXEMPT_TOOLS, NOTEPAD_READ_ONLY_TOOLS,
     NOTEPAD_TOOL_NAMES, REQUIREMENT_SURVEY_TOOL_NAMES, TASK_PROCESS_TOOL_NAMES,
     TOOL_RESULT_READ_ONLY_TOOLS, TOOL_RESULT_TOOL_NAMES,
@@ -20,7 +20,10 @@ use crate::{
     LocalToolRegistry, LocalToolScheduler, NamedReadOnlyTools, MAIN_CHAT_PROFILE_KEY,
     TASK_APPROVAL_EXEMPT_TOOLS, TASK_EXECUTION_PROFILE_KEY, TASK_READ_ONLY_TOOLS, TASK_TOOL_NAMES,
 };
-use chatos_local_agent_protocol::{LocalAgentToolExecutionRoute, LOCAL_AGENT_SHARED_TOOL_NAMES};
+use chatos_local_agent_protocol::{
+    LocalAgentToolExecutionRoute, LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
+    LOCAL_AGENT_SHARED_TOOL_NAMES,
+};
 use chatos_local_agent_runtime::{LocalAgentProfileRegistry, LocalAgentRuntime};
 use std::{path::PathBuf, sync::Arc};
 
@@ -252,7 +255,10 @@ impl LocalAgentHostAssembly {
             Arc::clone(&runtime),
             owner_user_id.clone(),
         )?);
-        for tool_name in TASK_TOOL_NAMES {
+        for tool_name in TASK_TOOL_NAMES
+            .into_iter()
+            .chain([LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME])
+        {
             tools.register_shared(tool_name, Arc::clone(&task_tools))?;
         }
         LocalSkillToolExecutor::new(Arc::clone(&runtime), owner_user_id.clone())?
@@ -288,14 +294,8 @@ impl LocalAgentHostAssembly {
             "local-tool-worker",
         )?;
         if external_tool_worker {
-            let internal_tools = TASK_TOOL_NAMES
+            let internal_tools = LOCAL_AGENT_SHARED_TOOL_NAMES
                 .into_iter()
-                .chain(AGENT_SKILL_TOOL_NAMES)
-                .chain(ASK_USER_TOOL_NAMES)
-                .chain(NOTEPAD_TOOL_NAMES)
-                .chain(REQUIREMENT_SURVEY_TOOL_NAMES)
-                .chain(TASK_PROCESS_TOOL_NAMES)
-                .chain(TOOL_RESULT_TOOL_NAMES)
                 .map(str::to_string)
                 .collect();
             tool_scheduler = tool_scheduler
@@ -311,6 +311,7 @@ impl LocalAgentHostAssembly {
         .with_reserved_ipc_tools(
             TASK_TOOL_NAMES
                 .into_iter()
+                .chain([LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME])
                 .chain(ASK_USER_TOOL_NAMES)
                 .chain(NOTEPAD_TOOL_NAMES)
                 .chain(REQUIREMENT_SURVEY_TOOL_NAMES)

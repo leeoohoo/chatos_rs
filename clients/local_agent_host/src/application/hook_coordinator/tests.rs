@@ -15,7 +15,7 @@ use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore, LocalPluginHookBundleStore};
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand,
-    CommitToolCommand, CreateConversationCommand, CreateRunCommand, GetConversationCommand,
+    CreateConversationCommand, CreateRunCommand, GetConversationCommand,
     HostCommand, HostRequestEnvelope, HostResult, LocalAgentRunStatus, LocalAgentStepOutcome,
     LocalAgentToolApprovalStatus, LocalAgentToolCall, LocalAgentToolExecutionRoute,
     LocalAgentToolOutcome, LocalAgentToolStatus, LocalPluginHookBundleSpec,
@@ -328,109 +328,6 @@ fn plan_first_policy() -> LocalPluginTaskPolicy {
             requires_execution: true,
         },
     }
-}
-
-async fn run_with_successful_tool(
-    runtime: &LocalAgentRuntime,
-    run_id: &str,
-    tool_name: &str,
-    arguments: Value,
-) -> LocalAgentRunRecord {
-    runtime
-        .try_handle(envelope(
-            &format!("create-{run_id}"),
-            HostCommand::CreateRun(CreateRunCommand {
-                run_id: run_id.to_string(),
-                owner_user_id: "user-1".to_string(),
-                owner_entity_type: "conversation_turn".to_string(),
-                owner_entity_id: format!("turn-{run_id}"),
-                profile_key: MAIN_CHAT_PROFILE_KEY.to_string(),
-                model_config_ref: "model-1".to_string(),
-                model_config_revision: "revision-1".to_string(),
-                capability_policy_revision: "policy-1".to_string(),
-                input: json!({
-                    "conversation_id": format!("conversation-{run_id}"),
-                    "turn_id": format!("turn-{run_id}"),
-                    "message": "hello",
-                }),
-                max_iterations: 8,
-            }),
-        ))
-        .await
-        .expect("create route Run");
-    let HostResult::Claim { claim: Some(claim) } = runtime
-        .try_handle(envelope(
-            &format!("claim-{run_id}"),
-            HostCommand::ClaimNextRun(ClaimNextRunCommand {
-                owner_user_id: "user-1".to_string(),
-                worker_id: "model-worker".to_string(),
-                lease_duration_ms: 30_000,
-            }),
-        ))
-        .await
-        .expect("claim route Run")
-    else {
-        panic!("expected route Run claim")
-    };
-    runtime
-        .try_handle(envelope(
-            &format!("request-{run_id}"),
-            HostCommand::CommitStep(CommitStepCommand {
-                owner_user_id: "user-1".to_string(),
-                run_id: run_id.to_string(),
-                claim_token: claim.claim_token,
-                expected_version: claim.run.version,
-                outcome: LocalAgentStepOutcome::WaitForTool {
-                    batch_id: format!("batch-{run_id}"),
-                    tool_calls: vec![LocalAgentToolCall {
-                        call_id: format!("call-{run_id}"),
-                        tool_name: tool_name.to_string(),
-                        arguments,
-                        side_effecting: false,
-                        requires_approval: false,
-                    }],
-                    checkpoint: json!({"response": {"response_output_items": []}}),
-                },
-            }),
-        ))
-        .await
-        .expect("request route tool");
-    let HostResult::ToolClaim { claim: Some(tool) } = runtime
-        .try_handle(envelope(
-            &format!("claim-tool-{run_id}"),
-            HostCommand::ClaimNextTool(ClaimNextToolCommand {
-                owner_user_id: "user-1".to_string(),
-                worker_id: "tool-worker".to_string(),
-                lease_duration_ms: 30_000,
-                include_tool_names: Some(vec![tool_name.to_string()]),
-                exclude_tool_names: Vec::new(),
-                execution_route: None,
-            }),
-        ))
-        .await
-        .expect("claim route tool")
-    else {
-        panic!("expected route tool claim")
-    };
-    let HostResult::ToolCommit { result } = runtime
-        .try_handle(envelope(
-            &format!("commit-tool-{run_id}"),
-            HostCommand::CommitTool(CommitToolCommand {
-                owner_user_id: "user-1".to_string(),
-                invocation_id: tool.invocation.invocation_id,
-                claim_token: tool.claim_token,
-                expected_version: tool.invocation.version,
-                outcome: LocalAgentToolOutcome::Succeeded {
-                    output: json!({"recorded": true}),
-                },
-            }),
-        ))
-        .await
-        .expect("commit route tool")
-    else {
-        panic!("expected route tool commit")
-    };
-    result.run
 }
 
 fn command(id: &str) -> IdempotentCommand {
