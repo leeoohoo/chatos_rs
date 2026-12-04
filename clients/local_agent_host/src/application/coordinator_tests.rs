@@ -124,6 +124,94 @@ impl LocalAgentProfile for BlockingMixedProfile {
 }
 
 #[tokio::test]
+async fn events_wake_on_committed_claim_while_model_is_still_running() {
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let runtime = Arc::new(LocalAgentRuntime::new(storage));
+    runtime.initialize("user-1").await.unwrap();
+    runtime
+        .try_handle(HostRequestEnvelope {
+            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+            command_id: "create-blocked-model".to_string(),
+            command: HostCommand::CreateRun(CreateRunCommand {
+                run_id: "run-blocked-model".to_string(),
+                owner_user_id: "user-1".to_string(),
+                owner_entity_type: "conversation".to_string(),
+                owner_entity_id: "conversation-1".to_string(),
+                profile_key: "blocking".to_string(),
+                model_config_ref: "model-1".to_string(),
+                model_config_revision: "revision-1".to_string(),
+                capability_policy_revision: "policy-1".to_string(),
+                input: json!({"conversation_id": "conversation-1"}),
+                max_iterations: 4,
+            }),
+        })
+        .await
+        .unwrap();
+    let result = runtime
+        .try_handle(HostRequestEnvelope {
+            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+            command_id: "before-model-claim".to_string(),
+            command: HostCommand::GetEventCursor(GetEventCursorCommand {
+                owner_user_id: "user-1".to_string(),
+            }),
+        })
+        .await
+        .unwrap();
+    let HostResult::EventCursor { cursor } = result else {
+        panic!("expected event cursor");
+    };
+
+    let (started, mut model_started) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let mut profiles = LocalAgentProfileRegistry::new();
+    profiles
+        .register(
+            "blocking",
+            BlockingMixedProfile {
+                started,
+                release: Arc::clone(&release),
+            },
+        )
+        .unwrap();
+    let scheduler =
+        LocalAgentScheduler::new(Arc::clone(&runtime), profiles, "user-1", "model-worker").unwrap();
+    let coordinator =
+        Arc::new(LocalAgentHostCoordinator::new(runtime, "user-1", Some(scheduler), None).unwrap());
+    let wait = coordinator.handle_request(HostRequestEnvelope {
+        protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+        command_id: "wait-for-model-claim".to_string(),
+        command: HostCommand::WaitEvents(WaitEventsCommand {
+            owner_user_id: "user-1".to_string(),
+            after_cursor: cursor,
+            limit: 10,
+            run_id: Some("run-blocked-model".to_string()),
+            timeout_ms: 10_000,
+            payload_mode: chatos_local_agent_protocol::LocalAgentEventPayloadMode::Routing,
+        }),
+    });
+    tokio::pin!(wait);
+    tokio::select! {
+        result = &mut wait => panic!("events arrived before the claim: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+    }
+    let worker = tokio::spawn({
+        let coordinator = Arc::clone(&coordinator);
+        async move { coordinator.run_model_once().await }
+    });
+    tokio::time::timeout(Duration::from_secs(1), model_started.recv())
+        .await
+        .expect("model started")
+        .expect("model start signal");
+    let response = tokio::time::timeout(Duration::from_secs(1), &mut wait)
+        .await
+        .expect("the long poll wakes while the model is blocked");
+    assert!(response_has_events(&response));
+    assert!(!worker.is_finished());
+    release.notify_one();
+    assert!(worker.await.unwrap().unwrap());
+}
+
+#[tokio::test]
 async fn coordinator_executes_independent_model_runs_concurrently() {
     let storage = Arc::new(
         SqliteClientStorage::connect_memory()

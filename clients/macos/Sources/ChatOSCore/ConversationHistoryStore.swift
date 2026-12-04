@@ -9,9 +9,11 @@ public actor ConversationHistoryStore {
         var olderCursor: String?
         var hasOlder = false
         var snapshotRevision: Int64 = 0
+        var presentationSequence: UInt64 = 0
         var newestAcceptedLatestGeneration: Int64 = 0
         var newestAcceptedOlderGeneration: Int64 = 0
         var hasAcceptedLatestPage = false
+        var hasAcceptedLivePage = false
         var hasLoadedOlderPage = false
         var lastAppliedEventSequence: Int64 = 0
         var appliedEventIDs: Set<String> = []
@@ -32,6 +34,7 @@ public actor ConversationHistoryStore {
             replacingChangedEqualRevisions: false,
             into: &state
         )
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -46,12 +49,13 @@ public actor ConversationHistoryStore {
         let mergeResult = merge(
             page.turns,
             sessionID: sessionID,
-            replacingChangedEqualRevisions: acceptsLatestSnapshot,
+            replacingChangedEqualRevisions: acceptsLatestSnapshot || origin == .live,
+            overlayingLocalTurns: origin == .live,
             into: &state
         )
 
-        if state.hasAcceptedLatestPage,
-           origin == .latest,
+        if state.hasAcceptedLatestPage || state.hasAcceptedLivePage,
+           origin != .older,
            state.viewportAnchor?.isPinnedToBottom == false,
            mergeResult.newContentCount > 0 {
             state.unreadNewerCount += mergeResult.newContentCount
@@ -67,6 +71,8 @@ public actor ConversationHistoryStore {
                     state.hasOlder = page.hasOlder
                 }
             }
+        case .live:
+            state.hasAcceptedLivePage = true
         case .older:
             if page.requestGeneration >= state.newestAcceptedOlderGeneration {
                 state.newestAcceptedOlderGeneration = page.requestGeneration
@@ -77,6 +83,7 @@ public actor ConversationHistoryStore {
         }
         state.snapshotRevision = max(state.snapshotRevision, page.snapshotRevision)
 
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -111,6 +118,7 @@ public actor ConversationHistoryStore {
             state.unreadNewerCount += mergeResult.newContentCount
         }
 
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -120,12 +128,14 @@ public actor ConversationHistoryStore {
         if anchor?.isPinnedToBottom == true {
             state.unreadNewerCount = 0
         }
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
     public func markNewerContentRead(sessionID: String) {
         var state = sessions[sessionID] ?? SessionState()
         state.unreadNewerCount = 0
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -133,6 +143,7 @@ public actor ConversationHistoryStore {
         var state = sessions[sessionID] ?? SessionState()
         guard state.turnsByID[turnID]?.revision == 0 else { return }
         state.turnsByID.removeValue(forKey: turnID)
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -145,7 +156,8 @@ public actor ConversationHistoryStore {
             hasOlder: state.hasOlder,
             snapshotRevision: state.snapshotRevision,
             viewportAnchor: state.viewportAnchor,
-            unreadNewerCount: state.unreadNewerCount
+            unreadNewerCount: state.unreadNewerCount,
+            presentationSequence: state.presentationSequence
         )
     }
 
@@ -162,6 +174,7 @@ public actor ConversationHistoryStore {
         _ incomingTurns: [ConversationTurn],
         sessionID: String,
         replacingChangedEqualRevisions: Bool,
+        overlayingLocalTurns: Bool = false,
         into state: inout SessionState
     ) -> MergeResult {
         var result = MergeResult()
@@ -180,6 +193,9 @@ public actor ConversationHistoryStore {
                 || (replacingChangedEqualRevisions
                     && turn.revision == existing.revision
                     && turn != existing) {
+                if overlayingLocalTurns {
+                    turn = Self.overlayLocalTurn(turn, on: existing)
+                }
                 if !existing.isTaskGraphAvailable {
                     turn.isTaskGraphAvailable = false
                 }
@@ -189,6 +205,30 @@ public actor ConversationHistoryStore {
         }
 
         return result
+    }
+
+    private static func overlayLocalTurn(
+        _ local: ConversationTurn,
+        on existing: ConversationTurn
+    ) -> ConversationTurn {
+        var turn = local
+        let additionalIDs = Set(local.additionalUserMessages.map(\.id))
+        turn.additionalUserMessages = existing.additionalUserMessages
+            .filter { !additionalIDs.contains($0.id) }
+            + local.additionalUserMessages
+        let localReplyIDs = Set(local.assistantReplies.map(\.id))
+        let localReplacementKeys = Set(local.assistantReplies.compactMap(\.replacementKey))
+        let cachedReplies = existing.assistantReplies.isEmpty
+            ? existing.finalAssistantMessage.map { [ConversationAssistantReply(message: $0)] } ?? []
+            : existing.assistantReplies
+        turn.assistantReplies = cachedReplies.filter { reply in
+            !localReplyIDs.contains(reply.id)
+                && reply.replacementKey.map(localReplacementKeys.contains) != true
+        } + local.assistantReplies
+        if local.finalAssistantMessage == nil {
+            turn.finalAssistantMessage = existing.finalAssistantMessage
+        }
+        return turn
     }
 
     private static func newReplyCount(

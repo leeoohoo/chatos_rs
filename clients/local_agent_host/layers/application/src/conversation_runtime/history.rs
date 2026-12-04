@@ -86,6 +86,26 @@ impl LocalAgentRuntime {
         }
         let mut messages = authoritative_messages(&command.conversation_id, &records)?;
         let mut attachments = authoritative_attachments(&command.conversation_id, &messages)?;
+        // A callback can update an old Turn without changing its message ordinal.
+        // Compare against the local rows for the Turns in this Memory page as well.
+        let mut turn_ids = messages
+            .iter()
+            .map(|message| message.turn_id.clone())
+            .collect::<Vec<_>>();
+        turn_ids.sort_unstable();
+        turn_ids.dedup();
+        if !turn_ids.is_empty() {
+            let local_page = self
+                .store
+                .get_conversation_turns(&command.owner_user_id, &command.conversation_id, &turn_ids)
+                .await?;
+            merge_local_durable_messages(
+                &mut messages,
+                &mut attachments,
+                local_page,
+                command.before_cursor.is_none(),
+            );
+        }
         if command.before_cursor.is_none() {
             let local_page = self
                 .store
@@ -96,12 +116,7 @@ impl LocalAgentRuntime {
                     command.limit,
                 )
                 .await?;
-            merge_local_durable_messages(
-                &mut messages,
-                &mut attachments,
-                local_page,
-                local.turns.as_slice(),
-            );
+            merge_local_durable_messages(&mut messages, &mut attachments, local_page, true);
         }
         let turns = authoritative_turns(
             &command.conversation_id,
@@ -158,28 +173,37 @@ fn merge_local_durable_messages(
     messages: &mut Vec<LocalConversationMessageRecord>,
     attachments: &mut Vec<LocalConversationAttachmentRecord>,
     local_page: LocalConversationHistoryPage,
-    _local_turns: &[LocalConversationTurnRecord],
+    include_missing: bool,
 ) {
-    let mut known_message_ids = messages
+    let mut positions = messages
         .iter()
-        .map(|message| message.message_id.clone())
-        .collect::<HashSet<_>>();
-    let durable = local_page
-        .messages
-        .into_iter()
-        .filter(|message| known_message_ids.insert(message.message_id.clone()))
-        .collect::<Vec<_>>();
-    let durable_ids = durable
-        .iter()
-        .map(|message| message.message_id.clone())
-        .collect::<HashSet<_>>();
+        .enumerate()
+        .map(|(index, message)| (message.message_id.clone(), index))
+        .collect::<HashMap<_, _>>();
+    let mut added_ids = HashSet::new();
+    for mut local in local_page.messages {
+        let local_ordinal = local.ordinal;
+        local.ordinal = authoritative_ordinal(local.created_at_unix_ms, &local.message_id);
+        if let Some(index) = positions.get(&local.message_id).copied() {
+            let existing = &mut messages[index];
+            // Callback cards are mutable in SQLite and can still be stale in Memory.
+            if local.metadata.get("task_runner_async").is_some() {
+                *existing = local;
+            }
+            existing.metadata["ui_history_local_ordinal"] = json!(local_ordinal.to_string());
+        } else if include_missing {
+            local.metadata["ui_history_local_ordinal"] = json!(local_ordinal.to_string());
+            added_ids.insert(local.message_id.clone());
+            positions.insert(local.message_id.clone(), messages.len());
+            messages.push(local);
+        }
+    }
     attachments.extend(
         local_page
             .attachments
             .into_iter()
-            .filter(|attachment| durable_ids.contains(&attachment.message_id)),
+            .filter(|attachment| added_ids.contains(&attachment.message_id)),
     );
-    messages.extend(durable);
     messages.sort_by(|left, right| {
         left.created_at_unix_ms
             .cmp(&right.created_at_unix_ms)
@@ -221,6 +245,7 @@ fn authoritative_messages(
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
+            .map(str::to_owned)
         else {
             continue;
         };
@@ -272,10 +297,11 @@ fn authoritative_messages(
                 })
                 .unwrap_or_else(|| serde_json::Value::String(record.content.clone())),
         };
+        metadata["ui_history_local_ordinal"] = serde_json::Value::Null;
         let message = LocalConversationMessageRecord {
             message_id: message_id.clone(),
             conversation_id: conversation_id.to_string(),
-            turn_id: turn_id.to_string(),
+            turn_id,
             ordinal,
             role: if record.role == "assistant" {
                 LocalConversationMessageRole::Assistant

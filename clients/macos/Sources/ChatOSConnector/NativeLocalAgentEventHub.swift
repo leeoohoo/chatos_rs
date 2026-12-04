@@ -42,7 +42,6 @@ public actor NativeLocalAgentEventHub {
             pollingToken = nil
             self.ownerUserID = ownerUserID
             cursor = nil
-            broadcast(.init(ownerUserID: ownerUserID, kind: .reconcile))
         }
         startPollingIfNeeded()
     }
@@ -66,7 +65,7 @@ public actor NativeLocalAgentEventHub {
         pair.continuation.onTermination = { [weak self] _ in
             Task { await self?.removeSubscriber(subscriberID) }
         }
-        if let ownerUserID {
+        if let ownerUserID, cursor != nil {
             pair.continuation.yield(.init(
                 ownerUserID: ownerUserID,
                 kind: .reconcile
@@ -97,13 +96,14 @@ public actor NativeLocalAgentEventHub {
 
     private func poll(token: UUID) async {
         defer { pollingDidEnd(token: token) }
+        var needsReconciliation = false
         while !Task.isCancelled {
             guard pollingToken == token,
                   !subscribers.isEmpty,
                   let ownerUserID else { return }
             let generation = configurationGeneration
             do {
-                if cursor == nil {
+                if cursor == nil || needsReconciliation {
                     let latest = try await client.latestEventCursor(
                         ownerUserID: ownerUserID
                     )
@@ -112,7 +112,9 @@ public actor NativeLocalAgentEventHub {
                         ownerUserID: ownerUserID,
                         generation: generation
                     ) else { continue }
-                    cursor = latest
+                    cursor = min(cursor ?? latest, latest)
+                    needsReconciliation = false
+                    broadcast(.init(ownerUserID: ownerUserID, kind: .reconcile))
                 }
 
                 let afterCursor = cursor ?? 0
@@ -143,6 +145,7 @@ public actor NativeLocalAgentEventHub {
                     ownerUserID: ownerUserID,
                     generation: generation
                 ) else { continue }
+                needsReconciliation = true
                 // Host restart and system wake can invalidate an in-flight stdio
                 // request. Keep subscribers alive; lifecycle reconfiguration
                 // resets the cursor and resumes this shared stream.
@@ -178,7 +181,9 @@ public actor NativeLocalAgentEventHub {
 
     private func broadcast(_ update: Update) {
         for continuation in subscribers.values {
-            continuation.yield(update)
+            if case .dropped = continuation.yield(update) {
+                continuation.yield(.init(ownerUserID: update.ownerUserID, kind: .reconcile))
+            }
         }
     }
 }

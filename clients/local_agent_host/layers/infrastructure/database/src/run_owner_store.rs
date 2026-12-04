@@ -226,9 +226,13 @@ pub(super) async fn list_events(
                    THEN substr(json_extract(e.payload_json, '$.error'), 1, 4000) ELSE NULL END) END \
              WHEN 1 THEN \
                CASE \
-                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' THEN \
+                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' \
+                   AND json_type(e.payload_json, '$.turn_id') = 'text' THEN \
                    json_object('conversation_id', \
-                     json_extract(e.payload_json, '$.conversation_id')) \
+                     json_extract(e.payload_json, '$.conversation_id'), \
+                     'turn_id', json_extract(e.payload_json, '$.turn_id')) \
+                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' THEN \
+                   json_object('conversation_id', json_extract(e.payload_json, '$.conversation_id')) \
                  WHEN json_type(e.payload_json, '$.source_conversation_id') = 'text' THEN \
                    json_object('conversation_id', \
                      json_extract(e.payload_json, '$.source_conversation_id')) \
@@ -277,9 +281,13 @@ pub(super) async fn list_events(
                    THEN substr(json_extract(e.payload_json, '$.error'), 1, 4000) ELSE NULL END) END \
              WHEN 1 THEN \
                CASE \
-                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' THEN \
+                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' \
+                   AND json_type(e.payload_json, '$.turn_id') = 'text' THEN \
                    json_object('conversation_id', \
-                     json_extract(e.payload_json, '$.conversation_id')) \
+                     json_extract(e.payload_json, '$.conversation_id'), \
+                     'turn_id', json_extract(e.payload_json, '$.turn_id')) \
+                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' THEN \
+                   json_object('conversation_id', json_extract(e.payload_json, '$.conversation_id')) \
                  WHEN json_type(e.payload_json, '$.source_conversation_id') = 'text' THEN \
                    json_object('conversation_id', \
                      json_extract(e.payload_json, '$.source_conversation_id')) \

@@ -198,6 +198,16 @@ struct LocalAgentConversationReplyProjection: Sendable, Equatable {
 }
 
 extension LocalAgentConversationMessageRecord {
+    var timelineOrdinal: UInt64? {
+        guard let value = metadata.objectValue?["ui_history_local_ordinal"] else { return ordinal }
+        return value.stringValue.flatMap(UInt64.init)
+    }
+
+    var replyReplacementKey: String? {
+        if let graphID = taskGraphTerminalGraphID { return "graph:\(graphID)" }
+        return mainRunTerminalRunID.map { "run:\($0)" }
+    }
+
     var mainRunTerminalRunID: String? {
         guard let metadataObject = metadata.objectValue,
               metadataObject["task_runner_async"] == nil else { return nil }
@@ -492,14 +502,16 @@ public struct NativeLocalAgentConversationClient: Sendable {
         ownerUserID: String,
         conversationID: String,
         beforeCursor: String? = nil,
-        limit: UInt32 = 100
+        limit: UInt32 = 100,
+        localTurnIDs: [String]? = nil
     ) async throws -> LocalAgentConversationHistoryPage {
         let response: HistoryResult = try await host.request(HistoryCommand(
             type: "get_conversation_history",
             ownerUserID: ownerUserID,
             conversationID: conversationID,
             beforeCursor: beforeCursor,
-            limit: limit
+            limit: limit,
+            localTurnIDs: localTurnIDs
         ))
         try Self.require(response.type, expected: "conversation_history")
         return response.page
@@ -571,12 +583,14 @@ private struct HistoryCommand: Encodable, Sendable {
     let conversationID: String
     let beforeCursor: String?
     let limit: UInt32
+    let localTurnIDs: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case type, limit
         case ownerUserID = "owner_user_id"
         case conversationID = "conversation_id"
         case beforeCursor = "before_cursor"
+        case localTurnIDs = "local_turn_ids"
     }
 }
 

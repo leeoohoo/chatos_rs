@@ -217,13 +217,14 @@ private struct ConversationTimelineContentView: View {
                     positionInitialTimeline(using: proxy)
                     applyFocusRequest(using: proxy)
                 }
-                .onChange(of: timelineUpdateToken) {
+                .onChange(of: timelineUpdateToken) { previous, current in
                     guard !isInspectingWorkspace else { return }
                     guard hasPositionedInitialTimeline else {
                         positionInitialTimeline(using: proxy)
                         return
                     }
-                    guard conversation.unreadNewerCount == 0 else { return }
+                    guard conversation.unreadNewerCount == 0,
+                          previous.id != current.id || isPinnedToBottom else { return }
                     scrollToBottomAfterLayout(using: proxy)
                 }
                 .onChange(of: conversation.selectedTurnID) { _, selectedTurnID in
@@ -251,12 +252,18 @@ private struct ConversationTimelineContentView: View {
         }
     }
 
-    private var timelineUpdateToken: String {
-        guard let turn = conversation.turns.last else { return "empty" }
-        let replyID = turn.assistantReplies.last?.id
-            ?? turn.finalAssistantMessage?.id
-            ?? "none"
-        return "\(turn.id)|\(turn.revision)|\(turn.additionalUserMessages.count)|\(turn.assistantReplies.count)|\(replyID)"
+    private struct TimelineUpdate: Equatable {
+        var id: String?
+        var revision: Int64?
+    }
+
+    private var timelineUpdateToken: TimelineUpdate {
+        let item = conversation.timelineItems.last
+        let revision: Int64? = switch item {
+        case let .reply(turn, _), let .additionalUser(turn, _), let .user(turn, _): turn.revision
+        case .prompt, nil: nil
+        }
+        return TimelineUpdate(id: item?.id, revision: revision)
     }
 
     @ViewBuilder

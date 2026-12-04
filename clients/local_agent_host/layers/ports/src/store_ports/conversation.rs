@@ -43,6 +43,13 @@ pub trait LocalConversationStore: Send + Sync {
         limit: u32,
     ) -> Result<LocalConversationHistoryPage, ClientStorageError>;
 
+    async fn get_conversation_turns(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        turn_ids: &[String],
+    ) -> Result<LocalConversationHistoryPage, ClientStorageError>;
+
     async fn list_conversations(
         &self,
         owner_user_id: &str,

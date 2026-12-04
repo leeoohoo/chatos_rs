@@ -85,13 +85,16 @@ public struct ConversationAssistantReply: Identifiable, Codable, Sendable, Equat
     public var id: String { message.id }
     public var message: ChatMessage
     public var taskCallback: TaskExecutionCallbackReference?
+    public var replacementKey: String?
 
     public init(
         message: ChatMessage,
-        taskCallback: TaskExecutionCallbackReference? = nil
+        taskCallback: TaskExecutionCallbackReference? = nil,
+        replacementKey: String? = nil
     ) {
         self.message = message
         self.taskCallback = taskCallback
+        self.replacementKey = replacementKey
     }
 }
 
@@ -187,6 +190,7 @@ public struct HistoryPage: Sendable, Equatable {
 public enum ConversationHistoryPageOrigin: Sendable, Equatable {
     case latest
     case older
+    case live
 }
 
 public struct RealtimeTurnEvent: Sendable, Equatable {
@@ -207,6 +211,7 @@ public struct ConversationHistorySnapshot: Sendable, Equatable {
     public var olderCursor: String?
     public var hasOlder: Bool
     public var snapshotRevision: Int64
+    public var presentationSequence: UInt64
     public var viewportAnchor: ViewportAnchor?
     public var unreadNewerCount: Int
 
@@ -217,13 +222,15 @@ public struct ConversationHistorySnapshot: Sendable, Equatable {
         hasOlder: Bool,
         snapshotRevision: Int64,
         viewportAnchor: ViewportAnchor?,
-        unreadNewerCount: Int
+        unreadNewerCount: Int,
+        presentationSequence: UInt64 = 0
     ) {
         self.sessionID = sessionID
         self.turns = turns
         self.olderCursor = olderCursor
         self.hasOlder = hasOlder
         self.snapshotRevision = snapshotRevision
+        self.presentationSequence = presentationSequence
         self.viewportAnchor = viewportAnchor
         self.unreadNewerCount = unreadNewerCount
     }

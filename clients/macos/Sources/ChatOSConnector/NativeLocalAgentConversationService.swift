@@ -305,10 +305,12 @@ public actor NativeLocalAgentConversationService:
                 ownerUserID: context.ownerUserID,
                 conversationID: query.sessionID,
                 beforeCursor: before,
-                limit: UInt32(max(1, min(100, query.limit)))
+                limit: UInt32(max(1, min(100, query.limit))),
+                localTurnIDs: query.localTurnIDs
             )
         } catch let error as NativeLocalAgentHostError {
-            if case let .hostError(code, _, _) = error, code == "not_found" {
+            if Self.isNotFound(error) {
+                guard query.localTurnIDs == nil else { throw ConversationHistoryRefreshError.notFound }
                 _ = try await client.create(
                     ownerUserID: context.ownerUserID,
                     conversationID: query.sessionID,
@@ -349,107 +351,117 @@ public actor NativeLocalAgentConversationService:
         }
         let client = client
         let updates = await eventHub.updates()
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let pollingTask = Task {
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+            let observation = Task {
                 var observedVersion: UInt64?
-                var observedRunIDs = Set<String>()
-                do {
-                    let detail = try await client.context(
-                        ownerUserID: context.ownerUserID,
-                        conversationID: sessionID
-                    )
-                    let version = detail.conversation.version
-                    observedVersion = version
-                    observedRunIDs = Set(detail.turns.map(\.runID))
-                    continuation.yield(Self.reconcileSignal(
-                        detail: detail,
-                        sessionID: sessionID
-                    ))
-                } catch let error as NativeLocalAgentHostError {
-                    guard Self.isNotFound(error) else {
-                        continuation.finish(throwing: error)
-                        return
+                var observedRunIDs: Set<String> = []
+                let reconciliation = Self.reconcileSignal(sessionID: sessionID)
+                func publish(_ signal: ConversationRealtimeSignal) {
+                    if case .dropped = continuation.yield(signal) {
+                        continuation.yield(reconciliation)
                     }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    continuation.finish(throwing: error)
-                    return
                 }
 
                 for await update in updates {
-                    guard !Task.isCancelled,
-                          update.ownerUserID == context.ownerUserID else { continue }
-                    do {
-                        if case let .events(events) = update.kind {
-                            guard Self.eventsAffectConversation(
-                                events,
-                                conversationID: sessionID,
-                                knownRunIDs: observedRunIDs
-                            ) else { continue }
-                            for signal in Self.askUserPromptSignals(
-                                events,
-                                conversationID: sessionID
-                            ) {
-                                continuation.yield(signal)
+                    guard !Task.isCancelled else { break }
+                    guard update.ownerUserID == context.ownerUserID else { continue }
+                    var matchingEvents: [LocalAgentEventRecord] = []
+                    if case let .events(events) = update.kind {
+                        matchingEvents = events.filter {
+                            observedRunIDs.contains($0.runID)
+                                || Self.routingValue("conversation_id", in: $0) == sessionID
+                        }
+                        guard !matchingEvents.isEmpty else { continue }
+                        for signal in Self.askUserPromptSignals(matchingEvents, conversationID: sessionID) {
+                            publish(signal)
+                        }
+                        if let signal = Self.memoryTranscriptSyncSignal(matchingEvents, conversationID: sessionID) {
+                            publish(signal)
+                        }
+
+                        let writebacks = matchingEvents.filter(Self.isConversationWriteback)
+                        if let last = writebacks.last {
+                            let turnIDs = writebacks.compactMap {
+                                Self.routingValue("turn_id", in: $0)
                             }
+                            publish(.init(
+                                eventID: last.eventID,
+                                eventSequence: last.cursor,
+                                sessionID: sessionID,
+                                turnID: nil,
+                                kind: .reconcile,
+                                eventName: last.eventType,
+                                timestamp: Self.timestamp(unixMilliseconds: last.createdAtUnixMs),
+                                localHistoryTurnIDs: turnIDs.count == writebacks.count
+                                    ? Set(turnIDs) : []
+                            ))
                         }
 
-                        var memoryTranscriptSignal: ConversationRealtimeSignal? = nil
-                        if case let .events(events) = update.kind {
-                            memoryTranscriptSignal = Self.memoryTranscriptSyncSignal(
-                                events,
-                                conversationID: sessionID
-                            )
+                        matchingEvents.removeAll {
+                            Self.isConversationWriteback($0)
+                                || $0.eventType == "memory_transcript_record_synced"
                         }
+                        guard !matchingEvents.isEmpty else { continue }
+                    }
 
+                    do {
                         let detail = try await client.context(
                             ownerUserID: context.ownerUserID,
                             conversationID: sessionID
                         )
-                        let version = detail.conversation.version
                         observedRunIDs = Set(detail.turns.map(\.runID))
-                        if observedVersion != version {
+                        let version = detail.conversation.version
+                        if matchingEvents.isEmpty {
+                            // Subscription startup and event-cursor recovery both need catch-up.
                             observedVersion = version
-                            continuation.yield(Self.reconcileSignal(
-                                detail: detail,
-                                sessionID: sessionID
+                            publish(Self.reconcileSignal(sessionID: sessionID, detail: detail))
+                        } else if observedVersion != version {
+                            observedVersion = version
+                            // The version can include commits from later event pages.
+                            // Reconcile the local timeline when the changed Turns are unknown.
+                            publish(.init(
+                                eventID: "local-\(sessionID)-\(version)",
+                                eventSequence: Int64(clamping: version),
+                                sessionID: sessionID,
+                                turnID: nil,
+                                kind: .reconcile,
+                                eventName: "local_conversation_changed",
+                                timestamp: Self.timestamp(
+                                    unixMilliseconds: detail.conversation.updatedAtUnixMs
+                                ),
+                                localHistoryTurnIDs: []
                             ))
-                        } else if let memoryTranscriptSignal {
-                            continuation.yield(memoryTranscriptSignal)
                         }
-                    } catch let error as NativeLocalAgentHostError {
-                        guard Self.isNotFound(error) else {
-                            continuation.finish(throwing: error)
-                            return
-                        }
+                    } catch let error as NativeLocalAgentHostError where Self.isNotFound(error) {
+                        // The conversation can be created after its view becomes active.
+                        continue
                     } catch is CancellationError {
-                        return
+                        break
                     } catch {
                         continuation.finish(throwing: error)
                         return
                     }
                 }
+                continuation.finish()
             }
-            continuation.onTermination = { _ in pollingTask.cancel() }
+            continuation.onTermination = { _ in observation.cancel() }
         }
     }
 
     private static func reconcileSignal(
-        detail: LocalAgentConversationDetail,
-        sessionID: String
+        sessionID: String,
+        detail: LocalAgentConversationDetail? = nil
     ) -> ConversationRealtimeSignal {
-        let version = detail.conversation.version
-        return .init(
-            eventID: "local-\(sessionID)-\(version)",
-            eventSequence: Int64(clamping: version),
+        .init(
+            eventID: "local-reconcile-\(sessionID)",
+            eventSequence: Int64(clamping: detail?.conversation.version ?? 0),
             sessionID: sessionID,
             turnID: nil,
             kind: .reconcile,
-            eventName: "local_conversation_changed",
-            timestamp: timestamp(
-                unixMilliseconds: detail.conversation.updatedAtUnixMs
-            )
+            eventName: "local_conversation_reconcile",
+            timestamp: detail.map { timestamp(unixMilliseconds: $0.conversation.updatedAtUnixMs) }
+                ?? ISO8601DateFormatter().string(from: Date()),
+            localHistoryTurnIDs: []
         )
     }
 
@@ -488,20 +500,29 @@ public actor NativeLocalAgentConversationService:
         return false
     }
 
+    private static func isConversationWriteback(_ event: LocalAgentEventRecord) -> Bool {
+        switch event.eventType {
+        case "task_callback_written_back", "task_graph_written_back",
+             "conversation_turn_started", "conversation_turn_resumed", "conversation_guidance_queued":
+            true
+        default:
+            false
+        }
+    }
+
+    private static func routingValue(_ key: String, in event: LocalAgentEventRecord) -> String? {
+        guard case let .object(payload)? = event.payload,
+              case let .string(value)? = payload[key] else { return nil }
+        return value
+    }
+
     static func eventsAffectConversation(
         _ events: [LocalAgentEventRecord],
         conversationID: String,
         knownRunIDs: Set<String>
     ) -> Bool {
-        events.contains { event in
-            if knownRunIDs.contains(event.runID) {
-                return true
-            }
-            guard case let .object(payload)? = event.payload,
-                  case let .string(eventConversationID)? = payload["conversation_id"] else {
-                return false
-            }
-            return eventConversationID == conversationID
+        events.contains {
+            knownRunIDs.contains($0.runID) || routingValue("conversation_id", in: $0) == conversationID
         }
     }
 
@@ -605,7 +626,8 @@ public actor NativeLocalAgentConversationService:
                             conversationID: turn.conversationID,
                             projectedText: projection.text
                         ),
-                        taskCallback: projection.taskCallback
+                        taskCallback: projection.taskCallback,
+                        replacementKey: message.replyReplacementKey
                     )
                 }
             }
@@ -618,7 +640,7 @@ public actor NativeLocalAgentConversationService:
             return ConversationTurn(
                 id: turn.turnID,
                 sessionID: turn.conversationID,
-                sequence: Int64(clamping: user?.ordinal ?? 0),
+                sequence: Int64(clamping: userMessage.storageOrdinal ?? 0),
                 revision: Int64(clamping: page.conversation.version),
                 userMessage: userMessage,
                 additionalUserMessages: additionalUsers,
@@ -730,7 +752,7 @@ public actor NativeLocalAgentConversationService:
                     )
                 )
             },
-            storageOrdinal: message?.ordinal
+            storageOrdinal: message?.timelineOrdinal
         )
     }
 

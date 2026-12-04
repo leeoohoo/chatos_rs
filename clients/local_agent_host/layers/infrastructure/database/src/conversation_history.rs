@@ -39,7 +39,7 @@ pub(super) async fn get_conversation_history(
             "history cursor must be greater than zero".to_string(),
         ));
     }
-    let mut connection = storage.pool.acquire().await.db()?;
+    let mut connection = storage.pool.begin().await.db()?;
     let conversation =
         fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id)
             .await?
@@ -76,12 +76,37 @@ pub(super) async fn get_conversation_history(
             fetch_attachments(&mut connection, conversation_id, &turn_ids).await?,
         )
     };
+    connection.commit().await.db()?;
     Ok(LocalConversationHistoryPage {
         conversation,
         turns,
         messages,
         attachments,
         next_before_cursor: next_before_cursor.map(|value| value.to_string()),
+    })
+}
+
+pub(super) async fn get_conversation_turns(
+    storage: &SqliteClientStorage,
+    owner_user_id: &str,
+    conversation_id: &str,
+    turn_ids: &[String],
+) -> Result<LocalConversationHistoryPage, ClientStorageError> {
+    let mut connection = storage.pool.begin().await.db()?;
+    let conversation =
+        fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id)
+            .await?
+            .ok_or_else(|| ClientStorageError::NotFound(conversation_id.to_string()))?;
+    let turns = fetch_turns(&mut connection, conversation_id, turn_ids).await?;
+    let messages = fetch_messages_for_turns(&mut connection, conversation_id, turn_ids).await?;
+    let attachments = fetch_attachments(&mut connection, conversation_id, turn_ids).await?;
+    connection.commit().await.db()?;
+    Ok(LocalConversationHistoryPage {
+        conversation,
+        turns,
+        messages,
+        attachments,
+        next_before_cursor: None,
     })
 }
 

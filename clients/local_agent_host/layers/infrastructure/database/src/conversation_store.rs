@@ -263,6 +263,21 @@ impl LocalConversationStore for SqliteClientStorage {
         .await
     }
 
+    async fn get_conversation_turns(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        turn_ids: &[String],
+    ) -> Result<chatos_local_agent_protocol::LocalConversationHistoryPage, ClientStorageError> {
+        super::conversation_history::get_conversation_turns(
+            self,
+            owner_user_id,
+            conversation_id,
+            turn_ids,
+        )
+        .await
+    }
+
     async fn list_conversations(
         &self,
         owner_user_id: &str,

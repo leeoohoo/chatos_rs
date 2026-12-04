@@ -23,6 +23,7 @@ pub async fn load_conversation_history(
                 conversation_id: conversation_id.clone(),
                 before_cursor,
                 limit: CONVERSATION_HISTORY_PAGE_SIZE,
+                local_turn_ids: None,
             },
         ))
         .await?;

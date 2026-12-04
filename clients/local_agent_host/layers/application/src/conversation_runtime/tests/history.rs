@@ -76,6 +76,7 @@ async fn committed_replies_are_visible_before_sync_and_remote_takes_over_without
             conversation_id: "conversation-1".to_string(),
             before_cursor: None,
             limit: 10,
+            local_turn_ids: None,
         };
         let live = runtime
             .authoritative_conversation_history(command.clone())
@@ -132,6 +133,52 @@ async fn committed_replies_are_visible_before_sync_and_remote_takes_over_without
             .unwrap();
         assert_eq!(synced.messages, live.messages);
     }
+}
+
+#[test]
+fn conversation_history_prefers_committed_callback_to_stale_memory_card() {
+    use chatos_local_agent_protocol::LocalConversationRecord;
+
+    let running = LocalConversationMessageRecord {
+        message_id: "callback-1".to_string(),
+        conversation_id: "conversation-1".to_string(),
+        turn_id: "turn-1".to_string(),
+        ordinal: 2_000,
+        role: LocalConversationMessageRole::Assistant,
+        content: json!("running"),
+        metadata: json!({"task_runner_async": {"event": "task.run.started"}}),
+        created_at_unix_ms: 2,
+    };
+    let completed = LocalConversationMessageRecord {
+        ordinal: 9,
+        content: json!("done"),
+        metadata: json!({"task_runner_async": {"event": "task.completed"}}),
+        ..running.clone()
+    };
+    let mut messages = vec![running];
+    super::merge_local_durable_messages(
+        &mut messages,
+        &mut Vec::new(),
+        LocalConversationHistoryPage {
+            conversation: LocalConversationRecord {
+                conversation_id: "conversation-1".to_string(),
+                owner_user_id: "user-1".to_string(),
+                title: "Project".to_string(),
+                resource: None,
+                version: 3,
+                created_at_unix_ms: 1,
+                updated_at_unix_ms: 3,
+            },
+            turns: Vec::new(),
+            messages: vec![completed],
+            attachments: Vec::new(),
+            next_before_cursor: None,
+        },
+        false,
+    );
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].content, json!("done"));
+    assert_eq!(messages[0].metadata["ui_history_local_ordinal"], "9");
 }
 
 #[test]
@@ -252,6 +299,7 @@ async fn configured_history_uses_memory_transcript_instead_of_local_messages() {
                 conversation_id: "conversation-1".to_string(),
                 before_cursor: None,
                 limit: 10,
+                local_turn_ids: None,
             }),
         ))
         .await

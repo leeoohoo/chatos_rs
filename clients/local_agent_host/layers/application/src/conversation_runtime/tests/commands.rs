@@ -119,6 +119,33 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
         HostResult::Conversations { page } if page.conversations.len() == 1
     ));
 
+    for (turn_ids, expected_messages) in [
+        (vec![], 1),
+        (vec!["turn-1".to_string()], 1),
+        (vec!["unrelated-turn".to_string()], 0),
+    ] {
+        let result = runtime
+            .try_handle(request(
+                "get-live-conversation",
+                HostCommand::GetConversationHistory(GetConversationHistoryCommand {
+                    owner_user_id: "user-1".to_string(),
+                    conversation_id: "conversation-1".to_string(),
+                    before_cursor: None,
+                    limit: 10,
+                    local_turn_ids: Some(turn_ids),
+                }),
+            ))
+            .await
+            .expect("read committed conversation without a Memory transcript source");
+        let HostResult::ConversationHistory { page } = result else {
+            panic!("unexpected history result");
+        };
+        assert_eq!(page.conversation.version, 2);
+        assert_eq!(page.messages.len(), expected_messages);
+        assert_eq!(page.attachments.len(), expected_messages);
+        assert!(page.next_before_cursor.is_none());
+    }
+
     let history_error = runtime
         .try_handle(request(
             "get-conversation-history-1",
@@ -127,6 +154,7 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
                 conversation_id: "conversation-1".to_string(),
                 before_cursor: None,
                 limit: 10,
+                local_turn_ids: None,
             }),
         ))
         .await

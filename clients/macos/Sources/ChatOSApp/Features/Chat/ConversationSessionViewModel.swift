@@ -129,6 +129,10 @@ final class ConversationSessionViewModel: ObservableObject {
     private var requestGeneration: Int64 = 0
     private var inFlightOlderCursor: String?
     private var realtimeTask: Task<Void, Never>?
+    private var liveHistoryTask: Task<Void, Never>?
+    private var liveHistoryNeedsReconcile = false
+    private var liveHistoryTurnIDs: Set<String> = []
+    private var presentedHistorySequence: UInt64 = 0
     private var bootstrapTask: Task<Void, Never>?
     var bootstrapState = ConversationBootstrapState()
     private var historyRetryTask: Task<Void, Never>?
@@ -276,6 +280,7 @@ final class ConversationSessionViewModel: ObservableObject {
 
     deinit {
         realtimeTask?.cancel()
+        liveHistoryTask?.cancel()
         bootstrapTask?.cancel()
         historyRetryTask?.cancel()
         latestRefreshDebounceTask?.cancel()
@@ -311,18 +316,7 @@ final class ConversationSessionViewModel: ObservableObject {
         guard isLocalAgentRuntimeReady else { return }
         preloadTaskGraphAvailability(for: turns)
         refreshLatestSilently()
-        askUserPromptActivationTask?.cancel()
-        if let request = beginAskUserPromptRefresh() {
-            askUserPromptActivationTask = Task { [weak self] in
-                let result = await awaitAskUserPromptRefresh(request.task)
-                guard !Task.isCancelled,
-                      let self,
-                      self.activationState.accepts(activation) else { return }
-                self.finishAskUserPromptRefresh(result, token: request.token)
-                guard self.activationState.accepts(activation) else { return }
-                self.askUserPromptActivationTask = nil
-            }
-        }
+        scheduleRealtimePromptRefresh(activation: activation)
         startRealtime(activation: activation)
     }
 
@@ -332,6 +326,7 @@ final class ConversationSessionViewModel: ObservableObject {
         activationState.deactivate()
         realtimeTask?.cancel()
         realtimeTask = nil
+        cancelLiveHistoryRefresh()
         historyRetryTask?.cancel()
         historyRetryTask = nil
         historyRetryState.cancelScheduled()
@@ -357,6 +352,7 @@ final class ConversationSessionViewModel: ObservableObject {
         bootstrapState.reset()
         realtimeTask?.cancel()
         realtimeTask = nil
+        cancelLiveHistoryRefresh()
         historyRetryTask?.cancel()
         historyRetryTask = nil
         historyRetryState.reset()
@@ -412,6 +408,7 @@ final class ConversationSessionViewModel: ObservableObject {
         cancelActiveSendForRuntimeUnavailable()
         realtimeTask?.cancel()
         realtimeTask = nil
+        cancelLiveHistoryRefresh()
         historyRetryTask?.cancel()
         historyRetryTask = nil
         historyRetryState.cancelScheduled()
@@ -1180,65 +1177,154 @@ final class ConversationSessionViewModel: ObservableObject {
         let sessionID = sessionID
 
         realtimeTask = Task { [weak self] in
-            let stream = await realtimeUseCase.events(sessionID: sessionID)
-            do {
-                for try await signal in stream {
-                    guard !Task.isCancelled else { return }
-                    if let self {
-                        guard self.activationState.accepts(activation),
-                              self.isLocalAgentRuntimeReady else { return }
-                    } else {
-                        return
-                    }
-                    switch realtimeUseCase.action(for: signal) {
-                    case .refreshAskUserPrompts:
-                        let request: AskUserPromptRefreshRequest?
-                        if let self {
-                            guard !Task.isCancelled,
-                                  self.activationState.accepts(activation),
-                                  self.isLocalAgentRuntimeReady else { return }
-                            request = self.beginAskUserPromptRefresh()
-                        } else {
-                            return
+            var retryDelay: Duration = .seconds(1)
+            var streamError: String?
+            while !Task.isCancelled, self?.acceptsRealtime(activation) == true {
+                let stream = await realtimeUseCase.events(sessionID: sessionID)
+                do {
+                    for try await signal in stream {
+                        guard !Task.isCancelled,
+                              let self, self.acceptsRealtime(activation) else { return }
+                        retryDelay = .seconds(1)
+                        if let streamError, self.historyError == streamError {
+                            self.historyError = nil
                         }
-                        let result = await awaitAskUserPromptRefreshRequest(request)
-                        guard !Task.isCancelled,
-                              let self,
-                              self.activationState.accepts(activation),
-                              self.isLocalAgentRuntimeReady else { return }
-                        if let request, let result {
-                            self.finishAskUserPromptRefresh(result, token: request.token)
+                        streamError = nil
+                        switch realtimeUseCase.action(for: signal) {
+                        case .refreshAskUserPrompts:
+                            self.scheduleRealtimePromptRefresh(activation: activation)
+                        case let .failure(message):
+                            self.sendError = message
+                            self.refreshLatestSilently()
+                        case .refreshHistory:
+                            if let turnIDs = signal.localHistoryTurnIDs {
+                                self.enqueueLiveHistoryRefresh(turnIDs, activation: activation)
+                                if signal.eventName == "local_conversation_reconcile",
+                                   self.askUserPromptActivationTask == nil {
+                                    self.scheduleRealtimePromptRefresh(activation: activation)
+                                }
+                            } else {
+                                self.refreshLatestSilently()
+                            }
+                        case .ignore:
+                            break
                         }
-                    case let .failure(message):
-                        guard !Task.isCancelled,
-                              let self,
-                              self.activationState.accepts(activation),
-                              self.isLocalAgentRuntimeReady else { return }
-                        self.sendError = message
-                        self.refreshLatestSilently()
-                    case .refreshHistory:
-                        guard !Task.isCancelled,
-                              let self,
-                              self.activationState.accepts(activation),
-                              self.isLocalAgentRuntimeReady else { return }
-                        self.refreshLatestSilently()
-                    case .ignore:
-                        break
                     }
+                } catch {
+                    guard !Task.isCancelled, self?.acceptsRealtime(activation) == true else { return }
+                    streamError = error.localizedDescription
+                    self?.historyError = streamError
                 }
-            } catch {
-                guard !Task.isCancelled,
-                      let self,
-                      self.activationState.accepts(activation),
-                      self.isLocalAgentRuntimeReady else { return }
-                self.historyError = error.localizedDescription
+                do {
+                    try await Task.sleep(for: retryDelay)
+                } catch {
+                    return
+                }
+                retryDelay = min(retryDelay * 2, .seconds(8))
             }
-            guard !Task.isCancelled,
-                  let self,
-                  self.activationState.accepts(activation),
-                  self.isLocalAgentRuntimeReady else { return }
-            self.realtimeTask = nil
         }
+    }
+
+    private func acceptsRealtime(_ activation: ConversationSessionActivation) -> Bool {
+        activationState.accepts(activation) && isLocalAgentRuntimeReady
+    }
+
+    private func scheduleRealtimePromptRefresh(activation: ConversationSessionActivation) {
+        askUserPromptActivationTask?.cancel()
+        guard let request = beginAskUserPromptRefresh() else { return }
+        askUserPromptActivationTask = Task { [weak self] in
+            let result = await awaitAskUserPromptRefresh(request.task)
+            guard !Task.isCancelled, let self, self.acceptsRealtime(activation) else { return }
+            self.finishAskUserPromptRefresh(result, token: request.token)
+            self.askUserPromptActivationTask = nil
+        }
+    }
+
+    private func enqueueLiveHistoryRefresh(
+        _ turnIDs: Set<String>,
+        activation: ConversationSessionActivation
+    ) {
+        liveHistoryNeedsReconcile = liveHistoryNeedsReconcile || turnIDs.isEmpty
+        liveHistoryTurnIDs.formUnion(turnIDs)
+        guard liveHistoryTask == nil, let historyUseCase else { return }
+        let sessionID = sessionID
+        liveHistoryTask = Task { [weak self] in
+            var delay: Duration = .milliseconds(35)
+            while !Task.isCancelled {
+                do {
+                    // Fix the coalescing window when the first event arrives.
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+                guard self?.acceptsRealtime(activation) == true,
+                      let batches = self?.takeLiveHistoryBatches(),
+                      !batches.isEmpty else { break }
+                do {
+                    for turnIDs in batches {
+                        guard !Task.isCancelled,
+                              let generation = self?.nextHistoryRequestGeneration() else { return }
+                        let snapshot = try await historyUseCase.loadLive(
+                            sessionID: sessionID,
+                            turnIDs: turnIDs,
+                            requestGeneration: generation
+                        )
+                        guard !Task.isCancelled, let self,
+                              self.acceptsRealtime(activation) else { return }
+                        self.applyHistorySnapshot(snapshot)
+                    }
+                    delay = .milliseconds(35)
+                } catch ConversationHistoryRefreshError.notFound {
+                    // The normal initial-history request owns conversation creation.
+                } catch {
+                    guard !Task.isCancelled, let self,
+                          self.acceptsRealtime(activation) else { return }
+                    self.liveHistoryNeedsReconcile = self.liveHistoryNeedsReconcile
+                        || batches.contains(where: \.isEmpty)
+                    self.liveHistoryTurnIDs.formUnion(batches.joined())
+                    delay = max(.seconds(1), min(delay * 2, .seconds(8)))
+                }
+                guard self?.hasPendingLiveHistory == true else { break }
+            }
+            guard !Task.isCancelled, self?.acceptsRealtime(activation) == true else { return }
+            self?.liveHistoryTask = nil
+        }
+    }
+
+    private var hasPendingLiveHistory: Bool {
+        liveHistoryNeedsReconcile || !liveHistoryTurnIDs.isEmpty
+    }
+
+    private func takeLiveHistoryBatches() -> [[String]] {
+        var turnIDs = liveHistoryTurnIDs
+        var batches: [[String]] = []
+        if liveHistoryNeedsReconcile {
+            batches.append([])
+            turnIDs.formUnion(turns.filter { $0.revision > 0 }.map(\.id))
+        }
+        cancelPendingLiveHistory()
+        let sortedTurnIDs = turnIDs.sorted()
+        let maximumBatchSize = 100
+        for start in stride(from: 0, to: sortedTurnIDs.count, by: maximumBatchSize) {
+            batches.append(Array(sortedTurnIDs[start..<min(start + maximumBatchSize, sortedTurnIDs.count)]))
+        }
+        return batches
+    }
+
+    private func nextHistoryRequestGeneration() -> Int64 {
+        requestGeneration += 1
+        return requestGeneration
+    }
+
+    private func cancelLiveHistoryRefresh() {
+        liveHistoryTask?.cancel()
+        liveHistoryTask = nil
+        cancelPendingLiveHistory()
+    }
+
+    private func cancelPendingLiveHistory() {
+        liveHistoryNeedsReconcile = false
+        liveHistoryTurnIDs.removeAll()
     }
 
     func refreshSnapshot() async {
@@ -1247,6 +1333,8 @@ final class ConversationSessionViewModel: ObservableObject {
     }
 
     func applyHistorySnapshot(_ snapshot: ConversationHistorySnapshot) {
+        guard snapshot.presentationSequence >= presentedHistorySequence else { return }
+        presentedHistorySequence = snapshot.presentationSequence
         var timelineChanged = false
         if turns != snapshot.turns {
             turns = snapshot.turns

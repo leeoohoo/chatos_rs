@@ -561,8 +561,16 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         let event = try await eventIterator.next()
         XCTAssertEqual(event?.sessionID, "conversation-1")
         XCTAssertEqual(event?.kind, .reconcile)
-        XCTAssertEqual(event?.eventName, "local_conversation_changed")
+        XCTAssertEqual(event?.eventName, "local_conversation_reconcile")
         XCTAssertGreaterThan(event?.eventSequence ?? 0, 0)
+        XCTAssertEqual(event?.localHistoryTurnIDs, [])
+        let liveHistory = try await conversationService.fetchHistory(.init(
+            sessionID: "conversation-1",
+            requestGeneration: 1,
+            localTurnIDs: ["turn-1"]
+        ))
+        XCTAssertEqual(liveHistory.turns.map(\.id), ["turn-1"])
+        XCTAssertEqual(liveHistory.turns.first?.userMessage.text, "hello locally")
         await XCTAssertThrowsErrorAsync {
             _ = try await conversations.create(
                 ownerUserID: "another-user",

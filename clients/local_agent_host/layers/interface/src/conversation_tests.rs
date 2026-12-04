@@ -104,6 +104,7 @@ fn history_page_requires_a_bounded_positive_cursor() {
         conversation_id: "conversation-1".to_string(),
         before_cursor: None,
         limit: LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
+        local_turn_ids: None,
     }
     .validate()
     .is_ok());
@@ -112,6 +113,7 @@ fn history_page_requires_a_bounded_positive_cursor() {
         conversation_id: "conversation-1".to_string(),
         before_cursor: Some("".to_string()),
         limit: 10,
+        local_turn_ids: None,
     }
     .validate()
     .is_err());

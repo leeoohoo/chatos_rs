@@ -299,6 +299,64 @@ final class ConversationSessionViewModelTests: XCTestCase {
         XCTAssertEqual(requestedSessionIDs, ["session-1", "session-1"])
     }
 
+    func testLiveTaskCardStartsAndCompletesWhileRemoteHistoryIsBlocked() async throws {
+        let history = LiveConversationHistoryStub()
+        let realtime = ConversationRealtimeServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            remoteService: history,
+            realtimeService: realtime
+        )
+        viewModel.activate()
+        defer {
+            viewModel.deactivate()
+            Task { await history.releaseRemoteHistory() }
+        }
+        try await waitUntil {
+            let remoteIsBlocked = await history.isRemoteHistoryBlocked()
+            let subscribed = await realtime.hasSubscriber(sessionID: "session-1")
+            return remoteIsBlocked && subscribed
+        }
+
+        var signal = Self.reconcileSignal(id: "task-started")
+        signal.localHistoryTurnIDs = ["turn-1"]
+        await realtime.yield(signal)
+        try await waitUntil {
+            viewModel.turns.first?.assistantReplies.first?.taskCallback?.status == "running"
+        }
+
+        await history.completeTask()
+        signal.eventID = "task-completed"
+        await realtime.yield(signal)
+        try await waitUntil {
+            viewModel.turns.first?.assistantReplies.first?.taskCallback?.status == "completed"
+        }
+        let targetQueries = await history.targetQueries()
+        XCTAssertEqual(targetQueries, [["turn-1"], ["turn-1"]])
+
+        await history.releaseRemoteHistory()
+        try await waitUntil { viewModel.hasOlder }
+        XCTAssertEqual(viewModel.turns.first?.assistantReplies.map(\.id), ["task-card"])
+        XCTAssertEqual(viewModel.turns.first?.assistantReplies.first?.taskCallback?.status, "completed")
+    }
+
+    func testRealtimeResubscribesWhenStreamEnds() async throws {
+        let realtime = ConversationRealtimeServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            realtimeService: realtime
+        )
+        viewModel.activate()
+        defer { viewModel.deactivate() }
+        try await waitUntil { await realtime.hasSubscriber(sessionID: "session-1") }
+        await realtime.finish(sessionID: "session-1")
+        try await waitUntil { await realtime.subscriptionCount() == 2 }
+    }
+
     func testRealtimeReconcileRefreshesSilently() async throws {
         let remoteService = ConversationRemoteServiceStub()
         let realtimeService = ConversationRealtimeServiceStub()
@@ -1737,6 +1795,57 @@ private actor ConversationRemoteServiceStub: ConversationRemoteServicing {
     }
 }
 
+private actor LiveConversationHistoryStub: ConversationRemoteServicing {
+    private var remoteHistory: CheckedContinuation<Void, Never>?
+    private var queries: [[String]] = []
+    private var completed = false
+
+    func fetchHistory(_ query: ConversationHistoryQuery) async -> HistoryPage {
+        let status: String
+        let revision: Int64
+        if let turnIDs = query.localTurnIDs {
+            queries.append(turnIDs)
+            status = completed ? "completed" : "running"
+            revision = completed ? 3 : 2
+        } else {
+            await withCheckedContinuation { remoteHistory = $0 }
+            status = "running"
+            revision = 1
+        }
+        var turn = ConversationRemoteServiceStub.turn(revision: revision)
+        turn.finalAssistantMessage = nil
+        turn.assistantReplies = [
+            .init(
+                message: .init(
+                    id: "task-card", role: .assistant, text: status,
+                    createdAt: Date(timeIntervalSince1970: 2)
+                ),
+                taskCallback: .init(taskID: "task-1", status: status)
+            ),
+        ]
+        return .init(
+            turns: [turn],
+            olderCursor: query.localTurnIDs == nil ? "remote-cursor" : nil,
+            hasOlder: query.localTurnIDs == nil,
+            snapshotRevision: revision,
+            requestGeneration: query.requestGeneration
+        )
+    }
+
+    func issueWebSocketTicket() async -> String { "ticket" }
+
+    func completeTask() { completed = true }
+
+    func isRemoteHistoryBlocked() -> Bool { remoteHistory != nil }
+
+    func targetQueries() -> [[String]] { queries }
+
+    func releaseRemoteHistory() {
+        remoteHistory?.resume()
+        remoteHistory = nil
+    }
+}
+
 private actor DelayedOlderConversationRemoteServiceStub: ConversationRemoteServicing {
     private var olderContinuation: CheckedContinuation<Void, Never>?
 
@@ -1790,6 +1899,7 @@ private actor DelayedOlderConversationRemoteServiceStub: ConversationRemoteServi
 }
 
 private actor ConversationRealtimeServiceStub: ConversationRealtimeStreaming {
+    private var subscriptions = 0
     private var continuations: [
         String: AsyncThrowingStream<ConversationRealtimeSignal, Error>.Continuation
     ] = [:]
@@ -1801,11 +1911,18 @@ private actor ConversationRealtimeServiceStub: ConversationRealtimeStreaming {
             of: ConversationRealtimeSignal.self,
             throwing: Error.self
         )
+        subscriptions += 1
         continuations[sessionID] = continuation
         continuation.onTermination = { [weak self] _ in
             Task { await self?.markTerminated(sessionID: sessionID) }
         }
         return stream
+    }
+
+    func subscriptionCount() -> Int { subscriptions }
+
+    func finish(sessionID: String) {
+        continuations[sessionID]?.finish(throwing: CocoaError(.fileReadUnknown))
     }
 
     func hasSubscriber(sessionID: String) -> Bool {

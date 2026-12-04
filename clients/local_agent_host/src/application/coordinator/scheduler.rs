@@ -226,7 +226,12 @@ impl LocalAgentHostCoordinator {
         let Some(_activity) = self.begin_admitted_work(&self.admission_activity).await else {
             return Ok(false);
         };
-        let committed = matches!(scheduler.run_once().await?, SchedulerTick::Committed(_));
+        let committed = matches!(
+            scheduler
+                .run_once_with_claim_notification(|| self.signal_activity())
+                .await?,
+            SchedulerTick::Committed(_)
+        );
         if committed {
             self.signal_activity();
         }

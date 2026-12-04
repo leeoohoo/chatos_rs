@@ -112,6 +112,13 @@ impl LocalAgentScheduler {
     /// Claims and executes at most one durable step. The caller owns wakeups
     /// and retry timers, so an idle Host does not create polling receipts.
     pub async fn run_once(&self) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        self.run_once_with_claim_notification(|| {}).await
+    }
+
+    pub(crate) async fn run_once_with_claim_notification(
+        &self,
+        on_claim_committed: impl FnOnce() + Send,
+    ) -> Result<SchedulerTick, LocalAgentSchedulerError> {
         self.runtime
             .start_next_task_run(&self.owner_user_id)
             .await?;
@@ -131,6 +138,8 @@ impl LocalAgentScheduler {
             HostResult::Claim { claim: None } => return Ok(SchedulerTick::Idle),
             _ => return Err(LocalAgentSchedulerError::UnexpectedResult("claim")),
         };
+        // ClaimNextRun may commit a user-visible Task start before model I/O.
+        on_claim_committed();
         let _activity = self.work_activity.begin();
         let outcome = match self.profiles.profile_for(&claim.run.profile_key) {
             Some(profile) => match self.execute_with_heartbeat(profile, &claim).await? {

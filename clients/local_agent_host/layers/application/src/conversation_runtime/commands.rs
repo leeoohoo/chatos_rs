@@ -75,7 +75,28 @@ impl LocalAgentRuntime {
                 })
             }
             HostCommand::GetConversationHistory(command) => Ok(HostResult::ConversationHistory {
-                page: Box::new(self.authoritative_conversation_history(command).await?),
+                page: Box::new(match command.local_turn_ids.as_deref() {
+                    Some([]) => {
+                        self.store
+                            .get_conversation_history(
+                                &command.owner_user_id,
+                                &command.conversation_id,
+                                None,
+                                command.limit,
+                            )
+                            .await?
+                    }
+                    Some(turn_ids) => {
+                        self.store
+                            .get_conversation_turns(
+                                &command.owner_user_id,
+                                &command.conversation_id,
+                                turn_ids,
+                            )
+                            .await?
+                    }
+                    None => self.authoritative_conversation_history(command).await?,
+                }),
             }),
             HostCommand::ListConversations(command) => Ok(HostResult::Conversations {
                 page: self

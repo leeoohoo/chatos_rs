@@ -440,6 +440,9 @@ pub struct GetConversationHistoryCommand {
     pub conversation_id: String,
     pub before_cursor: Option<String>,
     pub limit: u32,
+    /// Requests committed local turns for the live timeline. An empty list selects the recent page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_turn_ids: Option<Vec<String>>,
 }
 
 impl GetConversationHistoryCommand {
@@ -452,6 +455,18 @@ impl GetConversationHistoryCommand {
                 || cursor.chars().any(char::is_control)
             {
                 return Err("before_cursor is invalid".to_string());
+            }
+        }
+        if let Some(turn_ids) = &self.local_turn_ids {
+            if self.before_cursor.is_some()
+                || turn_ids.len() > LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE as usize
+            {
+                return Err(
+                    "local turns cannot use a history cursor or exceed the page limit".to_string(),
+                );
+            }
+            for turn_id in turn_ids {
+                validate_identifier("turn_id", turn_id)?;
             }
         }
         if self.limit == 0 || self.limit > LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE {

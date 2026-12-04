@@ -50,6 +50,20 @@ public struct ConversationHistoryUseCase: Sendable {
         )
     }
 
+    public func loadLive(
+        sessionID: String,
+        turnIDs: [String],
+        requestGeneration: Int64
+    ) async throws -> ConversationHistorySnapshot {
+        try await load(
+            sessionID: sessionID,
+            before: nil,
+            requestGeneration: requestGeneration,
+            origin: .live,
+            localTurnIDs: turnIDs
+        )
+    }
+
     public static func retryDelay(at attempt: Int) -> Duration? {
         guard retryDelays.indices.contains(attempt) else { return nil }
         return retryDelays[attempt]
@@ -59,16 +73,19 @@ public struct ConversationHistoryUseCase: Sendable {
         sessionID: String,
         before: String?,
         requestGeneration: Int64,
-        origin: ConversationHistoryPageOrigin
+        origin: ConversationHistoryPageOrigin,
+        localTurnIDs: [String]? = nil
     ) async throws -> ConversationHistorySnapshot {
         let page = try await remoteService.fetchHistory(
             ConversationHistoryQuery(
                 sessionID: sessionID,
                 limit: Self.pageSize,
                 before: before,
-                requestGeneration: requestGeneration
+                requestGeneration: requestGeneration,
+                localTurnIDs: localTurnIDs
             )
         )
+        try Task.checkCancellation()
         await historyStore.mergePage(
             page,
             sessionID: sessionID,
