@@ -1097,6 +1097,13 @@ async fn single_task_freezes_the_exact_source_user_message() {
         graph.tasks[0].input["source_user_message"],
         Value::String(exact_source)
     );
+    assert_eq!(
+        graph.tasks[0].input["description"],
+        call.arguments["description"]
+    );
+    assert!(graph.tasks[0].input["prompt"]
+        .as_str()
+        .is_some_and(|prompt| prompt.contains("Task Description:\nThe checklist contains three items.")));
     assert_eq!(graph.tasks[0].input["agent_id"], "jiguli");
     assert_eq!(graph.tasks[0].input["agent_name"], "叽咕狸");
     assert!(graph.tasks[0].input["project_id"].is_null());
@@ -1450,6 +1457,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
                 "client_ref": "research",
                 "title": "Research",
                 "objective": "Inspect the code",
+                "description": "Trace the existing behavior through its entry points and configuration.\nHand the implementation Task the relevant paths and observed behavior.",
                 "context_summary": "No prior attachment is needed; inspect the current project source and configuration.",
                 "attachment_refs": [],
                 "expected_outputs": ["Code inspection findings"],
@@ -1461,6 +1469,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
                 "client_ref": "implement",
                 "title": "Implement",
                 "objective": "Apply the change",
+                "description": "Use the source trace and the implementation brief to update the affected path. Return the code changes with the focused validation results.",
                 "context_summary": "Use local-attachment:brief-1 as the user-provided implementation brief; read it through the authorized attachment tool before changing code.",
                 "attachment_refs": ["local-attachment:brief-1"],
                 "expected_outputs": ["Implemented code change"],
@@ -1569,9 +1578,13 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
             .iter()
             .find(|item| item["client_ref"] == task.input["client_ref"])
             .unwrap();
-        for field in ["objective", "expected_outputs", "acceptance_criteria"] {
+        for field in ["objective", "description", "expected_outputs", "acceptance_criteria"] {
             assert_eq!(task.input[field], original[field]);
         }
+        let description = original["description"].as_str().unwrap();
+        assert!(task.input["prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains(description)));
     }
 }
 
@@ -2028,6 +2041,13 @@ fn task_model_definitions_are_host_owned_and_closed() {
         create_many["parameters"]["properties"]["tasks"]["minItems"],
         2
     );
+    let single_description = &create["parameters"]["properties"]["description"];
+    let batch_description = &create_many["parameters"]["properties"]["tasks"]["items"]
+        ["properties"]["description"];
+    assert_eq!(single_description, batch_description);
+    assert!(single_description["description"]
+        .as_str()
+        .is_some_and(|guidance| guidance.contains("scope and boundaries")));
     assert_eq!(
         create["parameters"]["properties"]["verification_contract"],
         create_many["parameters"]["properties"]["tasks"]["items"]["properties"]

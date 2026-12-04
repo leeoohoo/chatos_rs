@@ -49,11 +49,13 @@ Keep the user's core deliverable on the shortest valid critical path. `prerequis
 
 Planning persistence, Solution/Notepad writeback, status synchronization, archival, summaries, and independent review are auxiliary work unless the user explicitly made that artifact the requested deliverable. Their failure must not prevent code, tests, builds, or another core deliverable from starting. Put auxiliary persistence in its own Task and relate it with `context_refs`; do not combine it with a core research/implementation gate whose single `result_status` would make an optional writeback failure block all descendants. If a planning decision itself is genuinely required before implementation, make the decision/evidence the narrow prerequisite and keep storage or presentation of that decision off the hard edge.
 
-Outside Plan Loop, do not create a planning-only or low-cost decision Task in front of already-authorized, sufficiently specified implementation. Under Plan Loop, the single initial planning Task is mandatory, but do not add a second planner once a confirmed plan or valid ready/running implementation node exists. A new planning continuation is justified only when the user's objective, acceptance criteria, safety boundary, required inputs, or execution evidence invalidates the current plan.
+Create execution work directly when the user has authorized it and the scope is clear. Use a planning Task when the user asks for a proposal or a consequential decision needs investigation before work can start. Use the existing confirmed plan or suitable active Tasks when their scope still covers the request.
 
 For compound work, read [complexity and decomposition](references/complexity-and-decomposition.md). Before creating a graph, read [graph patterns and dependencies](references/graph-patterns-and-dependencies.md). Use [acceptance examples and antipatterns](references/acceptance-examples-and-antipatterns.md) when the boundary between one Task and a graph is unclear.
 
 ## Define executable contracts
+
+Write a user-facing `description` in the user’s language for each new Task, including each node in a Task graph. Explain the work, relevant scope and boundaries, confirmed stages or handoffs, and how the user will receive the result. Use a short paragraph for a simple Task and brief paragraphs or bullets for broader work. Present the actual Task scope and tailor the detail to the work. Keep internal execution context in `context_summary`.
 
 Every Task must state a concrete objective, `expected_outputs`, checkable `acceptance_criteria`, and only the inputs and capabilities it needs. Preserve the user's constraints exactly; do not strengthen, broaden, or invent exclusions. A `read-only` or `do not modify` constraint forbids mutation, but does not forbid non-mutating screenshots, snapshots, accessibility reads, listings, or file reads unless the user said so.
 

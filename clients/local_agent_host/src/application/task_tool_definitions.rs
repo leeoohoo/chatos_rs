@@ -133,7 +133,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CREATE_TASK_TOOL,
-            "description": "Create one coherent durable task for the current conversation/project. Main Chat must first compile the minimum relevant prior context into context_summary and explicitly select any required attachment_refs. The Task cannot inspect Main Chat history or retained Memory. Never dump the whole conversation, embed base64, or copy secrets. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance. The Rust Local Agent Host binds, validates, persists, schedules, and writes the result back locally.",
+            "description": "Create one coherent durable task for the current conversation/project. Write a self-contained, user-facing Task description, compile the minimum relevant prior context into context_summary, and explicitly select any required attachment_refs. The Task cannot inspect Main Chat history or retained Memory. Never dump the whole conversation, embed base64, or copy secrets. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance. The Rust Local Agent Host binds, validates, persists, schedules, and writes the result back locally.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -154,7 +154,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes this Task must return."),
                     "acceptance_criteria": task_contract_list_schema("Observable, evidence-based conditions that must be true before this Task can be reported complete."),
                     "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
-                    "description": {"type": "string"},
+                    "description": task_description_schema(),
                     "context_summary": task_context_summary_schema(),
                     "attachment_refs": task_attachment_refs_schema(),
                     "input_payload": {},
@@ -197,7 +197,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CREATE_TASKS_TOOL,
-            "description": "Create a durable local multi-Task graph for a compound outcome. Main Chat must compile a separate minimum self-contained context_summary and explicit attachment_refs for every Task; never forward the whole conversation, all Memory, base64, or secrets. Start every Task that can safely run now; independent Tasks must not wait for planning, reporting, persistence, or review work. Use prerequisite_refs only for a true hard gate whose concrete output is required before the dependent can begin. Use context_refs for useful related results that must never delay scheduling. Split auxiliary Solution/Notepad persistence, status writeback, archival, and summary work away from the core critical path. Each Task uses a unique client_ref and references may only name Tasks in this call.",
+            "description": "Create a durable local multi-Task graph for a compound outcome. Give each Task its own user-facing description, minimum self-contained context_summary, and explicit attachment_refs; never forward the whole conversation, all Memory, base64, or secrets. Start every Task that can safely run now; independent Tasks must not wait for planning, reporting, persistence, or review work. Use prerequisite_refs only for a true hard gate whose concrete output is required before the dependent can begin. Use context_refs for useful related results that must never delay scheduling. Split auxiliary Solution/Notepad persistence, status writeback, archival, and summary work away from the core critical path. Each Task uses a unique client_ref and references may only name Tasks in this call.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -353,6 +353,13 @@ fn verification_contract_schema() -> Value {
     })
 }
 
+fn task_description_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "User-facing detail shown in Task Details and passed to the worker. Write it in the user's language. Explain what this Task will do, its scope and boundaries, meaningful steps or handoffs, and how the result will be delivered. Use a brief paragraph for simple work and short paragraphs or bullets for larger work. Use confirmed facts; avoid repeating the objective or acceptance criteria, inventing steps or requirements, and including credentials or raw internal context."
+    })
+}
+
 fn task_context_summary_schema() -> Value {
     json!({
         "type": "string",
@@ -452,7 +459,7 @@ fn create_task_item_schema() -> Value {
                 "description": "Requirement ids this Task contributes diagnosis evidence, implementation, or verification to. Binding a requirement does not change this Task's objective or capabilities. A change requirement must also be referenced by at least one execution Task with write capability."
             },
             "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
-            "description": {"type": "string"},
+            "description": task_description_schema(),
             "context_summary": task_context_summary_schema(),
             "attachment_refs": task_attachment_refs_schema(),
             "input_payload": {},

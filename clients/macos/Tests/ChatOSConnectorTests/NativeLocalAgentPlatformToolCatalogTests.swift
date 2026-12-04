@@ -378,6 +378,12 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             return XCTFail("missing single Task properties")
         }
         XCTAssertEqual(singleProperties["owned_paths"], taskProperties["owned_paths"])
+        XCTAssertEqual(singleProperties["description"], taskProperties["description"])
+        guard case .object(let taskDescription)? = singleProperties["description"],
+              case .string(let descriptionGuidance)? = taskDescription["description"] else {
+            return XCTFail("missing Task description guidance")
+        }
+        XCTAssertTrue(descriptionGuidance.contains("scope and boundaries"))
         XCTAssertEqual(ownedPathItems["maxLength"], .number(4096))
         guard case .string(let ownershipDescription)? = ownedPaths["description"] else {
             return XCTFail("missing owned_paths description")

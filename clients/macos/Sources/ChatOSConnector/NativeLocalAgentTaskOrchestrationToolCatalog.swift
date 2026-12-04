@@ -2,6 +2,13 @@ import ChatOSCore
 import Foundation
 
 extension NativeLocalAgentPlatformToolCatalog {
+  private static let taskDescriptionSchema: LocalAgentJSONValue = .object([
+    "type": .string("string"),
+    "description": .string(
+      "User-facing detail for Task Details. Write in the user's language and explain what the worker will do, its scope and boundaries, any meaningful steps or handoffs, and how the result will be delivered. Use detail appropriate to the work. Keep it distinct from the objective and acceptance criteria."
+    ),
+  ])
+
   private static let baseCapabilityTools: [LocalAgentJSONValue] = [
     taskTool(
       name: listTasksToolName,
@@ -74,7 +81,7 @@ extension NativeLocalAgentPlatformToolCatalog {
           "Observable, evidence-based conditions required before completion."
         ),
         "final_response_max_chars": taskFinalResponseLimit,
-        "description": .object(["type": .string("string")]),
+        "description": taskDescriptionSchema,
         "input_payload": .object([:]),
         "default_model_config_id": .object([
           "type": .string("string"), "minLength": .number(1),
@@ -147,7 +154,7 @@ extension NativeLocalAgentPlatformToolCatalog {
                   "Observable, evidence-based completion conditions for this Task."
                 ),
                 "final_response_max_chars": taskFinalResponseLimit,
-                "description": .object(["type": .string("string")]),
+                "description": taskDescriptionSchema,
                 "input_payload": .object([:]),
                 "default_model_config_id": .object([
                   "type": .string("string"), "minLength": .number(1),
