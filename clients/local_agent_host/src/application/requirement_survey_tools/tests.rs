@@ -102,7 +102,9 @@ fn plan_save_identity_is_only_resolved_from_program_bound_run_context() {
     let description = tool["description"].as_str().expect("tool description");
     assert!(description.contains("In Main Chat, make this the final tool call"));
     assert!(description.contains("In a planning Task"));
-    assert!(description.contains("finish the Task with the same proposal"));
+    assert!(description.contains("finish with the same saved proposal"));
+    assert!(description.contains("requires formal user review"));
+    assert!(description.contains("use Task orchestration to dispatch it"));
 }
 
 #[tokio::test]

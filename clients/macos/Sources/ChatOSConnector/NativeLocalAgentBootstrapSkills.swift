@@ -85,7 +85,7 @@ extension NativeLocalConnectorService {
         let marker = "[ChatOS Product Skill Catalog]"
         let text = """
         \(marker)
-        The following Skills are available on demand. Requirement discovery is available alongside task orchestration.
+        Choose the Skill that serves the current request. Task orchestration dispatches authorized work. Requirement discovery handles requested formal review or consequential user decisions needed for dependent work.
         - `\(taskDocument.skillRef)` = **\(taskDocument.name)**: \(taskDocument.description)
         - `\(surveyDocument.skillRef)` = **\(surveyDocument.name)**: \(surveyDocument.description)
 

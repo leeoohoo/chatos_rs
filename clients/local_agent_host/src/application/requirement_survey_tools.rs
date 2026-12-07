@@ -299,7 +299,7 @@ pub fn requirement_survey_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": REQUIREMENT_SURVEY_CREATE_TOOL,
-            "description": "Collect material project goals, audience, constraints, preferences and acceptance decisions in the Requirement Survey center. Project Main Chat, an authorized Agent team survey Todo, or a blocked Task can ask. Call alone, then wait for submitted answers; never invent answers or dispatch dependent work while waiting.",
+            "description": "Collect consequential user decisions in Requirement Survey when the user selects the survey or those decisions are needed to proceed. Project Main Chat, an authorized Agent team survey Todo, or a blocked Task can ask. For clear authorized implementation, dispatch through Task orchestration. Call alone and wait for submitted answers before dispatching work that depends on them.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -332,7 +332,7 @@ pub fn requirement_survey_model_tools() -> Vec<Value> {
         }),
         json!({
             "type": "function", "name": LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
-            "description": "Publish or revise a versioned proposal from a planning Task, submitted Requirement Survey answers, or the program-bound current plan. The Host binds every internal ID, owner, project and source Run. Submit only expected_revision and markdown. Use expected_revision 0 only for the initial draft, otherwise the current revision. Never confirm for the user. In Main Chat, make this the final tool call: the Host suspends that Run, presents the exact version in Requirement Survey, and resumes it after human confirmation. In a planning Task, after this succeeds, finish the Task with the same proposal; the UI still owns confirmation and the user never needs to reply in ordinary chat.",
+            "description": "Publish or revise a versioned proposal for work that requires formal user review. Use the current planning Task, submitted Requirement Survey answers, or the matching program-bound plan. A review note in a historical Task result does not require publication. For clear authorized work without an applicable review prerequisite, use Task orchestration to dispatch it. The Host binds every internal ID, owner, project and source Run. Submit only expected_revision and markdown. Use expected_revision 0 for the initial draft and the current revision for a revision. In Main Chat, make this the final tool call. The Host waits for confirmation of that version in the UI and resumes the associated workflow. In a planning Task, finish with the same saved proposal.",
             "parameters": {"type": "object", "properties": {
                 "expected_revision": {"type": "integer", "minimum": 0},
                 "markdown": {"type": "string", "minLength": 1, "maxLength": 65536}

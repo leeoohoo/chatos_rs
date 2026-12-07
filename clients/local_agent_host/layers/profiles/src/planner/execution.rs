@@ -274,7 +274,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     Value::String(json!({
                         "type": "requirement_workflow_state",
                         "binding": binding,
-                        "guidance": "Use this state when the current request concerns the plan. When continuing after confirmation, use the exact revision and carry out the work the user requested. If the proposal was the whole request, report the confirmed proposal. For independent work, follow the current request."
+                        "guidance": "Apply this workflow state only to work that depends on this proposal. A historical or consumed workflow supplies context without requiring review for newly authorized work. When continuing after confirmation, use the exact revision and carry out the work the user requested. If the proposal was the whole request, report the confirmed proposal. For independent work, follow the current request."
                     }).to_string()),
                 ));
             }
