@@ -40,7 +40,7 @@ struct LocalConnectorModelDefaultsSection: View {
     }
 
     private var runnableModels: [LocalConnectorModelConfig] {
-        LocalConnectorModelSelectionPolicy.models(from: models, scope: .general)
+        LocalConnectorModelSelectionPolicy.models(from: models)
     }
 
     private func defaultModelRow(

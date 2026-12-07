@@ -521,7 +521,6 @@ async fn single_task_inherits_the_real_agent_and_project_identity() {
         &call,
         &parent,
         args,
-        ("model-1".into(), "revision-1".into()),
         8,
     )
     .expect("task graph");
@@ -564,7 +563,6 @@ async fn task_creation_rejects_conflicting_explicit_agent_identity() {
         &call,
         &parent,
         args,
-        ("model-1".into(), "revision-1".into()),
         8,
     )
     .expect_err("conflicting identity must fail");
@@ -852,6 +850,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
                 "attachment_refs": ["local-attachment:brief-1"],
                 "expected_outputs": ["Implemented code change"],
                 "acceptance_criteria": ["The requested behavior is implemented and verified"],
+                "default_model_config_id": "old-model-id",
                 "prerequisite_refs": ["research"],
                 "requires_execution": true,
                 "enabled_builtin_kinds": ["CodeMaintainerWrite"]
@@ -898,6 +897,10 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
         .expect("load task graph")
         .expect("task graph");
     assert_eq!(graph.graph_id, "local-task-graph-invocation-1");
+    for task in &graph.tasks {
+        assert_eq!(task.model_config_ref, "model-1");
+        assert_eq!(task.model_config_revision, "revision-1");
+    }
     assert_eq!(graph.tasks[0].status, LocalTaskStatus::Ready);
     assert_eq!(graph.tasks[0].max_iterations, 8);
     assert!(graph.tasks[0].active_run_id.is_some());
@@ -1667,29 +1670,7 @@ fn project_inspection_task_prompt_does_not_append_a_fixed_checklist() {
 }
 
 #[tokio::test]
-async fn task_tool_rejects_unknown_model_switch() {
-    let executor =
-        LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").expect("executor");
-    let mut invocation = invocation(json!({
-        "title": "Task",
-        "objective": "Do work",
-        "expected_outputs": ["Completed work"],
-        "acceptance_criteria": ["Work is complete"],
-        "default_model_config_id": "model-2",
-        "requires_execution": false,
-        "enabled_builtin_kinds": []
-    }));
-    invocation.tool_name = CREATE_TASK_TOOL.to_string();
-    let error = executor
-        .execute_tool(&invocation)
-        .await
-        .expect("model lookup failure precedes mutation");
-    let error = preparation_error(error);
-    assert!(error.contains("model config not found: model-2"));
-}
-
-#[tokio::test]
-async fn task_tool_resolves_an_explicit_authorized_model_revision() {
+async fn task_tool_inherits_the_chat_model_even_with_a_legacy_override() {
     let runtime = runtime_with_parent().await;
     runtime
         .try_handle(envelope(
@@ -1740,7 +1721,7 @@ async fn task_tool_resolves_an_explicit_authorized_model_revision() {
     let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation)
         .await
-        .expect("create task with explicit model")
+        .expect("create task with the chat model")
     else {
         panic!("expected success")
     };
@@ -1756,8 +1737,8 @@ async fn task_tool_resolves_an_explicit_authorized_model_revision() {
         .iter()
         .find(|task| task.task_id == task_id)
         .expect("task");
-    assert_eq!(task.model_config_ref, "model-2");
-    assert_eq!(task.model_config_revision, "revision-2");
+    assert_eq!(task.model_config_ref, "model-1");
+    assert_eq!(task.model_config_revision, "revision-1");
     assert_eq!(
         task.input["runtime_settings"],
         json!({
@@ -1768,7 +1749,7 @@ async fn task_tool_resolves_an_explicit_authorized_model_revision() {
 }
 
 #[tokio::test]
-async fn task_tool_rejects_a_model_excluded_by_required_policy() {
+async fn task_tool_inherits_the_chat_model_with_an_empty_legacy_allowlist() {
     let runtime = runtime_with_parent().await;
     runtime
         .try_handle(envelope(
@@ -1780,84 +1761,7 @@ async fn task_tool_rejects_a_model_excluded_by_required_policy() {
                     capability_policy_revision: "policy-1".to_string(),
                     instructions: Some(
                         json!({
-                            "allowed_model_config_ids": ["model-2"]
-                        })
-                        .to_string(),
-                    ),
-                    prefixed_input_items: Vec::new(),
-                    tools: Vec::new(),
-                },
-            }),
-        ))
-        .await
-        .expect("publish required Task model policy");
-    let executor = LocalTaskToolExecutor::new(runtime, "user-1").expect("executor");
-    let mut invocation = invocation(json!({
-        "title": "Task",
-        "objective": "Do work",
-        "expected_outputs": ["Completed work"],
-        "acceptance_criteria": ["Work is complete"],
-        "default_model_config_id": "model-1",
-        "requires_execution": false,
-        "enabled_builtin_kinds": []
-    }));
-    invocation.tool_name = CREATE_TASK_TOOL.to_string();
-
-    let error = executor
-        .execute_tool(&invocation)
-        .await
-        .expect("excluded model rejection precedes mutation");
-    let error = preparation_error(error);
-    assert!(error.contains("model configuration is not enabled for Tasks: model-1"));
-}
-
-#[tokio::test]
-async fn task_tool_falls_back_when_main_chat_model_is_excluded_by_required_policy() {
-    let runtime = runtime_with_parent().await;
-    runtime
-        .try_handle(envelope(
-            "publish-model-2".to_string(),
-            HostCommand::PutModelConfigSnapshot(PutModelConfigSnapshotCommand {
-                snapshot: LocalModelConfigSnapshot {
-                    owner_user_id: "user-1".to_string(),
-                    model_config_ref: "model-2".to_string(),
-                    model_config_revision: "revision-2".to_string(),
-                    model_capability_revision: "capability-v1".to_string(),
-                    context_window_tokens: 200_000,
-                    output_reserve_tokens: 30_000,
-                    protocol_overhead_estimator_id: "responses-json-v1".to_string(),
-                    tokenizer_id: Some("o200k_base".to_string()),
-                    credential_ref: "keychain:model/model-2".to_string(),
-                    base_url: "https://api.example.test/v1".to_string(),
-                    model: "example-model".to_string(),
-                    provider: "openai".to_string(),
-                    supports_responses: true,
-                    supports_images: Some(true),
-                    instructions: None,
-                    temperature: None,
-                    max_output_tokens: None,
-                    thinking_level: None,
-                    include_prompt_cache_retention: false,
-                    request_body_limit_bytes: None,
-                    max_transient_retries: None,
-                    responses_compaction_threshold: Some(170_000),
-                    output_format: None,
-                },
-            }),
-        ))
-        .await
-        .expect("publish fallback model");
-    runtime
-        .try_handle(envelope(
-            "publish-required-task-model-policy".to_string(),
-            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
-                snapshot: LocalCapabilityPolicySnapshot {
-                    owner_user_id: "user-1".to_string(),
-                    profile_key: "task_policy_internal".to_string(),
-                    capability_policy_revision: "policy-1".to_string(),
-                    instructions: Some(
-                        json!({
-                            "allowed_model_config_ids": ["model-2"]
+                            "allowed_model_config_ids": []
                         })
                         .to_string(),
                     ),
@@ -1882,7 +1786,7 @@ async fn task_tool_falls_back_when_main_chat_model_is_excluded_by_required_polic
     let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation)
         .await
-        .expect("create Task with fallback model")
+        .expect("create Task with the chat model")
     else {
         panic!("expected success")
     };
@@ -1898,8 +1802,8 @@ async fn task_tool_falls_back_when_main_chat_model_is_excluded_by_required_polic
         .iter()
         .find(|task| task.task_id == task_id)
         .expect("task");
-    assert_eq!(task.model_config_ref, "model-2");
-    assert_eq!(task.model_config_revision, "revision-2");
+    assert_eq!(task.model_config_ref, "model-1");
+    assert_eq!(task.model_config_revision, "revision-1");
 }
 
 #[test]

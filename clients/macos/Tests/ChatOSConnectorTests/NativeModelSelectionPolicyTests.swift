@@ -6,10 +6,9 @@ import Testing
 
 struct NativeModelSelectionPolicyTests {
     @Test
-    func gatewayTaskSwitchDoesNotDisableOtherModelConsumers() throws {
+    func gatewayChatSelectionIgnoresTheLegacyTaskFlag() throws {
         let model = try JSONDecoder().decode(GatewayModelConfigDTO.self, from: Data(#"{"id":"general","name":"General","provider":"gpt","model":"test-model","enabled":true,"task_enabled":false,"has_api_key":true,"api_key":"test-key","base_url":"https://model-selection.invalid/v1"}"#.utf8))
-        #expect(model.isSelectable(for: .general))
-        #expect(!model.isSelectable(for: .taskCreation))
+        #expect(model.isSelectableForChat)
         let snapshot = approvalSnapshot(baseURL: model.baseURL ?? "")
         let configuration = try NativeApprovalAgentModelConfiguration(
             snapshot: snapshot,
@@ -33,7 +32,7 @@ struct NativeModelSelectionPolicyTests {
     }
 
     @Test
-    func agentConfigurationIncludesModelsNotOfferedForTaskCreation() {
+    func agentConfigurationIgnoresLegacyTaskFlags() {
         let models = [model("general-only", taskEnabled: false), model("task", taskEnabled: true),
                       model("disabled", enabled: false), model("no-key", hasAPIKey: false)]
         let options = LocalAgentBuilderService.modelOptions(from: models)
@@ -45,8 +44,7 @@ struct NativeModelSelectionPolicyTests {
     @Test
     func legacyGatewayFlagsKeepTheirExistingDefaults() throws {
         let model = try JSONDecoder().decode(GatewayModelConfigDTO.self, from: Data(#"{"id":"legacy","name":"Legacy","provider":"gpt","model":"test-model"}"#.utf8))
-        #expect(model.isSelectable(for: .general))
-        #expect(model.isSelectable(for: .taskCreation))
+        #expect(model.isSelectableForChat)
     }
 
     @Test
@@ -57,8 +55,7 @@ struct NativeModelSelectionPolicyTests {
             let data = try JSONSerialization.data(withJSONObject: ["id": name, "name": name, "provider": "gpt",
                 "model": name, "enabled": true, "task_enabled": true, "has_api_key": true])
             let model = try JSONDecoder().decode(GatewayModelConfigDTO.self, from: data)
-            #expect(!model.isSelectable(for: .general))
-            #expect(!model.isSelectable(for: .taskCreation))
+            #expect(!model.isSelectableForChat)
         }
     }
 

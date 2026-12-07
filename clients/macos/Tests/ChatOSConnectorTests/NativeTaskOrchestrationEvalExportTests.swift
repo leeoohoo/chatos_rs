@@ -39,11 +39,9 @@ final class NativeTaskOrchestrationEvalExportTests: XCTestCase {
                 .init(value: "CodeMaintainerWrite", title: "Write owned project paths"),
                 .init(value: "TerminalController", title: "Run project commands and tests"),
             ],
-            externalChoices: [.init(value: external.resourceID, title: "Read public research records")],
-            taskModelChoices: [.init(value: "eval-model", title: "Evaluation model")]
+            externalChoices: [.init(value: external.resourceID, title: "Read public research records")]
         )
         let policy: LocalAgentJSONValue = .object([
-            "allowed_model_config_ids": .array([.string("eval-model")]),
             "enabled_builtin_kinds": .array([]), "external_mcp_config_ids": .array([]),
             "plugin_components": .array([]), "max_iterations": .number(32),
             "plugin_release_snapshots": .array(plugins.map {

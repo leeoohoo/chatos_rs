@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chatos_ai_runtime::{
     AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleStepRequest, ModelRequest,
 };
+use chatos_service_runtime::model_workload::ModelWorkload;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -410,7 +411,7 @@ async fn resolve_translation_model(
         .filter(|model| {
             model.owner_user_id == owner_user_id
                 && model.enabled
-                && model.task_enabled.unwrap_or(true)
+                && ModelWorkload::for_model(&model.model) == ModelWorkload::Chat
                 && model.has_api_key
                 && (!requires_image_input || model.supports_images)
                 && !model.model.trim().is_empty()
@@ -453,7 +454,7 @@ fn resolved_translation_model(
     if model.owner_user_id != owner_user_id
         || model.id != expected_model_id
         || !model.enabled
-        || !model.task_enabled.unwrap_or(true)
+        || ModelWorkload::for_model(&model.model) != ModelWorkload::Chat
         || !model.has_api_key
         || model.model.trim().is_empty()
         || model.provider.trim().is_empty()
@@ -676,6 +677,27 @@ mod tests {
         assert!(instruction.contains("中文为主的内容翻译成自然英文"));
         assert!(instruction.contains("英文为主的内容翻译成简体中文"));
         assert!(instruction.contains("混合或其他语言默认翻译成简体中文"));
+    }
+
+    #[test]
+    fn translation_ignores_the_legacy_task_flag_and_requires_a_chat_model() {
+        let mut model: GatewayModelConfig = serde_json::from_value(json!({
+            "id": "translation-model",
+            "owner_user_id": "owner-1",
+            "name": "Translation",
+            "provider": "gpt",
+            "model": "gpt-6.1-sol",
+            "api_key": "test-key",
+            "base_url": "https://example.test/v1",
+            "enabled": true,
+            "task_enabled": false,
+            "has_api_key": true
+        }))
+        .unwrap();
+        assert!(resolved_translation_model("owner-1", "translation-model", model.clone()).is_ok());
+
+        model.model = "gpt-image-2".to_owned();
+        assert!(resolved_translation_model("owner-1", "translation-model", model).is_err());
     }
 
     #[test]

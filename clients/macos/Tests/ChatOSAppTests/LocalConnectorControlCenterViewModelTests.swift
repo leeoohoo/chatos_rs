@@ -156,11 +156,11 @@ final class LocalConnectorControlCenterViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
-    func testSignedOutResetRejectsLateTaskModelCatalog() async throws {
+    func testSignedOutResetRejectsLateModelCatalog() async throws {
         let service = BrowserExtensionPairingServiceStub()
         let viewModel = LocalConnectorControlCenterViewModel(service: service)
 
-        let modelsTask = Task { try await viewModel.availableTaskModels() }
+        let modelsTask = Task { try await viewModel.availableModels() }
         try await waitUntil { await service.hasDelayedModelCatalogRequest() }
         viewModel.resetForSignedOut()
         await service.resumeDelayedModelCatalogRequest()
@@ -174,7 +174,7 @@ final class LocalConnectorControlCenterViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.modelCatalog)
     }
 
-    func testTranslationAndOtherGeneralConsumersDoNotUseTaskCandidateFilter() async throws {
+    func testAvailableModelsIgnoreLegacyTaskFlags() async throws {
         let service = BrowserExtensionPairingServiceStub()
         await service.setModelCatalogItems([
             .init(id: "general-only", name: "General", provider: "gpt", modelName: "general",
@@ -185,13 +185,11 @@ final class LocalConnectorControlCenterViewModelTests: XCTestCase {
                   supportsImages: false, supportsReasoning: false),
         ])
         let viewModel = LocalConnectorControlCenterViewModel(service: service)
-        let loading = Task { try await viewModel.availableModels(scope: .general) }
+        let loading = Task { try await viewModel.availableModels() }
         try await waitUntil { await service.hasDelayedModelCatalogRequest() }
         await service.resumeDelayedModelCatalogRequest()
         let generalModels = try await loading.value
         XCTAssertEqual(generalModels.map(\.id), ["general-only", "task"])
-        let taskModels = try await viewModel.availableTaskModels()
-        XCTAssertEqual(taskModels.map(\.id), ["task"])
     }
 
     func testActivationWaitsForPendingSignedOutSuspension() async throws {

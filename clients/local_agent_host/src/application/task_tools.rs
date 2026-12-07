@@ -15,7 +15,6 @@ pub(super) use self::task_creation::{
 };
 use super::{
     task_contract::{validate_task_contracts, TaskContractView},
-    task_model_policy::resolve_task_model,
     task_tool_definitions::*,
     task_tool_source_context::{source_conversation_context, source_user_message},
     task_tool_support::*,
@@ -336,18 +335,10 @@ impl LocalTaskToolExecutor {
                     &args.prerequisite_task_ids,
                 )
                 .await?;
-                let model = resolve_task_model(
-                    self.runtime.as_ref(),
-                    &parent,
-                    args.default_model_config_id.as_deref(),
-                    task_policy.allowed_model_config_ids.as_deref(),
-                )
-                .await?;
                 let command = create_single_graph(
                     invocation,
                     &parent,
                     args,
-                    model,
                     task_policy.max_iterations(parent.max_iterations),
                 )?;
                 *phase = "task_graph_validation";
@@ -464,14 +455,11 @@ impl LocalTaskToolExecutor {
                     .await?;
                 }
                 let plan = create_batch_graph(
-                    self.runtime.as_ref(),
                     invocation,
                     &parent,
                     args,
                     task_policy.max_iterations(parent.max_iterations),
-                    task_policy.allowed_model_config_ids.as_deref(),
-                )
-                .await?;
+                )?;
                 *phase = "task_graph_validation";
                 plan.command.validate()?;
                 let (graph, reused) = if let Some(existing) = existing {
@@ -783,8 +771,9 @@ struct CreateTaskArgs {
     selected_attachments: Vec<LocalConversationAttachmentSpec>,
     #[serde(default)]
     input_payload: Value,
-    #[serde(default)]
-    default_model_config_id: Option<String>,
+    // Older tool calls can still include the retired model override.
+    #[serde(default, rename = "default_model_config_id", skip_serializing)]
+    _legacy_model_override: Option<String>,
     #[serde(default)]
     thinking_level: Option<String>,
     requires_execution: bool,

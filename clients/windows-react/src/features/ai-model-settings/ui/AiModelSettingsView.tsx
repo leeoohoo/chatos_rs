@@ -7,6 +7,7 @@ import {
   selectableModels,
   type AiModelConfig,
   type AiModelDefaults,
+  type AiModelDraft,
   type AiModelProvider,
   type AiModelProviderDraft,
 } from "../domain/aiModelSettings";
@@ -88,7 +89,8 @@ export function AiModelSettingsView({ ownerUserId, port }: { ownerUserId: string
         <div className="ai-model-retry-row"><div><strong>{english ? "Maximum model request retries" : "模型请求最大重试次数"}</strong><small>{english ? "Allowed range: 0–10. Default: 5." : "允许范围 0–10，默认 5。"}</small></div><div className="ai-model-stepper"><button disabled={draft.modelRequestMaxRetries <= 0 || isMutating} onClick={() => updateDefaults({ modelRequestMaxRetries: draft.modelRequestMaxRetries - 1 })} type="button">−</button><output>{draft.modelRequestMaxRetries}</output><button disabled={draft.modelRequestMaxRetries >= 10 || isMutating} onClick={() => updateDefaults({ modelRequestMaxRetries: draft.modelRequestMaxRetries + 1 })} type="button">＋</button></div></div>
       </ModelCard>
 
-      <ModelCard icon="⌘" title={english ? "Task Execution Models" : "任务执行模型"} subtitle={english ? "Only controls choices when creating Tasks; chat, Agents, and defaults are unaffected." : "仅控制创建任务时的模型候选，不影响聊天、Agent 或默认模型选择。"}>
+      <details className="ai-model-card__body ai-model-parameters">
+        <summary>{english ? "Advanced model parameters" : "高级模型参数"}</summary>
         {snapshot.models.length === 0 ? <div className="ai-model-empty">{english ? "Add a provider and refresh its catalog first." : "请先添加供应商并刷新模型目录。"}</div> : (
           <div className="ai-model-list">{snapshot.models.map((model) => {
             const item = draft.modelDrafts[model.id];
@@ -96,7 +98,7 @@ export function AiModelSettingsView({ ownerUserId, port }: { ownerUserId: string
             return <ModelRow english={english} key={model.id} model={model} value={item} disabled={isMutating} onChange={(patch) => updateModel(model.id, patch)} />;
           })}</div>
         )}
-      </ModelCard>
+      </details>
 
       {providersOpen && <ProviderManager english={english} ownerUserId={ownerUserId} port={port} providers={snapshot.providers} disabled={isMutating} onClose={() => setProvidersOpen(false)} />}
     </div>
@@ -109,8 +111,46 @@ function DefaultModelRow({ english, label, detail, modelId, thinking, models, on
   return <div className="ai-model-default-row"><div><strong>{label}</strong><small>{detail}</small></div><div><select aria-label={`${label} ${english ? "model" : "模型"}`} onChange={(event) => { const id = event.target.value || null; const model = options.find((item) => item.id === id); const nextThinking = model?.supportsReasoning ? (model.taskThinkingLevel && model.thinkingLevels.includes(model.taskThinkingLevel) ? model.taskThinkingLevel : model.thinkingLevels[0] ?? null) : null; onChange(id, nextThinking); }} value={modelId ?? ""}><option value="">{english ? "Not configured" : "未配置"}</option>{options.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.modelName}</option>)}</select><select aria-label={`${label} Thinking`} disabled={!selected?.supportsReasoning} onChange={(event) => onChange(modelId, event.target.value || null)} value={thinking ?? ""}><option value="">{selected?.supportsReasoning ? (english ? "Default" : "默认") : (english ? "Not applicable" : "不适用")}</option>{selected?.thinkingLevels.map((level) => <option key={level} value={level}>{thinkingLabel(level, english)}</option>)}</select></div></div>;
 }
 
-function ModelRow({ english, model, value, disabled, onChange }: { english: boolean; model: AiModelConfig; value: { taskUsageScenario: string; taskThinkingLevel: string; temperature: string; maxOutputTokens: string; taskEnabled: boolean }; disabled: boolean; onChange(patch: Partial<typeof value>): void }) {
-  return <article className={`ai-model-row ${value.taskEnabled ? "" : "is-disabled"}`}><header><span aria-hidden="true">{model.supportsReasoning ? "✦" : "◌"}</span><div><strong>{model.name}</strong><code>{model.promptVendor} · {model.modelName}</code></div><div className="ai-model-badges">{!model.hasApiKey && <em>{english ? "Missing credential" : "缺少凭据"}</em>}{model.supportsImages && <i>{english ? "Images" : "图片"}</i>}</div><label className="ai-model-switch"><input aria-label={`${model.name} ${english ? "Use for Tasks" : "用于任务"}`} checked={value.taskEnabled} disabled={disabled} onChange={(event) => onChange({ taskEnabled: event.target.checked })} type="checkbox" /><span /></label></header><div className="ai-model-fields"><label className="is-wide"><span>{english ? "Task Usage" : "任务用途"}</span><input disabled={!value.taskEnabled || disabled} onChange={(event) => onChange({ taskUsageScenario: event.target.value })} placeholder={english ? "Coding, analysis, visual understanding…" : "例如：代码实现、分析、视觉理解"} value={value.taskUsageScenario} /></label><label><span>Thinking</span><select disabled={!value.taskEnabled || disabled || !model.supportsReasoning} onChange={(event) => onChange({ taskThinkingLevel: event.target.value })} value={value.taskThinkingLevel}><option value="">{english ? "Default" : "默认"}</option>{model.thinkingLevels.map((level) => <option key={level} value={level}>{thinkingLabel(level, english)}</option>)}</select></label><label><span>Temperature</span><input disabled={!value.taskEnabled || disabled} inputMode="decimal" onChange={(event) => onChange({ temperature: event.target.value })} placeholder="0–2" value={value.temperature} /></label><label><span>Max Tokens</span><input disabled={!value.taskEnabled || disabled} inputMode="numeric" onChange={(event) => onChange({ maxOutputTokens: event.target.value })} placeholder={english ? "Optional" : "可选"} value={value.maxOutputTokens} /></label></div></article>;
+function ModelRow({ english, model, value, disabled, onChange }: {
+  english: boolean;
+  model: AiModelConfig;
+  value: AiModelDraft;
+  disabled: boolean;
+  onChange(patch: Partial<AiModelDraft>): void;
+}) {
+  return (
+    <article className="ai-model-row">
+      <header>
+        <span aria-hidden="true">{model.supportsReasoning ? "✦" : "◌"}</span>
+        <div>
+          <strong>{model.name}</strong>
+          <code>{model.promptVendor} · {model.modelName}</code>
+        </div>
+        <div className="ai-model-badges">
+          {!model.enabled && <em>{english ? "Disabled" : "已停用"}</em>}
+          {!model.hasApiKey && <em>{english ? "Missing credential" : "缺少凭据"}</em>}
+          {model.supportsImages && <i>{english ? "Images" : "图片"}</i>}
+        </div>
+      </header>
+      <div className="ai-model-fields">
+        <label>
+          <span>{english ? "Default reasoning" : "默认推理强度"}</span>
+          <select disabled={disabled || !model.supportsReasoning} onChange={(event) => onChange({ taskThinkingLevel: event.target.value })} value={value.taskThinkingLevel}>
+            <option value="">{english ? "Default" : "默认"}</option>
+            {model.thinkingLevels.map((level) => <option key={level} value={level}>{thinkingLabel(level, english)}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Temperature</span>
+          <input disabled={disabled} inputMode="decimal" onChange={(event) => onChange({ temperature: event.target.value })} placeholder="0–2" value={value.temperature} />
+        </label>
+        <label>
+          <span>Max Tokens</span>
+          <input disabled={disabled} inputMode="numeric" onChange={(event) => onChange({ maxOutputTokens: event.target.value })} placeholder={english ? "Optional" : "可选"} value={value.maxOutputTokens} />
+        </label>
+      </div>
+    </article>
+  );
 }
 
 function ProviderManager({ english, port, providers, disabled, onClose }: { english: boolean; ownerUserId: string; port: AiModelSettingsPort; providers: AiModelProvider[]; disabled: boolean; onClose(): void }) {

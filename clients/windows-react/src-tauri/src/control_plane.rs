@@ -42,7 +42,7 @@ const MAIN_CHAT_PROFILE: &str = "main_chat";
 const TASK_EXECUTION_PROFILE: &str = "task_execution";
 const TASK_POLICY_PROFILE: &str = "task_policy_internal";
 const EXECUTION_AGENT_KEY: &str = "local_agent_execution_agent";
-const WINDOWS_CAPABILITY_SCHEMA: &str = "windows-host-agent-plugin-skill-runtime-v22";
+const WINDOWS_CAPABILITY_SCHEMA: &str = "windows-host-agent-plugin-skill-runtime-v23";
 const MAX_TASK_ITERATIONS: u32 = 600;
 
 const MAIN_CHAT_INSTRUCTIONS: &str = include_str!(
@@ -300,6 +300,8 @@ async fn refresh_from_gateway(
                 && model.enabled
                 && model.has_api_key
                 && !model.model.trim().is_empty()
+                && chatos_service_runtime::model_workload::ModelWorkload::for_model(&model.model)
+                    == chatos_service_runtime::model_workload::ModelWorkload::Chat
         })
         .collect::<Vec<_>>();
     if selectable.is_empty() {
@@ -324,7 +326,6 @@ async fn refresh_from_gateway(
     let mut refreshed_variables = BTreeSet::new();
     let mut snapshots = Vec::new();
     let mut model_options = Vec::new();
-    let mut task_enabled_refs = Vec::new();
     let mut skipped_invalid_models = 0usize;
     for (item, resolved) in selectable.into_iter().zip(resolved) {
         if item.id != resolved.id {
@@ -352,9 +353,6 @@ async fn refresh_from_gateway(
             &credential,
         )?;
         environment.insert(variable, credential);
-        if item.task_enabled.unwrap_or(item.enabled) {
-            task_enabled_refs.push(snapshot.model_config_ref.clone());
-        }
         publish_model(host, snapshot.clone()).await?;
         snapshots.push(snapshot);
         model_options.push(option);
@@ -370,7 +368,6 @@ async fn refresh_from_gateway(
         host,
         owner_user_id,
         &capability.policy_revision,
-        &task_enabled_refs,
         task_max_iterations,
     )
     .await?;

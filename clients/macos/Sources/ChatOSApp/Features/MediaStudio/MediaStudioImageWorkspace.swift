@@ -376,18 +376,6 @@ extension MediaStudioView {
                     }
                 }
                 .buttonStyle(.plain)
-
-                if let selected = viewModel.selectedModel, !selected.taskEnabled {
-                    Label(
-                        appModel.localized(
-                            "未用于任务，但仍可用于独立创作",
-                            english: "Not used for tasks, but available for creation"
-                        ),
-                        systemImage: "info.circle"
-                    )
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                }
             }
         }
     }

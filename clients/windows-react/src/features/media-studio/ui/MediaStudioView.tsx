@@ -615,7 +615,6 @@ function GenerationSettings({
   onChooseHistory(): void;
 }) {
   const state = useMediaStudioStore();
-  const selectedModel = state.imageModels.find((model) => model.id === state.selectedModelId);
   const canGenerate = canGenerateMediaStudioImage(state);
 
   return (
@@ -653,9 +652,6 @@ function GenerationSettings({
                 ))}
               </select>
             </div>
-          )}
-          {selectedModel && !selectedModel.taskEnabled && (
-            <small className="media-field-note">ⓘ 未用于任务，但仍可用于独立创作</small>
           )}
         </Field>
 

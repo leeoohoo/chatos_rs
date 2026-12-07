@@ -10,12 +10,10 @@ export const aiModelConfigSchema = z.object({
   promptVendor: z.string().min(1),
   baseUrl: z.string(),
   modelName: z.string().min(1),
-  taskUsageScenario: optionalText,
   taskThinkingLevel: optionalText,
   temperature: z.number().nullable(),
   maxOutputTokens: z.number().int().positive().nullable(),
   enabled: z.boolean(),
-  taskEnabled: z.boolean(),
   hasApiKey: z.boolean(),
   supportsImages: z.boolean(),
   supportsReasoning: z.boolean(),
@@ -72,11 +70,9 @@ export interface AiModelProviderDraft {
 
 export interface AiModelDraft {
   id: string;
-  taskUsageScenario: string;
   taskThinkingLevel: string;
   temperature: string;
   maxOutputTokens: string;
-  taskEnabled: boolean;
 }
 
 export interface AiModelConfigurationDraft extends AiModelDefaults {
@@ -88,11 +84,9 @@ export function configurationDraft(snapshot: AiModelSettingsSnapshot): AiModelCo
     ...snapshot.settings,
     modelDrafts: Object.fromEntries(snapshot.models.map((model) => [model.id, {
       id: model.id,
-      taskUsageScenario: model.taskUsageScenario ?? "",
       taskThinkingLevel: model.taskThinkingLevel ?? "",
       temperature: model.temperature?.toString() ?? "",
       maxOutputTokens: model.maxOutputTokens?.toString() ?? "",
-      taskEnabled: model.taskEnabled,
     }])),
   };
 }
@@ -119,7 +113,7 @@ export function validateConfigurationDraft(
   }
   for (const model of models) {
     const item = draft.modelDrafts[model.id];
-    if (!item) return `${model.name} 的任务配置缺失。`;
+    if (!item) return `${model.name} 的模型配置缺失。`;
     const temperature = item.temperature.trim();
     if (temperature) {
       const value = Number(temperature);

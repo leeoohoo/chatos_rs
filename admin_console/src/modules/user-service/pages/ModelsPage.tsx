@@ -16,7 +16,6 @@ import {
   Row,
   Select,
   Space,
-  Switch,
   Table,
   Tag,
   Typography,
@@ -43,9 +42,7 @@ import { UserOptionSelect } from './UserOptionSelect';
 
 const ModelProviderDrawer = lazy(() => import('./models/ModelProviderDrawer').then((module) => ({ default: module.ModelProviderDrawer })));
 
-type ModelTaskPreferencesDraft = {
-  task_enabled: boolean;
-  task_usage_scenario: string;
+type ModelParametersDraft = {
   task_thinking_level?: string;
   temperature?: number;
   max_output_tokens?: number;
@@ -70,8 +67,8 @@ export function ModelsPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<UserModelProviderRecord | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string | undefined>(currentUser.id);
-  const [modelTaskDrafts, setModelTaskDrafts] = useState<
-    Record<string, ModelTaskPreferencesDraft>
+  const [modelParameterDrafts, setModelParameterDrafts] = useState<
+    Record<string, ModelParametersDraft>
   >({});
   const [form] = Form.useForm<ProviderFormValues>();
 
@@ -95,9 +92,9 @@ export function ModelsPage() {
 
   useEffect(() => {
     const nextDrafts = Object.fromEntries(
-      (modelConfigsQuery.data || []).map((model) => [model.id, taskPreferencesDraft(model)]),
+      (modelConfigsQuery.data || []).map((model) => [model.id, modelParametersDraft(model)]),
     );
-    setModelTaskDrafts(nextDrafts);
+    setModelParameterDrafts(nextDrafts);
   }, [modelConfigsQuery.data]);
 
   const modelSettingsQuery = useQuery({
@@ -139,11 +136,9 @@ export function ModelsPage() {
     onError: showError,
   });
 
-  const updateModelTaskPreferencesMutation = useMutation({
-    mutationFn: ({ id, draft }: { id: string; draft: ModelTaskPreferencesDraft }) =>
+  const updateModelParametersMutation = useMutation({
+    mutationFn: ({ id, draft }: { id: string; draft: ModelParametersDraft }) =>
       api.updateModelConfig(id, {
-        task_enabled: draft.task_enabled,
-        task_usage_scenario: draft.task_usage_scenario.trim(),
         task_thinking_level: draft.task_thinking_level || '',
         temperature: draft.temperature,
         clear_temperature: draft.temperature == null,
@@ -157,11 +152,11 @@ export function ModelsPage() {
         (items) =>
           items?.map((item) => (item.id === result.id ? { ...item, ...result } : item)),
       );
-      setModelTaskDrafts((current) => ({
+      setModelParameterDrafts((current) => ({
         ...current,
-        [result.id]: taskPreferencesDraft(result),
+        [result.id]: modelParametersDraft(result),
       }));
-      message.success('任务模型偏好已保存');
+      message.success('模型参数已保存');
       await queryClient.invalidateQueries({ queryKey: ['user-service', 'model-configs'] });
     },
     onError: showError,
@@ -305,11 +300,11 @@ export function ModelsPage() {
     );
   }
 
-  function updateModelTaskDraft(
+  function updateModelParameterDraft(
     modelId: string,
-    patch: Partial<ModelTaskPreferencesDraft>,
+    patch: Partial<ModelParametersDraft>,
   ) {
-    setModelTaskDrafts((current) => {
+    setModelParameterDrafts((current) => {
       const model = currentConfigs.find((item) => item.id === modelId);
       if (!model) {
         return current;
@@ -317,7 +312,7 @@ export function ModelsPage() {
       return {
         ...current,
         [modelId]: {
-          ...(current[modelId] || taskPreferencesDraft(model)),
+          ...(current[modelId] || modelParametersDraft(model)),
           ...patch,
         },
       };
@@ -444,14 +439,7 @@ export function ModelsPage() {
         </Space>
       </Card>
 
-      <Card
-        title="任务模型偏好"
-        extra={
-          <Typography.Text type="secondary">
-            用途可不填；ChatOS AI 会结合模型能力和自己的经验选择。
-          </Typography.Text>
-        }
-      >
+      <Card title="模型参数">
         {modelConfigsQuery.isLoading ? (
           <Typography.Text type="secondary">正在加载模型…</Typography.Text>
         ) : currentConfigs.length === 0 ? (
@@ -459,10 +447,10 @@ export function ModelsPage() {
         ) : (
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
             {currentConfigs.map((model) => {
-              const draft = modelTaskDrafts[model.id] || taskPreferencesDraft(model);
+              const draft = modelParameterDrafts[model.id] || modelParametersDraft(model);
               const saving =
-                updateModelTaskPreferencesMutation.isPending &&
-                updateModelTaskPreferencesMutation.variables?.id === model.id;
+                updateModelParametersMutation.isPending &&
+                updateModelParametersMutation.variables?.id === model.id;
               return (
                 <Card
                   key={model.id}
@@ -485,20 +473,13 @@ export function ModelsPage() {
                       ) : null}
                       {!model.enabled ? <Tag color="warning">模型已停用</Tag> : null}
                       <ModelCapabilityTags record={model} showEnabled={false} />
-                      <Typography.Text>用于任务</Typography.Text>
-                      <Switch
-                        checked={draft.task_enabled}
-                        onChange={(taskEnabled) =>
-                          updateModelTaskDraft(model.id, { task_enabled: taskEnabled })
-                        }
-                      />
                       <Button
                         type="primary"
                         size="small"
                         icon={<SaveOutlined />}
                         loading={saving}
                         onClick={() =>
-                          updateModelTaskPreferencesMutation.mutate({ id: model.id, draft })
+                          updateModelParametersMutation.mutate({ id: model.id, draft })
                         }
                       >
                         保存
@@ -507,19 +488,6 @@ export function ModelsPage() {
                   }
                 >
                   <Row gutter={[16, 12]} align="bottom">
-                    <Col xs={24} lg={8}>
-                      <Typography.Text type="secondary">任务用途</Typography.Text>
-                      <Input
-                        value={draft.task_usage_scenario}
-                        placeholder="例如：代码实现、分析、视觉理解"
-                        maxLength={500}
-                        onChange={(event) =>
-                          updateModelTaskDraft(model.id, {
-                            task_usage_scenario: event.target.value,
-                          })
-                        }
-                      />
-                    </Col>
                     <Col xs={24} sm={8} lg={5}>
                       <Typography.Text type="secondary">默认 Thinking</Typography.Text>
                       <Select
@@ -527,7 +495,7 @@ export function ModelsPage() {
                         options={TASK_THINKING_LEVEL_OPTIONS}
                         style={{ width: '100%' }}
                         onChange={(taskThinkingLevel) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             task_thinking_level: taskThinkingLevel || undefined,
                           })
                         }
@@ -544,7 +512,7 @@ export function ModelsPage() {
                         placeholder="默认"
                         style={{ width: '100%' }}
                         onChange={(temperature) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             temperature: temperature ?? undefined,
                           })
                         }
@@ -560,7 +528,7 @@ export function ModelsPage() {
                         placeholder="默认"
                         style={{ width: '100%' }}
                         onChange={(maxOutputTokens) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             max_output_tokens: maxOutputTokens ?? undefined,
                           })
                         }
@@ -595,10 +563,8 @@ export function ModelsPage() {
   );
 }
 
-function taskPreferencesDraft(model: UserModelConfigRecord): ModelTaskPreferencesDraft {
+function modelParametersDraft(model: UserModelConfigRecord): ModelParametersDraft {
   return {
-    task_enabled: model.task_enabled,
-    task_usage_scenario: model.task_usage_scenario || '',
     task_thinking_level: model.task_thinking_level || undefined,
     temperature: model.temperature ?? undefined,
     max_output_tokens: model.max_output_tokens ?? undefined,

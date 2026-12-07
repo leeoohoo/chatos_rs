@@ -76,25 +76,3 @@ public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
         self.supportsReasoning = supportsReasoning
     }
 }
-
-public struct LocalConnectorModelConfigUpdate: Codable, Sendable, Equatable {
-    public var taskUsageScenario: String?
-    public var taskThinkingLevel: String?
-    public var temperature: Double?
-    public var maxOutputTokens: Int?
-    public var taskEnabled: Bool
-
-    public init(
-        taskUsageScenario: String?,
-        taskThinkingLevel: String?,
-        temperature: Double?,
-        maxOutputTokens: Int?,
-        taskEnabled: Bool
-    ) {
-        self.taskUsageScenario = taskUsageScenario
-        self.taskThinkingLevel = taskThinkingLevel
-        self.temperature = temperature
-        self.maxOutputTokens = maxOutputTokens
-        self.taskEnabled = taskEnabled
-    }
-}

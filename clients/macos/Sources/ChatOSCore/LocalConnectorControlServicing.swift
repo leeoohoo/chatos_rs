@@ -55,7 +55,6 @@ public protocol LocalConnectorControlServicing:
     func updateModelProvider(id: String, draft: LocalConnectorModelProviderDraft) async throws
     func refreshModelProvider(id: String) async throws
     func deleteModelProvider(id: String) async throws
-    func updateModelConfig(id: String, update: LocalConnectorModelConfigUpdate) async throws
     func updateModelSettings(_ settings: LocalConnectorModelSettings) async throws
     func fetchSandboxBackends() async throws -> [LocalConnectorSandboxBackend]
     func fetchSandboxSettings() async throws -> LocalConnectorSandboxSettings
@@ -168,7 +167,6 @@ public extension LocalConnectorControlServicing {
     func updateModelProvider(id: String, draft: LocalConnectorModelProviderDraft) async throws {}
     func refreshModelProvider(id: String) async throws {}
     func deleteModelProvider(id: String) async throws {}
-    func updateModelConfig(id: String, update: LocalConnectorModelConfigUpdate) async throws {}
     func updateModelSettings(_ settings: LocalConnectorModelSettings) async throws {}
     func requestPluginPermission(pluginID: String, permissionID: String) async throws {
         _ = try await requestSystemPermission(id: permissionID)

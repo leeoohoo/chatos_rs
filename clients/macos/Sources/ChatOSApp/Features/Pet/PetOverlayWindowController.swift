@@ -79,7 +79,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
             ),
             modelProvider: { [weak model] in
                 guard let model else { throw CancellationError() }
-                return try await model.localConnectorControl.availableModels(scope: .general)
+                return try await model.localConnectorControl.availableModels()
             }
         )
         self.notepadViewModel = NotepadViewModel(service: model.notepadService)

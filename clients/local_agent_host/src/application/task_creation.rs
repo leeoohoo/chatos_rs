@@ -59,8 +59,9 @@ pub(in crate::application) struct RequiredTaskPolicy {
     pub(super) plugin_components: Vec<TaskPluginHint>,
     #[serde(default)]
     pub(super) plugin_release_snapshots: Option<Vec<TaskPluginReleaseSnapshot>>,
-    #[serde(default)]
-    pub(super) allowed_model_config_ids: Option<Vec<String>>,
+    // Capability policies persisted by older clients can still contain this list.
+    #[serde(default, rename = "allowed_model_config_ids")]
+    _legacy_allowed_model_ids: Option<Vec<String>>,
 }
 
 impl RequiredTaskPolicy {
@@ -208,8 +209,9 @@ pub(in crate::application) struct CreateTaskItem {
     pub(in crate::application) selected_attachments: Vec<LocalConversationAttachmentSpec>,
     #[serde(default)]
     input_payload: Value,
-    #[serde(default)]
-    default_model_config_id: Option<String>,
+    // Older tool calls can still include the retired model override.
+    #[serde(default, rename = "default_model_config_id", skip_serializing)]
+    _legacy_model_override: Option<String>,
     #[serde(default)]
     thinking_level: Option<String>,
     pub(in crate::application) requires_execution: bool,

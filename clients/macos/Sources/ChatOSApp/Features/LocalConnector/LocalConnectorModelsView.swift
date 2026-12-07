@@ -9,35 +9,17 @@ struct LocalConnectorModelsView: View {
         commandApprovalModelConfigID: nil,
         commandApprovalThinkingLevel: nil
     )
-    @State private var taskDrafts: [String: LocalConnectorTaskModelDraft] = [:]
     @State private var showingProviderManager = false
-    @State private var validationMessage: String?
 
     var body: some View {
         SettingsGroupedPage {
             actionBar
-            if let validationMessage {
-                LocalConnectorCard(
-                    model.localized("配置检查", english: "Configuration Check"),
-                    systemImage: "exclamationmark.triangle.fill"
-                ) {
-                    Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.callout)
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
             if let catalog = viewModel.modelCatalog {
                 LocalConnectorModelDefaultsSection(
                     models: catalog.items,
                     settings: $settingsDraft
                 )
                 retrySection
-                LocalConnectorTaskModelsSection(
-                    models: catalog.items,
-                    drafts: $taskDrafts
-                )
             } else if viewModel.isLoading {
                 LocalConnectorCard(
                     model.localized("模型配置", english: "Model Configuration"),
@@ -119,9 +101,11 @@ struct LocalConnectorModelsView: View {
                     viewModel.loadModels(refresh: true)
                 }
                 Spacer()
-                Button(model.localized("保存全部", english: "Save All"), systemImage: "checkmark") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.isPerformingAction || viewModel.modelCatalog == nil)
+                Button(model.localized("保存", english: "Save"), systemImage: "checkmark") {
+                    viewModel.saveModelSettings(settingsDraft)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(viewModel.isPerformingAction || viewModel.modelCatalog == nil)
             }
         }
     }
@@ -171,23 +155,5 @@ struct LocalConnectorModelsView: View {
     private func synchronizeDrafts(with catalog: LocalConnectorModelCatalog?) {
         guard let catalog else { return }
         settingsDraft = catalog.settings
-        taskDrafts = Dictionary(uniqueKeysWithValues: catalog.items.map {
-            ($0.id, LocalConnectorTaskModelDraft(model: $0))
-        })
-        validationMessage = nil
     }
-
-    private func save() {
-        guard let catalog = viewModel.modelCatalog else { return }
-        do {
-            let plan = try LocalConnectorModelSavePlan(
-                settings: settingsDraft, models: catalog.items, drafts: taskDrafts
-            )
-            validationMessage = nil
-            viewModel.saveModelConfiguration(settings: plan.settings, updates: plan.updates)
-        } catch {
-            validationMessage = error.localizedDescription
-        }
-    }
-
 }

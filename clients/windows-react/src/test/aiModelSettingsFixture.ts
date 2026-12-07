@@ -7,8 +7,8 @@ export function aiModelSettingsSnapshot(): AiModelSettingsSnapshot {
     models: [{
       id: "model-1", sourceProviderId: "provider-1", name: "GPT 5", provider: "gpt",
       promptVendor: "gpt", baseUrl: "https://api.example.com/v1", modelName: "gpt-5",
-      taskUsageScenario: "Coding", taskThinkingLevel: "medium", temperature: 0.7,
-      maxOutputTokens: 4096, enabled: true, taskEnabled: true, hasApiKey: true,
+      taskThinkingLevel: "medium", temperature: 0.7,
+      maxOutputTokens: 4096, enabled: true, hasApiKey: true,
       supportsImages: true, supportsReasoning: true, supportsResponses: true,
       thinkingLevels: ["none", "low", "medium", "high"],
     }],

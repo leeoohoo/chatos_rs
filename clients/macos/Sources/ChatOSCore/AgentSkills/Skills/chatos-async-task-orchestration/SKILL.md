@@ -63,7 +63,7 @@ Describe a Plugin Task in terms of the user-visible outcome, not an invented sto
 
 When program-bound `requirement_plan_context` exists, use only its current confirmed revision and the authority the user actually granted. A saved draft or submitted survey is not confirmation. Express Task-specific outputs and criteria rather than creating another plan snapshot. On a stale-plan rejection, return to the current plan instead of repeating the same call.
 
-Read [capabilities and plugins](references/capabilities-and-plugins.md) before choosing built-ins, model configuration, or Plugin hints. Never invent a capability, model, reasoning level, Plugin key, or release absent from the current schema/catalog.
+Read [capabilities and plugins](references/capabilities-and-plugins.md) before choosing built-ins, a reasoning level, or Plugin hints. Every Task inherits the Main Chat model. Never invent a capability, reasoning level, Plugin key, or release absent from the current schema/catalog.
 
 Choose capabilities separately for every Task. A capability needed by one phase does not belong on every phase: a browser used to reproduce and verify a UI defect normally does not belong on the code-only fix Task, and `CodeMaintainerWrite` never belongs on an independent verifier. Select `TerminalController` only on nodes that actually run commands. Keep read-only diagnosis and verification unable to mutate project files.
 

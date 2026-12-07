@@ -170,14 +170,7 @@ extension NativeLocalConnectorService {
             throw NativeLocalAgentBootstrapError.executionAgentUnavailable
         }
         let taskMaxIterations = UInt32(configuredTaskMaxIterations)
-        // Main Chat may use every enabled model with a valid credential. `taskEnabled`
-        // only controls whether create_task may bind that model to a background Task.
-        let configs = catalog.required.filter {
-            $0.isSelectable(for: .general)
-        }
-        let taskEnabledModelConfigIDs = Set(configs.compactMap {
-            $0.isSelectable(for: .taskCreation) ? $0.id : nil
-        })
+        let configs = catalog.required.filter { $0.isSelectableForChat }
         let settings = catalog.optional
         let token = try requireAccessToken()
         let gateway = gateway
@@ -217,15 +210,6 @@ extension NativeLocalConnectorService {
                 token: token,
                 id: config.id,
                 includeSecret: true
-            )
-        }
-        let taskModelChoices = resolvedConfigs.compactMap { model -> NativeLocalAgentMCPChoice? in
-            guard taskEnabledModelConfigIDs.contains(model.id) else { return nil }
-            let displayName = model.name.trimmedNonEmpty ?? model.model
-            let usage = model.taskUsageScenario?.trimmedNonEmpty.map { " - \($0)" } ?? ""
-            return .init(
-                value: model.id,
-                title: "\(displayName) (\(model.provider)/\(model.model))\(usage)"
             )
         }
         for resolved in resolvedConfigs {
@@ -295,10 +279,9 @@ extension NativeLocalConnectorService {
                     : []
             ))
         }
-        guard !snapshots.isEmpty else { throw NativeLocalAgentBootstrapError.noEnabledModel }
-        let defaultConversationModelConfigRef = snapshots.first(where: {
-            taskEnabledModelConfigIDs.contains($0.modelConfigRef)
-        })?.modelConfigRef ?? snapshots[0].modelConfigRef
+        guard let defaultConversationModelConfigRef = snapshots.first?.modelConfigRef else {
+            throw NativeLocalAgentBootstrapError.noEnabledModel
+        }
         if let memoryAccessToken = memoryAccessToken?.trimmedNonEmpty {
             environment["CHATOS_MEMORY_ACCESS_TOKEN"] = memoryAccessToken
         }
@@ -425,9 +408,6 @@ extension NativeLocalConnectorService {
         else { throw NativeLocalAgentBootstrapError.executionAgentUnavailable }
         let requiredPolicy = LocalAgentJSONValue.object([
             "max_iterations": .number(Double(max(1, taskMaxIterations))),
-            "allowed_model_config_ids": .array(
-                taskModelChoices.map(\.value).sorted().map(LocalAgentJSONValue.string)
-            ),
             "enabled_builtin_kinds": .array(requiredBuiltinKinds.sorted().map(LocalAgentJSONValue.string)),
             "external_mcp_config_ids": .array(requiredExternalIDs.sorted().map(LocalAgentJSONValue.string)),
             "plugin_components": .array(installedPlugins.filter {
@@ -468,7 +448,7 @@ extension NativeLocalConnectorService {
         )
         let mainTools = NativeLocalAgentPlatformToolCatalog.capabilityTools(
             pluginChoices: pluginChoices, builtinChoices: builtinChoices,
-            externalChoices: externalChoices, taskModelChoices: taskModelChoices
+            externalChoices: externalChoices
         )
         let taskTools = NativeLocalAgentPlatformToolCatalog.taskExecutionCapabilityTools(
             externalMCPConfigs: externalMCPConfigs

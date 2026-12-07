@@ -65,7 +65,7 @@ public struct LocalAgentBuilderService: Sendable {
     }
 
     static func modelOptions(from models: [LocalConnectorModelConfig]) -> [LocalAgentBuilderModelOption] {
-        LocalConnectorModelSelectionPolicy.models(from: models, scope: .general).map { model -> LocalAgentBuilderModelOption in
+        LocalConnectorModelSelectionPolicy.models(from: models).map { model -> LocalAgentBuilderModelOption in
             return .init(
                 id: model.id,
                 name: model.name,

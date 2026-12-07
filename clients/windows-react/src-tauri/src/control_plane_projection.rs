@@ -240,7 +240,6 @@ pub(super) async fn publish_capabilities(
     host: &mut ManagedHost,
     owner_user_id: &str,
     gateway_revision: &str,
-    task_enabled_refs: &[String],
     task_max_iterations: u32,
 ) -> Result<(), String> {
     let revision = capability_revision(gateway_revision);
@@ -254,7 +253,6 @@ pub(super) async fn publish_capabilities(
     };
     let task_policy = json!({
         "max_iterations": task_max_iterations,
-        "allowed_model_config_ids": task_enabled_refs,
         "enabled_builtin_kinds": ["CodeMaintainerRead", "CodeMaintainerWrite", "TerminalController"],
         "external_mcp_config_ids": [],
         "plugin_components": [],

@@ -33,12 +33,10 @@ struct AiModelConfig {
     prompt_vendor: String,
     base_url: String,
     model_name: String,
-    task_usage_scenario: Option<String>,
     task_thinking_level: Option<String>,
     temperature: Option<f64>,
     max_output_tokens: Option<i64>,
     enabled: bool,
-    task_enabled: bool,
     has_api_key: bool,
     supports_images: bool,
     supports_reasoning: bool,
@@ -113,11 +111,9 @@ pub struct SaveAiModelConfigurationInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct AiModelConfigUpdateInput {
     id: String,
-    task_usage_scenario: Option<String>,
     task_thinking_level: Option<String>,
     temperature: Option<f64>,
     max_output_tokens: Option<i64>,
-    task_enabled: bool,
 }
 
 #[tauri::command]
@@ -239,13 +235,11 @@ pub async fn save_ai_model_configuration(
 
     for update in &input.model_updates {
         let request = GatewayModelConfigMutation {
-            task_usage_scenario: update.task_usage_scenario.as_deref(),
             task_thinking_level: update.task_thinking_level.as_deref(),
             temperature: update.temperature,
             clear_temperature: update.temperature.is_none(),
             max_output_tokens: update.max_output_tokens,
             clear_max_output_tokens: update.max_output_tokens.is_none(),
-            task_enabled: update.task_enabled,
         };
         authentication
             .update_model_config_for_owner(&input.owner_user_id, &update.id, &request)
@@ -342,12 +336,10 @@ fn project_model(model: GatewayManagedModelConfig) -> AiModelConfig {
         prompt_vendor,
         base_url: model.base_url.unwrap_or_default(),
         model_name: model.model,
-        task_usage_scenario: model.task_usage_scenario,
         task_thinking_level: model.task_thinking_level,
         temperature: model.temperature,
         max_output_tokens: model.max_output_tokens,
         enabled: model.enabled,
-        task_enabled: model.task_enabled.unwrap_or(model.enabled),
         has_api_key: model.has_api_key,
         supports_images: model.supports_images,
         supports_reasoning: model.supports_reasoning,
@@ -469,7 +461,6 @@ fn validate_configuration_input(
         if !seen.insert(update.id.clone()) {
             return Err("模型更新列表包含重复项目。".into());
         }
-        update.task_usage_scenario = optional_text(update.task_usage_scenario.take())?;
         update.task_thinking_level = optional_identifier(update.task_thinking_level.take())?;
         if update
             .temperature
@@ -639,15 +630,6 @@ fn required_text(field: &str, value: String) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-fn optional_text(value: Option<String>) -> Result<Option<String>, String> {
-    let Some(value) = value else { return Ok(None) };
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    required_text("text", value.to_owned()).map(Some)
-}
-
 fn trimmed_non_empty(value: String) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
@@ -667,12 +649,10 @@ mod tests {
             prompt_vendor: Some("gpt".into()),
             model: "gpt-5".into(),
             base_url: Some("https://example.com/v1".into()),
-            task_usage_scenario: None,
             task_thinking_level: Some("medium".into()),
             temperature: None,
             max_output_tokens: None,
             enabled,
-            task_enabled: Some(true),
             has_api_key,
             supports_images: true,
             supports_reasoning: true,
@@ -738,11 +718,9 @@ mod tests {
             approval_thinking_level: None,
             model_updates: vec![AiModelConfigUpdateInput {
                 id: "model-1".into(),
-                task_usage_scenario: None,
                 task_thinking_level: None,
                 temperature: Some(2.1),
                 max_output_tokens: None,
-                task_enabled: true,
             }],
         };
         assert!(validate_configuration_input(invalid_temperature).is_err());

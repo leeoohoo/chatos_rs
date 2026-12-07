@@ -119,11 +119,6 @@ pub fn task_model_tools() -> Vec<Value> {
                         "items": {"type": "string"},
                         "uniqueItems": true
                     },
-                    "default_model_config_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional explicit model configuration id for this Task. When omitted, inherit the model selected for the current Main Chat."
-                    },
                     "thinking_level": thinking_level_override_schema(),
                     "requires_execution": {
                         "type": "boolean",
@@ -437,11 +432,6 @@ fn create_task_item_schema() -> Value {
                 "type": "array",
                 "items": {"type": "string"},
                 "uniqueItems": true
-            },
-            "default_model_config_id": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Optional explicit model configuration id for this Task. When omitted, inherit the model selected for the current Main Chat."
             },
             "thinking_level": thinking_level_override_schema(),
             "requires_execution": {"type": "boolean"},

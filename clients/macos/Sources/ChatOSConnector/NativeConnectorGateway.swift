@@ -103,19 +103,6 @@ struct NativeConnectorGateway: Sendable {
         )
     }
 
-    func updateModelConfig(
-        token: String,
-        id: String,
-        update: LocalConnectorModelConfigUpdate
-    ) async throws -> GatewayModelConfigDTO {
-        try await request(
-            "/api/model-configs/\(id.urlPathEncoded)",
-            token: token,
-            method: "PATCH",
-            body: GatewayModelConfigUpdateRequest(update: update)
-        )
-    }
-
     func modelSettings(token: String) async throws -> GatewayModelSettingsDTO {
         try await request("/api/model-configs/settings", token: token)
     }
@@ -618,36 +605,6 @@ struct GatewayModelProviderMutationRequest: Encodable {
         case supportsImages = "supports_images"
         case supportsReasoning = "supports_reasoning"
         case supportsResponses = "supports_responses"
-    }
-}
-
-private struct GatewayModelConfigUpdateRequest: Encodable {
-    var taskUsageScenario: String?
-    var taskThinkingLevel: String?
-    var temperature: Double?
-    var clearTemperature: Bool
-    var maxOutputTokens: Int?
-    var clearMaxOutputTokens: Bool
-    var taskEnabled: Bool
-
-    init(update: LocalConnectorModelConfigUpdate) {
-        taskUsageScenario = update.taskUsageScenario
-        taskThinkingLevel = update.taskThinkingLevel
-        temperature = update.temperature
-        clearTemperature = update.temperature == nil
-        maxOutputTokens = update.maxOutputTokens
-        clearMaxOutputTokens = update.maxOutputTokens == nil
-        taskEnabled = update.taskEnabled
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case taskEnabled = "task_enabled"
-        case temperature
-        case taskUsageScenario = "task_usage_scenario"
-        case taskThinkingLevel = "task_thinking_level"
-        case clearTemperature = "clear_temperature"
-        case maxOutputTokens = "max_output_tokens"
-        case clearMaxOutputTokens = "clear_max_output_tokens"
     }
 }
 

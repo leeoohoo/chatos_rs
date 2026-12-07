@@ -192,18 +192,6 @@ impl LocalAgentRuntime {
         Ok(self.store.get_task_graph(owner_user_id, graph_id).await?)
     }
 
-    pub async fn latest_model_config_for_task(
-        &self,
-        owner_user_id: &str,
-        model_config_ref: &str,
-    ) -> Result<Option<chatos_local_agent_protocol::LocalModelConfigSnapshot>, LocalAgentRuntimeError>
-    {
-        Ok(self
-            .store
-            .get_latest_model_config_snapshot(owner_user_id, model_config_ref)
-            .await?)
-    }
-
     pub(super) async fn create_task_graph(
         &self,
         idempotency: &IdempotentCommand,

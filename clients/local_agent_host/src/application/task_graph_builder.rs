@@ -3,7 +3,6 @@
 
 use super::super::{CreateTaskArgs, CreateTasksArgs};
 use crate::application::{
-    task_model_policy::resolve_task_model,
     task_tool_source_context::{source_conversation_context, source_user_message},
     task_tool_support::*,
 };
@@ -11,7 +10,6 @@ use chatos_local_agent_protocol::{
     CreateTaskGraphCommand, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
     LocalTaskDependency, LocalTaskSpec,
 };
-use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -28,7 +26,6 @@ pub(in crate::application::task_tools) fn create_single_graph(
     invocation: &LocalAgentToolInvocationRecord,
     parent: &LocalAgentRunRecord,
     args: CreateTaskArgs,
-    model: (String, String),
     max_iterations: u32,
 ) -> Result<CreateTaskGraphCommand, String> {
     let requirement_refs = args
@@ -65,8 +62,8 @@ pub(in crate::application::task_tools) fn create_single_graph(
             task_id: format!("local-task-{}-1", invocation.invocation_id),
             title: args.title,
             profile_key: "task_execution".to_string(),
-            model_config_ref: model.0,
-            model_config_revision: model.1,
+            model_config_ref: parent.model_config_ref.clone(),
+            model_config_revision: parent.model_config_revision.clone(),
             capability_policy_revision: parent.capability_policy_revision.clone(),
             input: json!({
                 "task_kind": args.task_kind,
@@ -118,13 +115,11 @@ pub(in crate::application::task_tools) fn create_single_graph(
     })
 }
 
-pub(in crate::application::task_tools) async fn create_batch_graph(
-    runtime: &LocalAgentRuntime,
+pub(in crate::application::task_tools) fn create_batch_graph(
     invocation: &LocalAgentToolInvocationRecord,
     parent: &LocalAgentRunRecord,
     args: CreateTasksArgs,
     max_iterations: u32,
-    allowed_model_config_ids: Option<&[String]>,
 ) -> Result<CreateBatchPlan, String> {
     if args.tasks.len() < 2 || args.tasks.len() > 50 {
         return Err("tasks must contain 2..=50 items".to_string());
@@ -193,13 +188,6 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
             .filter(|reference| !item.requirement_refs.contains(reference))
             .cloned()
             .collect::<Vec<_>>();
-        let model = resolve_task_model(
-            runtime,
-            parent,
-            item.default_model_config_id.as_deref(),
-            allowed_model_config_ids,
-        )
-        .await?;
         let enabled_builtin_kinds =
             validated_builtin_kinds(item.requires_execution, item.enabled_builtin_kinds)?;
         validate_git_evidence_capability(item.git_evidence.is_some(), &enabled_builtin_kinds)?;
@@ -238,8 +226,8 @@ pub(in crate::application::task_tools) async fn create_batch_graph(
             task_id,
             title: item.title,
             profile_key: "task_execution".to_string(),
-            model_config_ref: model.0,
-            model_config_revision: model.1,
+            model_config_ref: parent.model_config_ref.clone(),
+            model_config_revision: parent.model_config_revision.clone(),
             capability_policy_revision: parent.capability_policy_revision.clone(),
             input: json!({
                 "prompt": prompt,

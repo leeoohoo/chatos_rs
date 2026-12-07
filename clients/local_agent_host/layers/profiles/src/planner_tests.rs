@@ -1021,7 +1021,7 @@ fn local_task_tools_keep_request_scoped_plugin_and_external_mcp_choices() {
 }
 
 #[tokio::test]
-async fn main_chat_model_request_preserves_task_model_catalog_and_reasoning_policy() {
+async fn main_chat_model_request_omits_legacy_task_model_choice_and_preserves_reasoning_policy() {
     struct TaskChoiceResolver(Vec<Value>);
     #[async_trait]
     impl LocalCapabilityResolver for TaskChoiceResolver {
@@ -1037,15 +1037,6 @@ async fn main_chat_model_request_preserves_task_model_catalog_and_reasoning_poli
             })
         }
     }
-    let model_schema = json!({
-        "type": "string",
-        "enum": ["model-simple", "model-complex"],
-        "oneOf": [
-            {"const": "model-simple", "title": "Luna - simple tasks"},
-            {"const": "model-complex", "title": "Sol - complex tasks"}
-        ],
-        "x-enum-labels": ["Luna - simple tasks", "Sol - complex tasks"]
-    });
     let thinking_schema = json!({
         "type": "string", "enum": ["low", "medium", "high"]
     });
@@ -1065,11 +1056,11 @@ async fn main_chat_model_request_preserves_task_model_catalog_and_reasoning_poli
             }}
         });
         let properties = tool.pointer_mut(pointer).unwrap().as_object_mut().unwrap();
-        properties.insert("default_model_config_id".into(), model_schema.clone());
+        properties.insert("default_model_config_id".into(), json!({"type": "string"}));
         properties.insert("thinking_level".into(), thinking_schema.clone());
         controlled.push(tool.clone());
         let properties = tool.pointer_mut(pointer).unwrap().as_object_mut().unwrap();
-        properties.insert("default_model_config_id".into(), json!({"type": "string"}));
+        properties.remove("default_model_config_id");
         properties.insert("thinking_level".into(), json!({"type": "string"}));
         properties.insert(
             "objective".into(),
@@ -1093,7 +1084,7 @@ async fn main_chat_model_request_preserves_task_model_catalog_and_reasoning_poli
         "/parameters/properties/tasks/items/properties",
     ]) {
         let properties = tool.pointer(pointer).unwrap();
-        assert_eq!(properties["default_model_config_id"], model_schema);
+        assert!(properties.get("default_model_config_id").is_none());
         assert_eq!(properties["thinking_level"], thinking_schema);
         assert_eq!(properties["objective"]["minLength"], 1);
     }

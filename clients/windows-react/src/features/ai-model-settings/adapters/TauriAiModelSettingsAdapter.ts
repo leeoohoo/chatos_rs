@@ -22,11 +22,9 @@ export class TauriAiModelSettingsAdapter implements AiModelSettingsPort {
         approvalThinkingLevel: draft.approvalThinkingLevel,
         modelUpdates: Object.values(draft.modelDrafts).map((model) => ({
           id: model.id,
-          taskUsageScenario: model.taskUsageScenario.trim() || null,
           taskThinkingLevel: model.taskThinkingLevel || null,
           temperature: model.temperature.trim() ? Number(model.temperature) : null,
           maxOutputTokens: model.maxOutputTokens.trim() ? Number(model.maxOutputTokens) : null,
-          taskEnabled: model.taskEnabled,
         })),
       },
     }));

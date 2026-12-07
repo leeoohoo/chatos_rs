@@ -536,31 +536,20 @@ final class LocalConnectorControlCenterViewModel: ObservableObject {
         }
     }
 
-    func availableTaskModels() async throws -> [LocalConnectorModelConfig] {
-        try await availableModels(scope: .taskCreation)
-    }
-
-    func availableModels(scope: LocalConnectorModelSelectionScope) async throws -> [LocalConnectorModelConfig] {
+    func availableModels() async throws -> [LocalConnectorModelConfig] {
         if let modelCatalog {
-            return LocalConnectorModelSelectionPolicy.models(from: modelCatalog.items, scope: scope)
+            return LocalConnectorModelSelectionPolicy.models(from: modelCatalog.items)
         }
         let lifecycle = lifecycleGeneration
         let catalog = try await service.fetchModelCatalog(refresh: false)
         try Task.checkCancellation()
         guard lifecycle == lifecycleGeneration else { throw CancellationError() }
         modelCatalog = catalog
-        return LocalConnectorModelSelectionPolicy.models(from: catalog.items, scope: scope)
+        return LocalConnectorModelSelectionPolicy.models(from: catalog.items)
     }
 
-    func saveModelConfiguration(
-        settings: LocalConnectorModelSettings,
-        updates: [String: LocalConnectorModelConfigUpdate]
-    ) {
+    func saveModelSettings(_ settings: LocalConnectorModelSettings) {
         performAction(successNotice: "AI 模型配置已保存。") {
-            for (id, update) in updates {
-                try await self.service.updateModelConfig(id: id, update: update)
-                try Task.checkCancellation()
-            }
             try await self.service.updateModelSettings(settings)
             try Task.checkCancellation()
             let catalog = try await self.service.fetchModelCatalog(refresh: false)

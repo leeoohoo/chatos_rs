@@ -107,13 +107,10 @@ pub(crate) struct GatewayManagedModelConfig {
     pub prompt_vendor: Option<String>,
     pub model: String,
     pub base_url: Option<String>,
-    pub task_usage_scenario: Option<String>,
     pub task_thinking_level: Option<String>,
     pub temperature: Option<f64>,
     pub max_output_tokens: Option<i64>,
     pub enabled: bool,
-    #[serde(default)]
-    pub task_enabled: Option<bool>,
     #[serde(default)]
     pub has_api_key: bool,
     #[serde(default)]
@@ -167,13 +164,11 @@ pub(crate) struct GatewayModelProviderMutation<'a> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct GatewayModelConfigMutation<'a> {
-    pub task_usage_scenario: Option<&'a str>,
     pub task_thinking_level: Option<&'a str>,
     pub temperature: Option<f64>,
     pub clear_temperature: bool,
     pub max_output_tokens: Option<i64>,
     pub clear_max_output_tokens: bool,
-    pub task_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]

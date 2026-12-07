@@ -77,17 +77,11 @@ extension NativeLocalConnectorService {
         }
     }
 
-    public func updateModelConfig(id: String, update: LocalConnectorModelConfigUpdate) async throws {
-        let token = try requireAccessToken()
-        _ = try await gateway.updateModelConfig(token: token, id: id, update: update)
-        invalidateModelCatalog()
-    }
-
     public func updateModelSettings(_ settings: LocalConnectorModelSettings) async throws {
         let token = try requireAccessToken()
         if let approvalID = settings.commandApprovalModelConfigID?.trimmedNonEmpty {
             let model = try await gateway.modelConfig(token: token, id: approvalID, includeSecret: false)
-            guard model.isSelectable(for: .general),
+            guard model.isSelectableForChat,
                   model.hasAPIKey ?? false else {
                 throw NativeConnectorError.server(
                     status: 409,
