@@ -11,10 +11,13 @@ public enum ChatOSMediaWorkerProtocol {
     public static let normalizeJPEGOperation = "normalize_jpeg_v1"
     public static let extractLastVideoFramePNGOperation = "extract_last_video_frame_png_v1"
 
+    public static let extractVideoPosterPNGOperation = "extract_video_poster_png_v1"
+
     public static let capabilities = [
         normalizePNGOperation,
         normalizeJPEGOperation,
         extractLastVideoFramePNGOperation,
+        extractVideoPosterPNGOperation,
     ]
 }
 
@@ -210,7 +213,8 @@ public struct MediaWorkerExtractVideoFrameRequest: Codable, Sendable, Equatable 
         destinationIdentity: MediaWorkerFileIdentity,
         maximumSourceBytes: Int,
         maximumOutputPixelSize: Int,
-        maximumOutputBytes: Int
+        maximumOutputBytes: Int,
+        operation: String = ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation
     ) {
         type = "request"
         self.protocolVersion = protocolVersion
@@ -219,7 +223,7 @@ public struct MediaWorkerExtractVideoFrameRequest: Codable, Sendable, Equatable 
         self.accountSessionID = accountSessionID
         self.sessionEpoch = sessionEpoch
         self.helperInstanceID = helperInstanceID
-        operation = ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation
+        self.operation = operation
         self.deadlineUnixMilliseconds = deadlineUnixMilliseconds
         self.sourcePath = sourcePath
         self.sourceIdentity = sourceIdentity

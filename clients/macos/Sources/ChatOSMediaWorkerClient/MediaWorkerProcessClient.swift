@@ -254,6 +254,45 @@ public struct MediaWorkerProcessClient: MediaWorkerImageNormalizing,
         maximumOutputPixelSize: Int,
         maximumOutputBytes: Int
     ) async throws -> MediaWorkerImageDescriptor {
+        try await extractVideoFramePNG(
+            sourceURL: sourceURL,
+            destinationURL: destinationURL,
+            ownerUserID: ownerUserID,
+            maximumSourceBytes: maximumSourceBytes,
+            maximumOutputPixelSize: maximumOutputPixelSize,
+            maximumOutputBytes: maximumOutputBytes,
+            operation: .extractLastVideoFramePNG
+        )
+    }
+
+    public func extractVideoPosterPNG(
+        sourceURL: URL,
+        destinationURL: URL,
+        ownerUserID: String,
+        maximumSourceBytes: Int,
+        maximumOutputPixelSize: Int,
+        maximumOutputBytes: Int
+    ) async throws -> MediaWorkerImageDescriptor {
+        try await extractVideoFramePNG(
+            sourceURL: sourceURL,
+            destinationURL: destinationURL,
+            ownerUserID: ownerUserID,
+            maximumSourceBytes: maximumSourceBytes,
+            maximumOutputPixelSize: maximumOutputPixelSize,
+            maximumOutputBytes: maximumOutputBytes,
+            operation: .extractVideoPosterPNG
+        )
+    }
+
+    private func extractVideoFramePNG(
+        sourceURL: URL,
+        destinationURL: URL,
+        ownerUserID: String,
+        maximumSourceBytes: Int,
+        maximumOutputPixelSize: Int,
+        maximumOutputBytes: Int,
+        operation: MediaWorkerProcessOperation
+    ) async throws -> MediaWorkerImageDescriptor {
         guard timeout.isFinite,
               (0.05...300).contains(timeout),
               !ownerUserID.isEmpty,
@@ -266,7 +305,7 @@ public struct MediaWorkerProcessClient: MediaWorkerImageNormalizing,
             permit = try await resourceGovernor.acquire(context: .init(
                 kind: .media,
                 priority: .interactive,
-                operation: "extract_last_video_frame_png"
+                operation: operation.capability
             ))
         } catch is CancellationError {
             throw CancellationError()
@@ -290,7 +329,7 @@ public struct MediaWorkerProcessClient: MediaWorkerImageNormalizing,
                                     maximumSourcePixelCount: 1,
                                     maximumOutputPixelSize: maximumOutputPixelSize,
                                     maximumOutputBytes: maximumOutputBytes,
-                                    operation: .extractLastVideoFramePNG,
+                                    operation: operation,
                                     timeout: timeout,
                                     accountSessionID: Self.accountSessionID,
                                     sessionEpoch: Self.sessionEpoch
@@ -375,6 +414,7 @@ private enum MediaWorkerProcessOperation {
     case normalizePNG
     case normalizeJPEG(compressionQuality: Double)
     case extractLastVideoFramePNG
+    case extractVideoPosterPNG
 
     var capability: String {
         switch self {
@@ -382,13 +422,15 @@ private enum MediaWorkerProcessOperation {
         case .normalizeJPEG: ChatOSMediaWorkerProtocol.normalizeJPEGOperation
         case .extractLastVideoFramePNG:
             ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation
+        case .extractVideoPosterPNG:
+            ChatOSMediaWorkerProtocol.extractVideoPosterPNGOperation
         }
     }
 
     var mimeType: String {
         switch self {
         case .normalizeJPEG: "image/jpeg"
-        case .normalizePNG, .extractLastVideoFramePNG: "image/png"
+        case .normalizePNG, .extractLastVideoFramePNG, .extractVideoPosterPNG: "image/png"
         }
     }
 }
@@ -519,7 +561,7 @@ private final class MediaWorkerProcessController: @unchecked Sendable {
                 maximumOutputBytes: maximumOutputBytes,
                 compressionQuality: compressionQuality
             ))
-        case .extractLastVideoFramePNG:
+        case .extractLastVideoFramePNG, .extractVideoPosterPNG:
             requestData = try MediaWorkerWireCodec.encodeLine(MediaWorkerExtractVideoFrameRequest(
                 protocolVersion: ChatOSMediaWorkerProtocol.maximumVersion,
                 requestID: requestID,
@@ -534,7 +576,8 @@ private final class MediaWorkerProcessController: @unchecked Sendable {
                 destinationIdentity: destinationIdentity,
                 maximumSourceBytes: maximumSourceBytes,
                 maximumOutputPixelSize: maximumOutputPixelSize,
-                maximumOutputBytes: maximumOutputBytes
+                maximumOutputBytes: maximumOutputBytes,
+                operation: operation.capability
             ))
         }
         try input.fileHandleForWriting.write(contentsOf: requestData)
@@ -707,7 +750,7 @@ private final class MediaWorkerProcessController: @unchecked Sendable {
         let validSignature: Bool = switch operation {
         case .normalizeJPEG:
             signature.starts(with: [0xFF, 0xD8]) && endingSignature == [0xFF, 0xD9]
-        case .normalizePNG, .extractLastVideoFramePNG:
+        case .normalizePNG, .extractLastVideoFramePNG, .extractVideoPosterPNG:
             signature == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
         }
         guard validSignature,

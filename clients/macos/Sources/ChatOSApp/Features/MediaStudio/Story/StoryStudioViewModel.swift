@@ -35,6 +35,11 @@ final class StoryStudioViewModel: ObservableObject {
         var seconds: Int
         var fileURL: URL
         var isCurrentVersion = true
+
+        var historyTrashID: String {
+            guard let range = id.range(of: ":archived-video:") else { return id }
+            return id.replacingCharacters(in: range, with: ":video:")
+        }
     }
     struct CreationHistoryGroup: Identifiable, Sendable {
         var id: UUID { projectID }
@@ -89,7 +94,7 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var projects: [StoryProject] = [] {
         willSet { objectWillChange.send() }
         didSet {
-            cachedCreationHistoryGroups = nil
+            cachedCreationHistoryGroups.removeAll()
             projectFingerprintCache = [:]
         }
     }
@@ -187,7 +192,7 @@ final class StoryStudioViewModel: ObservableObject {
     var videoBatchTask: Task<Void, Never>?
     var sourceDrafts: [UUID: SourceDraft] = [:]
     var hasLoadedInitialProjects = false
-    private var cachedCreationHistoryGroups: [CreationHistoryGroup]?
+    private var cachedCreationHistoryGroups: [UUID: CreationHistoryGroup?] = [:]
     private var projectFingerprintCache: [UUID: ProjectFingerprints] = [:]
     private var agentDraftFingerprintCache: [UUID: String] = [:]
 
@@ -241,80 +246,81 @@ final class StoryStudioViewModel: ObservableObject {
         mediaBatches.filter { $0.projectID == selectedProjectID }
     }
     var creationHistoryGroups: [CreationHistoryGroup] {
-        if let cachedCreationHistoryGroups { return cachedCreationHistoryGroups }
-        let groups: [CreationHistoryGroup] = projects.compactMap { project -> CreationHistoryGroup? in
-            var images: [CreationHistoryImage] = []
-            for resource in project.resources {
-                for image in resource.images where isGenerated(image) {
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    let kind: CreationHistoryImage.Kind = switch resource.kind {
-                    case .character: .character
-                    case .scene: .scene
-                    case .prop: .prop
-                    }
-                    images.append(.init(
-                        id: "\(project.id):resource:\(resource.id):\(image.id)",
-                        title: resource.name, prompt: resource.prompt, kind: kind, asset: asset
-                    ))
+        projects.compactMap(creationHistoryGroup).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func creationHistoryGroup(for project: StoryProject) -> CreationHistoryGroup? {
+        if let cached = cachedCreationHistoryGroups[project.id] { return cached }
+        var images: [CreationHistoryImage] = []
+        for resource in project.resources {
+            for image in resource.images where isGenerated(image) {
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                let kind: CreationHistoryImage.Kind = switch resource.kind {
+                case .character: .character
+                case .scene: .scene
+                case .prop: .prop
                 }
+                images.append(.init(
+                    id: "\(project.id):resource:\(resource.id):\(image.id)",
+                    title: resource.name, prompt: resource.prompt, kind: kind, asset: asset
+                ))
             }
-            for segment in project.segments {
-                for image in segment.firstFrames.images where isGenerated(image) {
-                    if image.derivedFromVideoJobID != nil { continue }
-                    if segment.inheritedFirstFrameSourceSegmentID != nil,
-                       image.id == segment.confirmedFrameID { continue }
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    images.append(.init(
-                        id: "\(project.id):first:\(segment.id):\(image.id)",
-                        title: segment.title, prompt: segment.detail?.firstFramePrompt ?? segment.synopsis,
-                        kind: .firstFrame, asset: asset
-                    ))
-                }
-                for image in segment.lastFrames.images where isGenerated(image) {
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    images.append(.init(
-                        id: "\(project.id):last:\(segment.id):\(image.id)",
-                        title: segment.title,
-                        prompt: image.derivedFromVideoJobID == nil
-                            ? segment.detail?.effectiveLastFramePrompt ?? segment.synopsis
-                            : segment.synopsis,
-                        kind: image.derivedFromVideoJobID == nil ? .lastFrame : .videoLastFrame,
-                        asset: asset
-                    ))
-                }
-            }
-            var videos: [CreationHistoryVideo] = []
-            for (index, segment) in project.segments.enumerated() {
-                for video in segment.archivedVideos {
-                    guard let fileURL = videoURL(video, projectID: project.id) else { continue }
-                    let attempt = segment.previousAttempts.last { $0.jobID == video.jobID }
-                    videos.append(.init(
-                        id: "\(project.id):archived-video:\(segment.id):\(video.jobID)",
-                        segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
-                        prompt: attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
-                        modelName: video.modelName, createdAt: attempt?.createdAt ?? project.updatedAt,
-                        seconds: attempt?.seconds ?? segment.seconds, fileURL: fileURL,
-                        isCurrentVersion: false
-                    ))
-                }
-                if let video = segment.video, let fileURL = videoURL(video, projectID: project.id) {
-                    videos.append(.init(
-                        id: "\(project.id):video:\(segment.id):\(video.jobID)",
-                        segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
-                        prompt: segment.attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
-                        modelName: video.modelName, createdAt: segment.attempt?.createdAt ?? project.updatedAt,
-                        seconds: segment.seconds, fileURL: fileURL
-                    ))
-                }
-            }
-            guard !images.isEmpty || !videos.isEmpty else { return nil }
-            return .init(projectID: project.id, projectTitle: project.title, updatedAt: project.updatedAt,
-                         totalSegmentCount: project.segments.count,
-                         images: images, videos: videos)
         }
-        .sorted { $0.updatedAt > $1.updatedAt }
-        cachedCreationHistoryGroups = groups
-        return groups
+        for segment in project.segments {
+            for image in segment.firstFrames.images where isGenerated(image) {
+                if image.derivedFromVideoJobID != nil { continue }
+                if segment.inheritedFirstFrameSourceSegmentID != nil,
+                   image.id == segment.confirmedFrameID { continue }
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                images.append(.init(
+                    id: "\(project.id):first:\(segment.id):\(image.id)",
+                    title: segment.title, prompt: segment.detail?.firstFramePrompt ?? segment.synopsis,
+                    kind: .firstFrame, asset: asset
+                ))
+            }
+            for image in segment.lastFrames.images where isGenerated(image) {
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                images.append(.init(
+                    id: "\(project.id):last:\(segment.id):\(image.id)",
+                    title: segment.title,
+                    prompt: image.derivedFromVideoJobID == nil
+                        ? segment.detail?.effectiveLastFramePrompt ?? segment.synopsis
+                        : segment.synopsis,
+                    kind: image.derivedFromVideoJobID == nil ? .lastFrame : .videoLastFrame,
+                    asset: asset
+                ))
+            }
+        }
+        var videos: [CreationHistoryVideo] = []
+        for (index, segment) in project.segments.enumerated() {
+            for video in segment.archivedVideos {
+                guard let fileURL = videoURL(video, projectID: project.id) else { continue }
+                let attempt = segment.previousAttempts.last { $0.jobID == video.jobID }
+                videos.append(.init(
+                    id: "\(project.id):archived-video:\(segment.id):\(video.jobID)",
+                    segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
+                    prompt: attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
+                    modelName: video.modelName, createdAt: attempt?.createdAt ?? project.updatedAt,
+                    seconds: attempt?.seconds ?? segment.seconds, fileURL: fileURL,
+                    isCurrentVersion: false
+                ))
+            }
+            if let video = segment.video, let fileURL = videoURL(video, projectID: project.id) {
+                videos.append(.init(
+                    id: "\(project.id):video:\(segment.id):\(video.jobID)",
+                    segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
+                    prompt: segment.attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
+                    modelName: video.modelName, createdAt: segment.attempt?.createdAt ?? project.updatedAt,
+                    seconds: segment.seconds, fileURL: fileURL
+                ))
+            }
+        }
+        let group: CreationHistoryGroup? = images.isEmpty && videos.isEmpty ? nil : .init(
+            projectID: project.id, projectTitle: project.title, updatedAt: project.updatedAt,
+            totalSegmentCount: project.segments.count, images: images, videos: videos
+        )
+        cachedCreationHistoryGroups.updateValue(group, forKey: project.id)
+        return group
     }
     func reusableStoryImages(kind: StoryResource.Kind, excluding projectID: UUID) -> [ReusableStoryImage] {
         projects

@@ -1,18 +1,26 @@
 import AppKit
+import ChatOSAPI
 import AVKit
 import ChatOSCore
 import ChatOSMediaWorkerClient
+import ChatOSNetworking
 import SwiftUI
 
 struct GeneratedMediaAssetView: View {
     @EnvironmentObject private var appModel: AppModel
     let asset: GeneratedMediaAsset
     var compact = false
+    var historyThumbnail = false
     @State private var image: NSImage?
     @State private var loadFailed = false
 
     private var loadIdentity: String {
-        "\(appModel.authenticatedUserID ?? "signed-out")|\(asset.id)|\(asset.url?.absoluteString ?? "inline")|\(asset.base64Data?.count ?? 0)|\(compact)"
+        "\(appModel.authenticatedUserID ?? "signed-out")|\(asset.id)|\(asset.url?.absoluteString ?? "inline")|\(asset.base64Data?.count ?? 0)|\(maximumDisplayPixelSize)"
+    }
+
+    private var maximumDisplayPixelSize: Int {
+        if historyThumbnail { return 288 }
+        return compact ? 512 : 2_048
     }
 
     var body: some View {
@@ -45,7 +53,8 @@ struct GeneratedMediaAssetView: View {
             let loaded = await GeneratedMediaAssetImageCache.image(
                 for: asset,
                 ownerUserID: ownerUserID,
-                maximumDisplayPixelSize: compact ? 512 : 2_048
+                maximumDisplayPixelSize: maximumDisplayPixelSize,
+                limitHistoryWork: historyThumbnail
             )
             guard !Task.isCancelled else { return }
             image = loaded
@@ -69,11 +78,13 @@ enum GeneratedMediaAssetImageCache {
         return cache
     }()
     private static let taskPool = AppSharedThumbnailTaskPool()
+    private static let historyGovernor = ClientHeavyMediaWorkGovernor(limit: 3)
 
     static func image(
         for asset: GeneratedMediaAsset,
         ownerUserID: String,
         maximumDisplayPixelSize: Int,
+        limitHistoryWork: Bool = false,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         availableCapacityOverride: Int64? = nil,
         mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
@@ -83,12 +94,8 @@ enum GeneratedMediaAssetImageCache {
             ownerUserID: ownerUserID,
             maximumDisplayPixelSize: maximumDisplayPixelSize
         )
-        if let cached = cache.object(forKey: key as NSString) {
-            return cached
-        }
-
-        let decoded = await taskPool.value(for: key) {
-            try? await MediaStudioImageLoader.thumbnail(
+        let load: @Sendable () async throws -> AppDecodedThumbnail = {
+            try await MediaStudioImageLoader.thumbnail(
                 for: asset,
                 ownerUserID: ownerUserID,
                 maximumDisplayPixelSize: maximumDisplayPixelSize,
@@ -97,7 +104,54 @@ enum GeneratedMediaAssetImageCache {
                 mediaWorker: mediaWorker
             )
         }
-        guard let decoded else { return nil }
+        return await thumbnail(for: key) {
+            if limitHistoryWork {
+                return try await historyGovernor.perform(
+                    context: .init(taskID: asset.id, kind: .imageDecode, estimatedDecodedBytes: 288 * 288 * 4),
+                    operation: load
+                )
+            }
+            return try await load()
+        }
+    }
+
+    static func videoPoster(for url: URL, ownerUserID: String) async -> NSImage? {
+        let key = "poster|\(ownerUserID)|\(url.absoluteString)"
+        return await thumbnail(for: key) {
+            try await historyGovernor.perform(context: .init(
+                taskID: url.lastPathComponent, kind: .videoFrameExtraction, estimatedDecodedBytes: 288 * 288 * 4
+            )) {
+                let pixels = 288
+                let maximumBytes = 512 * 1_024
+                let output = try await ChatOSMediaArtifactFileWriter.writeNormalizedImageUsingWorker(
+                    maximumBytes: maximumBytes
+                ) { destinationURL, _ in
+                    _ = try await MediaWorkerProcessClient.shared.extractVideoPosterPNG(
+                        sourceURL: url,
+                        destinationURL: destinationURL,
+                        ownerUserID: ownerUserID,
+                        maximumSourceBytes: 512 * 1_024 * 1_024,
+                        maximumOutputPixelSize: pixels,
+                        maximumOutputBytes: maximumBytes
+                    )
+                }
+                defer { withExtendedLifetime(output) {} }
+                return try await AppImageThumbnailLoader.loadLocalFile(
+                    output.url,
+                    maximumBytes: maximumBytes,
+                    maximumSourcePixelCount: pixels * pixels,
+                    maximumDisplayPixelSize: pixels
+                )
+            }
+        }
+    }
+
+    private static func thumbnail(
+        for key: String,
+        load: @escaping @Sendable () async throws -> AppDecodedThumbnail
+    ) async -> NSImage? {
+        if let cached = cache.object(forKey: key as NSString) { return cached }
+        guard let decoded = await taskPool.value(for: key, operation: { try? await load() }) else { return nil }
         let image = decoded.makeNSImage()
         cache.setObject(image, forKey: key as NSString, cost: decoded.memoryCost)
         return image
@@ -109,6 +163,43 @@ enum GeneratedMediaAssetImageCache {
         maximumDisplayPixelSize: Int
     ) -> String {
         "\(ownerUserID)|\(asset.id)|\(asset.url?.absoluteString ?? "inline")|\(asset.base64Data?.count ?? 0)|\(maximumDisplayPixelSize)"
+    }
+}
+
+struct MediaStudioHistoryVideoPoster: View {
+    @EnvironmentObject private var appModel: AppModel
+    let url: URL
+    var showsPlayIcon = true
+    @State private var image: NSImage?
+
+    var body: some View {
+        Color.black.opacity(0.15)
+            .overlay {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .overlay {
+                if showsPlayIcon {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 25))
+                        .foregroundStyle(.white)
+                        .shadow(radius: 3)
+                } else if image == nil {
+                    Image(systemName: "film")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipped()
+            .task(id: "\(appModel.authenticatedUserID ?? "")|\(url.absoluteString)") {
+                image = nil
+                guard let owner = appModel.authenticatedUserID else { return }
+                let poster = await GeneratedMediaAssetImageCache.videoPoster(for: url, ownerUserID: owner)
+                guard !Task.isCancelled else { return }
+                image = poster
+            }
     }
 }
 

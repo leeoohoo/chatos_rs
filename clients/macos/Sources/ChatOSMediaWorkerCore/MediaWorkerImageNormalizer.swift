@@ -208,6 +208,12 @@ public enum ChatOSMediaWorkerEngine {
     public static func extractLastVideoFramePNG(
         _ request: MediaWorkerExtractVideoFrameRequest
     ) async throws -> MediaWorkerImageDescriptor {
+        try await extractVideoFramePNG(request)
+    }
+
+    public static func extractVideoFramePNG(
+        _ request: MediaWorkerExtractVideoFrameRequest
+    ) async throws -> MediaWorkerImageDescriptor {
         try validateRequest(request)
         try checkDeadline(request.deadlineUnixMilliseconds)
 
@@ -245,15 +251,22 @@ public enum ChatOSMediaWorkerEngine {
             throw MediaWorkerCoreError.invalidImage("The source video has no usable duration.")
         }
         let oneTick = CMTime(value: 1, timescale: 600)
-        let requestedTime = duration > oneTick ? CMTimeSubtract(duration, oneTick) : .zero
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(
             width: request.maximumOutputPixelSize,
             height: request.maximumOutputPixelSize
         )
-        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
-        generator.requestedTimeToleranceAfter = .zero
+        let requestedTime: CMTime
+        if request.operation == ChatOSMediaWorkerProtocol.extractVideoPosterPNGOperation {
+            requestedTime = min(CMTime(value: 1, timescale: 2), CMTimeMultiplyByFloat64(duration, multiplier: 0.1))
+            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 2)
+            generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 2)
+        } else {
+            requestedTime = duration > oneTick ? CMTimeSubtract(duration, oneTick) : .zero
+            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+            generator.requestedTimeToleranceAfter = .zero
+        }
         let result = try await generator.image(at: requestedTime)
         try checkDeadline(request.deadlineUnixMilliseconds)
         guard result.image.width > 0,
@@ -344,7 +357,8 @@ public enum ChatOSMediaWorkerEngine {
     ) throws {
         guard request.type == "request",
               request.protocolVersion == ChatOSMediaWorkerProtocol.maximumVersion,
-              request.operation == ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation,
+              [ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation,
+               ChatOSMediaWorkerProtocol.extractVideoPosterPNGOperation].contains(request.operation),
               !request.requestID.isEmpty,
               !request.ownerUserID.isEmpty,
               !request.accountSessionID.isEmpty,

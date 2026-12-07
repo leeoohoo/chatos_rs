@@ -1,71 +1,106 @@
 import AppKit
 import ChatOSCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 extension MediaStudioView {
     var historyWorkspace: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(appModel.localized("创作记录", english: "Creation History"))
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
-                    Text(appModel.localized(
-                        "已自动保存到本机，重启后仍可查看",
-                        english: "Saved locally and available after restarting the app"
-                    ))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(appModel.localized("创作记录", english: "Creation History"))
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                Spacer()
+                Picker(appModel.localized("创作记录", english: "Creation History"), selection: $historyTab) {
+                    Text(appModel.localized("记录", english: "History")).tag(MediaStudioHistoryTab.records)
+                    Text(appModel.localized("回收站", english: "Recently Deleted")).tag(MediaStudioHistoryTab.trash)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .padding(24)
 
+            if viewModel.historyTrashFailedCount > 0 {
+                historyTrashError
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+            }
+
+            if historyTab == .records {
+                historyRecords
+            } else {
+                historyTrashContents
+            }
+        }
+        .onChange(of: historyTab) { _, _ in
+            draggedHistoryItem = nil
+            lastTrashedHistoryID = nil
+            viewModel.loadHistoryTrashIfNeeded()
+        }
+        .overlay(alignment: .bottom) {
+            if draggedHistoryItem != nil {
+                historyTrashDropTarget
+            } else if let id = lastTrashedHistoryID, viewModel.historyTrashItems[id] != nil {
+                historyUndoBanner(id: id)
+            }
+        }
+        .alert(item: $historyTrashConfirmation) { confirmation in
+            historyTrashAlert(confirmation)
+        }
+    }
+
+    private var historyRecords: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 if let message = viewModel.historyErrorMessage {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                         .textSelection(.enabled)
                 }
 
-                if viewModel.isLoadingHistory || stories.isLoading {
+                storyHistorySection
+                videoHistorySection
+                imageHistorySection
+                if viewModel.isLoadingHistory {
                     ProgressView(appModel.localized("正在加载记录", english: "Loading history"))
-                        .frame(maxWidth: .infinity, minHeight: 200)
-                } else if viewModel.history.isEmpty && viewModel.videoHistory.isEmpty
-                            && stories.creationHistoryGroups.isEmpty
-                            && !viewModel.hasMoreHistory && !stories.hasMoreProjects {
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                }
+                if viewModel.hasMoreHistory {
+                    Button {
+                        viewModel.loadMoreHistory()
+                    } label: {
+                        if viewModel.isLoadingMoreHistory {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(appModel.localized("加载更早记录", english: "Load Earlier History"),
+                                  systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.isLoadingMoreHistory)
+                    .frame(maxWidth: .infinity)
+                }
+
+                if !viewModel.isLoadingHistory && !stories.isLoading
+                    && viewModel.history.isEmpty && viewModel.videoHistory.isEmpty
+                    && stories.projects.isEmpty && !viewModel.hasMoreHistory && !stories.hasMoreProjects {
                     ContentUnavailableView(
                         appModel.localized("还没有创作记录", english: "No Creation History"),
                         systemImage: "clock.arrow.circlepath"
                     )
-                    .frame(maxWidth: .infinity, minHeight: 420)
-                } else {
-                    storyHistorySection
-                    videoHistorySection
-                    imageHistorySection
-                    if viewModel.hasMoreHistory {
-                        HStack {
-                            Spacer()
-                            Button {
-                                viewModel.loadMoreHistory()
-                            } label: {
-                                if viewModel.isLoadingMoreHistory {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Label(appModel.localized("加载更早记录", english: "Load Earlier History"),
-                                          systemImage: "clock.arrow.circlepath")
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(viewModel.isLoadingMoreHistory)
-                            Spacer()
-                        }
-                        .padding(.top, 4)
-                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 80)
         }
     }
 
     @ViewBuilder
     var storyHistorySection: some View {
-        if !stories.creationHistoryGroups.isEmpty || stories.hasMoreProjects {
+        if stories.isLoading {
+            ProgressView(appModel.localized("正在加载剧情", english: "Loading stories"))
+                .frame(maxWidth: .infinity, minHeight: 64)
+        } else if !stories.projects.isEmpty || stories.hasMoreProjects {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(appModel.localized("剧情作品", english: "Story Projects"))
@@ -80,26 +115,36 @@ extension MediaStudioView {
                 Spacer()
             }
 
-            VStack(spacing: 16) {
-                ForEach(stories.creationHistoryGroups) { group in
-                    storyHistoryCard(group)
-                }
-                if stories.hasMoreProjects {
-                    Button {
-                        stories.loadMoreProjects()
-                    } label: {
-                        if stories.isLoadingMoreProjects {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label(appModel.localized("加载更早剧情", english: "Load Earlier Stories"),
-                                  systemImage: "clock.arrow.circlepath")
-                        }
+            ForEach(stories.projects) { project in
+                MediaStudioHistoryStoryRow {
+                    if let group = visibleStoryHistoryGroup(for: project) {
+                        storyHistoryCard(group)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(stories.isLoadingMoreProjects)
                 }
             }
+            if stories.hasMoreProjects {
+                Button {
+                    stories.loadMoreProjects()
+                } label: {
+                    if stories.isLoadingMoreProjects {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(appModel.localized("加载更早剧情", english: "Load Earlier Stories"),
+                              systemImage: "clock.arrow.circlepath")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(stories.isLoadingMoreProjects)
+                .frame(maxWidth: .infinity)
+            }
         }
+    }
+
+    private func visibleStoryHistoryGroup(for project: StoryProject) -> StoryStudioViewModel.CreationHistoryGroup? {
+        guard var group = stories.creationHistoryGroup(for: project) else { return nil }
+        group.images.removeAll { viewModel.historyTrashItems[$0.id] != nil }
+        group.videos.removeAll { viewModel.historyTrashItems[$0.historyTrashID] != nil }
+        return group.images.isEmpty && group.videos.isEmpty ? nil : group
     }
 
     func storyHistoryCard(_ group: StoryStudioViewModel.CreationHistoryGroup) -> some View {
@@ -148,9 +193,9 @@ extension MediaStudioView {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal) {
-                        HStack(spacing: 11) {
-                            ForEach(Array(group.images.enumerated()), id: \.element.id) { index, item in
-                                storyImageCard(item, images: group.images, index: index)
+                        LazyHStack(spacing: 11) {
+                            ForEach(group.images) { item in
+                                storyImageCard(item, images: group.images)
                             }
                         }
                     }
@@ -181,42 +226,44 @@ extension MediaStudioView {
     }
 
     func storyImageCard(_ item: StoryStudioViewModel.CreationHistoryImage,
-                                images: [StoryStudioViewModel.CreationHistoryImage], index: Int) -> some View {
-        Button {
-            imagePreview = .init(images: images.map(\.asset), selectedIndex: index)
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                GeneratedMediaAssetView(asset: item.asset, compact: true)
-                    .frame(width: 132, height: 92)
+                        images: [StoryStudioViewModel.CreationHistoryImage]) -> some View {
+        let trashItem = MediaStudioHistoryTrashItem(id: item.id, kind: .storyImage, title: item.title, fileCount: 1)
+        return VStack(alignment: .leading, spacing: 7) {
+            Button {
+                guard let index = images.firstIndex(where: { $0.id == item.id }) else { return }
+                imagePreview = .init(images: images.map(\.asset), selectedIndex: index)
+            } label: {
+                GeneratedMediaAssetView(asset: item.asset, compact: true, historyThumbnail: true)
+                    .frame(width: 132, height: 82)
+            }
+            .buttonStyle(.plain)
+            .help(appModel.localized("放大查看图片", english: "Enlarge Image"))
+            HStack {
                 Text(storyImageKind(item.kind))
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(storyImageKindColor(item.kind))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(storyImageKindColor(item.kind).opacity(0.1), in: Capsule())
-                Text(item.title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .frame(width: 132, alignment: .leading)
+                Spacer()
+                historyDragHandle(trashItem)
             }
+            Text(item.title)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .frame(width: 132, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .help(appModel.localized("放大查看图片", english: "Enlarge Image"))
+        .frame(width: 132)
+        .contextMenu { historyTrashMenu(trashItem) }
     }
 
     func storyVideoCard(_ item: StoryStudioViewModel.CreationHistoryVideo) -> some View {
-        HStack(spacing: 12) {
+        let trashItem = MediaStudioHistoryTrashItem(id: item.historyTrashID, kind: .storyVideo, title: item.title, fileCount: 1)
+        return HStack(spacing: 12) {
             Button { videoPreview = .init(item) } label: {
-                ZStack {
-                    LocalVideoPlayer(url: item.fileURL)
-                    Color.black.opacity(0.08)
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 25))
-                        .foregroundStyle(.white)
-                        .shadow(radius: 3)
-                }
-                .frame(width: 126, height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                MediaStudioHistoryVideoPoster(url: item.fileURL)
+                    .frame(width: 126, height: 76)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
             }
             .buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 5) {
@@ -237,6 +284,7 @@ extension MediaStudioView {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            historyDragHandle(trashItem)
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
             } label: {
@@ -248,6 +296,7 @@ extension MediaStudioView {
         .padding(10)
         .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.055)) }
+        .contextMenu { historyTrashMenu(trashItem) }
     }
 
     func storyImageKind(_ kind: StoryStudioViewModel.CreationHistoryImage.Kind) -> String {
@@ -282,28 +331,23 @@ extension MediaStudioView {
                 spacing: 14
             ) {
                 ForEach(viewModel.videoHistory) { item in
+                    let trashItem = MediaStudioHistoryTrashItem(id: item.id, kind: .video, title: item.prompt, fileCount: 1)
                     HStack(spacing: 14) {
-                        ZStack(alignment: .topTrailing) {
-                            LocalVideoPlayer(url: item.fileURL)
+                        Button { videoPreview = .init(item) } label: {
+                            MediaStudioHistoryVideoPoster(url: item.fileURL)
                                 .frame(width: 144, height: 88)
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
-                            Button { videoPreview = .init(item) } label: {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .padding(7)
-                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                                    .padding(7)
-                            }
-                            .buttonStyle(.plain)
-                            .help(appModel.localized("放大播放视频", english: "Enlarge Video"))
-                            .accessibilityLabel(appModel.localized("放大播放视频", english: "Enlarge Video"))
                         }
+                        .buttonStyle(.plain)
+                        .help(appModel.localized("放大播放视频", english: "Enlarge Video"))
+                        .accessibilityLabel(appModel.localized("放大播放视频", english: "Enlarge Video"))
                         historyDescription(
                             prompt: item.prompt,
                             modelName: item.modelName,
                             createdAt: item.createdAt
                         )
                         Spacer()
+                        historyDragHandle(trashItem)
                         Button {
                             NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
                         } label: {
@@ -315,6 +359,7 @@ extension MediaStudioView {
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .overlay { RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.07)) }
+                    .contextMenu { historyTrashMenu(trashItem) }
                 }
             }
         }
@@ -330,9 +375,12 @@ extension MediaStudioView {
                 spacing: 14
             ) {
                 ForEach(viewModel.history) { item in
+                    let trashItem = MediaStudioHistoryTrashItem(
+                        id: item.id, kind: .image, title: item.prompt, fileCount: item.images.count
+                    )
                     HStack(spacing: 14) {
                         if let asset = item.images.first {
-                            previewThumbnail(asset, images: item.images, compact: true)
+                            previewThumbnail(asset, images: item.images, compact: true, historyThumbnail: true)
                                 .frame(width: 108, height: 82)
                         }
                         historyDescription(
@@ -346,6 +394,7 @@ extension MediaStudioView {
                             .padding(7)
                             .background(.quaternary, in: Capsule())
                         if let url = item.images.first?.url, url.isFileURL {
+                            historyDragHandle(trashItem)
                             Button {
                                 NSWorkspace.shared.activateFileViewerSelecting(item.images.compactMap(\.url))
                             } label: {
@@ -358,6 +407,11 @@ extension MediaStudioView {
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .overlay { RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.07)) }
+                    .contextMenu {
+                        if item.images.first?.url?.isFileURL == true {
+                            historyTrashMenu(trashItem)
+                        }
+                    }
                 }
             }
         }
@@ -374,11 +428,16 @@ extension MediaStudioView {
         }
     }
 
-    func previewThumbnail(_ asset: GeneratedMediaAsset, images: [GeneratedMediaAsset], compact: Bool = false) -> some View {
+    func previewThumbnail(
+        _ asset: GeneratedMediaAsset,
+        images: [GeneratedMediaAsset],
+        compact: Bool = false,
+        historyThumbnail: Bool = false
+    ) -> some View {
         Button {
             imagePreview = .init(images: images, selectedIndex: images.firstIndex(of: asset) ?? 0)
         } label: {
-            GeneratedMediaAssetView(asset: asset, compact: compact)
+            GeneratedMediaAssetView(asset: asset, compact: compact, historyThumbnail: historyThumbnail)
                 .overlay(alignment: .topTrailing) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 11, weight: .semibold))
@@ -397,4 +456,10 @@ extension MediaStudioView {
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(.secondary)
     }
+}
+
+private struct MediaStudioHistoryStoryRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
 }

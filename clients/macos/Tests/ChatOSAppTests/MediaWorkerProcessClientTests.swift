@@ -92,6 +92,35 @@ final class MediaWorkerProcessClientTests: XCTestCase {
     }
 
     @MainActor
+    func testBuiltWorkerExtractsBoundedVideoPoster() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CHATOS_TEST_MEDIA_WORKER_PATH"],
+              !path.isEmpty else {
+            throw XCTSkip("Set CHATOS_TEST_MEDIA_WORKER_PATH to run video-poster integration.")
+        }
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.mov")
+        let destination = root.appendingPathComponent("poster.png")
+        try await makeVideo(at: source)
+        XCTAssertTrue(FileManager.default.createFile(
+            atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600]
+        ))
+
+        let poster = try await MediaWorkerProcessClient(executableURL: URL(fileURLWithPath: path), timeout: 10)
+            .extractVideoPosterPNG(
+                sourceURL: source,
+                destinationURL: destination,
+                ownerUserID: "process-client-test",
+                maximumSourceBytes: 512 * 1_024 * 1_024,
+                maximumOutputPixelSize: 32,
+                maximumOutputBytes: 512 * 1_024
+            )
+        XCTAssertEqual(poster.pixelWidth, 32)
+        XCTAssertEqual(poster.pixelHeight, 16)
+        XCTAssertNotNil(NSBitmapImageRep(data: try Data(contentsOf: destination)))
+    }
+
+    @MainActor
     func testStoryVideoTailExtractionReturnsLeaseOwnedWorkerArtifact() async throws {
         guard let path = ProcessInfo.processInfo.environment["CHATOS_TEST_MEDIA_WORKER_PATH"],
               !path.isEmpty else {

@@ -31,6 +31,11 @@ struct MediaStudioView: View {
     @State var showsGeneratedReferencePicker = false
     @State var imagePreview: MediaStudioImagePreviewRequest?
     @State var videoPreview: MediaStudioVideoPreviewRequest?
+    @State var historyTab: MediaStudioHistoryTab = .records
+    @State var draggedHistoryItem: MediaStudioHistoryTrashItem?
+    @State var historyTrashDropTargeted = false
+    @State var historyTrashConfirmation: MediaStudioHistoryTrashConfirmation?
+    @State var lastTrashedHistoryID: String?
     @State var playlistPreview: StoryStudioViewModel.CreationHistoryGroup?
 
     init(viewModel: MediaStudioViewModel) {
@@ -81,6 +86,10 @@ struct MediaStudioView: View {
             imagePreview = nil
             videoPreview = nil
             playlistPreview = nil
+            historyTab = .records
+            draggedHistoryItem = nil
+            historyTrashConfirmation = nil
+            lastTrashedHistoryID = nil
             showsGeneratedImagePicker = false
             showsGeneratedReferencePicker = false
         }

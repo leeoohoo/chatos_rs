@@ -71,6 +71,10 @@ final class MediaStudioViewModel: ObservableObject {
     @Published private(set) var videoProgress: VideoGenerationProgress?
     @Published private(set) var errorMessage: String?
     @Published private(set) var historyErrorMessage: String?
+    @Published private(set) var historyTrashItems: [String: MediaStudioHistoryTrashItem] = [:]
+    @Published private(set) var isLoadingHistoryTrash = false
+    @Published private(set) var isUpdatingHistoryTrash = false
+    @Published private(set) var historyTrashFailedCount = 0
     @Published private(set) var isLoadingHistory = false
     @Published private(set) var isLoadingMoreHistory = false
     @Published private(set) var hasMoreHistory = false
@@ -92,6 +96,7 @@ final class MediaStudioViewModel: ObservableObject {
     private let videoJobService: MediaStudioVideoJobService
     private let videoJobMaintenance: MediaStudioVideoJobMaintenance
     private let modelCatalogUseCase: MediaStudioModelCatalogUseCase
+    private let historyStore: MediaStudioHistoryStore
     private let historyUseCase: MediaStudioHistoryUseCase
     private let imageReferenceUseCase: MediaStudioImageReferenceUseCase
     private let imageReferenceImporter: any MediaStudioImageReferenceImporting
@@ -104,6 +109,8 @@ final class MediaStudioViewModel: ObservableObject {
     private var videoGenerationTask: Task<Void, Never>?
     private var imageGenerationTask: Task<Void, Never>?
     private var historyLoadTask: Task<Void, Never>?
+    private var historyTrashLoadTask: Task<Void, Never>?
+    private var hasLoadedHistoryTrash = false
     private var historyCursor: MediaStudioHistoryCursor?
     private var unreadableHistoryCount = 0
     private var historyLoadState = MediaStudioHistoryLoadState()
@@ -167,6 +174,7 @@ final class MediaStudioViewModel: ObservableObject {
             stories: storyStore
         )
         self.modelCatalogUseCase = MediaStudioModelCatalogUseCase(provider: service)
+        self.historyStore = historyStore
         self.historyUseCase = MediaStudioHistoryUseCase(history: historyStore)
         let imageReferenceImporter = MediaStudioImageReferenceImporter(
             transport: imageTransport,
@@ -187,6 +195,7 @@ final class MediaStudioViewModel: ObservableObject {
     deinit {
         modelsLoadTask?.cancel()
         historyLoadTask?.cancel()
+        historyTrashLoadTask?.cancel()
         imageGenerationTask?.cancel()
         videoGenerationTask?.cancel()
         videoJobMaintenanceTask?.cancel()
@@ -312,8 +321,8 @@ final class MediaStudioViewModel: ObservableObject {
     }
 
     private func applyHistoryCollection(_ collection: MediaStudioHistoryCollection) {
-        history = collection.images
-        videoHistory = collection.videos
+        history = collection.images.filter { historyTrashItems[$0.id] == nil }
+        videoHistory = collection.videos.filter { historyTrashItems[$0.id] == nil }
         historyCursor = collection.nextCursor
         hasMoreHistory = collection.nextCursor != nil
         unreadableHistoryCount = collection.unreadableCount
@@ -367,13 +376,119 @@ final class MediaStudioViewModel: ObservableObject {
     func loadSelectedSectionIfNeeded() {
         guard let ownerID else { return }
         switch section {
-        case .story, .history:
+        case .story:
+            stories.activate(userID: ownerID)
+        case .history:
+            loadHistoryTrashIfNeeded()
             stories.activate(userID: ownerID)
         case .workflow:
             loadWorkflowsIfNeeded()
         case .image, .video:
             break
         }
+    }
+
+    var canUpdateHistoryTrash: Bool {
+        hasLoadedHistoryTrash && !isUpdatingHistoryTrash && !isLoadingHistory
+    }
+
+    var canPurgeHistoryTrash: Bool {
+        canUpdateHistoryTrash && !isRunningWorkflow && !isLoadingInputImages && !isLoadingVideoInputImage
+            && !isGeneratingVideo && !isRecoveringVideoJob
+    }
+
+    func loadHistoryTrashIfNeeded() {
+        guard let ownerID, !hasLoadedHistoryTrash, historyTrashLoadTask == nil else { return }
+        let session = sessionID
+        historyTrashFailedCount = 0
+        isLoadingHistoryTrash = true
+        historyTrashLoadTask = Task { [weak self, historyStore] in
+            let result: Result<MediaStudioHistoryTrash, Error>
+            do {
+                result = .success(try await historyStore.loadTrash(owner: ownerID))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, self.sessionID == session else { return }
+            self.historyTrashLoadTask = nil
+            self.isLoadingHistoryTrash = false
+            switch result {
+            case .success(let trash):
+                self.hasLoadedHistoryTrash = true
+                self.applyHistoryTrash(trash)
+            case .failure:
+                self.historyTrashFailedCount = 1
+            }
+        }
+    }
+
+    func moveHistoryItemToTrash(_ item: MediaStudioHistoryTrashItem) async -> Bool {
+        guard let ownerID, canUpdateHistoryTrash else { return false }
+        let session = sessionID
+        isUpdatingHistoryTrash = true
+        historyTrashFailedCount = 0
+        defer { if sessionID == session { isUpdatingHistoryTrash = false } }
+        do {
+            let trash = try await historyStore.moveToTrash(item, owner: ownerID)
+            guard sessionID == session else { return false }
+            applyHistoryTrash(trash)
+            return true
+        } catch {
+            if sessionID == session { historyTrashFailedCount = 1 }
+            return false
+        }
+    }
+
+    func restoreHistoryItem(_ id: String) async {
+        guard let ownerID, canUpdateHistoryTrash else { return }
+        let session = sessionID
+        isUpdatingHistoryTrash = true
+        historyTrashFailedCount = 0
+        defer { if sessionID == session { isUpdatingHistoryTrash = false } }
+        do {
+            let result = try await historyStore.restoreFromTrash(id: id, owner: ownerID)
+            guard sessionID == session else { return }
+            applyHistoryTrash(result.trash)
+            var page = result.page
+            page.nextCursor = historyCursor
+            applyHistoryCollection(historyUseCase.merging(page, into: currentHistoryCollection()))
+        } catch {
+            if sessionID == session { historyTrashFailedCount = 1 }
+        }
+    }
+
+    func purgeHistoryTrash(_ ids: [String]) async {
+        guard let ownerID, canPurgeHistoryTrash else { return }
+        let session = sessionID
+        isUpdatingHistoryTrash = true
+        historyTrashFailedCount = 0
+        defer { if sessionID == session { isUpdatingHistoryTrash = false } }
+        do {
+            let result = try await historyStore.permanentlyDelete(ids: ids, owner: ownerID, jobs: videoJobMaintenance.jobs)
+            guard sessionID == session else { return }
+            applyHistoryTrash(result.trash)
+            historyTrashFailedCount = result.failedCount
+        } catch {
+            guard sessionID == session else { return }
+            historyTrashFailedCount = 1
+            if let trash = try? await historyStore.loadTrash(owner: ownerID), sessionID == session {
+                applyHistoryTrash(trash)
+            }
+        }
+    }
+
+    func historyTrashPreview(id: String) async -> MediaStudioHistoryTrashPreview? {
+        guard let ownerID, let item = historyTrashItems[id] else { return nil }
+        let session = sessionID
+        let preview = try? await historyStore.trashPreview(for: item, owner: ownerID)
+        guard sessionID == session, historyTrashItems[id] == item else { return nil }
+        return preview
+    }
+
+    private func applyHistoryTrash(_ trash: MediaStudioHistoryTrash) {
+        historyTrashItems = trash.items
+        history.removeAll { trash.items[$0.id] != nil }
+        videoHistory.removeAll { trash.items[$0.id] != nil || trash.purgedVideoIDs.contains($0.id) }
     }
 
     func reloadModels() {
@@ -768,8 +883,12 @@ final class MediaStudioViewModel: ObservableObject {
                     }
                 }
                 guard let self, self.ownerID == ownerID, self.sessionID == session else { return }
-                self.history.insert(contentsOf: result.imageHistory.reversed(), at: 0)
-                self.videoHistory.insert(contentsOf: result.videoHistory.reversed(), at: 0)
+                self.history.insert(contentsOf: result.imageHistory.reversed().filter {
+                    self.historyTrashItems[$0.id] == nil
+                }, at: 0)
+                self.videoHistory.insert(contentsOf: result.videoHistory.reversed().filter {
+                    self.historyTrashItems[$0.id] == nil
+                }, at: 0)
                 self.selectedWorkflowNodeID = workflow.resolvedGraph.endID
                 self.isRunningWorkflow = false
                 self.workflowRunTask = nil
@@ -1135,7 +1254,9 @@ final class MediaStudioViewModel: ObservableObject {
         case let .success(outcome):
             switch outcome {
             case let .saved(item):
-                videoHistory.insert(item, at: 0)
+                if historyTrashItems[item.id] == nil {
+                    videoHistory.insert(item, at: 0)
+                }
                 videoProgress = .init(status: "completed", percent: 100)
             case let .generatedWithoutPersistence(message):
                 historyErrorMessage = "视频已生成，但未能保存到本机：\(message)"
@@ -1446,6 +1567,13 @@ final class MediaStudioViewModel: ObservableObject {
         historyCursor = nil
         unreadableHistoryCount = 0
         historyErrorMessage = nil
+        historyTrashLoadTask?.cancel()
+        historyTrashLoadTask = nil
+        hasLoadedHistoryTrash = false
+        historyTrashItems = [:]
+        isLoadingHistoryTrash = false
+        isUpdatingHistoryTrash = false
+        historyTrashFailedCount = 0
         modelCatalogState.reset()
         modelsLoadTask?.cancel()
         modelsLoadTask = nil

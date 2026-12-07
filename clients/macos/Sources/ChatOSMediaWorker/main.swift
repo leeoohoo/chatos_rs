@@ -179,7 +179,8 @@ do {
                 retryable: false
             ))
         }
-    case ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation:
+    case ChatOSMediaWorkerProtocol.extractLastVideoFramePNGOperation,
+         ChatOSMediaWorkerProtocol.extractVideoPosterPNGOperation:
         let request = try MediaWorkerWireCodec.decode(
             MediaWorkerExtractVideoFrameRequest.self,
             from: requestData
@@ -190,7 +191,7 @@ do {
             )
         }
         do {
-            let result = try await ChatOSMediaWorkerEngine.extractLastVideoFramePNG(request)
+            let result = try await ChatOSMediaWorkerEngine.extractVideoFramePNG(request)
             try writeLine(MediaWorkerNormalizePNGResponse(
                 requestID: request.requestID,
                 result: result
