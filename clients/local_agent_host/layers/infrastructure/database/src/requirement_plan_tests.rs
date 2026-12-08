@@ -496,15 +496,69 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
         .unwrap();
     assert_eq!(review.status, LocalRequirementSurveyStatus::Resolved);
     assert!(review.questions.is_empty());
+    let notice_id = format!("plan-review-status:{}", direct.plan_id);
+    let notice = sqlx::query(
+        "SELECT turn_id, json_extract(content_json, '$.status') AS status, \
+                json_extract(metadata_json, '$.survey_id') AS survey_id \
+         FROM local_conversation_messages WHERE message_id = ?",
+    )
+    .bind(&notice_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(notice.get::<String, _>("turn_id"), started.turn.turn_id);
+    assert_eq!(notice.get::<String, _>("status"), "plan_waiting");
+    assert_eq!(notice.get::<String, _>("survey_id"), direct.source_survey_id);
+
+    let revised_markdown = "## Revised implementation plan\nUse the inspected project evidence.";
+    storage.save_requirement_plan(
+        &idempotency("revise-direct-plan"),
+        &SaveRequirementPlanCommand {
+            owner_user_id: "user-1".into(),
+            survey_id: direct.source_survey_id.clone(),
+            source_run_id: "planning-run".into(),
+            expected_revision: 1,
+            markdown: revised_markdown.into(),
+        },
+        3_550,
+    ).await.unwrap();
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT json_extract(content_json, '$.plan_revision') FROM local_conversation_messages WHERE message_id = ?",
+    ).bind(&notice_id).fetch_one(&storage.pool).await.unwrap();
+    assert_eq!(revision, 2);
+
     finish(
         &storage,
         planning_claim,
         true,
-        markdown,
+        revised_markdown,
         "planning-run",
         3_600,
     )
     .await;
+    let confirm = ConfirmRequirementPlanCommand {
+        owner_user_id: "user-1".into(),
+        survey_id: direct.source_survey_id,
+        expected_revision: 2,
+        expected_markdown_sha256: None,
+        expected_binding_version: None,
+    };
+    storage
+        .confirm_requirement_plan(&idempotency("confirm-direct-plan"), &confirm, 3_700)
+        .await
+        .unwrap();
+    let statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(content_json, '$.status') FROM local_conversation_messages \
+         WHERE conversation_id = 'project-chat' AND message_id LIKE 'plan-review-status:%'",
+    ).fetch_all(&storage.pool).await.unwrap();
+    assert_eq!(statuses, ["plan_confirmed"]);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_agent_events WHERE run_id = 'planning-run' \
+           AND event_type = 'requirement_plan_review_written_back' \
+           AND json_extract(payload_json, '$.conversation_id') = 'project-chat' \
+           AND json_extract(payload_json, '$.turn_id') = ?",
+    ).bind(&started.turn.turn_id).fetch_one(&storage.pool).await.unwrap();
+    assert_eq!(events, 3);
 }
 
 #[tokio::test]

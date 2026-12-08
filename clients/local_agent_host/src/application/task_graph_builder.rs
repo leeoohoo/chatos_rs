@@ -33,15 +33,16 @@ pub(in crate::application::task_tools) fn create_single_graph(
         .iter()
         .map(|requirement| requirement.requirement_id.clone())
         .collect::<Vec<_>>();
+    let requires_execution = args.requires_execution();
     let enabled_builtin_kinds =
-        validated_builtin_kinds(args.requires_execution, args.enabled_builtin_kinds)?;
+        validated_builtin_kinds(requires_execution, args.enabled_builtin_kinds)?;
     validate_git_evidence_capability(args.git_evidence.is_some(), &enabled_builtin_kinds)?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
     let prompt = task_prompt(
         &args.objective,
         &args.description,
-        &args.context_summary,
+        args.context_summary.as_deref(),
         &args.expected_outputs,
         &args.acceptance_criteria,
         &args.input_payload,
@@ -53,6 +54,16 @@ pub(in crate::application::task_tools) fn create_single_graph(
     let source_context = source_conversation_context(parent);
     let source_user_message = source_user_message(parent);
     let (source_agent_id, source_agent_name, source_project_id) = source_memory_identity(parent)?;
+    let title = args.title.unwrap_or_else(|| {
+        args.objective
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(80)
+            .collect()
+    });
     Ok(CreateTaskGraphCommand {
         graph_id,
         owner_user_id: parent.owner_user_id.clone(),
@@ -60,7 +71,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
         source_entity_id: parent.owner_entity_id.clone(),
         tasks: vec![LocalTaskSpec {
             task_id: format!("local-task-{}-1", invocation.invocation_id),
-            title: args.title,
+            title,
             profile_key: "task_execution".to_string(),
             model_config_ref: parent.model_config_ref.clone(),
             model_config_revision: parent.model_config_revision.clone(),
@@ -78,13 +89,13 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "acceptance_report_version": 1,
                 "final_response_max_chars": args.final_response_max_chars,
                 "description": args.description,
-                "context_summary": args.context_summary,
+                "context_summary": args.context_summary.unwrap_or_default(),
                 "input_payload": args.input_payload,
                 "priority": args.priority,
                 "tags": args.tags,
                 "owned_paths": args.owned_paths,
                 "tool_options": {
-                    "requires_execution": args.requires_execution,
+                    "requires_execution": requires_execution,
                     "enabled_builtin_kinds": enabled_builtin_kinds,
                     "external_mcp_config_ids": external_mcp_config_ids,
                     "plugin_hints": args.plugin_hints,
@@ -201,7 +212,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
         let prompt = task_prompt(
             &item.objective,
             &item.description,
-            &item.context_summary,
+            Some(&item.context_summary),
             &item.expected_outputs,
             &item.acceptance_criteria,
             &input_payload,

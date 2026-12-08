@@ -35,7 +35,7 @@ pub(in crate::application) fn task_runtime_settings(
 pub(in crate::application) fn task_prompt(
     objective: &str,
     description: &str,
-    context_summary: &str,
+    context_summary: Option<&str>,
     expected_outputs: &[String],
     acceptance_criteria: &[String],
     input_payload: &Value,
@@ -59,16 +59,18 @@ pub(in crate::application) fn task_prompt(
         });
         prompt.push_str(description);
     }
-    let context_summary = context_summary.trim();
-    if context_summary.is_empty() {
-        return Err("task context_summary cannot be empty".to_string());
+    if let Some(context_summary) = context_summary {
+        let context_summary = context_summary.trim();
+        if context_summary.is_empty() {
+            return Err("task context_summary cannot be empty".to_string());
+        }
+        prompt.push_str(if english {
+            "\n\nCurated Context (minimum self-contained source context):\n"
+        } else {
+            "\n\n精选上下文（最小且自包含的来源上下文）：\n"
+        });
+        prompt.push_str(context_summary);
     }
-    prompt.push_str(if english {
-        "\n\nCurated Context (minimum self-contained source context):\n"
-    } else {
-        "\n\n精选上下文（最小且自包含的来源上下文）：\n"
-    });
-    prompt.push_str(context_summary);
     append_task_contract_list(
         &mut prompt,
         if english {
@@ -163,14 +165,7 @@ pub(in crate::application) fn validated_builtin_kinds(
         }
         kinds.push(kind);
     }
-    if !requires_execution
-        && kinds.iter().any(|kind| {
-            matches!(
-                kind.as_str(),
-                "CodeMaintainerWrite" | "TerminalController" | "RequirementSurveyWrite"
-            )
-        })
-    {
+    if !requires_execution && kinds.iter().any(|kind| builtin_requires_execution(kind)) {
         return Err(
             "execution-only builtin capabilities require requires_execution=true".to_string(),
         );
@@ -192,6 +187,13 @@ pub(in crate::application) fn validated_builtin_kinds(
         kinds.retain(|kind| kind != "AskUser");
     }
     Ok(kinds)
+}
+
+pub(in crate::application) fn builtin_requires_execution(kind: &str) -> bool {
+    matches!(
+        kind,
+        "CodeMaintainerWrite" | "TerminalController" | "RequirementSurveyWrite"
+    )
 }
 
 fn complete_kind_dependency(

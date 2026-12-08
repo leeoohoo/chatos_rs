@@ -38,26 +38,44 @@ struct RequirementSurveyFollowUpView: View {
                     if plan.confirmedAtUnixMs != nil {
                         Label("方案已确认", systemImage: "checkmark.seal")
                     } else {
-                        Label("等待确认", systemImage: "person.crop.circle.badge.questionmark")
+                        Label("待你确认", systemImage: "person.crop.circle.badge.questionmark")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(AppPalette.ai)
                     }
                 }
-                MarkdownDocumentView(markdown: plan.markdown)
                 if plan.confirmedAtUnixMs == nil {
-                    Text("确认后会固定这个版本；只有原请求包含后续执行时才会继续创建执行任务。修改方案后需要重新确认。")
-                        .foregroundStyle(.secondary)
-                    Button { Task { await confirm(plan) } } label: {
-                        if confirming {
-                            Label("确认中…", systemImage: "arrow.triangle.2.circlepath")
-                        } else {
-                            Text("确认当前方案")
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(model.localized(
+                            "请审阅下方方案，确认后将固定此版本。",
+                            english: "Review the proposal below, then confirm to lock this version."
+                        ))
+                        .appFont(.callout.weight(.medium))
+                        Button { Task { await confirm(plan) } } label: {
+                            if confirming {
+                                Label("确认中…", systemImage: "arrow.triangle.2.circlepath")
+                            } else {
+                                Text(model.localized("确认第 \(plan.revision) 版", english: "Confirm Version \(plan.revision)"))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(confirming || refreshing)
+                        if !planGenerationSucceeded {
+                            Text(model.localized("当前版本已保存，规划任务正在收尾。", english: "This version is saved. The planning task is finishing up."))
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(confirming || refreshing)
-                    if !planGenerationSucceeded {
-                        Text("方案版本已经冻结，可以立即确认；原规划任务仍在完成收尾。")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppPalette.ai.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                if let confirmationError {
+                    Text(confirmationError)
+                        .foregroundStyle(.secondary)
+                    Button(refreshing ? "刷新中…" : "刷新") { Task { await refresh() } }
+                        .disabled(refreshing || confirming)
+                }
+                MarkdownDocumentView(markdown: plan.markdown)
+                if plan.confirmedAtUnixMs != nil {
                     VStack(alignment: .leading, spacing: 10) {
                         Label(RequirementPlanConfirmationPresentation.confirmedTitle, systemImage: "checkmark.circle")
                             .fontWeight(.medium)
@@ -81,12 +99,6 @@ struct RequirementSurveyFollowUpView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                }
-                if let confirmationError {
-                    Text(confirmationError)
-                        .foregroundStyle(.secondary)
-                    Button(refreshing ? "刷新中…" : "刷新") { Task { await refresh() } }
-                        .disabled(refreshing || confirming)
                 }
             } else {
                 statusMessage(followUp)

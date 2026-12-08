@@ -195,7 +195,7 @@ pub(in crate::application) struct CreateTaskItem {
     objective: String,
     pub(in crate::application) expected_outputs: Vec<String>,
     pub(in crate::application) acceptance_criteria: Vec<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub(in crate::application) requirement_refs: Vec<String>,
     #[serde(default)]
     final_response_max_chars: Option<u64>,
@@ -246,10 +246,50 @@ pub(in crate::application) struct CreateTaskItem {
     schedule: Option<TaskScheduleArgs>,
 }
 
+impl CreateTaskItem {
+    pub(super) fn bind_requirement_refs(&mut self, requirements: &[TaskRequirement]) {
+        self.requirement_refs = requirements
+            .iter()
+            .filter(|requirement| {
+                let marker = format!("[{}]", requirement.requirement_id.trim());
+                self.expected_outputs
+                    .iter()
+                    .chain(&self.acceptance_criteria)
+                    .any(|entry| entry.contains(&marker))
+            })
+            .map(|requirement| requirement.requirement_id.clone())
+            .collect();
+    }
+}
+
+pub(super) fn normalize_task_owned_paths(paths: &mut [String]) {
+    for path in paths {
+        if path.len() > 1 && path.ends_with('/') {
+            path.pop();
+        }
+    }
+}
+
 pub(super) fn validate_task_context_package(
-    context_summary: &str,
+    context_summary: Option<&str>,
     attachment_refs: &[String],
 ) -> Result<(), String> {
+    if let Some(summary) = context_summary {
+        validate_task_context_summary(summary)?;
+    }
+    if attachment_refs.len() > 32 {
+        return Err("attachment_refs must contain at most 32 items".to_string());
+    }
+    let mut seen = HashSet::new();
+    for reference in attachment_refs {
+        if !seen.insert(reference) {
+            return Err(format!("attachment_refs contains a duplicate: {reference}"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_task_context_summary(context_summary: &str) -> Result<(), String> {
     let summary = context_summary.trim();
     let count = summary.chars().count();
     if count == 0 || count > 16_000 {
@@ -258,7 +298,7 @@ pub(super) fn validate_task_context_package(
     let compact = summary.to_lowercase().replace(char::is_whitespace, "");
     if compact.contains(";base64,") || compact.contains("data:image/") {
         return Err(
-            "context_summary must reference attachments by authorized_local_ref; base64 and data URLs are forbidden"
+            "Select attachments through attachment_refs. Base64 and data URLs are forbidden in context_summary"
                 .to_string(),
         );
     }
@@ -292,20 +332,6 @@ pub(super) fn validate_task_context_package(
             "context_summary is referential instead of self-contained; rewrite the required facts explicitly"
                 .to_string(),
         );
-    }
-    if attachment_refs.len() > 32 {
-        return Err("attachment_refs must contain at most 32 items".to_string());
-    }
-    let mut seen = HashSet::new();
-    for reference in attachment_refs {
-        if !seen.insert(reference) {
-            return Err(format!("attachment_refs contains a duplicate: {reference}"));
-        }
-        if !summary.contains(reference) {
-            return Err(format!(
-                "context_summary must name selected attachment reference {reference} and explain why the Task needs it"
-            ));
-        }
     }
     Ok(())
 }

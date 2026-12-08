@@ -294,7 +294,7 @@ pub(super) async fn save(
             revision: save.expected_revision + 1,
             owner_user_id: save.owner_user_id.clone(), project_resource_id: project,
             source_conversation_id: conversation, source_survey_id: save.survey_id.clone(),
-            source_run_id: run.run_id, title: survey.try_get("title").db()?,
+            source_run_id: run.run_id.clone(), title: survey.try_get("title").db()?,
             markdown: save.markdown.trim().to_owned(), created_at_unix_ms: now, confirmed_at_unix_ms: None,
         };
         if let Some(previous) = current.as_ref() {
@@ -312,6 +312,11 @@ pub(super) async fn save(
             &plan.plan_id, &plan.plan_id, now).await?;
         SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
             "requirement_plan_saved", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
+        if run.owner_entity_type == "task" {
+            if let Some((_, turn_id, _)) = find_plan_coordinator(&mut connection, &plan, &run).await? {
+                write_back_task_plan_review(&mut connection, &plan, &turn_id, now).await?;
+            }
+        }
         SqliteClientStorage::record_receipt(&mut connection, command, &plan, now).await?;
         Ok(plan)
     }.await;
@@ -421,7 +426,11 @@ pub(super) async fn confirm(
             .ok_or_else(|| ClientStorageError::NotFound(plan.source_run_id.clone()))?;
         if plan.confirmed_at_unix_ms.is_none() {
             let (mut coordinator, coordinator_turn_id, coordinator_conversation_id) =
-                coordinator_for_plan(&mut connection, &plan, &source).await?;
+                find_plan_coordinator(&mut connection, &plan, &source).await?.ok_or_else(|| {
+                    ClientStorageError::InvalidState(
+                        "requirement plan has no resumable coordinator conversation turn".into(),
+                    )
+                })?;
             if !matches!(
                 coordinator.status,
                 LocalAgentRunStatus::WaitingUser
@@ -476,13 +485,16 @@ pub(super) async fn confirm(
             plan.confirmed_at_unix_ms = Some(now);
             SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
                 "requirement_plan_confirmed", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
-            super::requirement_survey_store::write_back_main_chat_survey_status(
-                &mut connection,
-                &plan.source_survey_id,
-                "plan_confirmed",
-                now,
-            )
-            .await?;
+            if source.owner_entity_type == "task" {
+                write_back_task_plan_review(&mut connection, &plan, &coordinator_turn_id, now).await?;
+            } else {
+                super::requirement_survey_store::write_back_main_chat_survey_status(
+                    &mut connection,
+                    &plan.source_survey_id,
+                    "plan_confirmed",
+                    now,
+                ).await?;
+            }
             if can_resume_coordinator && plan_confirmation_resumes(&mut connection, &source).await? {
                 let mut binding = latest_workflow_binding_for_scope(
                     &mut connection,
@@ -599,6 +611,65 @@ pub(super) async fn confirm(
         Ok(plan)
     }.await;
     SqliteClientStorage::finish_write(&mut connection, result).await
+}
+
+async fn write_back_task_plan_review(
+    connection: &mut SqliteConnection,
+    plan: &LocalRequirementPlan,
+    turn_id: &str,
+    now: i64,
+) -> Result<(), ClientStorageError> {
+    let pending = plan.confirmed_at_unix_ms.is_none();
+    let message_id = format!("plan-review-status:{}", plan.plan_id);
+    let content = json!({
+        "type": "requirement_survey_status",
+        "survey_title": plan.title,
+        "status": if pending { "plan_waiting" } else { "plan_confirmed" },
+        "plan_revision": plan.revision,
+    });
+    let metadata = json!({
+        "kind": "requirement_survey_status",
+        "survey_id": plan.source_survey_id,
+    });
+    let ordinal = super::conversation_store::next_message_ordinal(connection, &plan.source_conversation_id).await?;
+    let notice_turn_id: String = sqlx::query_scalar(
+        "INSERT INTO local_conversation_messages(\
+         message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, created_at_unix_ms) \
+         VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?) \
+         ON CONFLICT(message_id) DO UPDATE SET \
+            content_json = excluded.content_json, metadata_json = excluded.metadata_json, \
+            ordinal = CASE WHEN ? THEN excluded.ordinal ELSE ordinal END, \
+            created_at_unix_ms = CASE WHEN ? THEN excluded.created_at_unix_ms ELSE created_at_unix_ms END \
+         RETURNING turn_id",
+    )
+    .bind(&message_id)
+    .bind(&plan.source_conversation_id)
+    .bind(turn_id)
+    .bind(ordinal)
+    .bind(content.to_string())
+    .bind(metadata.to_string())
+    .bind(now)
+    .bind(pending)
+    .bind(pending)
+    .fetch_one(&mut *connection)
+    .await
+    .db()?;
+    sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? WHERE conversation_id = ?")
+        .bind(now)
+        .bind(&plan.source_conversation_id)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+    SqliteClientStorage::insert_event(
+        connection,
+        &uuid::Uuid::new_v4().to_string(),
+        &plan.source_run_id,
+        "requirement_plan_review_written_back",
+        &json!({"conversation_id": plan.source_conversation_id, "turn_id": notice_turn_id}),
+        now,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn retire_replans_resolved_by_confirmation(
@@ -916,11 +987,11 @@ async fn plan_confirmation_resumes(
     Ok(action.as_deref() != Some("deliver_plan"))
 }
 
-async fn coordinator_for_plan(
+async fn find_plan_coordinator(
     connection: &mut SqliteConnection,
     plan: &LocalRequirementPlan,
     source: &LocalAgentRunRecord,
-) -> Result<(LocalAgentRunRecord, String, String), ClientStorageError> {
+) -> Result<Option<(LocalAgentRunRecord, String, String)>, ClientStorageError> {
     let row = match source.owner_entity_type.as_str() {
         "conversation_turn" => sqlx::query(
             "SELECT turn.run_id, turn.turn_id, turn.conversation_id \
@@ -951,12 +1022,8 @@ async fn coordinator_for_plan(
         .await
         .db()?,
         _ => None,
-    }
-    .ok_or_else(|| {
-        ClientStorageError::InvalidState(
-            "requirement plan has no resumable coordinator conversation turn".into(),
-        )
-    })?;
+    };
+    let Some(row) = row else { return Ok(None) };
     let run_id: String = row.try_get("run_id").db()?;
     let turn_id: String = row.try_get("turn_id").db()?;
     let conversation_id: String = row.try_get("conversation_id").db()?;
@@ -973,7 +1040,7 @@ async fn coordinator_for_plan(
             "requirement plan coordinator belongs to another owner".into(),
         ));
     }
-    Ok((run, turn_id, conversation_id))
+    Ok(Some((run, turn_id, conversation_id)))
 }
 
 /// Associate additional survey answers with a plan that the Run explicitly saved.

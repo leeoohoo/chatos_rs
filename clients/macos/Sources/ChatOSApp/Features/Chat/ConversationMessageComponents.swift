@@ -69,10 +69,27 @@ struct AssistantReplyView: View {
             agentIcon
             VStack(alignment: .leading, spacing: 5) {
                 replyHeader
-                MarkdownDocumentView(
-                    markdown: reply.message.text,
-                    allowsTextSelection: true
-                )
+                if let surveyID = reply.planReviewSurveyID,
+                   let ownerUserID = model.localProjectOwnerUserID {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(reply.message.text).appFont(.callout.weight(.medium))
+                        Button {
+                            model.requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
+                            model.selection = .requirementSurveys
+                        } label: {
+                            Label(model.localized("查看并确认方案", english: "Review and Confirm Plan"), systemImage: "doc.text.magnifyingglass")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(12)
+                    .background(AppPalette.ai.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    MarkdownDocumentView(
+                        markdown: reply.message.text,
+                        allowsTextSelection: true
+                    )
+                }
             }
         }
     }

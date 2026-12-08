@@ -164,8 +164,6 @@ pub(super) fn invocation(mut arguments: Value) -> LocalAgentToolInvocationRecord
     if let Some(tasks) = arguments.get_mut("tasks").and_then(Value::as_array_mut) {
         for task in tasks {
             if let Some(task) = task.as_object_mut() {
-                task.entry("requirement_refs")
-                    .or_insert_with(|| json!(["R1"]));
                 task.entry("context_summary").or_insert_with(|| {
                     json!(
                         "No additional prior conversation context is required for this test Task."
@@ -575,7 +573,7 @@ async fn task_creation_requires_a_minimal_self_contained_context_package() {
     let base = json!({
         "title": "Inspect",
         "objective": "Inspect the supplied evidence",
-        "context_summary": "Use local-attachment:brief-1 as the only relevant evidence for this inspection.",
+        "context_summary": "Use the attached brief to verify the requested scope.",
         "attachment_refs": ["local-attachment:brief-1"],
         "expected_outputs": ["Evidence-backed report"],
         "acceptance_criteria": ["The selected evidence is inspected"],
@@ -597,23 +595,69 @@ async fn task_creation_requires_a_minimal_self_contained_context_package() {
         assert!(error.contains("context_summary"));
     }
 
-    let mut unnamed = invocation(base.clone());
-    unnamed.tool_name = CREATE_TASK_TOOL.into();
-    unnamed.arguments["context_summary"] = json!("Inspect the supplied evidence.");
-    assert!(
-        preparation_error(executor.execute_tool(&unnamed).await.unwrap())
-            .contains("must name selected attachment reference")
-    );
-
-    let mut unavailable = invocation(base);
+    let mut unavailable = invocation(base.clone());
     unavailable.tool_name = CREATE_TASK_TOOL.into();
-    unavailable.arguments["context_summary"] =
-        json!("Use local-attachment:missing as the only relevant evidence.");
     unavailable.arguments["attachment_refs"] = json!(["local-attachment:missing"]);
     assert!(
         preparation_error(executor.execute_tool(&unavailable).await.unwrap())
             .contains("unavailable in the source conversation")
     );
+
+    let mut call = invocation(base);
+    call.tool_name = CREATE_TASK_TOOL.into();
+    assert!(matches!(
+        executor.execute_tool(&call).await.unwrap(),
+        LocalAgentToolOutcome::Succeeded { .. }
+    ));
+    let graph = executor
+        .runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        graph.tasks[0].input["attachments"][0]["authorized_local_ref"],
+        "local-attachment:brief-1"
+    );
+}
+
+#[tokio::test]
+async fn single_task_defaults_from_the_four_required_fields() {
+    let runtime = runtime_with_parent().await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let mut call = invocation(json!({
+        "objective": "Summarize the supplied configuration\nCover the three input options.",
+        "expected_outputs": ["Configuration summary"],
+        "acceptance_criteria": ["The summary explains all three options"]
+    }));
+    call.tool_name = CREATE_TASK_TOOL.into();
+    let arguments = call.arguments.as_object_mut().unwrap();
+    arguments.remove("context_summary");
+    arguments.remove("attachment_refs");
+    assert_eq!(arguments.len(), 4);
+
+    let mut change_without_capabilities = call.clone();
+    change_without_capabilities.arguments["requirements"][0]["requires_change"] = json!(true);
+    let error = preparation_error(
+        executor.execute_tool(&change_without_capabilities).await.unwrap(),
+    );
+    assert!(error.contains("write capability"), "{error}");
+
+    assert!(matches!(
+        executor.execute_tool(&call).await.unwrap(),
+        LocalAgentToolOutcome::Succeeded { .. }
+    ));
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    let task = &graph.tasks[0];
+    assert_eq!(task.title, "Summarize the supplied configuration");
+    assert_eq!(task.input["tool_options"]["requires_execution"], false);
+    assert_eq!(task.input["tool_options"]["enabled_builtin_kinds"], json!([]));
+    assert_eq!(task.input["context_summary"], "");
+    assert!(!task.input["prompt"].as_str().unwrap().contains("Curated Context"));
 }
 
 #[tokio::test]
@@ -622,8 +666,8 @@ async fn single_writer_ownership_is_persisted_and_uses_shared_runtime_scope() {
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let mut call = invocation(
         json!({"title": "Comment", "objective": "Add a source-backed comment only", "expected_outputs": ["Comment"],
-        "acceptance_criteria": ["Runtime behavior unchanged"], "final_response_max_chars":400, "requires_execution": true,
-        "enabled_builtin_kinds": ["CodeMaintainerRead", "CodeMaintainerWrite"], "owned_paths": ["src/config.ts"]}),
+        "acceptance_criteria": ["Runtime behavior unchanged"], "final_response_max_chars":400,
+        "enabled_builtin_kinds": ["CodeMaintainerRead", "CodeMaintainerWrite"], "owned_paths": ["src/"]}),
     );
     call.tool_name = CREATE_TASK_TOOL.into();
     assert!(matches!(
@@ -635,13 +679,14 @@ async fn single_writer_ownership_is_persisted_and_uses_shared_runtime_scope() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(graph.tasks[0].input["tool_options"]["requires_execution"], true);
     assert_eq!(
         chatos_local_agent_protocol::local_task_runtime_write_scope(
             &graph.tasks[0].input,
             &graph.tasks[0].task_id
         )
         .unwrap(),
-        Some(vec!["src/config.ts".into()])
+        Some(vec!["src".into()])
     );
     let tools = task_model_tools();
     let create = tools
@@ -824,7 +869,7 @@ async fn dispatch_error_after_committed_graph_remains_unknown_not_preparation_fa
 async fn batch_tool_creates_an_idempotent_local_dag() {
     let executor =
         LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").expect("executor");
-    let invocation = invocation(json!({
+    let mut invocation = invocation(json!({
         "graph_goal": "Inspect and implement the requested change",
         "decomposition_rationale": "Investigation must establish the implementation input before mutation begins.",
         "final_delivery_ref": "implement",
@@ -846,7 +891,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
                 "title": "Implement",
                 "objective": "Apply the change",
                 "description": "Use the source trace and the implementation brief to update the affected path. Return the code changes with the focused validation results.",
-                "context_summary": "Use local-attachment:brief-1 as the user-provided implementation brief; read it through the authorized attachment tool before changing code.",
+                "context_summary": "Use the attached implementation brief to establish the expected behavior before changing code.",
                 "attachment_refs": ["local-attachment:brief-1"],
                 "expected_outputs": ["Implemented code change"],
                 "acceptance_criteria": ["The requested behavior is implemented and verified"],
@@ -857,6 +902,15 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
             }
         ]
     }));
+    invocation.arguments["tasks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("attachment_refs");
+    let mut legacy = invocation.clone();
+    legacy.arguments["tasks"][0]["requirement_refs"] = json!(["R1"]);
+    let error = preparation_error(executor.execute_tool(&legacy).await.unwrap());
+    assert!(error.contains("unknown field `requirement_refs`"), "{error}");
+
     let first = executor
         .execute_tool(&invocation)
         .await
@@ -900,6 +954,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
     for task in &graph.tasks {
         assert_eq!(task.model_config_ref, "model-1");
         assert_eq!(task.model_config_revision, "revision-1");
+        assert_eq!(task.input["requirement_refs"], json!(["R1"]));
     }
     assert_eq!(graph.tasks[0].status, LocalTaskStatus::Ready);
     assert_eq!(graph.tasks[0].max_iterations, 8);
@@ -945,7 +1000,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
     );
     assert!(graph.tasks[1].input["prompt"]
         .as_str()
-        .is_some_and(|prompt| prompt.contains("local-attachment:brief-1")));
+        .is_some_and(|prompt| prompt.contains("attached implementation brief")));
     assert!(graph.tasks[0].input["prompt"]
         .as_str()
         .is_some_and(|prompt| prompt.starts_with("Task Objective:\nInspect the code")));
@@ -1456,10 +1511,8 @@ fn task_model_definitions_are_host_owned_and_closed() {
             "title",
             "objective",
             "context_summary",
-            "attachment_refs",
             "expected_outputs",
             "acceptance_criteria",
-            "requirement_refs",
             "requires_execution",
             "enabled_builtin_kinds"
         ])
@@ -1469,13 +1522,8 @@ fn task_model_definitions_are_host_owned_and_closed() {
             ["uniqueItems"],
         true
     );
-    let requirement_refs_description = create_many["parameters"]["properties"]["tasks"]["items"]
-        ["properties"]["requirement_refs"]["description"]
-        .as_str()
-        .expect("requirement_refs description");
-    assert!(requirement_refs_description.contains("diagnosis evidence"));
-    assert!(requirement_refs_description.contains("does not change this Task's objective"));
-    assert!(requirement_refs_description.contains("execution Task with write capability"));
+    let batch_items = &create_many["parameters"]["properties"]["tasks"]["items"];
+    assert!(batch_items["properties"].get("requirement_refs").is_none());
     assert!(create_many["description"]
         .as_str()
         .expect("create graph description")
@@ -1532,14 +1580,9 @@ fn task_model_definitions_are_host_owned_and_closed() {
         create["parameters"]["required"],
         json!([
             "requirements",
-            "title",
             "objective",
-            "context_summary",
-            "attachment_refs",
             "expected_outputs",
-            "acceptance_criteria",
-            "requires_execution",
-            "enabled_builtin_kinds"
+            "acceptance_criteria"
         ])
     );
 }
@@ -1617,7 +1660,7 @@ async fn batch_tool_rejects_parallel_writers_with_overlapping_owned_paths() {
                 "acceptance_criteria": ["Shared change is verified"],
                 "requires_execution": true,
                 "enabled_builtin_kinds": ["CodeMaintainerWrite"],
-                "owned_paths": ["clients"]
+                "owned_paths": ["clients/"]
             },
             {
                 "client_ref": "mac",
@@ -1655,7 +1698,7 @@ fn project_inspection_task_prompt_does_not_append_a_fixed_checklist() {
     let prompt = task_prompt(
         "检查当前项目",
         "给出项目概览",
-        "无需额外历史信息；以当前项目源码与测试作为依据。",
+        Some("无需额外历史信息；以当前项目源码与测试作为依据。"),
         &["项目检查报告".to_string()],
         &["报告引用源码与测试证据".to_string()],
         &Value::Null,

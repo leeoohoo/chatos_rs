@@ -110,11 +110,18 @@ extension LocalAgentJSONValue {
         case let .object(values):
             if case .string("requirement_survey_status")? = values["type"],
                let title = values["survey_title"]?.trimmedString {
-                if values["status"] == .string("plan_waiting") {
-                    return "方案已生成：\(title)。请在左侧“需求调研”审阅并确认当前版本；确认后原任务会自动继续。"
-                }
-                if values["status"] == .string("plan_confirmed") {
-                    return "方案已确认：\(title)。原任务正在自动继续。"
+                if values["status"] == .string("plan_waiting") || values["status"] == .string("plan_confirmed") {
+                    let version: String
+                    if case let .number(rawRevision)? = values["plan_revision"],
+                       let revision = UInt64(exactly: rawRevision) {
+                        version = "第 \(revision) 版"
+                    } else {
+                        version = ""
+                    }
+                    if values["status"] == .string("plan_waiting") {
+                        return "方案\(version)待你确认：\(title)。请打开需求调研审阅并确认。"
+                    }
+                    return "方案\(version)已确认：\(title)。"
                 }
                 if values["status"] == .string("resolved") {
                     return "需求调研已提交：\(title)。将根据你的回答整理需求与后续方案。"
@@ -198,6 +205,21 @@ struct LocalAgentConversationReplyProjection: Sendable, Equatable {
 }
 
 extension LocalAgentConversationMessageRecord {
+    private var planReviewRevision: UInt64? {
+        guard metadata.objectValue?["kind"] == .string("requirement_survey_status"),
+              content.objectValue?["type"] == .string("requirement_survey_status"),
+              case let .number(revision)? = content.objectValue?["plan_revision"] else { return nil }
+        return UInt64(exactly: revision)
+    }
+
+    var planReviewSurveyID: String? {
+        guard role == "assistant",
+              content.objectValue?["type"] == .string("requirement_survey_status"),
+              content.objectValue?["status"] == .string("plan_waiting"),
+              metadata.objectValue?["kind"] == .string("requirement_survey_status") else { return nil }
+        return metadata.objectValue?["survey_id"]?.trimmedString
+    }
+
     var timelineOrdinal: UInt64? {
         guard let value = metadata.objectValue?["ui_history_local_ordinal"] else { return ordinal }
         return value.stringValue.flatMap(UInt64.init)
@@ -205,6 +227,7 @@ extension LocalAgentConversationMessageRecord {
 
     var replyReplacementKey: String? {
         if let graphID = taskGraphTerminalGraphID { return "graph:\(graphID)" }
+        if planReviewRevision != nil { return "plan-review:\(messageID)" }
         return mainRunTerminalRunID.map { "run:\($0)" }
     }
 
@@ -232,8 +255,9 @@ extension LocalAgentConversationMessageRecord {
         guard let contentObject = content.objectValue,
               contentObject["type"]?.stringValue == "task_graph_terminal",
               let tasks = contentObject["tasks"]?.arrayValue else {
+            let displayID = planReviewRevision.map { "\(messageID):\($0)" } ?? messageID
             return [LocalAgentConversationReplyProjection(
-                messageID: messageID,
+                messageID: displayID,
                 text: content.conversationDisplayText,
                 taskCallback: nil
             )]

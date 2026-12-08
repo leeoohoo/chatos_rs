@@ -14,7 +14,7 @@ For the common uncertain-defect graph, keep authority phase-specific:
 - Requirement Survey capabilities: inspect or create structured requirement surveys when present in the schema.
 - `Notepad`: read or write durable notes only when the user explicitly asks to record/save in Notepad, or identifies an existing note as Task input. For an optional selection, copy the exact authorizing phrase into `notepad_user_request_quote`; never paraphrase or cite generic task text. Never select it for scratch work, internal plans, generic persistence, cross-Task convenience, or as a fallback for a Plugin deliverable.
 
-Choose only values present in the current schema. Set `requires_execution=true` for commands or file mutation. Pure project analysis can remain read-only.
+Choose capabilities from the current schema. For `create_task`, the Host derives the execution mode from the selected capabilities and the verification contract when `requires_execution` is omitted. For graph nodes, set `requires_execution=true` for commands or file mutation. Pure project analysis can remain read-only.
 
 Use plugin hints only from the current catalog. Each hint must name the concrete operation or output requiring it. Bind a plugin only to the Tasks that use it. Never invent generic plugin keys. The runtime freezes the selected Plugin Release and artifact hash into the Task; if that Release changes before execution, create replacement work against the newly advertised capability instead of silently substituting it. If a required capability is absent, use an in-scope alternative or report the exact limitation instead of looping.
 

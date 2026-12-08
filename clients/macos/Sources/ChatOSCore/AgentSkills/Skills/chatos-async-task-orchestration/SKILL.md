@@ -55,7 +55,7 @@ For compound work, read [complexity and decomposition](references/complexity-and
 
 ## Define executable contracts
 
-Write a user-facing `description` in the user’s language for each new Task, including each node in a Task graph. Explain the work, relevant scope and boundaries, confirmed stages or handoffs, and how the user will receive the result. Use a short paragraph for a simple Task and brief paragraphs or bullets for broader work. Present the actual Task scope and tailor the detail to the work. Keep internal execution context in `context_summary`.
+Add a user-facing `description` in the user’s language when it helps explain scope and boundaries, confirmed stages or handoffs, or how the user will receive the result. Give each graph node enough detail to distinguish its responsibility. Omit `context_summary` for a single Task whose objective, requirements, outputs, and acceptance criteria already give the worker everything it needs.
 
 Every Task must state a concrete objective, `expected_outputs`, checkable `acceptance_criteria`, and only the inputs and capabilities it needs. Preserve the user's constraints exactly; do not strengthen, broaden, or invent exclusions. A `read-only` or `do not modify` constraint forbids mutation, but does not forbid non-mutating screenshots, snapshots, accessibility reads, listings, or file reads unless the user said so.
 

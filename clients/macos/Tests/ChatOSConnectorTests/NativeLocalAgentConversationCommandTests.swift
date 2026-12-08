@@ -29,16 +29,15 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         let planWaiting = LocalAgentJSONValue.object([
             "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
             "status": .string("plan_waiting"),
+            "plan_revision": .number(2),
         ])
-        XCTAssertTrue(planWaiting.conversationDisplayText.contains("方案已生成"))
+        XCTAssertTrue(planWaiting.conversationDisplayText.contains("第 2 版待你确认"))
         XCTAssertTrue(planWaiting.conversationDisplayText.contains("审阅并确认"))
-        XCTAssertTrue(planWaiting.conversationDisplayText.contains("自动继续"))
         let planConfirmed = LocalAgentJSONValue.object([
             "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
             "status": .string("plan_confirmed"),
         ])
         XCTAssertTrue(planConfirmed.conversationDisplayText.contains("方案已确认"))
-        XCTAssertTrue(planConfirmed.conversationDisplayText.contains("正在自动继续"))
         let cancelled = LocalAgentJSONValue.object([
             "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
             "status": .string("cancelled"),
@@ -46,6 +45,31 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         XCTAssertTrue(cancelled.conversationDisplayText.contains("已取消"))
         XCTAssertFalse(cancelled.conversationDisplayText.contains("填写并提交"))
     }
+
+    func testRevisedPlanNoticeReplacesThePreviousVersionAndOffersReviewUntilConfirmed() throws {
+        func notice(revision: Int, status: String) throws -> LocalAgentConversationMessageRecord {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "message_id": "plan-review-status:1", "conversation_id": "conversation-1",
+                "turn_id": "turn-1", "ordinal": revision + 1, "role": "assistant",
+                "content": ["type": "requirement_survey_status", "survey_title": "实施方案",
+                            "status": status, "plan_revision": revision],
+                "metadata": ["kind": "requirement_survey_status", "survey_id": "survey-1"],
+                "created_at_unix_ms": 1_000,
+            ])
+            return try JSONDecoder().decode(LocalAgentConversationMessageRecord.self, from: data)
+        }
+        let first = try notice(revision: 1, status: "plan_waiting")
+        let revised = try notice(revision: 2, status: "plan_waiting")
+        let confirmed = try notice(revision: 2, status: "plan_confirmed")
+        XCTAssertEqual(revised.planReviewSurveyID, "survey-1")
+        XCTAssertNil(confirmed.planReviewSurveyID)
+        XCTAssertNotEqual(first.replyProjections(sourceUserMessageID: "original").first?.messageID,
+                          revised.replyProjections(sourceUserMessageID: "original").first?.messageID)
+        XCTAssertEqual(first.replyReplacementKey, revised.replyReplacementKey)
+        XCTAssertEqual(revised.replyProjections(sourceUserMessageID: "original").first?.messageID,
+                       confirmed.replyProjections(sourceUserMessageID: "original").first?.messageID)
+    }
+
     func testHistoryMapsEverySameTurnUserMessageIncludingAttachmentOnlyGuidance() async throws {
         let host = ConversationCommandHostStub()
         let service = NativeLocalAgentConversationService(

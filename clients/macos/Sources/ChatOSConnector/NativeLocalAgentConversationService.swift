@@ -502,7 +502,7 @@ public actor NativeLocalAgentConversationService:
 
     private static func isConversationWriteback(_ event: LocalAgentEventRecord) -> Bool {
         switch event.eventType {
-        case "task_callback_written_back", "task_graph_written_back",
+        case "task_callback_written_back", "task_graph_written_back", "requirement_plan_review_written_back",
              "conversation_turn_started", "conversation_turn_resumed", "conversation_guidance_queued":
             true
         default:
@@ -627,7 +627,8 @@ public actor NativeLocalAgentConversationService:
                             projectedText: projection.text
                         ),
                         taskCallback: projection.taskCallback,
-                        replacementKey: message.replyReplacementKey
+                        replacementKey: message.replyReplacementKey,
+                        planReviewSurveyID: message.planReviewSurveyID
                     )
                 }
             }

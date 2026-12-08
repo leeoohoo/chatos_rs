@@ -4,10 +4,11 @@ import SwiftUI
 struct RequirementSurveyRow: View {
     let survey: LocalAgentHostRequirementSurvey
     @State private var isHovering = false
+    private var isPlanReview: Bool { survey.status == .resolved && survey.questions.isEmpty }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: survey.status == .open ? "square.and.pencil" : "checkmark.seal.fill")
+            Image(systemName: isPlanReview ? "doc.text.magnifyingglass" : (survey.status == .open ? "square.and.pencil" : "checkmark.seal.fill"))
                 .font(.title3)
                 .foregroundStyle(statusColor)
                 .frame(width: 34, height: 34)
@@ -16,7 +17,7 @@ struct RequirementSurveyRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(survey.title).appFont(.headline).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(survey.status == .open ? "待填写" : "已提交")
+                    Text(isPlanReview ? "方案评审" : (survey.status == .open ? "待填写" : "已提交"))
                         .appFont(.caption)
                         .foregroundStyle(statusColor)
                         .padding(.horizontal, 8)
@@ -27,13 +28,15 @@ struct RequirementSurveyRow: View {
                     Text(description).appFont(.body).foregroundStyle(.secondary).lineLimit(2)
                 }
                 HStack(spacing: 12) {
-                    Label("\(survey.questions.count) 个问题", systemImage: "list.number")
+                    if !isPlanReview {
+                        Label("\(survey.questions.count) 个问题", systemImage: "list.number")
+                    }
                     Label(createdAt, systemImage: "clock")
                     Label(survey.sourceTaskID == nil ? "主聊天" : "任务", systemImage: survey.sourceTaskID == nil ? "bubble.left" : "checklist")
                 }
                 .appFont(.caption2)
                 .foregroundStyle(.tertiary)
-                Label("查看完整调研", systemImage: "arrow.right")
+                Label(isPlanReview ? "查看方案" : "查看完整调研", systemImage: "arrow.right")
                     .appFont(.caption.weight(.semibold))
                     .foregroundStyle(statusColor)
             }
@@ -51,7 +54,7 @@ struct RequirementSurveyRow: View {
         .onHover { isHovering = $0 }
     }
 
-    private var statusColor: Color { survey.status == .open ? AppPalette.ai : .green }
+    private var statusColor: Color { isPlanReview || survey.status == .open ? AppPalette.ai : .green }
     private var createdAt: String {
         Date(timeIntervalSince1970: TimeInterval(survey.createdAtUnixMs) / 1_000)
             .formatted(date: .abbreviated, time: .shortened)
@@ -129,12 +132,14 @@ struct RequirementSurveyDetailView: View {
                             .disabled(isSubmitting || !canSubmit)
                         }
                     } else {
-                        Label("你的回答已提交。下方可查看方案或后续回复。", systemImage: "checkmark.seal.fill")
-                            .appFont(.body.weight(.medium))
-                            .foregroundStyle(.green)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        if !survey.questions.isEmpty {
+                            Label("你的回答已提交。下方可查看方案或后续回复。", systemImage: "checkmark.seal.fill")
+                                .appFont(.body.weight(.medium))
+                                .foregroundStyle(.green)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        }
                         if let followUpClient {
                             RequirementSurveyFollowUpView(survey: survey, client: followUpClient, eventHub: eventHub)
                         }
@@ -168,9 +173,11 @@ struct RequirementSurveyDetailView: View {
                 Label(survey.sourceTaskID == nil ? "主聊天需求调研" : "任务需求调研", systemImage: "list.clipboard")
                     .appFont(.caption.weight(.semibold))
                     .foregroundStyle(AppPalette.ai)
-                Text(survey.status == .open ? "等待你的输入" : "已提交")
-                    .appFont(.caption.weight(.medium))
-                    .foregroundStyle(survey.status == .open ? AppPalette.ai : .green)
+                if !survey.questions.isEmpty {
+                    Text(survey.status == .open ? "等待你的输入" : "已提交")
+                        .appFont(.caption.weight(.medium))
+                        .foregroundStyle(survey.status == .open ? AppPalette.ai : .green)
+                }
             }
             Text(survey.title).appFont(.title2.weight(.bold))
             if let description = survey.description, !description.isEmpty {

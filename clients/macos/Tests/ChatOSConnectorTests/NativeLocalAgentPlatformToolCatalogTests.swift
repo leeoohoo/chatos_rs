@@ -174,7 +174,10 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             return XCTFail("missing installed Plugin choice schema")
         }
         XCTAssertTrue(toolDescription.contains("Browser CDP is currently selectable through plugin_hints"))
-        XCTAssertTrue(externalMCPDescription.contains("does not make installed components under plugin_hints unavailable"))
+        XCTAssertTrue(externalMCPDescription.contains("Installed components are selectable through plugin_hints"))
+        XCTAssertEqual(parameters["required"], .array([
+            .string("objective"), .string("expected_outputs"), .string("acceptance_criteria"),
+        ]))
         let identities = choices.compactMap { choice -> String? in
             guard case .object(let object) = choice,
                   case .object(let choiceProperties)? = object["properties"],

@@ -87,7 +87,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CREATE_TASK_TOOL,
-            "description": "Create one coherent durable task for the current conversation/project. Write a self-contained, user-facing Task description, compile the minimum relevant prior context into context_summary, and explicitly select any required attachment_refs. The Task cannot inspect Main Chat history or retained Memory. Never dump the whole conversation, embed base64, or copy secrets. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance. The Rust Local Agent Host binds, validates, persists, schedules, and writes the result back locally.",
+            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, expected outputs, and acceptance criteria. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -104,13 +104,13 @@ pub fn task_model_tools() -> Vec<Value> {
                     },
                     "confirmed_plan_ref": confirmed_plan_ref_schema(),
                     "requirements": task_requirements_schema(),
-                    "title": {"type": "string", "minLength": 1},
+                    "title": {"type": "string", "minLength": 1, "description": "Optional display title. The Host uses the first line of the objective by default."},
                     "objective": {"type": "string", "minLength": 1},
                     "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes this Task must return."),
                     "acceptance_criteria": task_contract_list_schema("Observable, evidence-based conditions that must be true before this Task can be reported complete."),
                     "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
                     "description": task_description_schema(),
-                    "context_summary": task_context_summary_schema(),
+                    "context_summary": task_context_summary_schema("Omit when no prior context is needed."),
                     "attachment_refs": task_attachment_refs_schema(),
                     "input_payload": {},
                     "priority": {"type": "integer"},
@@ -122,7 +122,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "thinking_level": thinking_level_override_schema(),
                     "requires_execution": {
                         "type": "boolean",
-                        "description": "Whether this Task needs command execution, tests, builds, Git mutations, or file mutation. Project reads and the bounded read-only Git tools remain available without an execution workspace."
+                        "description": "Optional explicit execution mode for specialized work. The Host normally derives it from the selected capabilities and verification needs. Read-only capabilities remain available without execution mode."
                     },
                     "verification_contract": verification_contract_schema(),
                     "git_evidence": git_evidence_schema(),
@@ -132,7 +132,7 @@ pub fn task_model_tools() -> Vec<Value> {
                         "type": "array",
                         "maxItems": 0,
                         "items": {"type": "string"},
-                        "description": "External MCP configurations are not locally selectable yet; send an empty array."
+                        "description": "External MCP configurations are only selectable when the current Agent binding exposes them."
                     },
                     "plugin_hints": plugin_hints_schema(),
                     "owned_paths": task_owned_paths_schema(),
@@ -140,14 +140,14 @@ pub fn task_model_tools() -> Vec<Value> {
                     "supersedes_task_ids": supersedes_task_ids_schema(),
                     "schedule": task_schedule_schema()
                 },
-                "required": ["requirements", "title", "objective", "context_summary", "attachment_refs", "expected_outputs", "acceptance_criteria", "requires_execution", "enabled_builtin_kinds"],
+                "required": ["requirements", "objective", "expected_outputs", "acceptance_criteria"],
                 "additionalProperties": false
             }
         }),
         json!({
             "type": "function",
             "name": CREATE_TASKS_TOOL,
-            "description": "Create a durable local multi-Task graph for a compound outcome. Give each Task its own user-facing description, minimum self-contained context_summary, and explicit attachment_refs; never forward the whole conversation, all Memory, base64, or secrets. Start every Task that can safely run now; independent Tasks must not wait for planning, reporting, persistence, or review work. Use prerequisite_refs only for a true hard gate whose concrete output is required before the dependent can begin. Use context_refs for useful related results that must never delay scheduling. Split auxiliary Solution/Notepad persistence, status writeback, archival, and summary work away from the core critical path. Each Task uses a unique client_ref and references may only name Tasks in this call.",
+            "description": "Create a durable local multi-Task graph for a compound outcome. Give each Task its own user-facing description and minimum self-contained context_summary. Select needed attachments through attachment_refs. Never forward the whole conversation, all Memory, base64, or secrets. Start every Task that can safely run now; independent Tasks must not wait for planning, reporting, persistence, or review work. Use prerequisite_refs only for a true hard gate whose concrete output is required before the dependent can begin. Use context_refs for useful related results that must never delay scheduling. Split auxiliary Solution/Notepad persistence, status writeback, archival, and summary work away from the core critical path. Each Task uses a unique client_ref and references may only name Tasks in this call.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -259,7 +259,7 @@ fn task_requirements_schema() -> Value {
             "required": ["requirement_id", "source_quote", "interpreted_requirement", "requires_change"],
             "additionalProperties": false
         },
-        "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Prefix every expected_outputs and acceptance_criteria entry with one or more bound markers such as [R1]."
+        "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Prefix every expected_outputs and acceptance_criteria entry with one or more defined markers such as [R1]. The Host derives each graph Task's requirement bindings from those markers. Assign each change requirement to at least one execution Task with write capability."
     })
 }
 
@@ -324,12 +324,12 @@ fn task_description_schema() -> Value {
     })
 }
 
-fn task_context_summary_schema() -> Value {
+fn task_context_summary_schema(no_prior_context: &str) -> Value {
     json!({
         "type": "string",
         "minLength": 1,
         "maxLength": 16000,
-        "description": "A minimal, self-contained compilation of only the prior conversation facts this Task needs: concrete decisions, constraints, identifiers, paths, URLs, prior verified results, and the purpose of every selected attachment reference. Do not say 'see above', 'use previous chat', or 'read Memory'. Do not paste the whole conversation, raw logs, base64, passwords, tokens, API keys, Authorization headers, or other secret values. If no prior context is needed, state that explicitly."
+        "description": format!("A minimal, self-contained compilation of the prior facts this Task needs, including concrete decisions, constraints, paths, URLs, verified results, and what each selected attachment contributes. Identify attachments in this summary by filename or content. Do not say 'see above', 'use previous chat', or 'read Memory'. Do not paste the whole conversation, raw logs, base64, passwords, tokens, API keys, Authorization headers, or other secret values. {no_prior_context}")
     })
 }
 
@@ -342,7 +342,7 @@ fn task_attachment_refs_schema() -> Value {
             "type": "string",
             "pattern": "^local-attachment:[A-Za-z0-9_.-]{1,200}$"
         },
-        "description": "Only the opaque authorized_local_ref values for attachments this Task actually needs. Select from the current task_context_compilation_contract catalog. Use [] when no attachment is needed. Never include paths, bytes, data URLs, or base64."
+        "description": "Select the opaque authorized_local_ref values this Task needs from the current task_context_compilation_contract catalog. Omit when no attachment is needed. The Host binds these attachments directly."
     })
 }
 
@@ -415,16 +415,9 @@ fn create_task_item_schema() -> Value {
             "objective": {"type": "string", "minLength": 1},
             "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes owned by this Task."),
             "acceptance_criteria": task_contract_list_schema("Observable, evidence-based completion conditions for this Task."),
-            "requirement_refs": {
-                "type": "array",
-                "minItems": 1,
-                "items": {"type": "string", "minLength": 1, "maxLength": 128},
-                "uniqueItems": true,
-                "description": "Requirement ids this Task contributes diagnosis evidence, implementation, or verification to. Binding a requirement does not change this Task's objective or capabilities. A change requirement must also be referenced by at least one execution Task with write capability."
-            },
             "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
             "description": task_description_schema(),
-            "context_summary": task_context_summary_schema(),
+            "context_summary": task_context_summary_schema("If no prior context is needed, state that explicitly."),
             "attachment_refs": task_attachment_refs_schema(),
             "input_payload": {},
             "priority": {"type": "integer"},
@@ -462,7 +455,7 @@ fn create_task_item_schema() -> Value {
             "prerequisite_task_ids": prerequisite_task_ids_schema(),
             "schedule": task_schedule_schema()
         },
-        "required": ["client_ref", "title", "objective", "context_summary", "attachment_refs", "expected_outputs", "acceptance_criteria", "requirement_refs", "requires_execution", "enabled_builtin_kinds"],
+        "required": ["client_ref", "title", "objective", "context_summary", "expected_outputs", "acceptance_criteria", "requires_execution", "enabled_builtin_kinds"],
         "additionalProperties": false
     })
 }

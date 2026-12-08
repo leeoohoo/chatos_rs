@@ -5,6 +5,7 @@
 mod task_creation;
 
 use self::task_creation::{
+    normalize_task_owned_paths,
     task_graph_builder::{create_batch_graph, create_single_graph, source_task_request_sha256},
     validate_optional_notepad_selection, validate_task_context_package, GitEvidenceRequirement,
     TaskPluginReleaseSnapshot,
@@ -288,7 +289,10 @@ impl LocalTaskToolExecutor {
                 } else if args.confirmed_plan_ref.is_some() {
                     return Err("A confirmed execution plan belongs to execution tasks".into());
                 }
-                validate_task_context_package(&args.context_summary, &args.attachment_refs)?;
+                validate_task_context_package(
+                    args.context_summary.as_deref(),
+                    &args.attachment_refs,
+                )?;
                 args.selected_attachments = self
                     .resolve_context_attachments(&parent, conversation_id, &args.attachment_refs)
                     .await?;
@@ -306,6 +310,8 @@ impl LocalTaskToolExecutor {
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_single(&mut args)?;
+                normalize_task_owned_paths(&mut args.owned_paths);
+                let requires_execution = args.requires_execution();
                 let requirement_refs = args
                     .requirements
                     .iter()
@@ -321,7 +327,7 @@ impl LocalTaskToolExecutor {
                         requirement_refs: requirement_refs.iter().map(String::as_str).collect(),
                         expected_outputs: &args.expected_outputs,
                         acceptance_criteria: &args.acceptance_criteria,
-                        requires_execution: args.requires_execution,
+                        requires_execution,
                         enabled_builtin_kinds: &args.enabled_builtin_kinds,
                         plugin_hints: &args.plugin_hints,
                         owned_paths: &args.owned_paths,
@@ -396,7 +402,10 @@ impl LocalTaskToolExecutor {
                 args.confirmed_plan_ref = confirmed_plan_reference(&parent, args.confirmed_plan_ref)?;
                 let source_message = source_user_message(&parent);
                 for task in &mut args.tasks {
-                    validate_task_context_package(&task.context_summary, &task.attachment_refs)?;
+                    validate_task_context_package(
+                        Some(&task.context_summary),
+                        &task.attachment_refs,
+                    )?;
                     task.selected_attachments = self
                         .resolve_context_attachments(
                             &parent,
@@ -419,6 +428,10 @@ impl LocalTaskToolExecutor {
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_batch(&mut args)?;
+                for task in &mut args.tasks {
+                    task.bind_requirement_refs(&args.requirements);
+                    normalize_task_owned_paths(&mut task.owned_paths);
+                }
                 let contract_views = args
                     .tasks
                     .iter()
@@ -755,7 +768,8 @@ struct CreateTaskArgs {
     #[serde(default)]
     after_plan_confirmation: AfterPlanConfirmation,
     requirements: Vec<TaskRequirement>,
-    title: String,
+    #[serde(default)]
+    title: Option<String>,
     objective: String,
     expected_outputs: Vec<String>,
     acceptance_criteria: Vec<String>,
@@ -764,7 +778,7 @@ struct CreateTaskArgs {
     #[serde(default)]
     description: String,
     #[serde(default)]
-    context_summary: String,
+    context_summary: Option<String>,
     #[serde(default)]
     attachment_refs: Vec<String>,
     #[serde(skip)]
@@ -776,11 +790,13 @@ struct CreateTaskArgs {
     _legacy_model_override: Option<String>,
     #[serde(default)]
     thinking_level: Option<String>,
-    requires_execution: bool,
+    #[serde(default)]
+    requires_execution: Option<bool>,
     #[serde(default)]
     verification_contract: Option<TaskVerificationContract>,
     #[serde(default)]
     git_evidence: Option<GitEvidenceRequirement>,
+    #[serde(default)]
     enabled_builtin_kinds: Vec<String>,
     #[serde(default)]
     notepad_user_request_quote: Option<String>,
@@ -802,6 +818,25 @@ struct CreateTaskArgs {
     schedule: Option<TaskScheduleArgs>,
     #[serde(default)]
     supersedes_task_ids: Vec<String>,
+}
+
+impl CreateTaskArgs {
+    fn requires_execution(&self) -> bool {
+        self.requires_execution.unwrap_or_else(|| {
+            let needs_execution_capability = self
+                .enabled_builtin_kinds
+                .iter()
+                .any(|kind| builtin_requires_execution(kind));
+            let has_change_requirement = self.requirements.iter().any(|item| item.requires_change);
+            let has_change_tool = !self.plugin_hints.is_empty()
+                || self.enabled_builtin_kinds.iter().any(|kind| {
+                    matches!(kind.as_str(), "Notepad" | "RemoteConnectionController")
+                });
+            needs_execution_capability
+                || self.verification_contract.is_some()
+                || (has_change_requirement && has_change_tool)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -94,10 +94,7 @@ extension NativeLocalAgentPlatformToolCatalog {
         "supersedes_task_ids": supersedesTaskIDs,
         "schedule": taskSchedule,
       ],
-      required: [
-        "title", "objective", "expected_outputs", "acceptance_criteria",
-        "requires_execution", "enabled_builtin_kinds",
-      ]
+      required: ["objective", "expected_outputs", "acceptance_criteria"]
     ),
     .object([
       "type": .string("function"),
@@ -306,11 +303,11 @@ extension NativeLocalAgentPlatformToolCatalog {
     let pluginSchema = pluginHints(pluginChoices)
     let builtinSchema = mcpSelection(
       builtinChoices,
-      emptyDescription: "No builtin MCP capability is selectable for this Agent binding. Send an empty enabled_builtin_kinds array."
+      emptyDescription: "No builtin MCP capability is selectable for this Agent binding."
     )
     let externalSchema = mcpSelection(
       externalChoices,
-      emptyDescription: "No standalone external MCP configuration is selectable for this Agent binding. This does not make installed components under plugin_hints unavailable; inspect plugin_hints separately. Send an empty external_mcp_config_ids array."
+      emptyDescription: "No standalone external MCP configuration is selectable for this Agent binding. Installed components are selectable through plugin_hints."
     )
     let browserPluginIsSelectable = pluginChoices.contains {
       $0.pluginKey == NativeBrowserPluginIdentity.marketplaceKey

@@ -135,7 +135,7 @@ pub(super) async fn validate_task_contracts(
     .flatten();
     for task in tasks {
         if task.requirement_refs.is_empty() {
-            return Err("every Task must reference at least one requirement_id".to_string());
+            return Err("Every Task must use a known requirement marker such as [R1] in expected_outputs or acceptance_criteria".to_string());
         }
         let mut task_refs = HashSet::new();
         for reference in &task.requirement_refs {

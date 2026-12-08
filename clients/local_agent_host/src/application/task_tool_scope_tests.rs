@@ -155,8 +155,6 @@ fn invocation(
                             .or_insert_with(|| json!(["[R1] Task output"]));
                         task.entry("acceptance_criteria")
                             .or_insert_with(|| json!(["[R1] Task expectation is satisfied"]));
-                        task.entry("requirement_refs")
-                            .or_insert_with(|| json!(["R1"]));
                         add_requirement_markers(task.get_mut("expected_outputs"));
                         add_requirement_markers(task.get_mut("acceptance_criteria"));
                         task.entry("context_summary").or_insert_with(|| {

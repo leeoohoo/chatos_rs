@@ -2,6 +2,9 @@
 "方案版本" = "Plan Version";
 "方案已确认" = "Plan Confirmed";
 "等待确认" = "Awaiting Confirmation";
+"待你确认" = "Your Confirmation Required";
+"方案评审" = "Plan Review";
+"查看方案" = "View Plan";
 "确认当前方案" = "Confirm Current Plan";
 "确认中…" = "Confirming…";
 "保存并确认此方案" = "Save and Confirm This Plan";

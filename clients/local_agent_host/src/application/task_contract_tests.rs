@@ -71,32 +71,35 @@ async fn every_change_requirement_needs_an_implementation_owner() {
         "graph_goal":"Implement and verify both requested changes",
         "decomposition_rationale":"Implementation and independent verification have different responsibilities",
         "tasks":[
-            {"client_ref":"implementation","title":"Implement","objective":"Make the requested changes","expected_outputs":["[R1] Menu change"],"acceptance_criteria":["[R1] Obsolete entry is absent"],"requirement_refs":["R1"],"requires_execution":true,"enabled_builtin_kinds":["CodeMaintainerWrite"]},
-            {"client_ref":"verification","title":"Verify","objective":"Verify both outcomes","expected_outputs":["[R1][R2] Verification report"],"acceptance_criteria":["[R1][R2] Both outcomes are checked"],"requirement_refs":["R1","R2"],"requires_execution":false,"enabled_builtin_kinds":["CodeMaintainerRead"]}
+            {"client_ref":"implementation","title":"Implement","objective":"Make the requested changes","expected_outputs":["[R1] Menu change"],"acceptance_criteria":["[R1] Obsolete entry is absent"],"requires_execution":true,"enabled_builtin_kinds":["CodeMaintainerWrite"]},
+            {"client_ref":"verification","title":"Verify","objective":"Verify both outcomes","expected_outputs":["[R1][R2] Verification report"],"acceptance_criteria":["[R1][R2] Both outcomes are checked"],"requires_execution":false,"enabled_builtin_kinds":["CodeMaintainerRead"]}
         ]
     });
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
-    let error = preparation_error(
-        executor
-            .execute_tool(&invocation(base.clone()))
-            .await
-            .unwrap(),
-    );
+    let mut call = invocation(base);
+    let error = preparation_error(executor.execute_tool(&call).await.unwrap());
     assert!(
         error.contains("R2") && error.contains("read-only verification"),
         "{error}"
     );
 
-    let mut repaired = base;
-    repaired["tasks"][0]["requirement_refs"] = json!(["R1", "R2"]);
-    repaired["tasks"][0]["expected_outputs"] = json!(["[R1][R2] Both implemented changes"]);
-    repaired["tasks"][0]["acceptance_criteria"] =
+    call.arguments["tasks"][0]["acceptance_criteria"] =
         json!(["[R1][R2] Both requested behaviors are implemented"]);
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
     assert!(matches!(
-        executor.execute_tool(&invocation(repaired)).await.unwrap(),
+        executor.execute_tool(&call).await.unwrap(),
         LocalAgentToolOutcome::Succeeded { .. }
     ));
+    let graph = executor
+        .runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(graph.tasks.len(), 2);
+    for task in graph.tasks {
+        assert_eq!(task.input["requirement_refs"], json!(["R1", "R2"]));
+    }
 }
 
 #[tokio::test]

@@ -9,9 +9,9 @@ pub(super) use dependency::{
     attach_dependency_context_payload, reduce_client_ref_dependencies, DependencyReduction,
 };
 pub(super) use input::{
-    contact_async_schedule, task_prompt, task_runtime_settings, validate_external_mcp_ids,
-    validate_git_evidence_capability, validate_nonempty_text, validate_plugin_hints,
-    validated_builtin_kinds,
+    builtin_requires_execution, contact_async_schedule, task_prompt, task_runtime_settings,
+    validate_external_mcp_ids, validate_git_evidence_capability, validate_nonempty_text,
+    validate_plugin_hints, validated_builtin_kinds,
 };
 pub(super) use projection::{
     batch_creation_value, cancellation_value, task_effective_status_for_agent, task_for_agent_tool,
