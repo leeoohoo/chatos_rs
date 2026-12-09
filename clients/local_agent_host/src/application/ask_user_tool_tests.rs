@@ -214,7 +214,7 @@ async fn ask_user_tool_waits_and_resumes_with_the_original_tool_call() {
 #[test]
 fn ask_user_is_a_supported_task_capability_and_has_three_tools() {
     assert!(
-        super::task_tool_support::validated_builtin_kinds(false, vec!["AskUser".to_string()])
+        super::task_tool_support::validated_builtin_kinds(false, vec!["AskUser".to_string()], false)
             .is_ok()
     );
     assert_eq!(ask_user_model_tools().len(), 3);
@@ -225,6 +225,7 @@ fn requirement_survey_write_replaces_generic_ask_user() {
     let kinds = super::task_tool_support::validated_builtin_kinds(
         true,
         vec!["AskUser".to_string(), "RequirementSurveyWrite".to_string()],
+        false,
     )
     .expect("valid survey capability set");
     assert!(!kinds.iter().any(|kind| kind == "AskUser"));

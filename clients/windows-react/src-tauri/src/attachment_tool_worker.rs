@@ -1,7 +1,8 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chatos_local_agent_protocol::{
     ClaimNextToolCommand, CommitToolCommand, GetConversationAttachmentCommand, GetRunCommand,
-    HostCommand, HostResult, LocalAgentRunRecord, LocalAgentToolClaim, LocalAgentToolOutcome,
+    HostCommand, HostResult, InterpretAttachmentImageCommand, LocalAgentRunRecord,
+    LocalAgentToolClaim, LocalAgentToolOutcome, RenewToolClaimCommand, READ_IMAGE_TOOL_NAME,
 };
 use image::metadata::Orientation;
 use image::{
@@ -75,7 +76,7 @@ pub(crate) use asset_schemas::{
 };
 pub(crate) use attachment_read::normalize_verified_image;
 #[cfg(test)]
-use attachment_read::{content_output, model_image_output, MAXIMUM_CONTENT_READ_BYTES};
+use attachment_read::{content_output, model_image_url, MAXIMUM_CONTENT_READ_BYTES};
 use attachment_read::{execute_attachment_read, safe_error};
 use capability_broker::execute_capability_broker_tool;
 pub(crate) use planning_schemas::{
@@ -254,6 +255,7 @@ async fn claim_and_execute(app: &AppHandle, owner_user_id: &str) -> Result<bool,
             lease_duration_ms: LEASE_DURATION_MILLISECONDS,
             include_tool_names: Some(
                 std::iter::once(ATTACHMENT_READ_TOOL_NAME)
+                    .chain([READ_IMAGE_TOOL_NAME])
                     .chain(TEAM_ASSET_TOOL_NAMES)
                     .chain(PROJECT_DASHBOARD_TOOL_NAMES)
                     .chain(TODO_EXECUTION_TOOL_NAMES)
@@ -277,7 +279,10 @@ async fn claim_and_execute(app: &AppHandle, owner_user_id: &str) -> Result<bool,
     let outcome = match claim.preflight_outcome.clone() {
         Some(outcome) => outcome,
         None => {
-            let executed = if claim.invocation.tool_name == ATTACHMENT_READ_TOOL_NAME {
+            let executed = if matches!(
+                claim.invocation.tool_name.as_str(),
+                ATTACHMENT_READ_TOOL_NAME | READ_IMAGE_TOOL_NAME
+            ) {
                 execute_attachment_read(app, owner_user_id, &claim).await
             } else if CAPABILITY_BROKER_TOOL_NAMES.contains(&claim.invocation.tool_name.as_str()) {
                 execute_capability_broker_tool(app, owner_user_id, &claim).await
@@ -361,7 +366,7 @@ mod tests {
         assert_eq!(schema["name"], ATTACHMENT_READ_TOOL_NAME);
         assert_eq!(
             schema["parameters"]["properties"]["delivery"]["enum"],
-            json!(["model", "content"])
+            json!(["content"])
         );
     }
 
@@ -760,10 +765,7 @@ mod tests {
         JpegEncoder::new(&mut jpeg)
             .encode_image(&DynamicImage::new_rgb8(2, 2))
             .unwrap();
-        let output = model_image_output(&record, &jpeg).unwrap();
-        assert!(output["_model_input"][0]["image_url"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/jpeg;base64,"));
+        let url = model_image_url(&record, &jpeg).unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,"));
     }
 }

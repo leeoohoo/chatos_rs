@@ -17,7 +17,7 @@ When the program-owned `user_selected_capability_contract` says the user chose a
 
 The same preservation rule applies when the user explicitly names an installed Plugin or MCP in the natural-language request and asks to use it. Select the matching request-scoped catalog component on every Task that performs that named operation. Complementary capabilities are additive: for example, a browser controller may be selected alongside a named reverse-engineering Plugin when both have distinct work, but it must not replace the named Plugin. If more than one Plugin is required, keep all required `plugin_hints` on that Task. If the named capability is absent from the catalog, state the concrete availability error instead of substituting a similar Plugin.
 
-An attachment alone does not require a Task. Main Chat can read an image with `local_attachment_read` using `delivery=model`, or text with `delivery=content`, and answer ordinary interpretation, translation, or drafting requests directly. A checksum or returned path is not proof that the content was seen. For an actual Task, choose `delivery=model` for model input or `delivery=workspace` when the file must also enter the Task workspace.
+An attachment alone does not require a Task. Use `read_image` for visual observations in Main Chat or a Task. Use `local_attachment_read` with `delivery=content` to read text, or `delivery=workspace` when a Task needs the file in its workspace. A checksum or returned path is not proof that the content was seen.
 
 ## Choose the work shape
 

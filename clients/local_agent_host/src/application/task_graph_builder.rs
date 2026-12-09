@@ -34,9 +34,11 @@ pub(in crate::application::task_tools) fn create_single_graph(
         .map(|requirement| requirement.requirement_id.clone())
         .collect::<Vec<_>>();
     let requires_execution = args.requires_execution();
-    let enabled_builtin_kinds =
-        validated_builtin_kinds(requires_execution, args.enabled_builtin_kinds)?;
-    validate_git_evidence_capability(args.git_evidence.is_some(), &enabled_builtin_kinds)?;
+    let enabled_builtin_kinds = validated_builtin_kinds(
+        requires_execution,
+        args.enabled_builtin_kinds,
+        args.git_evidence.is_some(),
+    )?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
     let prompt = task_prompt(
@@ -199,9 +201,11 @@ pub(in crate::application::task_tools) fn create_batch_graph(
             .filter(|reference| !item.requirement_refs.contains(reference))
             .cloned()
             .collect::<Vec<_>>();
-        let enabled_builtin_kinds =
-            validated_builtin_kinds(item.requires_execution, item.enabled_builtin_kinds)?;
-        validate_git_evidence_capability(item.git_evidence.is_some(), &enabled_builtin_kinds)?;
+        let enabled_builtin_kinds = validated_builtin_kinds(
+            item.requires_execution,
+            item.enabled_builtin_kinds,
+            item.git_evidence.is_some(),
+        )?;
         let external_mcp_config_ids = validate_external_mcp_ids(&item.external_mcp_config_ids)?;
         validate_plugin_hints(&item.plugin_hints)?;
         let input_payload = attach_dependency_context_payload(

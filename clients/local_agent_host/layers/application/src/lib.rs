@@ -675,6 +675,11 @@ impl LocalAgentRuntime {
             HostCommand::ResolveAgentTeamHookContext(_) => {
                 unreachable!("Agent team Hook context is resolved by the Host coordinator")
             }
+            HostCommand::InterpretAttachmentImage(_) => {
+                return Err(LocalAgentRuntimeError::InvalidRequest(
+                    "image interpretation is handled by the Host coordinator".into(),
+                ));
+            }
             command @ (HostCommand::CreateConversation(_)
             | HostCommand::GetConversation(_)
             | HostCommand::GetConversationContext(_)

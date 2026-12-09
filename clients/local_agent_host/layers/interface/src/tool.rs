@@ -329,6 +329,43 @@ pub struct CommitToolCommand {
     pub outcome: LocalAgentToolOutcome,
 }
 
+pub const READ_IMAGE_TOOL_NAME: &str = "read_image";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InterpretAttachmentImageCommand {
+    pub owner_user_id: String,
+    pub invocation_id: String,
+    pub claim_token: String,
+    pub expected_version: u64,
+    pub image_url: String,
+}
+
+impl InterpretAttachmentImageCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("invocation_id", &self.invocation_id)?;
+        validate_identifier("claim_token", &self.claim_token)?;
+        if self.expected_version == 0 {
+            return Err("expected_version must be greater than zero".into());
+        }
+        let Some((format, encoded)) = self.image_url.split_once(',') else {
+            return Err("image_url must contain an inline verified image".into());
+        };
+        if !matches!(
+            format,
+            "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/webp;base64"
+        ) || encoded.is_empty()
+            || encoded.len() > (2 * 1024 * 1024usize).div_ceil(3) * 4
+            || !encoded
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        {
+            return Err("image_url must contain a bounded inline PNG, JPEG or WebP".into());
+        }
+        Ok(())
+    }
+}
+
 impl CommitToolCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;

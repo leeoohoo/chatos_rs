@@ -19,7 +19,7 @@ use crate::planner_support::{
     merge_instructions, merge_local_tools, tool_name,
     validate_unique_tool_names,
 };
-use crate::planner_tools::task_scoped_tools;
+use crate::planner_tools::{configure_attachment_tools, task_scoped_tools};
 
 #[cfg(test)]
 use crate::planner_support::requirement_survey_output_item;

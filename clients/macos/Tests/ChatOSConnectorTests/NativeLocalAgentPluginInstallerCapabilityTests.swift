@@ -177,8 +177,8 @@ final class NativeLocalAgentPluginInstallerCapabilityTests: XCTestCase {
               case let .object(delivery)? = properties["delivery"] else {
             return XCTFail("Missing attachment delivery schema")
         }
-        XCTAssertEqual(delivery["default"], .string("model"))
-        XCTAssertEqual(delivery["enum"], .array([.string("model"), .string("content")]))
+        XCTAssertEqual(delivery["default"], .string("content"))
+        XCTAssertEqual(delivery["enum"], .array([.string("content")]))
     }
 
     func testOnlyExactInstallerCapabilityIsAuthorizedAtExecutionTime() throws {

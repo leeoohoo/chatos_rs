@@ -7,6 +7,7 @@
 mod ask_user_tool_tests;
 mod ask_user_tools;
 mod assembly;
+mod attachment_vision;
 mod coordinator;
 #[cfg(test)]
 mod coordinator_worker_tests;

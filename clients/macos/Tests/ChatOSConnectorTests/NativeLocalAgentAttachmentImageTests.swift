@@ -20,7 +20,7 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         let sourceURL = root.appendingPathComponent("source.png")
         try bytes.write(to: sourceURL)
         let worker = AttachmentTestMediaWorker()
-        let result = try await NativeLocalAgentAttachmentModelInput.result(
+        let url = try await NativeLocalAgentAttachmentModelInput.imageURL(
             source: try verifiedFile(sourceURL),
             record: .init(
                 attachmentID: "attachment-a",
@@ -39,7 +39,7 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
             ownerUserID: "user-a",
             mediaWorker: worker
         )
-        XCTAssertFalse(try suppliedImage(result).isEmpty)
+        XCTAssertFalse(try Self.imageBytes(from: url).isEmpty)
         let calls = await worker.calls
         let call = try XCTUnwrap(calls.first)
         XCTAssertEqual(call.sourceURL, sourceURL)
@@ -47,29 +47,28 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: call.destinationURL.path))
     }
 
-    func testMainChatReadsCompleteImageWithoutTaskProjectOrPlugin() async throws {
+    func testMainChatAndTaskReadImageThroughAnIsolatedRequestAndGetOnlyText() async throws {
         let bytes = try imageBytes()
         let fixture = try AttachmentDispatchFixture(bytes: bytes, name: "email.png", mediaType: "image/png")
         defer { fixture.cleanup() }
-        let result = try await fixture.executor(
-            mainChat: true,
-            mediaWorker: AttachmentTestMediaWorker()
-        ).execute(
-            ownerUserID: "user-1", invocation: fixture.invocation(offset: 9, limit: 1, delivery: nil)
-        )
-        let image = try suppliedImage(result)
-        XCTAssertFalse(image.isEmpty, "model delivery must not paginate or truncate image bytes")
-        let fields = try fields(result)
-        XCTAssertEqual(fields["sha256_verified"], .bool(true))
-        XCTAssertEqual(fields["delivery"], .string("model"))
-        XCTAssertNil(fields["workspace_relative_path"])
-        guard case let .string(text)? = fields["text"] else { return XCTFail("missing text metadata") }
-        XCTAssertFalse(text.contains("base64"))
-        XCTAssertLessThan(text.count, 1_024)
-        XCTAssertFalse(String(decoding: try JSONEncoder().encode(fields["_structured_result"]), as: UTF8.self).contains("base64"))
+        for mainChat in [true, false] {
+            let result = try await fixture.executor(
+                mainChat: mainChat,
+                mediaWorker: AttachmentTestMediaWorker(),
+                onImageRequest: { url in XCTAssertFalse(try Self.imageBytes(from: url).isEmpty) }
+            ).execute(
+                ownerUserID: "user-1",
+                invocation: fixture.invocation(delivery: nil, toolName: "read_image")
+            )
+            let fields = try fields(result)
+            XCTAssertEqual(fields["sha256_verified"], .bool(true))
+            XCTAssertEqual(fields["text"], .string("The screenshot shows a navigation button."))
+            XCTAssertNil(fields["_model_input"])
+            XCTAssertNil(fields["workspace_relative_path"])
+        }
     }
 
-    func testTaskWorkspaceImportAlsoSuppliesImageToModel() async throws {
+    func testTaskWorkspaceImportReturnsTheFileReference() async throws {
         let bytes = try imageBytes()
         let fixture = try AttachmentDispatchFixture(bytes: bytes, name: "email.png", mediaType: "image/png")
         defer { fixture.cleanup() }
@@ -84,7 +83,7 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         let object = try fields(result)
         guard case let .string(path)? = object["workspace_relative_path"] else { return XCTFail("missing imported path") }
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), bytes)
-        XCTAssertFalse(try suppliedImage(result).isEmpty)
+        XCTAssertNil(object["_model_input"])
         XCTAssertEqual(object["sha256"], .string(fixture.spec.sha256))
     }
 
@@ -132,15 +131,18 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         defer { fixture.cleanup() }
         let result = try await fixture.executor(
             mainChat: true,
-            mediaWorker: AttachmentTestMediaWorker()
+            mediaWorker: AttachmentTestMediaWorker(),
+            onImageRequest: { url in
+                let data = try Self.imageBytes(from: url)
+                XCTAssertLessThanOrEqual(data.count, NativeLocalAgentAttachmentModelInput.maximumModelBytes)
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                XCTAssertLessThanOrEqual(image.width, 4_096)
+            }
         ).execute(
             ownerUserID: "user-1", invocation: fixture.invocation(delivery: "model")
         )
-        let data = try suppliedImage(result)
-        XCTAssertLessThanOrEqual(data.count, NativeLocalAgentAttachmentModelInput.maximumModelBytes)
-        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
-        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        XCTAssertLessThanOrEqual(image.width, 4_096)
+        XCTAssertNil(try fields(result)["_model_input"])
         XCTAssertLessThan(try JSONEncoder().encode(result).count, LocalAgentHostFrameCodec.maximumFrameBytes)
     }
 
@@ -181,7 +183,7 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         }
 
         let validResult = try await validTask.value
-        XCTAssertFalse(try suppliedImage(validResult).isEmpty)
+        XCTAssertEqual(try fields(validResult)["text"], .string("The screenshot shows a navigation button."))
         do {
             _ = try await malformedTask.value
             XCTFail("Malformed attachment unexpectedly succeeded")
@@ -195,13 +197,9 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         return value
     }
 
-    private func suppliedImage(_ result: LocalAgentJSONValue) throws -> Data {
-        let object = try fields(result)
-        guard case let .array(images)? = object["_model_input"], images.count == 1,
-              case let .object(image) = images[0], image["type"] == .string("input_image"),
-              image["detail"] == .string("high"),
-              case let .string(url)? = image["image_url"],
-              let comma = url.firstIndex(of: ","), let bytes = Data(base64Encoded: String(url[url.index(after: comma)...])) else {
+    private static func imageBytes(from url: String) throws -> Data {
+        guard let comma = url.firstIndex(of: ","),
+              let bytes = Data(base64Encoded: String(url[url.index(after: comma)...])) else {
             throw FixtureError.invalid
         }
         XCTAssertNotNil(CGImageSourceCreateWithData(bytes as CFData, nil))

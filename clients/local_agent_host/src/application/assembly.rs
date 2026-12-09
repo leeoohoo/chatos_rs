@@ -27,6 +27,7 @@ use chatos_local_agent_protocol::{
 use chatos_local_agent_runtime::{LocalAgentProfileRegistry, LocalAgentRuntime};
 use std::{path::PathBuf, sync::Arc};
 
+use super::attachment_vision::AttachmentVision;
 /// Fully assembled durable execution services for one native client process.
 /// Platform code owns storage creation and concrete control-plane/tool adapters;
 /// the shared Host owns Profile registration and scheduler wiring.
@@ -308,6 +309,10 @@ impl LocalAgentHostAssembly {
             Some(model_scheduler),
             Some(tool_scheduler),
         )?
+        .with_attachment_vision(AttachmentVision::new(
+            Arc::clone(&runtime),
+            model_resolver,
+        ))
         .with_reserved_ipc_tools(
             TASK_TOOL_NAMES
                 .into_iter()
@@ -388,7 +393,8 @@ fn host_tool_safety(
             .chain(TASK_READ_ONLY_TOOLS.map(str::to_string))
             .chain(NOTEPAD_READ_ONLY_TOOLS.map(str::to_string))
             .chain(AGENT_SKILL_READ_ONLY_TOOLS.map(str::to_string))
-            .chain(TOOL_RESULT_READ_ONLY_TOOLS.map(str::to_string)),
+            .chain(TOOL_RESULT_READ_ONLY_TOOLS.map(str::to_string))
+            .chain([chatos_local_agent_protocol::READ_IMAGE_TOOL_NAME.to_string()]),
     )
     .with_approval_exempt(
         approval_exempt_tools

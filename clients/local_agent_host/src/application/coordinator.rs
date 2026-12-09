@@ -21,6 +21,7 @@ use std::{
 use thiserror::Error;
 use tokio::sync::{watch, Notify, RwLock};
 
+use super::attachment_vision::AttachmentVision;
 use super::hook_coordinator::LocalHookPromptDecision;
 use super::work_activity::HostWorkActivity;
 
@@ -51,6 +52,7 @@ pub struct LocalAgentHostCoordinator {
     tool_scheduler: Option<LocalToolScheduler>,
     memory_sync_worker: Option<LocalMemorySyncWorker>,
     hook_coordinator: Option<Arc<LocalHookCoordinator>>,
+    attachment_vision: Option<AttachmentVision>,
     wakeup: Arc<Notify>,
     activity: watch::Sender<u64>,
     work_activity: HostWorkActivity,

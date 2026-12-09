@@ -595,6 +595,10 @@ public actor NativeLocalAgentPlatformToolWorker {
       raw = error.errorDescription ?? "Local platform tool failed."
     case let error as NativeLocalAgentAttachmentVaultError:
       raw = error.errorDescription ?? "Local attachment access failed."
+    case let error as NativeLocalAgentAttachmentModelInputError:
+      raw = error.errorDescription ?? "The image could not be prepared."
+    case let NativeLocalAgentHostError.hostError(code, message, _) where code == "image_interpretation_failed":
+      raw = message
     case let error as NativeLocalAgentPluginInstallerToolError:
       raw = error.errorDescription ?? "Plugin installer rejected the request."
     default:

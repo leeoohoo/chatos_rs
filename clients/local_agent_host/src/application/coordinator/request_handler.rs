@@ -94,6 +94,28 @@ impl HostRequestHandler for LocalAgentHostCoordinator {
                 ),
             };
         }
+        if let HostCommand::InterpretAttachmentImage(command) = &request.command {
+            if let Err(message) = request.validate() {
+                return HostResponseEnvelope::failure(
+                    request.command_id,
+                    HostError::new("invalid_request", message, false),
+                );
+            }
+            let result = match self.attachment_vision.as_ref() {
+                Some(vision) => vision.interpret(command).await,
+                None => Err("The local image reader is unavailable.".into()),
+            };
+            return match result {
+                Ok(description) => HostResponseEnvelope::success(
+                    request.command_id,
+                    HostResult::AttachmentImageInterpretation { description },
+                ),
+                Err(message) => HostResponseEnvelope::failure(
+                    request.command_id,
+                    HostError::new("image_interpretation_failed", message, false),
+                ),
+            };
+        }
         if let HostCommand::StartConversationTurn(command) = &request.command {
             if let Err(message) = request.validate() {
                 return HostResponseEnvelope::failure(
@@ -259,6 +281,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::GetConversation(_)
         | HostCommand::GetConversationContext(_)
         | HostCommand::GetConversationAttachment(_)
+        | HostCommand::InterpretAttachmentImage(_)
         | HostCommand::GetConversationHistory(_)
         | HostCommand::ListConversations(_)
         | HostCommand::GetConversationRuntimeSettings(_)

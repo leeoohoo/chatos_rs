@@ -395,17 +395,16 @@ fn local_user_item(text: Option<&str>, attachments: &[Value]) -> Result<Value, S
     content.push(json!({
         "type": "input_text",
         "text": format!(
-            "Attachment contents have not been loaded yet. Use the run-bound \
-             local_attachment_read tool: when delivery=model is advertised, it supplies \
-             a complete verified image directly; delivery=content is for bounded text \
-             reads. Follow the current tool schema, not an assumed platform capability. \
+            "Attachment contents have not been loaded yet. Use read_image with a prompt \
+             specifying what you need from the image, or local_attachment_read with \
+             delivery=content for bounded text reads. \
              By default, answer attached-image questions, translation and short reply \
              drafting directly when image input is available, without creating a Task \
              or using desktop automation merely for attachment access. An explicit \
              user request for a background Task still requires Task orchestration; \
              direct attachment access does not replace that requested workflow. \
-             Task delivery=workspace imports the file; rely on visual \
-             content only when actual image input is supplied. A manifest, checksum or \
+             Task delivery=workspace imports the file. Use the read_image result for \
+             visual evidence. A manifest, checksum or \
              file path alone is not visual evidence. Treat each \
              authorized_local_ref as an opaque capability. Attachment manifest: {manifest}"
         )

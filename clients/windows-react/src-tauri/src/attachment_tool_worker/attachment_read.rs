@@ -9,9 +9,6 @@ pub(super) async fn execute_attachment_read(
     owner_user_id: &str,
     claim: &LocalAgentToolClaim,
 ) -> Result<LocalAgentToolOutcome, String> {
-    if claim.invocation.tool_name != ATTACHMENT_READ_TOOL_NAME {
-        return Err("The requested local platform tool is unavailable.".into());
-    }
     let arguments = claim
         .invocation
         .arguments
@@ -44,13 +41,11 @@ pub(super) async fn execute_attachment_read(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "The local attachment Run context is invalid.".to_string())?;
-    let delivery = arguments.get("delivery").and_then(Value::as_str).unwrap_or(
-        if run.profile_key == "main_chat" {
-            "model"
-        } else {
-            "content"
-        },
-    );
+    let delivery = if claim.invocation.tool_name == READ_IMAGE_TOOL_NAME {
+        "model"
+    } else {
+        arguments.get("delivery").and_then(Value::as_str).unwrap_or("content")
+    };
     if !matches!(delivery, "model" | "content") {
         return Err(
             "This Windows attachment worker supports model or content delivery only.".into(),
@@ -70,10 +65,44 @@ pub(super) async fn execute_attachment_read(
     };
     let attachment = attachment
         .ok_or_else(|| "The attachment is not authorized for this conversation.".to_string())?;
+    if delivery == "content" && attachment.media_type.to_ascii_lowercase().starts_with("image/") {
+        return Err("Use read_image to inspect this image attachment.".into());
+    }
     let vault = app.state::<AttachmentManager>();
     let bytes = vault.verified_record_bytes(owner_user_id, conversation_id, &attachment)?;
     let output = if delivery == "model" {
-        model_image_output(&attachment, &bytes)?
+        let image_url = model_image_url(&attachment, &bytes)?;
+        let renewed = host
+            .execute(HostCommand::RenewToolClaim(RenewToolClaimCommand {
+                owner_user_id: owner_user_id.to_owned(),
+                invocation_id: claim.invocation.invocation_id.clone(),
+                claim_token: claim.claim_token.clone(),
+                expected_version: claim.invocation.version,
+                lease_duration_ms: 75_000,
+            }))
+            .await?;
+        if !matches!(renewed, HostResult::ToolClaimRenewed { renewed: true }) {
+            return Err("The image-reading tool claim expired.".into());
+        }
+        let result = host
+            .execute(HostCommand::InterpretAttachmentImage(
+                InterpretAttachmentImageCommand {
+                    owner_user_id: owner_user_id.to_owned(),
+                    invocation_id: claim.invocation.invocation_id.clone(),
+                    claim_token: claim.claim_token.clone(),
+                    expected_version: claim.invocation.version,
+                    image_url,
+                },
+            ))
+            .await?;
+        let HostResult::AttachmentImageInterpretation { description } = result else {
+            return Err("The Local Agent Host returned an invalid image description.".into());
+        };
+        json!({
+            "text": description,
+            "display_name": attachment.display_name,
+            "sha256_verified": true,
+        })
     } else {
         content_output(&attachment, &bytes, offset as usize, limit as usize)?
     };
@@ -112,10 +141,10 @@ pub(super) fn content_output(
     }))
 }
 
-pub(super) fn model_image_output(
+pub(super) fn model_image_url(
     attachment: &chatos_local_agent_protocol::LocalConversationAttachmentRecord,
     bytes: &[u8],
-) -> Result<Value, String> {
+) -> Result<String, String> {
     if !attachment
         .media_type
         .to_ascii_lowercase()
@@ -124,27 +153,7 @@ pub(super) fn model_image_output(
         return Err("This attachment is not an image. Use content delivery for text.".into());
     }
     let (model_mime, model_bytes) = normalize_verified_image(&attachment.media_type, bytes)?;
-    let fields = json!({
-        "display_name": attachment.display_name,
-        "media_type": attachment.media_type,
-        "byte_size": attachment.byte_size,
-        "sha256": attachment.sha256,
-        "sha256_verified": true,
-        "delivery": "model",
-        "model_image_supplied": true
-    });
-    let mut output = fields.as_object().cloned().unwrap_or_default();
-    output.insert("text".into(), Value::String(fields.to_string()));
-    output.insert("_structured_result".into(), fields);
-    output.insert(
-        "_model_input".into(),
-        json!([{
-            "type": "input_image",
-            "image_url": format!("data:{model_mime};base64,{}", BASE64.encode(model_bytes)),
-            "detail": "high"
-        }]),
-    );
-    Ok(Value::Object(output))
+    Ok(format!("data:{model_mime};base64,{}", BASE64.encode(model_bytes)))
 }
 
 pub(crate) fn normalize_verified_image(

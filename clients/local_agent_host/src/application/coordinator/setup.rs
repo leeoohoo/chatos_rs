@@ -38,6 +38,7 @@ impl LocalAgentHostCoordinator {
                 .map(|scheduler| scheduler.with_work_activity(work_activity.clone())),
             memory_sync_worker: None,
             hook_coordinator: None,
+            attachment_vision: None,
             wakeup: Arc::new(Notify::new()),
             activity,
             work_activity,
@@ -97,6 +98,11 @@ impl LocalAgentHostCoordinator {
             .tool_scheduler
             .map(|scheduler| scheduler.with_hook_coordinator(Arc::clone(&coordinator)));
         self.hook_coordinator = Some(coordinator);
+        self
+    }
+
+    pub(super) fn with_attachment_vision(mut self, vision: AttachmentVision) -> Self {
+        self.attachment_vision = Some(vision);
         self
     }
 

@@ -134,7 +134,8 @@ pub use task_write_scope::{
 };
 pub use tool::{
     local_agent_tool_execution_route, ClaimNextToolCommand, CommitToolCommand,
-    DecideToolApprovalCommand, ListPendingToolApprovalsCommand, LocalAgentToolApprovalDecision,
+    DecideToolApprovalCommand, InterpretAttachmentImageCommand, ListPendingToolApprovalsCommand,
+    LocalAgentToolApprovalDecision,
     LocalAgentToolApprovalResult, LocalAgentToolApprovalStatus, LocalAgentToolBatch,
     LocalAgentToolCall, LocalAgentToolClaim, LocalAgentToolCommitResult,
     LocalAgentToolExecutionRoute, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
@@ -144,7 +145,7 @@ pub use tool::{
     LOCAL_AGENT_GET_TASK_TOOL_NAME, LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
     LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME, LOCAL_AGENT_RETRY_TASK_TOOL_NAME,
     LOCAL_AGENT_SHARED_TOOL_NAMES, LOCAL_AGENT_TASK_TOOL_NAMES,
-    LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME,
+    LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME, READ_IMAGE_TOOL_NAME,
 };
 
 pub const LOCAL_AGENT_PROTOCOL_VERSION: u32 = 53;

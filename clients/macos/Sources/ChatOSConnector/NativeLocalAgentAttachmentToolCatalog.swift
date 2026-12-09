@@ -5,16 +5,16 @@ extension NativeLocalAgentPlatformToolCatalog {
     "type": .string("function"),
     "name": .string(attachmentReadToolName),
     "description": .string(
-      "Read an authorized conversation attachment. Use delivery=model to see the complete verified image directly, without a project, Plugin, or Task. Task delivery=workspace imports the complete verified file and also supplies supported images to the model; a file path alone is not image input. Use delivery=content for bounded text reads, not image base64 pagination. Treat authorized_local_ref as opaque."
+      "Read bounded text from an authorized attachment or import the file into a Task workspace. Use read_image for visual observations. Treat authorized_local_ref as opaque."
     ),
     "parameters": .object([
       "type": .string("object"),
       "properties": .object([
         "delivery": .object([
           "type": .string("string"),
-          "enum": .array([.string("workspace"), .string("content"), .string("model")]),
+          "enum": .array([.string("workspace"), .string("content")]),
           "default": .string("workspace"),
-          "description": .string("model supplies a complete image as multimodal input; workspace imports the entire file; both ignore offset/limit. content reads a bounded text segment."),
+          "description": .string("workspace imports the entire file; content reads a bounded text segment."),
         ]),
         "authorized_local_ref": .object([
           "type": .string("string"), "minLength": .number(1),
@@ -42,8 +42,8 @@ extension NativeLocalAgentPlatformToolCatalog {
           case var .object(parameters)? = tool["parameters"],
           case var .object(properties)? = parameters["properties"],
           case var .object(delivery)? = properties["delivery"] else { return attachmentReadTool }
-    delivery["enum"] = .array([.string("model"), .string("content")])
-    delivery["default"] = .string("model")
+    delivery["enum"] = .array([.string("content")])
+    delivery["default"] = .string("content")
     properties["delivery"] = .object(delivery)
     parameters["properties"] = .object(properties)
     tool["parameters"] = .object(parameters)

@@ -24,6 +24,7 @@ extension NativeLocalAgentPlatformToolExecuting {
 }
 
 struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuting, Sendable {
+  private let host: any LocalAgentHostClientServicing
   private let runtime: NativeLocalAgentRuntimeClient
   private let conversations: NativeLocalAgentConversationClient
   private let attachmentVault: NativeLocalAgentAttachmentVault
@@ -44,6 +45,7 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared,
     codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
   ) {
+    self.host = host
     runtime = .init(host: host)
     conversations = .init(host: host)
     attachmentVault = .init(rootURL: attachmentRootURL, codeReadWorker: codeReadWorker)
@@ -91,7 +93,8 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     }
     // The execution catalog also advertises attachment reads. They are scoped
     // by conversation authorization, not by project/builtin capability grants.
-    if invocation.toolName != NativeLocalAgentPlatformToolCatalog.attachmentReadToolName,
+    let isImageRead = invocation.toolName == "read_image"
+    if !isImageRead, invocation.toolName != NativeLocalAgentPlatformToolCatalog.attachmentReadToolName,
       NativeLocalAgentPlatformToolCatalog.taskExecutionToolNames.contains(invocation.toolName)
     {
       guard let projectTools else {
@@ -116,7 +119,7 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
       }
       return output
     }
-    guard invocation.toolName == NativeLocalAgentPlatformToolCatalog.attachmentReadToolName else {
+    guard isImageRead || invocation.toolName == NativeLocalAgentPlatformToolCatalog.attachmentReadToolName else {
       throw NativeLocalAgentPlatformToolError.unsupportedTool
     }
     let arguments = try Self.object(invocation.arguments)
@@ -140,8 +143,8 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     else {
       throw NativeLocalAgentPlatformToolError.invalidRunContext
     }
-    let delivery = try Self.string(
-      arguments["delivery"] ?? .string(run.profileKey == "main_chat" ? "model" : "workspace"),
+    let delivery = isImageRead ? "model" : try Self.string(
+      arguments["delivery"] ?? .string(run.profileKey == "main_chat" ? "content" : "workspace"),
       field: "delivery"
     )
     guard ["workspace", "content", "model"].contains(delivery),
@@ -155,6 +158,9 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     )
     guard let attachment else {
       throw NativeLocalAgentPlatformToolError.attachmentNotAuthorized
+    }
+    if delivery == "content", attachment.mediaType.lowercased().hasPrefix("image/") {
+      throw NativeLocalAgentAttachmentModelInputError.requiresImageReader
     }
     let workspaceRoot: URL?
     if delivery == "workspace" {
@@ -172,29 +178,38 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
         let source = try await attachmentVault.verifiedFile(
           attachment, ownerUserID: ownerUserID, conversationID: conversationID
         )
-        return try await NativeLocalAgentAttachmentModelInput.result(
+        let imageURL = try await NativeLocalAgentAttachmentModelInput.imageURL(
           source: source,
           record: attachment,
           ownerUserID: ownerUserID,
           mediaWorker: mediaWorker
         )
+        guard let claimToken = invocation.claimToken else {
+          throw NativeLocalAgentPlatformToolError.invalidRunContext
+        }
+        let result: AttachmentImageInterpretation = try await host.request(
+          InterpretAttachmentImage(
+            ownerUserID: ownerUserID,
+            invocationID: invocation.invocationID,
+            claimToken: claimToken,
+            expectedVersion: invocation.version,
+            imageURL: imageURL
+          )
+        )
+        guard result.type == "attachment_image_interpretation" else {
+          throw NativeLocalAgentHostError.invalidResponse
+        }
+        return .object([
+          "text": .string(result.description),
+          "display_name": .string(attachment.displayName),
+          "sha256_verified": .bool(true),
+        ])
       }
       if let workspaceRoot {
-        let imported = try await attachmentVault.materialize(
+        return try await attachmentVault.materialize(
           attachment, ownerUserID: ownerUserID, conversationID: conversationID,
           destinationRootURL: workspaceRoot
         ).jsonValue
-        guard attachment.mediaType.lowercased().hasPrefix("image/") else { return imported }
-        let source = try await attachmentVault.verifiedFile(
-          attachment, ownerUserID: ownerUserID, conversationID: conversationID
-        )
-        return try await NativeLocalAgentAttachmentModelInput.result(
-          source: source,
-          record: attachment,
-          ownerUserID: ownerUserID,
-          imported: imported,
-          mediaWorker: mediaWorker
-        )
       }
       return try await attachmentVault.resolve(
         attachment,
@@ -209,6 +224,10 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
       throw error
     } catch let error as NativeLocalAgentAttachmentModelInputError {
       throw error
+    } catch let error as NativeLocalAgentHostError {
+      throw error
+    } catch is CancellationError {
+      throw CancellationError()
     } catch {
       // Filesystem errors can contain a real local path. Collapse them
       // before the outcome crosses IPC and becomes model-visible.
@@ -264,4 +283,27 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     }
     return result
   }
+}
+
+private struct InterpretAttachmentImage: Encodable, Sendable {
+  let type = "interpret_attachment_image"
+  let ownerUserID: String
+  let invocationID: String
+  let claimToken: String
+  let expectedVersion: UInt64
+  let imageURL: String
+
+  private enum CodingKeys: String, CodingKey {
+    case type
+    case ownerUserID = "owner_user_id"
+    case invocationID = "invocation_id"
+    case claimToken = "claim_token"
+    case expectedVersion = "expected_version"
+    case imageURL = "image_url"
+  }
+}
+
+private struct AttachmentImageInterpretation: Decodable, Sendable {
+  let type: String
+  let description: String
 }

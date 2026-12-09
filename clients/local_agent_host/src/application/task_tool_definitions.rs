@@ -260,7 +260,7 @@ fn git_evidence_schema() -> Value {
     json!({
         "type": "string",
         "enum": ["snapshot", "snapshot_and_all_current_diffs"],
-        "description": "Optional evidence requirement chosen by the Main Chat model. Set snapshot only when the requested outcome depends on current Git repository state, or snapshot_and_all_current_diffs when it requires inspecting every current change. The Task must collect successful read-only native Git results for the selected mode. Omit for ordinary source investigation, historical Git mentions, and requests that only limit Git use."
+        "description": "Optional evidence requirement chosen by the Main Chat model. Set snapshot only when the requested outcome depends on current Git repository state, or snapshot_and_all_current_diffs when it requires inspecting every current change. The Host adds CodeMaintainerRead automatically. The Task must collect successful read-only native Git results for the selected mode. Omit for ordinary source investigation, historical Git mentions, and requests that only limit Git use."
     })
 }
 

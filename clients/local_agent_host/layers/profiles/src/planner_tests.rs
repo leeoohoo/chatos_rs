@@ -1392,12 +1392,10 @@ fn task_attachment_tool_is_available_only_when_the_source_task_carries_attachmen
         "enabled_builtin_kinds": [],
         "plugin_hints": []
     }});
+    let mut without_image = task_scoped_tools(tools.clone(), &base).unwrap();
+    configure_attachment_tools(&mut without_image);
     assert_eq!(
-        task_scoped_tools(tools.clone(), &base)
-            .expect("filter Task tools without attachments")
-            .iter()
-            .filter_map(tool_name)
-            .collect::<Vec<_>>(),
+        without_image.iter().filter_map(tool_name).collect::<Vec<_>>(),
         vec!["task_run_process_record_process"]
     );
 
@@ -1406,13 +1404,16 @@ fn task_attachment_tool_is_available_only_when_the_source_task_carries_attachmen
         "attachment_id": "attachment-1",
         "authorized_local_ref": "local-attachment:brief-1"
     }]);
+    let mut with_image = task_scoped_tools(tools, &with_attachment).unwrap();
+    configure_attachment_tools(&mut with_image);
     assert_eq!(
-        task_scoped_tools(tools, &with_attachment)
-            .expect("filter Task tools with attachments")
-            .iter()
-            .filter_map(tool_name)
-            .collect::<Vec<_>>(),
-        vec!["local_attachment_read", "task_run_process_record_process"]
+        with_image.iter().filter_map(tool_name).collect::<Vec<_>>(),
+        vec!["local_attachment_read", "task_run_process_record_process", "read_image"]
+    );
+    let image_tool = with_image.iter().find(|tool| tool_name(tool) == Some("read_image")).unwrap();
+    assert_eq!(
+        image_tool["parameters"]["required"],
+        json!(["authorized_local_ref", "prompt"])
     );
 }
 

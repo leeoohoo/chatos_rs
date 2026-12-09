@@ -167,6 +167,9 @@ pub enum HostResult {
     ConversationAttachment {
         attachment: Option<LocalConversationAttachmentRecord>,
     },
+    AttachmentImageInterpretation {
+        description: String,
+    },
     Conversations {
         page: LocalConversationPage,
     },

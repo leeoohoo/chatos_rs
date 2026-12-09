@@ -139,19 +139,10 @@ pub(in crate::application) fn validate_nonempty_text(
     Ok(())
 }
 
-pub(in crate::application) fn validate_git_evidence_capability(
-    requested: bool,
-    capabilities: &[String],
-) -> Result<(), String> {
-    if requested && !capabilities.iter().any(|kind| kind == "CodeMaintainerRead") {
-        return Err("git_evidence requires the CodeMaintainerRead capability".into());
-    }
-    Ok(())
-}
-
 pub(in crate::application) fn validated_builtin_kinds(
     requires_execution: bool,
     requested: Vec<String>,
+    requires_git_evidence: bool,
 ) -> Result<Vec<String>, String> {
     let allowed = TASK_BUILTIN_KIND_VALUES.into_iter().collect::<HashSet<_>>();
     let mut seen = HashSet::new();
@@ -161,6 +152,9 @@ pub(in crate::application) fn validated_builtin_kinds(
             return Err(format!("unsupported enabled_builtin_kind: {kind}"));
         }
         if !seen.insert(kind.clone()) {
+            if kind == "CodeMaintainerRead" {
+                continue;
+            }
             return Err(format!("duplicated enabled_builtin_kind: {kind}"));
         }
         kinds.push(kind);
@@ -170,12 +164,11 @@ pub(in crate::application) fn validated_builtin_kinds(
             "execution-only builtin capabilities require requires_execution=true".to_string(),
         );
     }
-    complete_kind_dependency(
-        &mut kinds,
-        &mut seen,
-        "CodeMaintainerWrite",
-        "CodeMaintainerRead",
-    );
+    if (requires_git_evidence || seen.contains("CodeMaintainerWrite"))
+        && seen.insert("CodeMaintainerRead".to_string())
+    {
+        kinds.push("CodeMaintainerRead".to_string());
+    }
     complete_kind_dependency(
         &mut kinds,
         &mut seen,

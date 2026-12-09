@@ -10,13 +10,12 @@ enum NativeLocalAgentAttachmentModelInput {
     static let maximumModelBytes = 2 * 1_024 * 1_024
     private static let outputPixelSizes = [4_096, 3_072, 2_048, 1_536, 1_024, 768, 512]
 
-    static func result(
+    static func imageURL(
         source: NativeLocalAgentVerifiedAttachmentFile,
         record: LocalAgentConversationAttachmentRecord,
         ownerUserID: String,
-        imported: LocalAgentJSONValue? = nil,
         mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
-    ) async throws -> LocalAgentJSONValue {
+    ) async throws -> String {
         try Task.checkCancellation()
         guard record.mediaType.lowercased().hasPrefix("image/") else {
             throw NativeLocalAgentAttachmentModelInputError.notImage
@@ -32,30 +31,7 @@ enum NativeLocalAgentAttachmentModelInput {
             ownerUserID: ownerUserID,
             mediaWorker: mediaWorker
         )
-        var fields: [String: LocalAgentJSONValue] = [:]
-        if case let .object(value)? = imported { fields = value }
-        fields["display_name"] = .string(record.displayName)
-        fields["media_type"] = .string(record.mediaType)
-        fields["byte_size"] = .number(Double(record.byteSize))
-        fields["sha256"] = .string(record.sha256.lowercased())
-        fields["sha256_verified"] = .bool(true)
-        fields["delivery"] = imported == nil ? .string("model") : .string("workspace")
-        fields["model_image_supplied"] = .bool(true)
-        // Keep binary data out of the text tool result and structured memory.
-        // The shared runtime extracts _model_input into transient image parts.
-        let text = String(
-            decoding: try JSONEncoder().encode(LocalAgentJSONValue.object(fields)),
-            as: UTF8.self
-        )
-        var result = fields
-        result["text"] = .string(text)
-        result["_structured_result"] = .object(fields)
-        result["_model_input"] = .array([.object([
-            "type": .string("input_image"),
-            "image_url": .string("data:\(output.mime);base64,\(output.bytes.base64EncodedString())"),
-            "detail": .string("high"),
-        ])])
-        return .object(result)
+        return "data:\(output.mime);base64,\(output.bytes.base64EncodedString())"
     }
 
     private static func normalizedImage(
@@ -145,7 +121,7 @@ enum NativeLocalAgentAttachmentModelInput {
 }
 
 enum NativeLocalAgentAttachmentModelInputError: LocalizedError, Equatable {
-    case notImage, invalidImage, imageTooLarge, processingUnavailable
+    case notImage, invalidImage, imageTooLarge, processingUnavailable, requiresImageReader
 
     var errorDescription: String? {
         switch self {
@@ -157,6 +133,8 @@ enum NativeLocalAgentAttachmentModelInputError: LocalizedError, Equatable {
             "The image could not fit the model transport budget. Provide a smaller image or use an authorized image-processing capability."
         case .processingUnavailable:
             "The isolated image-processing worker is unavailable. Try the attachment again."
+        case .requiresImageReader:
+            "Use read_image to inspect this image attachment."
         }
     }
 }

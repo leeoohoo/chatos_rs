@@ -1,8 +1,42 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use serde_json::Value;
+use chatos_local_agent_protocol::READ_IMAGE_TOOL_NAME;
+use serde_json::{json, Value};
 use std::collections::HashSet;
+
+pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
+    let Some(reader) = tools
+        .iter_mut()
+        .find(|tool| tool_name(tool) == Some("local_attachment_read"))
+    else {
+        return;
+    };
+    reader["description"] = json!("Read a bounded text segment or import an authorized conversation attachment into a Task workspace when that delivery is available. Use read_image to interpret an image.");
+    if let Some(delivery) = reader.pointer_mut("/parameters/properties/delivery") {
+        if let Some(modes) = delivery["enum"].as_array_mut() {
+            modes.retain(|mode| mode != "model");
+        }
+        if delivery["default"] == "model" {
+            delivery["default"] = json!("content");
+        }
+        delivery["description"] = json!("Read a bounded text segment with content, or import the file with workspace when available.");
+    }
+    tools.push(json!({
+        "type":"function",
+        "name":READ_IMAGE_TOOL_NAME,
+        "description":"Inspect an authorized image with the selected model and return visual observations as text. Provide the opaque attachment reference and a prompt with the specific inspection request and any context that request needs.",
+        "parameters":{
+            "type":"object",
+            "properties":{
+                "authorized_local_ref":{"type":"string","minLength":1,"maxLength":160},
+                "prompt":{"type":"string","minLength":1}
+            },
+            "required":["authorized_local_ref","prompt"],
+            "additionalProperties":false
+        }
+    }));
+}
 
 pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<Value>, String> {
     let Some(options) = input.get("tool_options").and_then(Value::as_object) else {

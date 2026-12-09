@@ -57,6 +57,7 @@ impl CommandReceiptPolicy {
             | HostCommand::GetConversation(_)
             | HostCommand::GetConversationContext(_)
             | HostCommand::GetConversationAttachment(_)
+            | HostCommand::InterpretAttachmentImage(_)
             | HostCommand::GetConversationHistory(_)
             | HostCommand::ListConversations(_)
             | HostCommand::GetConversationRuntimeSettings(_)

@@ -64,13 +64,13 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
               case let .object(parameters)? = object["parameters"],
               case let .object(properties)? = parameters["properties"],
               case let .object(delivery)? = properties["delivery"] else { return XCTFail("missing image schema") }
-        XCTAssertEqual(delivery["default"], .string("model"))
-        XCTAssertEqual(delivery["enum"], .array([.string("model"), .string("content")]))
+        XCTAssertEqual(delivery["default"], .string("content"))
+        XCTAssertEqual(delivery["enum"], .array([.string("content")]))
         XCTAssertEqual(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.count, 9)
         XCTAssertFalse(NativeLocalAgentPlatformToolCatalog.mainChatTaskToolNames.contains("local_attachment_read"))
         let snapshot = try NativeLocalConnectorService.mainChatTaskSkillSnapshot()
         XCTAssertTrue(snapshot.instructions.contains("screenshot interpretation"))
-        XCTAssertTrue(snapshot.instructions.contains("delivery=model"))
+        XCTAssertTrue(snapshot.instructions.contains("read_image"))
     }
     func testFollowupReplacementIsPublishedInMainChatToolSchema() throws {
         let tool = try XCTUnwrap(NativeLocalAgentPlatformToolCatalog.capabilityTools.first { value in

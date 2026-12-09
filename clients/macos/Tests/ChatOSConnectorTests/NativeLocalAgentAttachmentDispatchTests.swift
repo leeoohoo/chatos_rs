@@ -158,7 +158,8 @@ struct AttachmentDispatchFixture {
         attachmentConversationID: String = "conversation-1",
         workspaceResolver: (any NativeLocalAgentAttachmentWorkspaceResolving)? = nil,
         mainChat: Bool = false,
-        mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
+        mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared,
+        onImageRequest: (@Sendable (String) throws -> Void)? = nil
     ) throws -> NativeLocalAgentPlatformToolExecutor {
         let run: [String: Any] = [
             "type": "run",
@@ -190,7 +191,8 @@ struct AttachmentDispatchFixture {
                 run: try JSONSerialization.data(withJSONObject: run),
                 attachment: attachment,
                 conversationOwner: conversationOwner,
-                conversationID: conversationID
+                conversationID: conversationID,
+                onImageRequest: onImageRequest
             ), attachmentRootURL: root, projectTools: projectTools,
             attachmentWorkspaceResolver: workspaceResolver,
             mediaWorker: mediaWorker,
@@ -198,7 +200,8 @@ struct AttachmentDispatchFixture {
         )
     }
 
-    func invocation(reference: String? = nil, offset: Int = 0, limit: Int = 65_536, delivery: String? = "content") -> LocalAgentToolInvocationRecord {
+    func invocation(reference: String? = nil, offset: Int = 0, limit: Int = 65_536, delivery: String? = "content",
+                    toolName: String = NativeLocalAgentPlatformToolCatalog.attachmentReadToolName) -> LocalAgentToolInvocationRecord {
         var arguments: [String: LocalAgentJSONValue] = [
             "authorized_local_ref": .string(reference ?? spec.authorizedLocalRef),
             "offset": .number(Double(offset)), "limit": .number(Double(limit)),
@@ -206,7 +209,7 @@ struct AttachmentDispatchFixture {
         if let delivery { arguments["delivery"] = .string(delivery) }
         return .init(
             invocationID: "invocation-1", runID: "run-1", batchID: "batch-1", callID: "call-1",
-            toolName: NativeLocalAgentPlatformToolCatalog.attachmentReadToolName,
+            toolName: toolName,
             executionRoute: "platform",
             arguments: .object(arguments), sideEffecting: false, requiresApproval: false, approvalStatus: "not_required",
             approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
@@ -221,17 +224,20 @@ private actor AttachmentDispatchHost: LocalAgentHostClientServicing {
     let attachment: [String: Any]
     let conversationOwner: String
     let conversationID: String
+    let onImageRequest: (@Sendable (String) throws -> Void)?
 
     init(
         run: Data,
         attachment: [String: Any],
         conversationOwner: String,
-        conversationID: String
+        conversationID: String,
+        onImageRequest: (@Sendable (String) throws -> Void)?
     ) {
         self.run = run
         self.attachment = attachment
         self.conversationOwner = conversationOwner
         self.conversationID = conversationID
+        self.onImageRequest = onImageRequest
     }
     func start(ownerUserID: String) async throws {}
     func stop() async {}
@@ -239,6 +245,16 @@ private actor AttachmentDispatchHost: LocalAgentHostClientServicing {
         let object = try JSONSerialization.jsonObject(with: command) as? [String: Any]
         switch object?["type"] as? String {
         case "get_run": return run
+        case "interpret_attachment_image":
+            let url = try XCTUnwrap(object?["image_url"] as? String)
+            XCTAssertTrue(url.hasPrefix("data:image/png;base64,"))
+            XCTAssertEqual(object?["invocation_id"] as? String, "invocation-1")
+            XCTAssertEqual(object?["claim_token"] as? String, "claim-1")
+            try onImageRequest?(url)
+            return try JSONSerialization.data(withJSONObject: [
+                "type": "attachment_image_interpretation",
+                "description": "The screenshot shows a navigation button.",
+            ])
         case "get_conversation_attachment":
             let requestedOwner = object?["owner_user_id"] as? String
             let requestedConversation = object?["conversation_id"] as? String

@@ -40,6 +40,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
             capabilities.tools = main_chat_scoped_tools(capabilities.tools, &claim.run.input);
             capabilities.tools = scope_agent_direct_tools(capabilities.tools, &claim.run.input);
         }
+        configure_attachment_tools(&mut capabilities.tools);
         if claim.run.input.get("team_executor_context").is_none() {
             capabilities
                 .prefixed_input_items

@@ -109,7 +109,12 @@ pub(crate) async fn request(
     host: &mut ManagedHost,
     command: HostCommand,
 ) -> Result<HostResult, HostRequestFailure> {
-    request_with_timeout(host, command, REQUEST_TIMEOUT).await
+    let timeout = if matches!(&command, HostCommand::InterpretAttachmentImage(_)) {
+        Duration::from_secs(65)
+    } else {
+        REQUEST_TIMEOUT
+    };
+    request_with_timeout(host, command, timeout).await
 }
 
 async fn request_with_timeout(

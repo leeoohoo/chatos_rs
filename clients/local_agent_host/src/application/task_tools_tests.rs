@@ -255,7 +255,6 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
         "expected_outputs":["Change report"],
         "acceptance_criteria":["All current changes are supported by native evidence"],
         "requires_execution":false,
-        "enabled_builtin_kinds":["CodeMaintainerRead"],
         "git_evidence":"snapshot_and_all_current_diffs"
     }));
     call.tool_name = CREATE_TASK_TOOL.into();
@@ -266,28 +265,7 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
         .await
         .unwrap()
         .is_none());
-    runtime
-        .try_handle(envelope(
-            "publish-git-task-tools".into(),
-            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
-                snapshot: LocalCapabilityPolicySnapshot {
-                    owner_user_id: "user-1".into(),
-                    profile_key: "task_execution".into(),
-                    capability_policy_revision: "policy-1".into(),
-                    instructions: None,
-                    prefixed_input_items: vec![],
-                    tools: ["project_git_snapshot", "project_git_diff"]
-                        .map(|name| {
-                            json!({
-                                "type":"function", "name":name, "parameters":{"type":"object"}
-                            })
-                        })
-                        .to_vec(),
-                },
-            }),
-        ))
-        .await
-        .unwrap();
+    publish_git_task_tools(&runtime).await;
     let result = executor.execute_tool(&call).await.unwrap();
     assert!(
         matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
@@ -303,10 +281,87 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
         "snapshot_and_all_current_diffs"
     );
     assert_eq!(
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead"])
+    );
+    assert_eq!(
         graph.tasks[0].input["acceptance_criteria"],
         call.arguments["acceptance_criteria"]
     );
     assert!(graph.tasks[0].input.get("required_evidence").is_none());
+}
+
+async fn publish_git_task_tools(runtime: &LocalAgentRuntime) {
+    runtime
+        .try_handle(envelope(
+            "publish-git-task-tools".into(),
+            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
+                snapshot: LocalCapabilityPolicySnapshot {
+                    owner_user_id: "user-1".into(),
+                    profile_key: "task_execution".into(),
+                    capability_policy_revision: "policy-1".into(),
+                    instructions: None,
+                    prefixed_input_items: vec![],
+                    tools: ["project_git_snapshot", "project_git_diff"]
+                        .map(|name| json!({"type":"function","name":name,"parameters":{"type":"object"}}))
+                        .to_vec(),
+                },
+            }),
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn batch_git_evidence_adds_read_access_once_for_each_task() {
+    let runtime = runtime_with_parent().await;
+    publish_git_task_tools(&runtime).await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let call = invocation(json!({
+        "graph_goal":"Finish and deliver the change",
+        "decomposition_rationale":"Delivery depends on implementation",
+        "final_delivery_ref":"deliver",
+        "tasks":[
+            {
+                "client_ref":"finish",
+                "title":"Implement",
+                "objective":"Finish the requested code change",
+                "context_summary":"Work in the existing project",
+                "expected_outputs":["Code change"],
+                "acceptance_criteria":["Code is updated"],
+                "requires_execution":true,
+                "enabled_builtin_kinds":["CodeMaintainerWrite","CodeMaintainerRead"],
+                "git_evidence":"snapshot_and_all_current_diffs"
+            },
+            {
+                "client_ref":"deliver",
+                "title":"Deliver",
+                "objective":"Inspect and report the final changes",
+                "context_summary":"Review the changes made by the implementation Task",
+                "expected_outputs":["Delivery report"],
+                "acceptance_criteria":["Report includes the final Git changes"],
+                "requires_execution":true,
+                "enabled_builtin_kinds":["TerminalController"],
+                "git_evidence":"snapshot_and_all_current_diffs",
+                "prerequisite_refs":["finish"]
+            }
+        ]
+    }));
+    let result = executor.execute_tool(&call).await.unwrap();
+    assert!(matches!(result, LocalAgentToolOutcome::Succeeded { .. }), "{result:?}");
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerWrite", "CodeMaintainerRead"])
+    );
+    assert_eq!(
+        graph.tasks[1].input["tool_options"]["enabled_builtin_kinds"],
+        json!(["TerminalController", "CodeMaintainerRead"])
+    );
 }
 
 #[tokio::test]

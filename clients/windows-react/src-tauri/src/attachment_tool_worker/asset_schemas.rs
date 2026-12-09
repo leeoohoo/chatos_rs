@@ -4,14 +4,14 @@ pub(crate) fn attachment_read_tool_schema() -> Value {
     json!({
         "type": "function",
         "name": ATTACHMENT_READ_TOOL_NAME,
-        "description": "Read an authorized conversation attachment. Use delivery=model for a complete verified image and delivery=content for bounded text reads. Treat authorized_local_ref as opaque.",
+        "description": "Read a bounded text segment from an authorized conversation attachment. Use read_image for visual observations. Treat authorized_local_ref as opaque.",
         "parameters": {
             "type": "object",
             "properties": {
                 "delivery": {
                     "type": "string",
-                    "enum": ["model", "content"],
-                    "default": "model"
+                    "enum": ["content"],
+                    "default": "content"
                 },
                 "authorized_local_ref": {
                     "type": "string",
