@@ -9,7 +9,7 @@ use crate::{
 use chatos_local_agent_protocol::{
     CreateConversationCommand, CreateTaskGraphCommand, LocalConversationResourceBinding,
     LocalConversationResourceKind, LocalTaskDependency, LocalTaskGraphStatus, LocalTaskSpec,
-    LocalTaskStatus, StartConversationTurnCommand,
+    LocalTaskStatus, StartConversationTurnCommand, StartTaskWithoutTerminalCommand,
 };
 use serde_json::json;
 
@@ -572,6 +572,25 @@ async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
         .await
         .expect("create reader Task");
 
+    let mut diagnostic = builtin_graph(
+        "graph-diagnose-with-terminal",
+        "turn-terminal-locks",
+        "diagnose-with-terminal",
+        "TerminalController",
+    );
+    diagnostic.tasks[0].input["tool_options"] = json!({
+        "enabled_builtin_kinds": ["CodeMaintainerRead", "TerminalController", "AskUser"],
+        "requires_execution": true,
+        "plugin_hints": [{"plugin_key": "browser", "component_key": "browser-cdp"}],
+        "plugin_release_snapshots": [{
+            "plugin_key": "browser", "component_key": "browser-cdp",
+            "allows_parallel_task_execution": true
+        }]
+    });
+    storage
+        .create_task_graph(&command("create-diagnostic"), &diagnostic, 1_300)
+        .await
+        .expect("create diagnostic with terminal");
     let terminal = storage
         .start_next_task_run_for_graph(
             "user-1",
@@ -592,16 +611,22 @@ async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
     .execute(&storage.pool)
     .await
     .expect("hold terminal Task");
-    let candidates = ["writer-after-terminal".to_string(), "reader-after-terminal".to_string()];
+    let candidates = [
+        "writer-after-terminal".to_string(),
+        "reader-after-terminal".to_string(),
+        "diagnose-with-terminal".to_string(),
+    ];
     let blockers = storage
         .task_write_lock_blockers("user-1", &candidates, 2_100)
         .await
         .expect("project lock projection");
-    assert_eq!(blockers.len(), 1);
+    assert_eq!(blockers.len(), 2);
+    assert!(blockers["diagnose-with-terminal"].can_start_without_terminal);
     assert_eq!(blockers["writer-after-terminal"], LocalTaskWriteLockBlocker {
         task_id: "terminal".to_string(),
         title: "terminal".to_string(),
         paused: true,
+        can_start_without_terminal: false,
     });
     assert!(storage
         .start_next_task_run_for_graph(
@@ -626,6 +651,50 @@ async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
         .expect("start reader behind blocked writer")
         .expect("reader should bypass blocked writer");
     assert_eq!(reader.owner_entity_id, "reader-after-terminal");
+
+    let start = StartTaskWithoutTerminalCommand {
+        owner_user_id: "user-1".to_string(),
+        task_id: "diagnose-with-terminal".to_string(),
+        expected_version: 1,
+    };
+    let narrowed = storage
+        .remove_task_terminal(&command("remove-terminal"), &start, 2_240)
+        .await
+        .expect("remove terminal from unstarted diagnostic");
+    assert_eq!(
+        narrowed.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead", "AskUser"])
+    );
+    assert_eq!(
+        narrowed.tasks[0].input["tool_options"]["plugin_hints"],
+        diagnostic.tasks[0].input["tool_options"]["plugin_hints"]
+    );
+    assert_eq!(
+        storage.remove_task_terminal(&command("remove-terminal"), &start, 2_241).await.unwrap(),
+        narrowed,
+    );
+    assert!(storage
+        .remove_task_terminal(&command("remove-stale-terminal"), &start, 2_242)
+        .await
+        .is_err());
+    let run = storage
+        .start_next_task_run_for_graph(
+            "user-1",
+            "graph-diagnose-with-terminal",
+            "run-diagnose-without-terminal",
+            "event-diagnose-without-terminal",
+            2_250,
+        )
+        .await
+        .expect("dispatch narrowed diagnostic")
+        .expect("the held terminal Task must not prevent the diagnostic from starting");
+    assert_eq!(
+        run.input["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead", "AskUser"])
+    );
+    let still_blocked = storage.task_write_lock_blockers("user-1", &candidates, 2_251)
+        .await.expect("write lock is still enforced");
+    assert!(still_blocked["writer-after-terminal"].paused);
 
     storage
         .cancel_run(

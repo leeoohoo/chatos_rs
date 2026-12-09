@@ -127,10 +127,11 @@ pub use task::{
     LocalMessageTaskGraphRunSummary, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
     LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,
     LocalTaskGraphSummary, LocalTaskRecord, LocalTaskSpec, LocalTaskStatus, RestartTaskCommand,
-    LocalTaskWriteLockBlocker, RetryTaskCommand,
+    LocalTaskWriteLockBlocker, RetryTaskCommand, StartTaskWithoutTerminalCommand,
 };
 pub use task_write_scope::{
     local_task_runtime_write_scope, local_task_write_scope, local_task_write_scope_overlap,
+    task_input_without_terminal,
 };
 pub use tool::{
     bound_history_project, local_agent_tool_execution_route, ClaimNextToolCommand,

@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_local_agent_protocol::LocalTaskWriteLockBlocker;
+use chatos_local_agent_protocol::{LocalTaskWriteLockBlocker, StartTaskWithoutTerminalCommand};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +118,13 @@ pub trait LocalAgentTaskStore: Send + Sync {
         reason: &str,
         replacement_task_ids: &[String],
         run_event_id: &str,
+        now_unix_ms: i64,
+    ) -> Result<LocalTaskGraph, ClientStorageError>;
+
+    async fn remove_task_terminal(
+        &self,
+        command: &IdempotentCommand,
+        start: &StartTaskWithoutTerminalCommand,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 

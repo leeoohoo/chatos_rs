@@ -331,6 +331,18 @@ public struct NativeLocalAgentTaskClient: Sendable {
         ))
     }
 
+    public func startWithoutTerminal(
+        ownerUserID: String,
+        taskID: String,
+        expectedVersion: UInt64
+    ) async throws {
+        _ = try await mutate(StartTaskWithoutTerminalCommand(
+            ownerUserID: ownerUserID,
+            taskID: taskID,
+            expectedVersion: expectedVersion
+        ))
+    }
+
     private func mutate<Command: Encodable & Sendable>(
         _ command: Command
     ) async throws -> LocalAgentTaskGraph {
@@ -461,6 +473,20 @@ private struct RetryTaskCommand: Encodable, Sendable {
         case taskID = "task_id"
         case expectedVersion = "expected_version"
         case retryInstruction = "retry_instruction"
+    }
+}
+
+private struct StartTaskWithoutTerminalCommand: Encodable, Sendable {
+    let type = "start_task_without_terminal"
+    let ownerUserID: String
+    let taskID: String
+    let expectedVersion: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case ownerUserID = "owner_user_id"
+        case taskID = "task_id"
+        case expectedVersion = "expected_version"
     }
 }
 

@@ -323,6 +323,8 @@
 "已取消" = "Cancelled";
 "等待执行" = "Waiting";
 "运行记录" = "Run history";
+"无终端运行" = "Run without terminal";
+"从这个任务移除终端权限并运行" = "Remove terminal access from this task and run it";
 "等待项目写锁" = "Waiting for project lock";
 "%@（已暂停）" = "%@ (paused)";
 "暂无任务描述" = "No task description";

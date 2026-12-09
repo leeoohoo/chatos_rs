@@ -274,7 +274,8 @@ struct MessageTaskWorkspaceSheet: View {
             graph: graph,
             selectedTaskID: viewModel.selectedTaskID,
             onSelect: viewModel.select,
-            onStop: { viewModel.requestCancellation(for: $0) }
+            onStop: { viewModel.requestCancellation(for: $0) },
+            onStartWithoutTerminal: viewModel.startWithoutTerminal
         )
     }
 }

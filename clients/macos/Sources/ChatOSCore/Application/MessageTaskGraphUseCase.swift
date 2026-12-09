@@ -71,6 +71,10 @@ public struct MessageTaskGraphUseCase: Sendable {
         )
     }
 
+    public func startTaskWithoutTerminal(taskID: String, lookup: MessageTaskLookup?) async throws {
+        try await graphService.startTaskWithoutTerminal(taskID: taskID, lookup: lookup)
+    }
+
     public func cancelTask(
         messageID: String,
         taskID: String,

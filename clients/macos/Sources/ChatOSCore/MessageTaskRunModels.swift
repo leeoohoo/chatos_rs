@@ -99,6 +99,7 @@ public protocol MessageTaskGraphServicing: Sendable {
         lookup: MessageTaskLookup?,
         reason: String?
     ) async throws
+    func startTaskWithoutTerminal(taskID: String, lookup: MessageTaskLookup?) async throws
     func restartTask(
         messageID: String,
         taskID: String,
@@ -108,6 +109,10 @@ public protocol MessageTaskGraphServicing: Sendable {
 }
 
 public extension MessageTaskGraphServicing {
+    func startTaskWithoutTerminal(taskID _: String, lookup _: MessageTaskLookup?) async throws {
+        throw MessageTaskRecoveryError.unavailable
+    }
+
     func restartTask(
         messageID _: String,
         taskID _: String,

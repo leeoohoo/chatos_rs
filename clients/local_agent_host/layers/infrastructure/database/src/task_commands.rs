@@ -7,7 +7,9 @@ use super::{
     task_lifecycle::{propagate_blocked, reconcile_task_after_run, unlock_satisfied},
     ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt,
 };
-use chatos_local_agent_protocol::{LocalTaskGraph, LocalTaskStatus};
+use chatos_local_agent_protocol::{
+    task_input_without_terminal, LocalTaskGraph, LocalTaskStatus, StartTaskWithoutTerminalCommand,
+};
 use sqlx::{Row, SqliteConnection};
 use std::{
     collections::{HashSet, VecDeque},
@@ -451,6 +453,66 @@ pub(super) async fn retry_task(
     SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms)
         .await
         .db()?;
+    Ok(graph)
+}
+
+pub(super) async fn remove_task_terminal(
+    connection: &mut SqliteConnection,
+    command: &IdempotentCommand,
+    start: &StartTaskWithoutTerminalCommand,
+    now_unix_ms: i64,
+) -> Result<LocalTaskGraph, ClientStorageError> {
+    if let Some(replay) = SqliteClientStorage::replay(connection, command).await? {
+        return Ok(replay);
+    }
+    let candidate = sqlx::query(
+        "SELECT t.graph_id, t.input_json FROM local_tasks t \
+         JOIN local_task_graphs g ON g.graph_id = t.graph_id \
+         WHERE t.task_id = ? AND g.owner_user_id = ? AND t.version = ? \
+           AND t.status = 'ready' AND t.active_run_id IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM local_agent_runs r \
+             WHERE r.owner_user_id = g.owner_user_id AND r.owner_entity_type = 'task' \
+               AND r.owner_entity_id = t.task_id) \
+           AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+             WHERE f.task_id = t.task_id AND f.state IN ('pending', 'held')) \
+           AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
+             OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)",
+    )
+    .bind(&start.task_id)
+    .bind(&start.owner_user_id)
+    .bind(i64::try_from(start.expected_version)
+        .map_err(|_| ClientStorageError::Conflict("invalid task version".into()))?)
+    .bind(now_unix_ms)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?
+    .ok_or_else(|| ClientStorageError::Conflict(
+        "task is no longer ready to start without terminal access".into()
+    ))?;
+    let graph_id: String = candidate.try_get("graph_id").db()?;
+    let input: String = candidate.try_get("input_json").db()?;
+    let input = task_input_without_terminal(&serde_json::from_str(&input)?, &start.task_id)
+        .map_err(ClientStorageError::InvalidState)?
+        .ok_or_else(|| ClientStorageError::Conflict(
+            "task still needs write or remote capabilities without the terminal".into()
+        ))?;
+    require_satisfied_prerequisites(connection, &graph_id, &start.task_id).await.db()?;
+    sqlx::query(
+        "UPDATE local_tasks SET input_json = ?, version = version + 1, updated_at_unix_ms = ? \
+         WHERE task_id = ? AND graph_id = ?",
+    )
+    .bind(serde_json::to_string(&input)?)
+    .bind(now_unix_ms)
+    .bind(&start.task_id)
+    .bind(&graph_id)
+    .execute(&mut *connection)
+    .await
+    .db()?;
+    let graph = fetch_graph(connection, &graph_id)
+        .await
+        .db()?
+        .ok_or_else(|| ClientStorageError::NotFound(graph_id))?;
+    SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
 }
 

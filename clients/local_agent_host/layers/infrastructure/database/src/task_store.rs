@@ -11,7 +11,7 @@ use chatos_local_agent_ports::LocalTaskListFilter;
 use chatos_local_agent_protocol::{
     validate_identifier, CreateTaskGraphCommand, LocalAgentRunRecord,
     LocalMessageTaskGraphRunSummary, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskGraphPage,
-    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker,
+    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker, StartTaskWithoutTerminalCommand,
 };
 #[cfg(test)]
 use chatos_local_agent_protocol::{LocalTaskDependency, LocalTaskGraphStatus};
@@ -535,6 +535,21 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             replacement_task_ids,
             run_event_id,
             now_unix_ms,
+        )
+        .await;
+        Self::finish_write(&mut connection, result).await
+    }
+
+    async fn remove_task_terminal(
+        &self,
+        command: &IdempotentCommand,
+        start: &StartTaskWithoutTerminalCommand,
+        now_unix_ms: i64,
+    ) -> Result<LocalTaskGraph, ClientStorageError> {
+        let mut connection = self.acquire_write().await.db()?;
+        Self::begin_immediate(&mut connection).await.db()?;
+        let result = super::task_commands::remove_task_terminal(
+            &mut connection, command, start, now_unix_ms,
         )
         .await;
         Self::finish_write(&mut connection, result).await

@@ -6,6 +6,7 @@ struct MessageTaskGraphCanvas: View {
     let selectedTaskID: String?
     let onSelect: (MessageTask, MessageTaskWorkspaceViewModel.InspectorSection?) -> Void
     let onStop: (MessageTask) -> Void
+    var onStartWithoutTerminal: (MessageTask) -> Void = { _ in }
     @State private var zoom = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var previousViewportSize: CGSize = .zero
@@ -34,7 +35,8 @@ struct MessageTaskGraphCanvas: View {
                             onOpenProcess: { onSelect(node.task, .process) },
                             onOpenDetail: { onSelect(node.task, .detail) },
                             onOpenRun: { onSelect(node.task, .run) },
-                            onStop: { onStop(node.task) }
+                            onStop: { onStop(node.task) },
+                            onStartWithoutTerminal: { onStartWithoutTerminal(node.task) }
                         )
                         .position(scaled(layout.positions[node.id] ?? .zero))
                     }

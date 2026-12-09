@@ -450,6 +450,23 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         }
     }
 
+    public func startTaskWithoutTerminal(
+        taskID: String,
+        lookup: MessageTaskLookup?
+    ) async throws {
+        let owner = try requireOwner()
+        guard let graph = try await messageGraph(lookup: lookup),
+              let node = graph.nodes.first(where: { $0.task.taskID == taskID }) else {
+            throw NativeLocalAgentMessageTaskGraphServiceError.taskNotFound
+        }
+        try await client.startWithoutTerminal(
+            ownerUserID: owner,
+            taskID: taskID,
+            expectedVersion: node.task.version
+        )
+        await afterRetry()
+    }
+
     public func restartTask(
         messageID _: String,
         taskID: String,

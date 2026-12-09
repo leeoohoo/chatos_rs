@@ -78,6 +78,28 @@ pub fn local_task_runtime_write_scope(
     Ok(code_write_scope)
 }
 
+/// A queued task can drop terminal access if it already has project read access
+/// and the remaining selected capabilities require no write lock or remote commands.
+pub fn task_input_without_terminal(input: &Value, task_id: &str) -> Result<Option<Value>, String> {
+    if !task_enables_terminal(input) || !task_enables_builtin_kind(input, "CodeMaintainerRead") {
+        return Ok(None);
+    }
+    let mut reduced = input.clone();
+    let kinds = reduced
+        .pointer_mut("/tool_options/enabled_builtin_kinds")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| format!("invalid enabled_builtin_kinds for task: {task_id}"))?;
+    kinds.retain(|kind| kind.as_str() != Some("TerminalController"));
+    if kinds.iter().any(|kind| {
+        !matches!(kind.as_str(), Some("CodeMaintainerRead" | "AskUser" | "RequirementSurveyRead"))
+    }) {
+        return Ok(None);
+    }
+    Ok(local_task_runtime_write_scope(&reduced, task_id)?
+        .is_none()
+        .then_some(reduced))
+}
+
 fn task_parallel_plugin_components(
     input: &Value,
     task_id: &str,

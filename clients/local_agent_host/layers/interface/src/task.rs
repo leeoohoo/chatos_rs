@@ -491,6 +491,24 @@ impl RestartTaskCommand {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartTaskWithoutTerminalCommand {
+    pub owner_user_id: String,
+    pub task_id: String,
+    pub expected_version: u64,
+}
+
+impl StartTaskWithoutTerminalCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("task_id", &self.task_id)?;
+        if self.expected_version == 0 {
+            return Err("expected_version must be greater than zero".to_string());
+        }
+        Ok(())
+    }
+}
+
 impl GetTaskGraphCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
@@ -725,6 +743,8 @@ pub struct LocalTaskWriteLockBlocker {
     pub task_id: String,
     pub title: String,
     pub paused: bool,
+    #[serde(default)]
+    pub can_start_without_terminal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

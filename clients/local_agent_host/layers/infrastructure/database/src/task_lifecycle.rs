@@ -4,7 +4,7 @@
 use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
     local_task_runtime_write_scope, local_task_write_scope_overlap,
-    task_acceptance_report_is_blocked, LocalAgentRunRecord, LocalAgentRunStatus, LocalTaskWriteLockBlocker,
+    task_acceptance_report_is_blocked, task_input_without_terminal, LocalAgentRunRecord, LocalAgentRunStatus, LocalTaskWriteLockBlocker,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

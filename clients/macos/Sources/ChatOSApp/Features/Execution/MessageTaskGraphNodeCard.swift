@@ -12,6 +12,7 @@ struct MessageTaskGraphNodeCard: View {
     let onOpenDetail: () -> Void
     let onOpenRun: () -> Void
     let onStop: () -> Void
+    let onStartWithoutTerminal: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: scaled(9)) {
@@ -64,8 +65,12 @@ struct MessageTaskGraphNodeCard: View {
                         ? "exclamationmark.triangle" : "doc.text.magnifyingglass",
                     action: onOpenDetail
                 )
-                actionButton("运行记录", systemImage: "clock.arrow.circlepath", action: onOpenRun)
-                    .disabled(node.task.lastRunID == nil)
+                if node.task.writeLockBlocker?.canStartWithoutTerminal == true {
+                    actionButton("无终端运行", systemImage: "play", action: onStartWithoutTerminal)
+                        .help("从这个任务移除终端权限并运行")
+                } else if node.task.lastRunID != nil {
+                    actionButton("运行记录", systemImage: "clock.arrow.circlepath", action: onOpenRun)
+                }
                 if node.task.isCancellableFromGraph {
                     Menu {
                         Button(role: .destructive, action: onStop) {

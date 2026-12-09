@@ -235,6 +235,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::ResolveTaskFollowup(_)
         | HostCommand::RetryTask(_)
         | HostCommand::RestartTask(_)
+        | HostCommand::StartTaskWithoutTerminal(_)
         | HostCommand::StartConversationTurn(_)
         | HostCommand::GuideConversationTurn(_)
         | HostCommand::ResumeConversationTurn(_)

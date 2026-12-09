@@ -46,6 +46,7 @@ impl HostCommand {
             Self::ResolveTaskFollowup(command) => Some(&command.owner_user_id),
             Self::RetryTask(command) => Some(&command.owner_user_id),
             Self::RestartTask(command) => Some(&command.owner_user_id),
+            Self::StartTaskWithoutTerminal(command) => Some(&command.owner_user_id),
             Self::PutPluginInstallation(command) => Some(&command.installation.owner_user_id),
             Self::GetPluginInstallation(command) => Some(&command.owner_user_id),
             Self::ListPluginInstallations(command) => Some(&command.owner_user_id),

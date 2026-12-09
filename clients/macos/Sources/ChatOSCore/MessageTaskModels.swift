@@ -20,10 +20,13 @@ public struct MessageTaskWriteLockBlocker: Decodable, Sendable, Equatable {
     public let taskID: String
     public let title: String
     public let paused: Bool
+    public var canStartWithoutTerminal: Bool { startWithoutTerminal == true }
+    private let startWithoutTerminal: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case taskID = "task_id"
         case title, paused
+        case startWithoutTerminal = "can_start_without_terminal"
     }
 }
 

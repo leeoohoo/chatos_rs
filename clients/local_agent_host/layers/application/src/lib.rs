@@ -662,7 +662,10 @@ impl LocalAgentRuntime {
             | HostCommand::CancelTask(_)
             | HostCommand::ResolveTaskFollowup(_)
             | HostCommand::RetryTask(_)
-            | HostCommand::RestartTask(_)) => self.handle_task_command(&idempotency, command).await,
+            | HostCommand::RestartTask(_)
+            | HostCommand::StartTaskWithoutTerminal(_)) => {
+                self.handle_task_command(&idempotency, command).await
+            }
             command @ (HostCommand::PutPluginInstallation(_)
             | HostCommand::GetPluginInstallation(_)
             | HostCommand::ListPluginInstallations(_)

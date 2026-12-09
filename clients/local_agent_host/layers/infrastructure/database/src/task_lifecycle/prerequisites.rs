@@ -66,6 +66,7 @@ async fn active_write_scopes(
                     task_id,
                     title: row.try_get("title").db()?,
                     paused: row.try_get("paused").db()?,
+                    can_start_without_terminal: false,
                 },
             });
         }
@@ -94,8 +95,13 @@ pub(super) async fn task_write_lock_blockers(
     now_unix_ms: i64,
 ) -> Result<HashMap<String, LocalTaskWriteLockBlocker>, ClientStorageError> {
     let sql = format!(
-        "SELECT t.task_id, t.input_json, {TASK_WRITE_SCOPE_FROM} \
-         WHERE g.owner_user_id = ? {READY_TO_START} \
+        "SELECT t.task_id, t.input_json, \
+         NOT EXISTS (SELECT 1 FROM local_agent_runs r \
+           WHERE r.owner_user_id = g.owner_user_id AND r.owner_entity_type = 'task' \
+             AND r.owner_entity_id = t.task_id) \
+         AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+           WHERE f.task_id = t.task_id AND f.state = 'pending') AS can_modify, \
+         {TASK_WRITE_SCOPE_FROM} WHERE g.owner_user_id = ? {READY_TO_START} \
          AND t.task_id IN (SELECT value FROM json_each(?))"
     );
     let candidates = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -114,20 +120,27 @@ pub(super) async fn task_write_lock_blockers(
             .map_err(ClientStorageError::InvalidState)?
         {
             let scope_key: String = row.try_get("write_scope_key").db()?;
-            waiting_writers.push((task_id, scope_key, paths));
+            let can_modify: bool = row.try_get("can_modify").db()?;
+            waiting_writers.push((task_id, scope_key, paths, can_modify.then_some(input)));
         }
     }
     if waiting_writers.is_empty() {
         return Ok(HashMap::new());
     }
     let active = active_write_scopes(connection, owner_user_id).await?;
-    Ok(waiting_writers
-        .into_iter()
-        .filter_map(|(task_id, scope_key, paths)| {
-            find_write_lock_blocker(&active, &scope_key, &paths)
-                .map(|blocker| (task_id, blocker.clone()))
-        })
-        .collect())
+    let mut blockers = HashMap::new();
+    for (task_id, scope_key, paths, input) in waiting_writers {
+        let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &paths).cloned() else {
+            continue;
+        };
+        if let Some(input) = input {
+            blocker.can_start_without_terminal = task_input_without_terminal(&input, &task_id)
+                .map_err(ClientStorageError::InvalidState)?
+                .is_some();
+        }
+        blockers.insert(task_id, blocker);
+    }
+    Ok(blockers)
 }
 
 async fn task_input_with_prerequisites(

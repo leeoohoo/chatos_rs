@@ -93,6 +93,7 @@ impl CommandReceiptPolicy {
             | HostCommand::ResolveTaskFollowup(_)
             | HostCommand::RetryTask(_)
             | HostCommand::RestartTask(_)
+            | HostCommand::StartTaskWithoutTerminal(_)
             | HostCommand::PutPluginInstallation(_)
             | HostCommand::RemovePluginInstallation(_)
             | HostCommand::PutPluginHookBundle(_)

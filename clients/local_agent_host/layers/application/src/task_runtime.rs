@@ -52,6 +52,13 @@ impl LocalAgentRuntime {
             HostCommand::RestartTask(command) => Ok(HostResult::TaskGraph {
                 graph: self.restart_task(idempotency, command).await?,
             }),
+            HostCommand::StartTaskWithoutTerminal(command) => {
+                let graph = self.store.remove_task_terminal(idempotency, &command, self.now()?).await?;
+                self.start_ready_task_runs_for_graph(&command.owner_user_id, &graph.graph_id).await?;
+                Ok(HostResult::TaskGraph {
+                    graph: self.get_task_graph(&command.owner_user_id, &graph.graph_id).await?,
+                })
+            }
             _ => unreachable!("non-task command routed to task runtime"),
         }
     }

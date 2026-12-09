@@ -50,6 +50,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
     var refreshTask: Task<Void, Never>?
     var retryTask: Task<Void, Never>?
     var cancellationTask: Task<Void, Never>?
+    private var startWithoutTerminalTask: Task<Void, Never>?
     var pollingTask: Task<Void, Never>?
     var realtimeTask: Task<Void, Never>?
     var inspectorLoadTask: Task<Void, Never>?
@@ -88,6 +89,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
     }
 
     deinit {
+        startWithoutTerminalTask?.cancel()
         initialLoadTask?.cancel()
         refreshTask?.cancel()
         retryTask?.cancel()
@@ -293,7 +295,30 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
         }
     }
 
+    func startWithoutTerminal(_ task: MessageTask) {
+        guard task.writeLockBlocker?.canStartWithoutTerminal == true,
+              startWithoutTerminalTask == nil,
+              let session = workspaceLifecycleState.activeSession else { return }
+        let target = target(for: task)
+        let graphUseCase = graphUseCase
+        errorMessage = nil
+        startWithoutTerminalTask = Task { [weak self] in
+            do {
+                try await graphUseCase.startTaskWithoutTerminal(taskID: task.id, lookup: target.lookup)
+                guard let self, self.workspaceLifecycleState.accepts(session) else { return }
+                self.refresh()
+            } catch {
+                guard let self, self.workspaceLifecycleState.accepts(session) else { return }
+                self.errorMessage = error.localizedDescription
+                self.refresh()
+            }
+            self?.startWithoutTerminalTask = nil
+        }
+    }
+
     func stop() {
+        startWithoutTerminalTask?.cancel()
+        startWithoutTerminalTask = nil
         workspaceLifecycleState.stop()
         workspaceRefreshGeneration &+= 1
         initialLoadTask?.cancel()
