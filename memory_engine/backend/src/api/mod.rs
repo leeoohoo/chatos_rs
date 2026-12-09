@@ -17,6 +17,7 @@ mod internal_auth;
 mod jobs_api;
 mod memory_auth;
 mod operator_auth;
+mod project_history_api;
 mod queue_operations_api;
 mod records_api;
 mod router;

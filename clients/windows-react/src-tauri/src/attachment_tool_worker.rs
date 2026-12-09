@@ -2,7 +2,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chatos_local_agent_protocol::{
     ClaimNextToolCommand, CommitToolCommand, GetConversationAttachmentCommand, GetRunCommand,
     HostCommand, HostResult, InterpretAttachmentImageCommand, LocalAgentRunRecord,
-    LocalAgentToolClaim, LocalAgentToolOutcome, RenewToolClaimCommand, READ_IMAGE_TOOL_NAME,
+    LocalAgentToolClaim, LocalAgentToolOutcome, RenewToolClaimCommand,
+    ResolveToolAttachmentCommand, READ_IMAGE_TOOL_NAME,
 };
 use image::metadata::Orientation;
 use image::{

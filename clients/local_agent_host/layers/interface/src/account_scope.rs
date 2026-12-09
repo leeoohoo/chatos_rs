@@ -28,6 +28,7 @@ impl HostCommand {
             Self::ClaimNextTool(command) => Some(&command.owner_user_id),
             Self::RenewToolClaim(command) => Some(&command.owner_user_id),
             Self::InterpretAttachmentImage(command) => Some(&command.owner_user_id),
+            Self::ResolveToolAttachment(command) => Some(&command.owner_user_id),
             Self::CommitTool(command) => Some(&command.owner_user_id),
             Self::ListPendingToolApprovals(command) => Some(&command.owner_user_id),
             Self::DecideToolApproval(command) => Some(&command.owner_user_id),

@@ -282,6 +282,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::GetConversationContext(_)
         | HostCommand::GetConversationAttachment(_)
         | HostCommand::InterpretAttachmentImage(_)
+        | HostCommand::ResolveToolAttachment(_)
         | HostCommand::GetConversationHistory(_)
         | HostCommand::ListConversations(_)
         | HostCommand::GetConversationRuntimeSettings(_)

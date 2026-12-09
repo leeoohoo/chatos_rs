@@ -368,9 +368,66 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             last_error_at_unix_ms,
         })
     }
+
+    async fn find_pending_project_memory_records(
+        &self,
+        tenant_id: &str,
+        source_id: &str,
+        project_id: &str,
+        terms: &[&str],
+        message_id: Option<&str>,
+    ) -> Result<Vec<LocalMemoryOutboxRecord>, ClientStorageError> {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT * FROM local_memory_outbox WHERE tenant_id = ",
+        );
+        query
+            .push_bind(tenant_id)
+            .push(" AND source_id = ")
+            .push_bind(source_id);
+        query.push(" AND status != 'synced' AND json_extract(payload_json, '$.metadata.memory_project_id') IN (")
+            .push_bind(project_id).push(", ").push_bind(format!("project:{project_id}")).push(")");
+        query.push(
+            " AND json_extract(payload_json, '$.role') IN ('user','assistant')
+            AND COALESCE(json_extract(payload_json, '$.metadata.hidden'), 0) != 1",
+        );
+        if let Some(id) = message_id {
+            query.push(" AND record_id = ").push_bind(id);
+        }
+        for term in terms {
+            query.push(" AND (instr(lower(COALESCE(json_extract(payload_json, '$.content'), '')), lower(")
+                .push_bind(*term).push(")) > 0 OR (json_extract(payload_json, '$.role') = 'user' AND EXISTS (SELECT 1 FROM json_each(payload_json, '$.metadata.ui_attachments') a
+                    WHERE instr(lower(json_extract(a.value, '$.display_name')), lower(")
+                .push_bind(*term).push(")) > 0)))");
+        }
+        query.push(" ORDER BY created_at_unix_ms DESC, record_id DESC LIMIT 10");
+        query
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .db()?
+            .into_iter()
+            .map(decode_record)
+            .collect()
+    }
 }
 
 impl SqliteClientStorage {
+    pub async fn backfill_project_history(
+        &self,
+        owner_user_id: &str,
+        source_id: &str,
+    ) -> Result<(), ClientStorageError> {
+        let mut connection = self.acquire_write().await.db()?;
+        Self::begin_immediate(&mut connection).await?;
+        let result = super::project_history_write::backfill_ask_user(
+            &mut connection,
+            owner_user_id,
+            source_id,
+        )
+        .await;
+        Self::finish_write(&mut connection, result).await
+    }
+
     pub async fn configure_memory_projection(
         &self,
         owner_user_id: &str,

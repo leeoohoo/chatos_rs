@@ -71,24 +71,32 @@ impl AttachmentVision {
                     && run.status == LocalAgentRunStatus::WaitingToolResult
             })
             .ok_or("The read-image tool's Run is no longer waiting for this result.")?;
-        let conversation = run.input["source_conversation_id"]
-            .as_str()
-            .or_else(|| run.input["conversation_id"].as_str())
-            .ok_or("The image has no authorized source conversation.")?;
-        let reference = invocation.arguments["authorized_local_ref"]
-            .as_str()
-            .ok_or("The image is missing its authorized attachment reference.")?;
-        self.runtime
-            .conversation_attachment_by_ref(&command.owner_user_id, conversation, reference)
-            .await
-            .map_err(|_| "Could not verify the image attachment's authorization.")?
-            .filter(|attachment| {
-                attachment
-                    .media_type
-                    .to_ascii_lowercase()
-                    .starts_with("image/")
-            })
-            .ok_or("The reference does not identify an authorized image.")?;
+        let attachment = if invocation.arguments.get("attachment_id").is_some() {
+            self.runtime
+                .project_history_attachment_for_tool(&run, &invocation.arguments)
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            let conversation = run.input["source_conversation_id"]
+                .as_str()
+                .or_else(|| run.input["conversation_id"].as_str())
+                .ok_or("The image has no authorized source conversation.")?;
+            let reference = invocation.arguments["authorized_local_ref"]
+                .as_str()
+                .ok_or("The image is missing its authorized attachment reference.")?;
+            self.runtime
+                .conversation_attachment_by_ref(&command.owner_user_id, conversation, reference)
+                .await
+                .map_err(|_| "Could not verify the image attachment's authorization.")?
+                .ok_or("The reference does not identify an authorized image.")?
+        };
+        if !attachment
+            .media_type
+            .to_ascii_lowercase()
+            .starts_with("image/")
+        {
+            return Err("The attachment is not an image.".into());
+        }
         let prompt = invocation.arguments["prompt"]
             .as_str()
             .filter(|prompt| !prompt.trim().is_empty())

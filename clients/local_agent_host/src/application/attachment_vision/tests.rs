@@ -1,14 +1,17 @@
 use super::*;
+use crate::{LocalMemoryRuntimeConfig, LocalToolExecutor};
 use async_trait::async_trait;
 use chatos_agent_profiles::TransientLocalModelRuntime;
 use chatos_ai_runtime::{AiRuntime, ContextualTurnRunner, ModelRuntimeConfig};
 use chatos_client_storage::SqliteClientStorage;
+use chatos_local_agent_ports::LocalMemoryOutboxStore;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
     CreateConversationCommand, CreateRunCommand, HostCommand, HostRequestEnvelope, HostResult,
     LocalAgentRunClaim, LocalAgentStepOutcome, LocalAgentToolCall, LocalAgentToolOutcome,
     LocalConversationAttachmentSpec, LocalConversationResourceBinding,
-    LocalConversationResourceKind, StartConversationTurnCommand, LOCAL_AGENT_PROTOCOL_VERSION,
+    LocalConversationResourceKind, ResolveToolAttachmentCommand, StartConversationTurnCommand,
+    LOCAL_AGENT_PROTOCOL_VERSION, SEARCH_PROJECT_HISTORY_TOOL_NAME,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -122,9 +125,18 @@ async fn receive_vision_request(listener: TcpListener) -> Value {
 
 #[tokio::test]
 async fn image_tools_use_the_frozen_model_without_conversation_history() {
-    for task in [false, true] {
+    for (task, history_mode) in [
+        (false, None),
+        (true, None),
+        (true, Some("project-1")),
+        (true, Some("other-project")),
+    ] {
         let store = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
-        let runtime = Arc::new(LocalAgentRuntime::new(store));
+        store
+            .configure_memory_projection(OWNER, "test-source", 0)
+            .await
+            .unwrap();
+        let runtime = Arc::new(LocalAgentRuntime::new(store.clone()));
         send(
             &runtime,
             HostCommand::StartConversationTurn(StartConversationTurnCommand {
@@ -136,15 +148,15 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                     owner_user_id: OWNER.into(),
                     title: "Image test".into(),
                     resource: Some(LocalConversationResourceBinding {
-                        kind: LocalConversationResourceKind::Contact,
-                        resource_id: "test-agent".into(),
+                        kind: if history_mode.is_some() { LocalConversationResourceKind::Project } else { LocalConversationResourceKind::Contact },
+                        resource_id: if history_mode.is_some() { "project-1" } else { "test-agent" }.into(),
                     }),
                 }),
                 turn_id: "turn-1".into(),
                 message_id: "message-1".into(),
                 run_id: "main-run".into(),
                 message: USER_MESSAGE.into(),
-                message_metadata: json!({"agent_id":"test-agent","agent_name":"Test agent"}),
+                message_metadata: json!({"agent_id":if history_mode.is_some() { "jiguli" } else { "test-agent" },"agent_name":"Test agent"}),
                 attachments: vec![LocalConversationAttachmentSpec {
                     attachment_id: "image-1".into(),
                     display_name: "screenshot.png".into(),
@@ -171,22 +183,126 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                 },
             )
             .await;
-            send(&runtime, HostCommand::CreateRun(CreateRunCommand {
-                run_id: "task-run".into(),
-                owner_user_id: OWNER.into(),
-                owner_entity_type: "task".into(),
-                owner_entity_id: "task-1".into(),
-                profile_key: "task_execution".into(),
-                model_config_ref: "selected".into(),
-                model_config_revision: "frozen".into(),
-                capability_policy_revision: "policy-1".into(),
-                input: json!({
-                    "source_conversation_id":"conversation-1",
-                    "source_user_message":USER_MESSAGE,
-                    "prompt":TASK_PROMPT
+            send(
+                &runtime,
+                HostCommand::CreateRun(CreateRunCommand {
+                    run_id: "task-run".into(),
+                    owner_user_id: OWNER.into(),
+                    owner_entity_type: "task".into(),
+                    owner_entity_id: "task-1".into(),
+                    profile_key: "task_execution".into(),
+                    model_config_ref: "selected".into(),
+                    model_config_revision: "frozen".into(),
+                    capability_policy_revision: "policy-1".into(),
+                    input: json!({
+                        "source_conversation_id":"conversation-1",
+                        "source_user_message":USER_MESSAGE,
+                        "project_id": history_mode,
+                        "agent_id": "jiguli",
+                        "prompt":TASK_PROMPT
+                    }),
+                    max_iterations: 8,
                 }),
-                max_iterations: 8,
-            })).await;
+            )
+            .await;
+        }
+        if history_mode.is_some() {
+            let run = claim_run(&runtime).await;
+            commit_step(
+                &runtime,
+                run,
+                LocalAgentStepOutcome::WaitForTool {
+                    batch_id: "search-history-batch".into(),
+                    tool_calls: vec![LocalAgentToolCall {
+                        call_id: "search-history-call".into(),
+                        tool_name: SEARCH_PROJECT_HISTORY_TOOL_NAME.into(),
+                        arguments: json!({"query":"只在旧任务里出现的截图"}),
+                        side_effecting: false,
+                        requires_approval: false,
+                    }],
+                    checkpoint: json!({"response":{"request_input_items":[]}}),
+                },
+            )
+            .await;
+            let HostResult::ToolClaim {
+                claim: Some(search),
+            } = send(
+                &runtime,
+                HostCommand::ClaimNextTool(ClaimNextToolCommand {
+                    owner_user_id: OWNER.into(),
+                    worker_id: "shared-worker".into(),
+                    lease_duration_ms: 30_000,
+                    include_tool_names: Some(vec![SEARCH_PROJECT_HISTORY_TOOL_NAME.into()]),
+                    exclude_tool_names: Vec::new(),
+                    execution_route: Some(LocalAgentToolExecutionRoute::Shared),
+                }),
+            )
+            .await
+            else {
+                panic!("expected a search claim")
+            };
+            let outcome = if history_mode == Some("project-1") {
+                let legacy_record = json!({
+                    "conversation_id":"older-task", "conversation_turn_id":"older-run", "message_id":"older-worker-message",
+                    "role":"user", "message_source":"conversation_continuation", "content":"只在旧任务里出现的截图标出了消息入口。",
+                    "metadata": {"tenant_id":OWNER,"memory_project_id":"project-1","thread_kind":"agent_task",
+                        "source_conversation_id":"conversation-1", "owner_entity_type":"task","owner_entity_id":"older-task",
+                        "ui_attachments":[{"attachment_id":"image-1","display_name":"screenshot.png","media_type":"image/png"}]
+                    }
+                });
+                store
+                    .enqueue_memory_record(
+                        "older-worker-message",
+                        OWNER,
+                        "test-source",
+                        "older-task",
+                        &legacy_record,
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                let memory = LocalMemoryRuntimeConfig::new(
+                    "http://127.0.0.1:1/api/memory",
+                    "test-source",
+                    Duration::from_millis(250),
+                )
+                .with_access_token(Some("test-token".into()))
+                .build_services(store.clone(), OWNER)
+                .unwrap();
+                let tool = super::super::project_history::LocalProjectHistoryTool {
+                    runtime: runtime.clone(),
+                    owner_user_id: OWNER.into(),
+                    memory: Some(memory.project_history),
+                };
+                let outcome = tool.execute_tool(&search.invocation).await.unwrap();
+                let LocalAgentToolOutcome::Succeeded { output } = &outcome else {
+                    panic!("search did not succeed: {outcome:?}")
+                };
+                assert_eq!(output["messages"].as_array().unwrap().len(), 1);
+                assert_eq!(output["messages"][0]["message_id"], "older-worker-message");
+                assert_eq!(output["messages"][0]["task_id"], "older-task");
+                assert_eq!(
+                    output["messages"][0]["attachments"][0]["attachment_id"],
+                    "image-1"
+                );
+                outcome
+            } else {
+                // Even a stale search result cannot authorize a different project's attachment.
+                LocalAgentToolOutcome::Succeeded {
+                    output: json!({"messages":[{"attachments":[{"attachment_id":"image-1"}]}]}),
+                }
+            };
+            send(
+                &runtime,
+                HostCommand::CommitTool(CommitToolCommand {
+                    owner_user_id: OWNER.into(),
+                    invocation_id: search.invocation.invocation_id,
+                    claim_token: search.claim_token,
+                    expected_version: search.invocation.version,
+                    outcome,
+                }),
+            )
+            .await;
         }
         let run = claim_run(&runtime).await;
         commit_step(&runtime, run, LocalAgentStepOutcome::WaitForTool {
@@ -194,7 +310,8 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
             tool_calls: vec![LocalAgentToolCall {
                 call_id: "read-call".into(),
                 tool_name: READ_IMAGE_TOOL_NAME.into(),
-                arguments: json!({"authorized_local_ref":REFERENCE,"prompt":READ_PROMPT}),
+                arguments: if history_mode.is_some() { json!({"attachment_id":"image-1","prompt":READ_PROMPT}) }
+                    else { json!({"authorized_local_ref":REFERENCE,"prompt":READ_PROMPT}) },
                 side_effecting: false,
                 requires_approval: false,
             }],
@@ -215,6 +332,32 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
         else {
             panic!("expected a read_image call")
         };
+        if let Some(project) = history_mode {
+            let response = runtime
+                .try_handle(HostRequestEnvelope {
+                    protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+                    command_id: uuid::Uuid::new_v4().to_string(),
+                    command: HostCommand::ResolveToolAttachment(ResolveToolAttachmentCommand {
+                        owner_user_id: OWNER.into(),
+                        invocation_id: claim.invocation.invocation_id.clone(),
+                        claim_token: claim.claim_token.clone(),
+                        expected_version: claim.invocation.version,
+                    }),
+                })
+                .await;
+            if project == "other-project" {
+                assert!(response.is_err());
+                continue;
+            }
+            let HostResult::ConversationAttachment {
+                attachment: Some(attachment),
+            } = response.unwrap()
+            else {
+                panic!("expected the source attachment");
+            };
+            assert_eq!(attachment.conversation_id, "conversation-1");
+            assert_eq!(attachment.authorized_local_ref, REFERENCE);
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let vision = AttachmentVision::new(
             Arc::clone(&runtime),

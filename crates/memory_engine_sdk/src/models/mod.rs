@@ -4,6 +4,7 @@
 mod admin;
 mod common;
 mod context;
+mod project_history;
 mod records;
 mod snapshots;
 mod subject_memories;
@@ -20,6 +21,11 @@ use self::common::{default_active, default_pending};
 pub use self::context::{
     ComposeContextBlock, ComposeContextMeta, ComposeContextPolicy, ComposeContextRequest,
     ComposeContextResponse, ComposeTokenBudget, SdkComposeContextRequest,
+};
+pub use self::project_history::{
+    ProjectHistoryAttachment, ProjectHistoryMessage, ProjectHistoryPage, ProjectHistoryQuery,
+    ProjectHistoryRequest, ProjectHistorySource, PROJECT_HISTORY_EXCERPT_CHARS,
+    PROJECT_HISTORY_MESSAGE_CHARS, PROJECT_HISTORY_OPERATION, PROJECT_HISTORY_PAGE_SIZE,
 };
 pub use self::records::{
     BatchSyncRecordsResponse, CompactTurnsResponse, CountThreadRecordsResponse, EngineRecord,

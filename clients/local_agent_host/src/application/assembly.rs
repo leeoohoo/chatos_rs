@@ -28,6 +28,8 @@ use chatos_local_agent_runtime::{LocalAgentProfileRegistry, LocalAgentRuntime};
 use std::{path::PathBuf, sync::Arc};
 
 use super::attachment_vision::AttachmentVision;
+use super::project_history::LocalProjectHistoryTool;
+use crate::infrastructure::LocalMemoryProjectHistory;
 /// Fully assembled durable execution services for one native client process.
 /// Platform code owns storage creation and concrete control-plane/tool adapters;
 /// the shared Host owns Profile registration and scheduler wiring.
@@ -62,6 +64,7 @@ impl LocalAgentHostAssembly {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -89,6 +92,7 @@ impl LocalAgentHostAssembly {
             None,
             read_only_tools,
             approval_exempt_tools,
+            None,
             None,
             None,
             None,
@@ -124,6 +128,7 @@ impl LocalAgentHostAssembly {
             approval_exempt_tools,
             None,
             None,
+            None,
             Some(hooks),
         )
     }
@@ -140,6 +145,7 @@ impl LocalAgentHostAssembly {
         approval_exempt_tools: Vec<String>,
         memory_source_id: impl Into<String>,
         memory_sync_worker: LocalMemorySyncWorker,
+        project_history: LocalMemoryProjectHistory,
         hook_data_root: PathBuf,
         workspace_root: Option<PathBuf>,
     ) -> Result<Self, String>
@@ -160,6 +166,7 @@ impl LocalAgentHostAssembly {
             approval_exempt_tools,
             Some(memory_source_id.into()),
             Some(memory_sync_worker),
+            Some(project_history),
             Some(hooks),
         )
     }
@@ -174,6 +181,7 @@ impl LocalAgentHostAssembly {
         approval_exempt_tools: Vec<String>,
         memory_source_id: Option<String>,
         memory_sync_worker: Option<LocalMemorySyncWorker>,
+        project_history: Option<LocalMemoryProjectHistory>,
         hook_context_provider: Option<Arc<LocalHookCoordinator>>,
     ) -> Result<Self, String>
     where
@@ -272,6 +280,14 @@ impl LocalAgentHostAssembly {
             .register_into(&mut tools)?;
         LocalToolResultReader::new(Arc::clone(&runtime), owner_user_id.clone())?
             .register_into(&mut tools)?;
+        tools.register_shared(
+            chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME,
+            Arc::new(LocalProjectHistoryTool {
+                runtime: Arc::clone(&runtime),
+                owner_user_id: owner_user_id.clone(),
+                memory: project_history,
+            }),
+        )?;
         let task_process_tools: Arc<dyn LocalToolExecutor> = Arc::new(
             LocalTaskProcessToolExecutor::new(Arc::clone(&runtime), owner_user_id.clone())?,
         );
@@ -394,6 +410,7 @@ fn host_tool_safety(
             .chain(NOTEPAD_READ_ONLY_TOOLS.map(str::to_string))
             .chain(AGENT_SKILL_READ_ONLY_TOOLS.map(str::to_string))
             .chain(TOOL_RESULT_READ_ONLY_TOOLS.map(str::to_string))
+            .chain([chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME.to_string()])
             .chain([chatos_local_agent_protocol::READ_IMAGE_TOOL_NAME.to_string()]),
     )
     .with_approval_exempt(

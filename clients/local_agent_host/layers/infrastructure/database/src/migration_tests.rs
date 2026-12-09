@@ -1199,7 +1199,8 @@ async fn rewind_v53(connection: &mut SqliteConnection) {
 
 async fn rewind_v54(connection: &mut SqliteConnection) {
     for statement in [
-        "DELETE FROM client_schema_migrations WHERE version = 54",
+        "DELETE FROM client_schema_migrations WHERE version >= 54",
+        "DROP TABLE local_project_history_backfill",
         "DROP INDEX local_requirement_workflow_heads_state",
         "DROP TABLE local_requirement_workflow_heads",
     ] {

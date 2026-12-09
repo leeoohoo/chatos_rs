@@ -14,6 +14,7 @@ pub(crate) mod memory_facts;
 pub mod observability;
 pub(crate) mod partition_rebuilds;
 pub(crate) mod postgres;
+pub(crate) mod project_history;
 pub mod records;
 pub mod sources;
 pub mod subject_memories;

@@ -14,33 +14,12 @@ pub(super) async fn execute_attachment_read(
         .arguments
         .as_object()
         .ok_or_else(|| "The local attachment arguments are invalid.".to_string())?;
-    let authorized_local_ref = string_argument(arguments, "authorized_local_ref")?;
     let offset = integer_argument(arguments, "offset", 0)?;
     let limit = integer_argument(arguments, "limit", 16_384)?;
     if offset < 0 || !(1..=65_536).contains(&limit) {
         return Err("The local attachment arguments are invalid.".into());
     }
     let host = app.state::<HostManager>();
-    let run = host
-        .execute(HostCommand::GetRun(GetRunCommand {
-            owner_user_id: owner_user_id.to_owned(),
-            run_id: claim.invocation.run_id.clone(),
-        }))
-        .await?;
-    let HostResult::Run { run } = run else {
-        return Err("The local attachment Run context is invalid.".into());
-    };
-    let conversation_id = run
-        .input
-        .as_object()
-        .and_then(|input| {
-            input
-                .get("source_conversation_id")
-                .or_else(|| input.get("conversation_id"))
-        })
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "The local attachment Run context is invalid.".to_string())?;
     let delivery = if claim.invocation.tool_name == READ_IMAGE_TOOL_NAME {
         "model"
     } else {
@@ -51,25 +30,67 @@ pub(super) async fn execute_attachment_read(
             "This Windows attachment worker supports model or content delivery only.".into(),
         );
     }
-    let attachment = host
-        .execute(HostCommand::GetConversationAttachment(
-            GetConversationAttachmentCommand {
+    let attachment = if arguments.contains_key("attachment_id") {
+        host.execute(HostCommand::ResolveToolAttachment(
+            ResolveToolAttachmentCommand {
                 owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-                authorized_local_ref: authorized_local_ref.to_owned(),
+                invocation_id: claim.invocation.invocation_id.clone(),
+                claim_token: claim.claim_token.clone(),
+                expected_version: claim.invocation.version,
             },
         ))
-        .await?;
+        .await?
+    } else {
+        let authorized_local_ref = string_argument(arguments, "authorized_local_ref")?;
+        let run = host
+            .execute(HostCommand::GetRun(GetRunCommand {
+                owner_user_id: owner_user_id.to_owned(),
+                run_id: claim.invocation.run_id.clone(),
+            }))
+            .await?;
+        let HostResult::Run { run } = run else {
+            return Err("The local attachment Run context is invalid.".into());
+        };
+        let conversation_id = run.input["source_conversation_id"]
+            .as_str()
+            .or_else(|| run.input["conversation_id"].as_str())
+            .filter(|value| !value.is_empty())
+            .ok_or("The local attachment Run context is invalid.")?;
+        let result = host
+            .execute(HostCommand::GetConversationAttachment(
+                GetConversationAttachmentCommand {
+                    owner_user_id: owner_user_id.to_owned(),
+                    conversation_id: conversation_id.to_owned(),
+                    authorized_local_ref: authorized_local_ref.to_owned(),
+                },
+            ))
+            .await?;
+        if let HostResult::ConversationAttachment {
+            attachment: Some(attachment),
+        } = &result
+        {
+            if attachment.conversation_id != conversation_id {
+                return Err("The attachment does not belong to the requested conversation.".into());
+            }
+        }
+        result
+    };
     let HostResult::ConversationAttachment { attachment } = attachment else {
         return Err("Local Agent Host returned an unexpected attachment result".into());
     };
     let attachment = attachment
         .ok_or_else(|| "The attachment is not authorized for this conversation.".to_string())?;
-    if delivery == "content" && attachment.media_type.to_ascii_lowercase().starts_with("image/") {
+    if delivery == "content"
+        && attachment
+            .media_type
+            .to_ascii_lowercase()
+            .starts_with("image/")
+    {
         return Err("Use read_image to inspect this image attachment.".into());
     }
     let vault = app.state::<AttachmentManager>();
-    let bytes = vault.verified_record_bytes(owner_user_id, conversation_id, &attachment)?;
+    let bytes =
+        vault.verified_record_bytes(owner_user_id, &attachment.conversation_id, &attachment)?;
     let output = if delivery == "model" {
         let image_url = model_image_url(&attachment, &bytes)?;
         let renewed = host

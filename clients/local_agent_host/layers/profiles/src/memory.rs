@@ -52,6 +52,8 @@ pub(super) fn memory_plan(
     let metadata = json!({
         "tenant_id": claim.run.owner_user_id,
         "conversation_id": optional_input_string(&claim.run.input, "conversation_id"),
+        "source_conversation_id": optional_input_string(&claim.run.input, "source_conversation_id"),
+        "source_turn_id": optional_input_string(&claim.run.input, "source_turn_id"),
         "conversation_title": optional_input_string(&claim.run.input, "conversation_title"),
         "conversation_resource": claim.run.input.get("conversation_resource").cloned(),
         "ui_message_metadata": claim.run.input.get("ui_message_metadata").cloned(),

@@ -68,6 +68,20 @@ final class NativeLocalAgentAttachmentImageTests: XCTestCase {
         }
     }
 
+    func testReadsHistoryImageFromItsOriginalConversation() async throws {
+        let fixture = try AttachmentDispatchFixture(bytes: imageBytes(), mediaType: "image/png")
+        defer { fixture.cleanup() }
+        let executor = try fixture.executor(
+            runConversationID: "current-conversation", mediaWorker: AttachmentTestMediaWorker(),
+            onImageRequest: { url in XCTAssertFalse(try Self.imageBytes(from: url).isEmpty) }
+        )
+        let output = try await executor.execute(
+            ownerUserID: "user-1",
+            invocation: fixture.invocation(delivery: nil, toolName: "read_image", useHistoryID: true)
+        )
+        XCTAssertEqual(try fields(output)["text"], .string("The screenshot shows a navigation button."))
+    }
+
     func testTaskWorkspaceImportReturnsTheFileReference() async throws {
         let bytes = try imageBytes()
         let fixture = try AttachmentDispatchFixture(bytes: bytes, name: "email.png", mediaType: "image/png")

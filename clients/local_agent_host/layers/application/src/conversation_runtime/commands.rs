@@ -39,6 +39,72 @@ impl LocalAgentRuntime {
             .await?)
     }
 
+    /// Resolves the model's opaque ID using a completed search by this Run and the live project binding.
+    pub async fn project_history_attachment_for_tool(
+        &self,
+        run: &chatos_local_agent_protocol::LocalAgentRunRecord,
+        arguments: &serde_json::Value,
+    ) -> Result<LocalConversationAttachmentRecord, LocalAgentRuntimeError> {
+        let invalid = |message: &str| LocalAgentRuntimeError::InvalidRequest(message.into());
+        let project = chatos_local_agent_protocol::bound_history_project(&run.input)
+            .ok_or_else(|| invalid("this Run has no project binding"))?;
+        if arguments.get("authorized_local_ref").is_some() {
+            return Err(invalid("pass one of attachment_id or authorized_local_ref"));
+        }
+        let id = arguments["attachment_id"]
+            .as_str()
+            .ok_or_else(|| invalid("pass the attachment_id returned by project history"))?;
+        chatos_local_agent_protocol::validate_identifier("attachment_id", id)
+            .map_err(LocalAgentRuntimeError::InvalidRequest)?;
+        self.store.get_project_history_attachment(&run.owner_user_id, project, &run.run_id, id)
+            .await?
+            .ok_or_else(|| invalid("the attachment is unavailable on this device or is not authorized for this Run"))
+    }
+
+    async fn resolve_tool_attachment(
+        &self,
+        command: chatos_local_agent_protocol::ResolveToolAttachmentCommand,
+    ) -> Result<LocalConversationAttachmentRecord, LocalAgentRuntimeError> {
+        use chatos_local_agent_protocol::{
+            LocalAgentRunStatus, LocalAgentToolExecutionRoute, LocalAgentToolStatus,
+            READ_IMAGE_TOOL_NAME,
+        };
+        let now = self.now()?;
+        let invocation = self
+            .get_tool_invocation_for_host_worker(&command.invocation_id)
+            .await?
+            .filter(|invocation| {
+                invocation.execution_route == LocalAgentToolExecutionRoute::Platform
+                    && invocation.status == LocalAgentToolStatus::Running
+                    && invocation.version == command.expected_version
+                    && invocation.claim_token.as_deref() == Some(command.claim_token.as_str())
+                    && invocation
+                        .claim_until_unix_ms
+                        .is_some_and(|until| until > now)
+                    && matches!(
+                        invocation.tool_name.as_str(),
+                        "local_attachment_read" | READ_IMAGE_TOOL_NAME
+                    )
+            })
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRequest(
+                    "attachment tool claim is unavailable".into(),
+                )
+            })?;
+        let run = self
+            .get_run_for_host_worker(&invocation.run_id)
+            .await?
+            .filter(|run| {
+                run.owner_user_id == command.owner_user_id
+                    && run.status == LocalAgentRunStatus::WaitingToolResult
+            })
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRequest("attachment tool Run is unavailable".into())
+            })?;
+        self.project_history_attachment_for_tool(&run, &invocation.arguments)
+            .await
+    }
+
     pub(super) async fn handle_conversation_command(
         &self,
         idempotency: &IdempotentCommand,
@@ -74,6 +140,9 @@ impl LocalAgentRuntime {
                         .await?,
                 })
             }
+            HostCommand::ResolveToolAttachment(command) => Ok(HostResult::ConversationAttachment {
+                attachment: Some(self.resolve_tool_attachment(command).await?),
+            }),
             HostCommand::GetConversationHistory(command) => Ok(HostResult::ConversationHistory {
                 page: Box::new(match command.local_turn_ids.as_deref() {
                     Some([]) => {

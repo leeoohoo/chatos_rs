@@ -47,7 +47,17 @@ pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 9] = [
     LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME,
 ];
 
-pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 27] = [
+pub const SEARCH_PROJECT_HISTORY_TOOL_NAME: &str = "search_project_history";
+
+pub fn bound_history_project(input: &Value) -> Option<&str> {
+    input
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|project| !project.is_empty() && !project.chars().any(char::is_control))
+}
+
+pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 28] = [
     LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_TOOL_NAME,
     LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
@@ -73,6 +83,7 @@ pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 27] = [
     "task_run_process_report_outcome",
     "tool_result_read",
     "tool_result_query",
+    SEARCH_PROJECT_HISTORY_TOOL_NAME,
     "agent_skill_activate",
     "agent_skill_read_resource",
 ];
@@ -330,6 +341,26 @@ pub struct CommitToolCommand {
 }
 
 pub const READ_IMAGE_TOOL_NAME: &str = "read_image";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResolveToolAttachmentCommand {
+    pub owner_user_id: String,
+    pub invocation_id: String,
+    pub claim_token: String,
+    pub expected_version: u64,
+}
+
+impl ResolveToolAttachmentCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("invocation_id", &self.invocation_id)?;
+        validate_identifier("claim_token", &self.claim_token)?;
+        if self.expected_version == 0 {
+            return Err("expected_version must be greater than zero".into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InterpretAttachmentImageCommand {

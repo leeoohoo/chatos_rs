@@ -85,6 +85,19 @@ fn local_projects_issue_all_operations_in_authenticated_owner_scope() {
 }
 
 #[test]
+fn project_history_assertion_is_bound_to_the_owner_project_and_read_operation() {
+    let operation = memory_engine_sdk::PROJECT_HISTORY_OPERATION;
+    let Json(response) = issue_for_runtime(
+        &issuer(), &user(), request(Some("local-project-a"), operation),
+    ).unwrap();
+    assert!(verify(&response, "owner-a", "project:local-project-a", operation).is_ok());
+    assert!(verify(&response, "owner-b", "project:local-project-a", operation).is_err());
+    assert!(verify(&response, "owner-a", "project:local-project-b", operation).is_err());
+    assert!(verify(&response, "owner-a", "project:local-project-a", "record_ingest").is_err());
+    assert!(issue_for_runtime(&issuer(), &user(), request(None, operation)).is_err());
+}
+
+#[test]
 fn delegated_local_runtime_uses_authenticated_owner_namespace() {
     let mut caller = user();
     caller.user_id = "device-principal".to_string();

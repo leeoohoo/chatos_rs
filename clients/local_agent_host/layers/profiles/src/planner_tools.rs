@@ -2,10 +2,31 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use chatos_local_agent_protocol::READ_IMAGE_TOOL_NAME;
+
+pub(super) fn project_history_tool() -> Value {
+    json!({
+        "type": "function",
+        "name": chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME,
+        "description": "Search earlier messages in the current project across the main conversation and each Task's actual conversation, including in-progress responses and user decisions. Search when a requirement refers to prior discussion or a handoff omits a detail. Results are historical evidence. Pass a returned message_id to read it with neighboring messages. Use attachment_id with local_attachment_read or read_image. The Host binds the project.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 240},
+                "cursor": {"type": "string", "description": "Use next_cursor from the same query."},
+                "message_id": {"type": "string", "description": "Read this message in place of a keyword query."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Use a message's next_offset to continue reading its text."}
+            },
+            "additionalProperties": false
+        }
+    })
+}
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
+    let has_history = tools.iter().any(|tool| {
+        tool_name(tool) == Some(chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME)
+    });
     let Some(reader) = tools
         .iter_mut()
         .find(|tool| tool_name(tool) == Some("local_attachment_read"))
@@ -22,7 +43,7 @@ pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
         }
         delivery["description"] = json!("Read a bounded text segment with content, or import the file with workspace when available.");
     }
-    tools.push(json!({
+    let mut image = json!({
         "type":"function",
         "name":READ_IMAGE_TOOL_NAME,
         "description":"Inspect an authorized image with the selected model and return visual observations as text. Provide the opaque attachment reference and a prompt with the specific inspection request and any context that request needs.",
@@ -35,7 +56,26 @@ pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
             "required":["authorized_local_ref","prompt"],
             "additionalProperties":false
         }
-    }));
+    });
+    if has_history {
+        reader["description"] = json!("Read text or import an attachment. Pass attachment_id returned by search_project_history or an authorized_local_ref. With attachment_id, delivery defaults to content. Use read_image for images.");
+        if let Some(delivery) = reader
+            .pointer_mut("/parameters/properties/delivery")
+            .and_then(Value::as_object_mut)
+        {
+            delivery.remove("default");
+        }
+        image["description"] = json!("Inspect an image with the selected model. Pass attachment_id returned by search_project_history or an authorized_local_ref, plus a prompt describing what to inspect.");
+        for (tool, required) in [(reader, json!([])), (&mut image, json!(["prompt"]))] {
+            tool["parameters"]["properties"]["attachment_id"] =
+                json!({"type":"string","minLength":1,"maxLength":256});
+            tool["parameters"]["required"] = required;
+            tool["parameters"]["oneOf"] = json!([
+                {"required":["attachment_id"]}, {"required":["authorized_local_ref"]}
+            ]);
+        }
+    }
+    tools.push(image);
 }
 
 pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<Value>, String> {
@@ -108,6 +148,9 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
         .get("attachments")
         .and_then(Value::as_array)
         .is_some_and(|attachments| !attachments.is_empty());
+    let history_enabled = tools.iter().any(|tool| {
+        tool_name(tool) == Some(chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME)
+    });
     let has_bound_remote_connection = input
         .get("remote_connection_id")
         .and_then(Value::as_str)
@@ -132,14 +175,19 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
             if name.starts_with("task_run_process_") {
                 return input.get("team_executor_context").is_none().then_some(tool);
             }
-            if matches!(name.as_str(), "tool_result_read" | "tool_result_query") {
+            if matches!(
+                name.as_str(),
+                "tool_result_read"
+                    | "tool_result_query"
+                    | chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME
+            ) {
                 return Some(tool);
             }
             if name.starts_with("ask_user_") {
                 return enabled.contains("AskUser").then_some(tool);
             }
             if name == "local_attachment_read" {
-                return has_attachments.then_some(tool);
+                return (has_attachments || history_enabled).then_some(tool);
             }
             if matches!(name.as_str(), "team_asset_list" | "team_asset_get") {
                 let is_team_executor = input

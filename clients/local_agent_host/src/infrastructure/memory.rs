@@ -5,18 +5,22 @@ use async_trait::async_trait;
 use chatos_ai_runtime::{
     AiRuntime, ContextualTurnRunner, MemoryContextComposer, MemoryEngineRecordWriter,
     MemoryRecordScope, MemoryRecordWriter, RuntimeContextAssertionProvider,
-    RuntimeContextAssertionRequest,
+    RuntimeContextAssertionRequest, SaveRecordInput,
 };
 use chatos_local_agent_ports::{
     AuthoritativeConversationPage, AuthoritativeConversationRecord,
-    LocalConversationTranscriptSource, LocalMemoryContextCacheStore, LocalMemoryOutboxStore,
+    LocalConversationTranscriptSource, LocalMemoryContextCacheStore, LocalMemoryOutboxRecord,
+    LocalMemoryOutboxStore,
 };
 use futures::{stream, StreamExt, TryStreamExt};
 use memory_engine_sdk::{
-    CompactTurnsResponse, MemoryEngineClient, SdkGetTurnProcessRecordsRequest,
-    SdkListCompactTurnsRequest, TurnProcessRecordsResponse,
+    CompactTurnsResponse, EngineRecord, MemoryEngineClient, ProjectHistoryMessage,
+    ProjectHistoryPage, ProjectHistoryQuery, ProjectHistoryRequest,
+    SdkGetTurnProcessRecordsRequest, SdkListCompactTurnsRequest, TurnProcessRecordsResponse,
+    PROJECT_HISTORY_MESSAGE_CHARS, PROJECT_HISTORY_OPERATION,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::{LocalMemoryContextCache, LocalMemoryOutboxWriter, LocalMemorySyncWorker};
@@ -27,7 +31,140 @@ pub struct LocalMemoryRuntimeServices {
     pub runner: ContextualTurnRunner,
     pub sync_worker: LocalMemorySyncWorker,
     pub transcript_source: Arc<dyn LocalConversationTranscriptSource>,
+    pub project_history: LocalMemoryProjectHistory,
     pub source_id: String,
+}
+
+pub struct LocalMemoryProjectHistory {
+    client: MemoryEngineClient,
+    assertion_provider: LocalConnectorRuntimeContextAssertionProvider,
+    outbox: Arc<dyn LocalMemoryOutboxStore>,
+    source_id: String,
+}
+
+impl LocalMemoryProjectHistory {
+    pub(crate) async fn search(
+        &self,
+        tenant_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        thread_id: &str,
+        lookup: ProjectHistoryQuery,
+    ) -> Result<Value, String> {
+        let terms: Vec<_> = lookup
+            .query
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        // Capture the queue before HTTP in case synchronization finishes during the request.
+        let pending = if lookup.cursor.is_none() {
+            self.outbox
+                .find_pending_project_memory_records(
+                    tenant_id,
+                    &self.source_id,
+                    project_id,
+                    &terms,
+                    lookup.message_id.as_deref(),
+                )
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        let mut local = pending
+            .into_iter()
+            .filter_map(pending_history_message)
+            .collect::<Vec<_>>();
+        for message in &mut local {
+            if let Some(query) = lookup.query.as_deref() {
+                message.excerpt(query);
+            } else {
+                message.page_text(lookup.offset.unwrap_or(0), PROJECT_HISTORY_MESSAGE_CHARS);
+            }
+        }
+        let remote = self
+            .remote(tenant_id, project_id, agent_id, thread_id, lookup)
+            .await;
+        match remote {
+            Ok(mut page) => {
+                local.retain(|message| {
+                    !page
+                        .messages
+                        .iter()
+                        .any(|remote| remote.message_id == message.message_id)
+                });
+                let has_pending = !local.is_empty();
+                local.append(&mut page.messages);
+                Ok(
+                    json!({"messages":local,"next_cursor":page.next_cursor,"includes_pending_local":has_pending}),
+                )
+            }
+            Err(_) => Ok(
+                json!({"messages":local,"next_cursor":null,"coverage":"pending_local_only",
+                    "notice":"Memory Engine is unavailable. Only this device's pending records could be searched."}),
+            ),
+        }
+    }
+
+    async fn remote(
+        &self,
+        tenant_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        thread_id: &str,
+        lookup: ProjectHistoryQuery,
+    ) -> Result<ProjectHistoryPage, String> {
+        let partition = format!("project:{}", project_id.strip_prefix("project:").unwrap_or(project_id));
+        let agent = format!("agent:{agent_id}");
+        let assertion = self
+            .assertion_provider
+            .issue(RuntimeContextAssertionRequest {
+                source_id: &self.source_id,
+                canonical_agent_subject_id: &agent,
+                thread_id,
+                project_partition_key: &partition,
+                operation: PROJECT_HISTORY_OPERATION,
+                tenant_id,
+                principal_id: tenant_id,
+            })
+            .await?;
+        self.client
+            .search_project_history(&ProjectHistoryRequest {
+                tenant_id: tenant_id.into(),
+                source_id: self.source_id.clone(),
+                project_id: project_id.into(),
+                requesting_thread_id: thread_id.into(),
+                runtime_context_assertion: assertion,
+                lookup,
+            })
+            .await
+    }
+}
+
+fn pending_history_message(record: LocalMemoryOutboxRecord) -> Option<ProjectHistoryMessage> {
+    let payload: SaveRecordInput = serde_json::from_value(record.payload).ok()?;
+    let metadata = payload.packed_metadata();
+    let created_at = payload.created_at.or_else(|| {
+        chrono::DateTime::from_timestamp_millis(record.created_at_unix_ms)
+            .map(|value| value.to_rfc3339())
+    })?;
+    ProjectHistoryMessage::from_record(EngineRecord {
+        id: record.record_id,
+        thread_id: record.thread_id,
+        tenant_id: record.tenant_id,
+        source_id: record.source_id,
+        record_type: "message".into(),
+        role: payload.role,
+        content: payload.content,
+        created_at,
+        metadata,
+        structured_payload: None,
+        external_record_id: None,
+        summary_id: None,
+        summarized_at: None,
+        summary_status: "pending".into(),
+    })
 }
 
 #[derive(Clone)]
@@ -292,7 +429,7 @@ impl LocalMemoryRuntimeConfig {
                 client.clone(),
                 MemoryRecordScope::per_record_tenant("tenant_id"),
             )
-            .with_runtime_context_assertion_provider(assertion_provider),
+            .with_runtime_context_assertion_provider(assertion_provider.clone()),
         );
         let outbox_store: Arc<dyn LocalMemoryOutboxStore> = store;
         let outbox_writer =
@@ -302,15 +439,25 @@ impl LocalMemoryRuntimeConfig {
                 .with_memory_composer(composer)
                 .with_record_writer(outbox_writer)
                 .build_contextual_turn_runner(),
-            sync_worker: LocalMemorySyncWorker::new(outbox_store, remote_writer, tenant_id)?
-                .with_lease_duration(
-                    self.timeout
-                        .saturating_add(Duration::from_secs(5))
-                        .max(Duration::from_secs(30)),
-                )?,
+            sync_worker: LocalMemorySyncWorker::new(
+                Arc::clone(&outbox_store),
+                remote_writer,
+                tenant_id,
+            )?
+            .with_lease_duration(
+                self.timeout
+                    .saturating_add(Duration::from_secs(5))
+                    .max(Duration::from_secs(30)),
+            )?,
             transcript_source: Arc::new(MemoryConversationTranscriptSource {
                 client: Arc::new(client.clone()),
             }),
+            project_history: LocalMemoryProjectHistory {
+                client,
+                assertion_provider,
+                outbox: outbox_store,
+                source_id: source_id.clone(),
+            },
             source_id,
         })
     }

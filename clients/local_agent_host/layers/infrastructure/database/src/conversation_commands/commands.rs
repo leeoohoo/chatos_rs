@@ -35,6 +35,7 @@ pub(super) async fn resume_conversation_turn(
                 current.run_id
             )));
         }
+        let requested = continuation_input;
         let continuation_input =
             super::run_continuation::for_resume(&mut connection, &current, continuation_input)
                 .await?;
@@ -59,6 +60,13 @@ pub(super) async fn resume_conversation_turn(
                 current.run_id
             )));
         }
+        super::project_history_write::write_reply_on_resume(
+            &mut connection,
+            &current,
+            requested,
+            now_unix_ms,
+        )
+        .await?;
         // needs_review closes the visible Turn as failed. Reopen it in this same
         // transaction so the resumed Run can finish and publish its new result.
         sqlx::query(

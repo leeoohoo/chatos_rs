@@ -206,6 +206,35 @@ impl LocalConversationStore for SqliteClientStorage {
         .transpose()
     }
 
+    async fn get_project_history_attachment(
+        &self,
+        owner_user_id: &str,
+        project_id: &str,
+        run_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<LocalConversationAttachmentRecord>, ClientStorageError> {
+        sqlx::query(
+            "SELECT a.* FROM local_conversation_message_attachments a
+             JOIN local_conversations c ON c.conversation_id = a.conversation_id
+             JOIN local_conversation_messages m ON m.message_id = a.message_id
+                  AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id
+             JOIN local_conversation_turns t ON t.turn_id = m.turn_id AND t.conversation_id = c.conversation_id
+             JOIN local_agent_runs origin ON origin.run_id = t.run_id AND origin.owner_user_id = c.owner_user_id
+             WHERE a.attachment_id = ? AND c.owner_user_id = ?
+               AND ((c.resource_kind = 'project' AND c.resource_id = ?)
+                    OR (c.resource_kind != 'project' AND json_extract(origin.input_json, '$.project_id') = ?))
+               AND EXISTS (
+                    SELECT 1 FROM local_agent_tool_invocations i
+                    JOIN json_each(i.result_json, '$.messages') hit
+                    JOIN json_each(hit.value, '$.attachments') attachment
+                    WHERE i.run_id = ? AND i.tool_name = 'search_project_history' AND i.status = 'succeeded'
+                      AND json_extract(attachment.value, '$.attachment_id') = a.attachment_id
+               )",
+        )
+        .bind(attachment_id).bind(owner_user_id).bind(project_id).bind(project_id).bind(run_id)
+        .fetch_optional(&self.pool).await.db()?.map(decode_attachment).transpose()
+    }
+
     async fn list_recent_conversation_attachments(
         &self,
         owner_user_id: &str,

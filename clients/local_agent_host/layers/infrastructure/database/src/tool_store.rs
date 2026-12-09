@@ -570,6 +570,18 @@ impl LocalAgentToolStore for SqliteClientStorage {
                 .await
                 .db()?
                 .ok_or_else(|| ClientStorageError::NotFound(invocation_id.to_string()))?;
+            if super::project_history_write::is_ask_user_tool(&invocation.tool_name) {
+                if let Some(result) = invocation.result.as_ref() {
+                    super::project_history_write::write_question(
+                        &mut connection,
+                        &owning_run,
+                        invocation_id,
+                        result,
+                        now_unix_ms,
+                    )
+                    .await?;
+                }
+            }
             Self::insert_event(
                 &mut connection,
                 event_id,

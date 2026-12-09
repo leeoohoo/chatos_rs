@@ -9,9 +9,10 @@ use axum::{
 };
 
 use crate::api::{
-    context_api, erasure_api, health_api, history_migrations_api, jobs_api, queue_operations_api,
-    records_api, sources_api, subject_memories_api, subject_memory_scopes_api, subjects_api,
-    summaries_api, system_api, thread_snapshots_api, threads_api,
+    context_api, erasure_api, health_api, history_migrations_api, jobs_api, project_history_api,
+    queue_operations_api, records_api, sources_api, subject_memories_api,
+    subject_memory_scopes_api, subjects_api, summaries_api, system_api, thread_snapshots_api,
+    threads_api,
 };
 use crate::state::AppState;
 
@@ -121,6 +122,10 @@ pub fn data_routes() -> Router<Arc<AppState>> {
         .route(
             "/api/memory-engine/v1/records/{record_id}",
             get(records_api::get_record).delete(records_api::delete_record),
+        )
+        .route(
+            "/api/memory-engine/v1/project-history/search",
+            post(project_history_api::search),
         )
         .route(
             "/api/memory-engine/v1/threads/{thread_id}/records/batch-sync",

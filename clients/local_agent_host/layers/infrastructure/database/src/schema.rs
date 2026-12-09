@@ -983,3 +983,8 @@ pub(super) const SCHEMA_V54: &[&str] = &[
     "CREATE INDEX local_requirement_workflow_heads_state ON local_requirement_workflow_heads(\
        owner_user_id, state, updated_at_unix_ms DESC)",
 ];
+
+pub(super) const SCHEMA_V55: &[&str] = &["CREATE TABLE local_project_history_backfill (\
+        owner_user_id TEXT NOT NULL, source_id TEXT NOT NULL,\
+        PRIMARY KEY(owner_user_id, source_id)\
+     )"];

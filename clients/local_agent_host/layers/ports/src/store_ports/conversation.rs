@@ -28,6 +28,14 @@ pub trait LocalConversationStore: Send + Sync {
         authorized_local_ref: &str,
     ) -> Result<Option<LocalConversationAttachmentRecord>, ClientStorageError>;
 
+    async fn get_project_history_attachment(
+        &self,
+        owner_user_id: &str,
+        project_id: &str,
+        run_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<LocalConversationAttachmentRecord>, ClientStorageError>;
+
     async fn list_recent_conversation_attachments(
         &self,
         owner_user_id: &str,

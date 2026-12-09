@@ -684,6 +684,7 @@ impl LocalAgentRuntime {
             | HostCommand::GetConversation(_)
             | HostCommand::GetConversationContext(_)
             | HostCommand::GetConversationAttachment(_)
+            | HostCommand::ResolveToolAttachment(_)
             | HostCommand::GetConversationHistory(_)
             | HostCommand::ListConversations(_)
             | HostCommand::StartConversationTurn(_)

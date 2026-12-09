@@ -3,6 +3,7 @@
 
 use super::*;
 use chatos_client_storage::SqliteClientStorage;
+use chatos_local_agent_ports::LocalMemoryOutboxStore;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
     CreateRunCommand, HostCommand, HostRequestEnvelope, HostResult, ListEventsCommand,
@@ -27,7 +28,11 @@ async fn ask_user_tool_waits_and_resumes_with_the_original_tool_call() {
             .await
             .expect("storage"),
     );
-    let runtime = Arc::new(LocalAgentRuntime::new(storage));
+    storage
+        .configure_memory_projection("user-1", "test-source", 0)
+        .await
+        .unwrap();
+    let runtime = Arc::new(LocalAgentRuntime::new(storage.clone()));
     runtime
         .try_handle(request(
             "create-ask-run",
@@ -43,6 +48,8 @@ async fn ask_user_tool_waits_and_resumes_with_the_original_tool_call() {
                 input: json!({
                     "source_conversation_id": "conversation-1",
                     "source_turn_id": "turn-1",
+                    "project_id": "project-1",
+                    "agent_id": "jiguli",
                     "prompt": "build"
                 }),
                 max_iterations: 8,
@@ -193,7 +200,7 @@ async fn ask_user_tool_waits_and_resumes_with_the_original_tool_call() {
                 input: json!({
                     "source": "ask_user",
                     "tool_call_id": "ask-call-1",
-                    "values": {},
+                    "values": {"note":"导出目录用 reports/weekly/", "unexpected":"ignored"},
                     "selection": "local"
                 }),
             }),
@@ -209,6 +216,55 @@ async fn ask_user_tool_waits_and_resumes_with_the_original_tool_call() {
                         && value["invocations"][0]["call_id"] == "ask-call-1"
                         && value["invocations"][0]["result"]["selection"] == "local")
     ));
+    let pending = storage
+        .find_pending_project_memory_records(
+            "user-1",
+            "test-source",
+            "project-1",
+            &["导出目录"],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].payload["role"], "user");
+    assert_eq!(
+        pending[0].payload["metadata"]["project_history_kind"],
+        "ask_user"
+    );
+    assert!(pending[0].payload["content"]
+        .as_str()
+        .unwrap()
+        .contains("reports/weekly/"));
+    assert!(!pending[0].payload.to_string().contains("ignored"));
+    assert!(storage
+        .find_pending_project_memory_records(
+            "user-1",
+            "test-source",
+            "other-project",
+            &["导出目录"],
+            None,
+        )
+        .await
+        .unwrap()
+        .is_empty());
+    storage
+        .backfill_project_history("user-1", "test-source")
+        .await
+        .unwrap();
+    storage
+        .backfill_project_history("user-1", "test-source")
+        .await
+        .unwrap();
+    let both = storage
+        .find_pending_project_memory_records("user-1", "test-source", "project-1", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(both.len(), 2);
+    assert!(both.iter().any(|record| record.payload["content"]
+        .as_str()
+        .unwrap()
+        .contains("Choose a target")));
 }
 
 #[test]

@@ -123,10 +123,6 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
       throw NativeLocalAgentPlatformToolError.unsupportedTool
     }
     let arguments = try Self.object(invocation.arguments)
-    let authorizedLocalRef = try Self.string(
-      arguments["authorized_local_ref"],
-      field: "authorized_local_ref"
-    )
     let offset = try Self.integer(arguments["offset"] ?? .number(0), field: "offset")
     let limit = try Self.integer(
       arguments["limit"] ?? .number(16_384),
@@ -136,29 +132,51 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
       throw NativeLocalAgentPlatformToolError.invalidArguments
     }
     let run = try await runtime.run(ownerUserID: ownerUserID, runID: invocation.runID)
-    guard run.ownerUserID == ownerUserID,
-      case .object(let input) = run.input,
-      case .string(let conversationID)? =
-        input["source_conversation_id"] ?? input["conversation_id"]
-    else {
+    guard run.ownerUserID == ownerUserID, case .object(let input) = run.input else {
       throw NativeLocalAgentPlatformToolError.invalidRunContext
     }
     let delivery = isImageRead ? "model" : try Self.string(
-      arguments["delivery"] ?? .string(run.profileKey == "main_chat" ? "content" : "workspace"),
+      arguments["delivery"] ?? .string(run.profileKey == "main_chat" || arguments["attachment_id"] != nil ? "content" : "workspace"),
       field: "delivery"
     )
     guard ["workspace", "content", "model"].contains(delivery),
       !(run.profileKey == "main_chat" && delivery == "workspace") else {
       throw NativeLocalAgentPlatformToolError.invalidArguments
     }
-    let attachment = try await conversations.attachment(
-      ownerUserID: ownerUserID,
-      conversationID: conversationID,
-      authorizedLocalRef: authorizedLocalRef
-    )
+    let attachment: LocalAgentConversationAttachmentRecord?
+    if arguments["attachment_id"] != nil {
+      guard let claimToken = invocation.claimToken else {
+        throw NativeLocalAgentPlatformToolError.invalidRunContext
+      }
+      let result: ToolAttachmentResult = try await host.request(
+        ResolveToolAttachment(
+          ownerUserID: ownerUserID,
+          invocationID: invocation.invocationID,
+          claimToken: claimToken,
+          expectedVersion: invocation.version
+        )
+      )
+      guard result.type == "conversation_attachment" else {
+        throw NativeLocalAgentPlatformToolError.invalidRunContext
+      }
+      attachment = result.attachment
+    } else {
+      guard case .string(let conversationID)? = input["source_conversation_id"] ?? input["conversation_id"] else {
+        throw NativeLocalAgentPlatformToolError.invalidRunContext
+      }
+      attachment = try await conversations.attachment(
+        ownerUserID: ownerUserID,
+        conversationID: conversationID,
+        authorizedLocalRef: Self.string(arguments["authorized_local_ref"], field: "authorized_local_ref")
+      )
+      if let attachment, attachment.conversationID != conversationID {
+        throw NativeLocalAgentAttachmentVaultError.invalidAttachment
+      }
+    }
     guard let attachment else {
       throw NativeLocalAgentPlatformToolError.attachmentNotAuthorized
     }
+    let conversationID = attachment.conversationID
     if delivery == "content", attachment.mediaType.lowercased().hasPrefix("image/") {
       throw NativeLocalAgentAttachmentModelInputError.requiresImageReader
     }
@@ -283,6 +301,27 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     }
     return result
   }
+}
+
+private struct ResolveToolAttachment: Encodable, Sendable {
+  let type = "resolve_tool_attachment"
+  let ownerUserID: String
+  let invocationID: String
+  let claimToken: String
+  let expectedVersion: UInt64
+
+  private enum CodingKeys: String, CodingKey {
+    case type
+    case ownerUserID = "owner_user_id"
+    case invocationID = "invocation_id"
+    case claimToken = "claim_token"
+    case expectedVersion = "expected_version"
+  }
+}
+
+private struct ToolAttachmentResult: Decodable, Sendable {
+  let type: String
+  let attachment: LocalAgentConversationAttachmentRecord?
 }
 
 private struct InterpretAttachmentImage: Encodable, Sendable {

@@ -155,4 +155,13 @@ pub trait LocalMemoryOutboxStore: Send + Sync {
         thread_id: &str,
         conversation_id: &str,
     ) -> Result<Vec<LocalMemoryOutboxRecord>, ClientStorageError>;
+
+    async fn find_pending_project_memory_records(
+        &self,
+        tenant_id: &str,
+        source_id: &str,
+        project_id: &str,
+        terms: &[&str],
+        message_id: Option<&str>,
+    ) -> Result<Vec<LocalMemoryOutboxRecord>, ClientStorageError>;
 }

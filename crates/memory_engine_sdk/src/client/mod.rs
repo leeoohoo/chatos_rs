@@ -9,6 +9,7 @@ use std::{
 mod admin;
 mod context;
 mod jobs;
+mod project_history;
 mod records;
 mod snapshots;
 mod subject_memories;

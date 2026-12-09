@@ -26,6 +26,16 @@ final class NativeLocalAgentAttachmentDispatchTests: XCTestCase {
         XCTAssertEqual(rest["content"], .string(fixture.bytes.dropFirst(3).base64EncodedString()))
     }
 
+    func testReadsHistoryAttachmentFromItsOriginalConversation() async throws {
+        let fixture = try AttachmentDispatchFixture()
+        defer { fixture.cleanup() }
+        let result = try await fixture.executor(runConversationID: "current-conversation").execute(
+            ownerUserID: "user-1", invocation: fixture.invocation(delivery: nil, useHistoryID: true)
+        )
+        guard case let .object(fields) = result else { return XCTFail("Expected historical attachment bytes") }
+        XCTAssertEqual(fields["content"], .string(fixture.bytes.base64EncodedString()))
+    }
+
     func testAttachmentBypassesProjectCapabilityDispatch() async throws {
         let fixture = try AttachmentDispatchFixture()
         defer { fixture.cleanup() }
@@ -155,6 +165,7 @@ struct AttachmentDispatchFixture {
         runOwner: String = "user-1",
         conversationOwner: String = "user-1",
         conversationID: String = "conversation-1",
+        runConversationID: String = "conversation-1",
         attachmentConversationID: String = "conversation-1",
         workspaceResolver: (any NativeLocalAgentAttachmentWorkspaceResolving)? = nil,
         mainChat: Bool = false,
@@ -170,7 +181,7 @@ struct AttachmentDispatchFixture {
                 "capability_policy_revision": "policy-1", "status": "running", "version": 1,
                 "created_at_unix_ms": 1, "updated_at_unix_ms": 1,
                 "input": [
-                    (mainChat ? "conversation_id" : "source_conversation_id"): "conversation-1",
+                    (mainChat ? "conversation_id" : "source_conversation_id"): runConversationID,
                     "tool_options": [
                         "requires_execution": false, "enabled_builtin_kinds": [], "plugin_hints": [],
                         "plugin_release_snapshots": [],
@@ -201,11 +212,16 @@ struct AttachmentDispatchFixture {
     }
 
     func invocation(reference: String? = nil, offset: Int = 0, limit: Int = 65_536, delivery: String? = "content",
-                    toolName: String = NativeLocalAgentPlatformToolCatalog.attachmentReadToolName) -> LocalAgentToolInvocationRecord {
+                    toolName: String = NativeLocalAgentPlatformToolCatalog.attachmentReadToolName,
+                    useHistoryID: Bool = false) -> LocalAgentToolInvocationRecord {
         var arguments: [String: LocalAgentJSONValue] = [
-            "authorized_local_ref": .string(reference ?? spec.authorizedLocalRef),
             "offset": .number(Double(offset)), "limit": .number(Double(limit)),
         ]
+        if useHistoryID {
+            arguments["attachment_id"] = .string(spec.attachmentID)
+        } else {
+            arguments["authorized_local_ref"] = .string(reference ?? spec.authorizedLocalRef)
+        }
         if let delivery { arguments["delivery"] = .string(delivery) }
         return .init(
             invocationID: "invocation-1", runID: "run-1", batchID: "batch-1", callID: "call-1",
@@ -245,6 +261,13 @@ private actor AttachmentDispatchHost: LocalAgentHostClientServicing {
         let object = try JSONSerialization.jsonObject(with: command) as? [String: Any]
         switch object?["type"] as? String {
         case "get_run": return run
+        case "resolve_tool_attachment":
+            XCTAssertEqual(object?["owner_user_id"] as? String, conversationOwner)
+            XCTAssertEqual(object?["invocation_id"] as? String, "invocation-1")
+            XCTAssertEqual(object?["claim_token"] as? String, "claim-1")
+            return try JSONSerialization.data(withJSONObject: [
+                "type": "conversation_attachment", "attachment": attachment,
+            ])
         case "interpret_attachment_image":
             let url = try XCTUnwrap(object?["image_url"] as? String)
             XCTAssertTrue(url.hasPrefix("data:image/png;base64,"))

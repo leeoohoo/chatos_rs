@@ -18,6 +18,7 @@ mod memory_sync_tests;
 #[cfg(test)]
 mod notepad_tool_tests;
 mod notepad_tools;
+mod project_history;
 mod requirement_survey_tools;
 mod scheduler;
 mod skill_tools;

@@ -278,7 +278,14 @@ fn validate_partition(value: &str) -> Result<(), String> {
 }
 
 fn validate_operation(value: &str) -> Result<(), String> {
-    if !matches!(value, "record_ingest" | "compose" | "summarize" | "repair") {
+    if !matches!(
+        value,
+        "record_ingest"
+            | "compose"
+            | "summarize"
+            | "repair"
+            | crate::models::PROJECT_HISTORY_OPERATION
+    ) {
         return Err(format!("unsupported runtime context operation: {value}"));
     }
     Ok(())

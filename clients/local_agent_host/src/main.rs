@@ -95,6 +95,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     services.source_id,
                     services.sync_worker,
                     services.transcript_source,
+                    services.project_history,
                 )),
             )
         }
@@ -103,7 +104,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             None,
         ),
     };
-    if let Some((source_id, _, _)) = memory_services.as_ref() {
+    if let Some((source_id, _, _, _)) = memory_services.as_ref() {
         storage
             .configure_memory_projection(
                 &options.owner_user_id,
@@ -111,9 +112,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 chrono::Utc::now().timestamp_millis(),
             )
             .await?;
+        if let Err(error) = storage
+            .backfill_project_history(&options.owner_user_id, source_id)
+            .await
+        {
+            eprintln!("Local Agent Host could not backfill project history: {error}");
+        }
     }
     let runtime = Arc::new(match memory_services.as_ref() {
-        Some((_, _, transcript_source)) => LocalAgentRuntime::new(storage.clone())
+        Some((_, _, transcript_source, _)) => LocalAgentRuntime::new(storage.clone())
             .with_conversation_transcript_source(Arc::clone(transcript_source)),
         None => LocalAgentRuntime::new(storage.clone()),
     });
@@ -131,7 +138,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             ),
     );
     let assembly = (match memory_services {
-        Some((source_id, sync_worker, _)) => {
+        Some((source_id, sync_worker, _, project_history)) => {
             LocalAgentHostAssembly::with_external_tool_worker_and_memory_and_hooks(
                 runtime,
                 options.owner_user_id,
@@ -141,6 +148,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 options.approval_exempt_tools,
                 source_id,
                 sync_worker,
+                project_history,
                 hook_data_root,
                 None,
             )

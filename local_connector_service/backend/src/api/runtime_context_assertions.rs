@@ -52,7 +52,11 @@ fn issue_for_runtime(
     let operation = required_identity(&req.operation, "operation")?;
     if !matches!(
         operation,
-        "record_ingest" | "compose" | "summarize" | "repair"
+        "record_ingest"
+            | "compose"
+            | "summarize"
+            | "repair"
+            | memory_engine_sdk::PROJECT_HISTORY_OPERATION
     ) {
         return Err(ApiError::bad_request(
             "unsupported Memory runtime assertion operation",
@@ -64,6 +68,13 @@ fn issue_for_runtime(
         .as_deref()
         .map(|value| required_identity(value, "project_id"))
         .transpose()?;
+    if operation == memory_engine_sdk::PROJECT_HISTORY_OPERATION
+        && (runtime_kind != "local_agent" || project_id.is_none())
+    {
+        return Err(ApiError::bad_request(
+            "project history requires a project-bound local Agent",
+        ));
+    }
     let (source_id, canonical_agent_subject_id, thread_id) =
         if runtime_kind == STORY_STUDIO_RUNTIME_KIND {
             let project_id = project_id.ok_or_else(|| {
