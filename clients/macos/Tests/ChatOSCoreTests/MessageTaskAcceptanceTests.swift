@@ -67,6 +67,23 @@ final class MessageTaskAcceptanceTests: XCTestCase {
         XCTAssertEqual(prematureBlock.actionableChecks.map(\.criterionIndex), [1])
     }
 
+    func testScopeExclusionDoesNotCountAsPassedOrWaiveAnApplicableCheck() throws {
+        let completed = try report("succeeded", ["passed", "not_applicable"])
+        XCTAssertTrue(completed.acceptanceCanComplete)
+        XCTAssertEqual(completed.disposition, .acceptancePassed)
+        XCTAssertTrue(completed.actionableChecks.isEmpty)
+        XCTAssertFalse(AgentExecutionAcceptanceGate.canComplete(completed.gateChecks),
+                       "Team Todo acceptance still requires every check to pass")
+
+        let incomplete = try report("succeeded", ["not_verified", "not_applicable"])
+        XCTAssertFalse(incomplete.acceptanceCanComplete)
+        XCTAssertEqual(incomplete.actionableChecks.map(\.criterionIndex), [0])
+        XCTAssertTrue(try report("blocked", ["blocked", "not_applicable"]).acceptanceCanFinishBlocked)
+        XCTAssertNil(MessageTaskAcceptanceReport.decode(json:
+            #"{"result_status":"succeeded","reason":"Wrong scope","acceptance_checks":[{"criterion_index":0,"status":"not_applicable","evidence":"Feature absent"}]}"#
+        ))
+    }
+
     func testPresentationSeparatesNormalRunCompletionFromBlockedDelivery() throws {
         let blocked = try report("blocked", ["not_verified"])
         var task = MessageTask(id: "task", title: "Research", status: "succeeded")

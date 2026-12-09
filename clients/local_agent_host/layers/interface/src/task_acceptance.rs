@@ -64,6 +64,7 @@ pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<
         ));
     }
     let mut seen = vec![false; criteria.len()];
+    let mut applicable_count = 0;
     for check in checks {
         let index = check
             .get("criterion_index")
@@ -73,18 +74,82 @@ pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<
         if std::mem::replace(&mut seen[index], true) {
             return Err("duplicate criterion_index in acceptance_checks".into());
         }
-        let _verdict = check
+        let verdict = check
             .get("status")
             .and_then(Value::as_str)
-            .filter(|s| matches!(*s, "passed" | "failed" | "not_verified" | "blocked"))
-            .ok_or("acceptance check status must be passed, failed, not_verified, or blocked")?;
+            .filter(|s| {
+                matches!(*s, "passed" | "failed" | "not_verified" | "blocked" | "not_applicable")
+            })
+            .ok_or("acceptance check status must be passed, failed, not_verified, blocked, or not_applicable")?;
         check.get("evidence").and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty() && s.chars().count() <= 2_000)
             .ok_or("each acceptance check needs 1..=2000 characters of concrete evidence or an explanation of the gap")?;
+        if verdict == "not_applicable" {
+            validate_task_acceptance_scope_exclusion(input, index)?;
+        } else {
+            applicable_count += 1;
+        }
         // `result_status` is the internal dependency gate, not execution state.
         // Per-criterion verdicts remain independent findings: a verification
         // Task may finish normally and prove that the inspected artifact does
         // not meet acceptance without turning the Run into an execution error.
+    }
+    if applicable_count == 0 {
+        return Err("At least one acceptance check must cover the actual Task outcome. If the entire Task contract is wrong, return it to Main Chat for correction.".into());
+    }
+    Ok(())
+}
+
+/// Allows a scope exclusion for inferred checks on ordinary Tasks only. Text
+/// matching protects literal user requirements, and the worker must compare
+/// paraphrased criteria against the authoritative request before using it.
+pub fn validate_task_acceptance_scope_exclusion(input: &Value, index: usize) -> Result<(), String> {
+    let is_bound_contract = ["confirmed_plan_ref", "verification_contract"]
+        .iter()
+        .any(|key| input.get(key).is_some_and(|value| !value.is_null()));
+    let mut criterion = input
+        .get("acceptance_criteria")
+        .and_then(Value::as_array)
+        .and_then(|criteria| criteria.get(index))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    while let Some((marker, rest)) = criterion
+        .strip_prefix('[')
+        .and_then(|text| text.split_once(']'))
+    {
+        let is_requirement_marker = input
+            .get("requirement_refs")
+            .and_then(Value::as_array)
+            .is_some_and(|refs| {
+                refs.iter()
+                    .any(|reference| reference.as_str() == Some(marker))
+            });
+        if !is_requirement_marker {
+            break;
+        }
+        criterion = rest.trim_start();
+    }
+    let criterion = criterion
+        .trim_end_matches(['.', '。', '!', '！', '?', '？'])
+        .trim_end();
+    let user_stated_check = input
+        .get("source_user_message")
+        .and_then(Value::as_str)
+        .into_iter()
+        .chain(
+            input
+                .get("requirements")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|requirement| requirement.get("source_quote").and_then(Value::as_str)),
+        )
+        .any(|source| source.contains(criterion));
+    if is_bound_contract || criterion.is_empty() || user_stated_check {
+        return Err(format!(
+            "Acceptance check {index} is bound to the user request, a confirmed plan, or a verification contract and cannot be marked not_applicable"
+        ));
     }
     Ok(())
 }
@@ -288,7 +353,10 @@ pub fn incomplete_task_acceptance_checks(
         .ok_or("acceptance_checks is required for this Task")?;
     let mut incomplete = Vec::new();
     for check in checks {
-        if check.get("status").and_then(Value::as_str) == Some("passed") {
+        if matches!(
+            check.get("status").and_then(Value::as_str),
+            Some("passed" | "not_applicable")
+        ) {
             continue;
         }
         let index = check
@@ -351,7 +419,7 @@ pub fn task_acceptance_report_is_blocked(input: &Value, report: &Value) -> Resul
         && checks.iter().all(|check| {
             matches!(
                 check.get("status").and_then(Value::as_str),
-                Some("passed" | "blocked")
+                Some("passed" | "blocked" | "not_applicable")
             )
         }))
 }
@@ -474,6 +542,51 @@ mod tests {
             );
             assert!(!task_acceptance_report_is_terminal(&input, &report).unwrap());
         }
+    }
+
+    #[test]
+    fn scoped_retry_can_finish_after_excluding_a_proven_planner_assumption() {
+        let mut input = json!({
+            "acceptance_report_version": 1,
+            "source_user_message": "刚才工具有问题 你重新试试",
+            "acceptance_criteria": ["核对候选页面的三种宽度", "补验不可访问角色页并保留全站 blocked"]
+        });
+        let mut report = json!({
+            "result_status": "succeeded",
+            "final_response": "完成候选页面三种宽度复核。",
+            "acceptance_checks": [
+                {"criterion_index":0,"status":"passed","evidence":"已检查 1024、1280 和 1440 宽度的候选页面。"},
+                {"criterion_index":1,"status":"not_applicable","evidence":"候选站点的导航、路由表和权限配置均无角色页面，当前任务只复核候选页面。"}
+            ]
+        });
+        assert!(task_acceptance_report_is_complete(&input, &report).unwrap());
+        input["confirmed_plan_ref"] = json!({"plan_id":"plan"});
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
+        input["confirmed_plan_ref"] = Value::Null;
+        input["verification_contract"] = json!({"subject_identity":"candidate"});
+        assert!(validate_task_acceptance_scope_exclusion(&input, 1).is_err());
+        input["verification_contract"] = Value::Null;
+
+        report["acceptance_checks"][1]["evidence"] = json!(" ");
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
+        report["acceptance_checks"][1]["evidence"] = json!("路由与角色配置无对应项");
+        report["acceptance_checks"][0]["status"] = json!("not_applicable");
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
+
+        report["acceptance_checks"][0]["status"] = json!("not_verified");
+        assert!(!task_acceptance_report_is_terminal(&input, &report).unwrap());
+        report["acceptance_checks"][0]["status"] = json!("blocked");
+        report["acceptance_checks"][0]["evidence"] = json!("候选页返回 403，需要实际有权限的账号");
+        assert!(!task_acceptance_report_is_complete(&input, &report).unwrap());
+        report["result_status"] = json!("blocked");
+        assert!(task_acceptance_report_is_blocked(&input, &report).unwrap());
+
+        input["acceptance_criteria"][1] = json!("[R1] [R2] 检查后台角色页。");
+        input["requirement_refs"] = json!(["R1", "R2"]);
+        input["requirements"] = json!([{"source_quote":"完成桌面端复核，必须检查后台角色页。"}]);
+        assert!(validate_task_acceptance_report(&input, &report)
+            .unwrap_err()
+            .contains("bound to the user request"));
     }
 
     #[test]

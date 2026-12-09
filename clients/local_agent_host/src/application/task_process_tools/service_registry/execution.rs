@@ -1,4 +1,5 @@
 use super::*;
+use chatos_local_agent_protocol::validate_task_acceptance_scope_exclusion;
 
 #[async_trait]
 impl LocalToolExecutor for LocalTaskProcessToolExecutor {
@@ -365,23 +366,32 @@ fn validate_process_acceptance_checks(
         }
         if !matches!(
             check.status.as_str(),
-            "pending" | "in_progress" | "passed" | "failed" | "not_verified" | "blocked"
+            "pending"
+                | "in_progress"
+                | "passed"
+                | "failed"
+                | "not_verified"
+                | "blocked"
+                | "not_applicable"
         ) {
             return Err(
-                "process acceptance status must be pending, in_progress, passed, failed, not_verified, or blocked"
+                "process acceptance status must be pending, in_progress, passed, failed, not_verified, blocked, or not_applicable"
                     .to_string(),
             );
         }
         let evidence = normalized(check.evidence, 2_000, "acceptance evidence")?;
         if matches!(
             check.status.as_str(),
-            "passed" | "failed" | "not_verified" | "blocked"
+            "passed" | "failed" | "not_verified" | "blocked" | "not_applicable"
         ) && evidence.is_none()
         {
             return Err(format!(
                 "acceptance check {index} requires concrete evidence for status {}",
                 check.status
             ));
+        }
+        if check.status == "not_applicable" {
+            validate_task_acceptance_scope_exclusion(input, index)?;
         }
         normalized_checks.push(json!({
             "criterion_index": index,

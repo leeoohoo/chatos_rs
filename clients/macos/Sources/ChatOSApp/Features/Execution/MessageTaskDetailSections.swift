@@ -404,10 +404,10 @@ struct MessageTaskDetailSections: View {
     }
 
     private var acceptanceProgressSummary: String {
-        let passed = task.acceptanceCriteria.indices.filter {
-            currentAcceptanceCheck(at: $0)?.status == .passed
-        }.count
-        return "\(passed) / \(task.acceptanceCriteria.count) 已通过"
+        let statuses = task.acceptanceCriteria.indices.map { currentAcceptanceCheck(at: $0)?.status }
+        let passed = statuses.filter { $0 == .passed }.count
+        let applicable = statuses.filter { $0 != .notApplicable }.count
+        return "\(passed) / \(applicable) 已通过"
     }
 
     private func acceptanceStatusTitle(_ status: AgentExecutionAcceptanceStatus) -> String {
@@ -415,6 +415,7 @@ struct MessageTaskDetailSections: View {
         case .passed: "已通过"
         case .failed: "未通过"
         case .notVerified: "未核验"
+        case .notApplicable: model.localized("不适用", english: "Not applicable")
         case .blocked: "阻塞"
         case .inProgress: "校验中"
         case .pending: "待校验"
@@ -426,6 +427,7 @@ struct MessageTaskDetailSections: View {
         case .passed: "checkmark"
         case .failed: "xmark"
         case .notVerified: "questionmark"
+        case .notApplicable: "minus"
         case .blocked: "hand.raised"
         case .inProgress: "ellipsis"
         case .pending: "circle"
@@ -437,6 +439,7 @@ struct MessageTaskDetailSections: View {
         case .passed: .green
         case .failed: .red
         case .notVerified: .orange
+        case .notApplicable: .secondary
         case .blocked: .orange
         case .inProgress: AppPalette.ai
         case .pending: .secondary

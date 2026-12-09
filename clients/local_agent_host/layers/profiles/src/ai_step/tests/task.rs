@@ -169,9 +169,9 @@ fn structured_final_delivers_checked_text_not_a_later_model_rewrite() {
         &ConservativeToolSafetyPolicy,
     )
     .unwrap_err();
-    assert!(
-        error.contains("acceptance check status must be passed, failed, not_verified, or blocked")
-    );
+    assert!(error.contains(
+        "acceptance check status must be passed, failed, not_verified, blocked, or not_applicable"
+    ));
 }
 
 #[test]

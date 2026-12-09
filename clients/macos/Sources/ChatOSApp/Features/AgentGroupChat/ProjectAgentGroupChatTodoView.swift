@@ -436,6 +436,7 @@ struct TeamTodoBoardView: View {
         case .passed: "已通过"
         case .failed: "未通过"
         case .notVerified: "未核验"
+        case .notApplicable: "不适用"
         case .blocked: "阻塞"
         }
     }
@@ -447,6 +448,7 @@ struct TeamTodoBoardView: View {
         case .passed: "checkmark.circle.fill"
         case .failed: "xmark.circle.fill"
         case .notVerified: "questionmark.circle.fill"
+        case .notApplicable: "minus.circle"
         case .blocked: "exclamationmark.octagon.fill"
         }
     }
@@ -458,6 +460,7 @@ struct TeamTodoBoardView: View {
         case .passed: .green
         case .failed: .red
         case .notVerified: .orange
+        case .notApplicable: .secondary
         case .blocked: .orange
         }
     }

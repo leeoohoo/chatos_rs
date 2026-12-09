@@ -9,6 +9,7 @@ public enum AgentExecutionAcceptanceStatus: String, Codable, Sendable, CaseItera
     case failed
     case notVerified = "not_verified"
     case blocked
+    case notApplicable = "not_applicable"
 }
 
 /// Minimal state consumed by the shared terminal gate. Business objects retain their own IDs,

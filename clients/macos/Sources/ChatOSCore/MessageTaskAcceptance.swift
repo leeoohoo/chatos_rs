@@ -81,8 +81,9 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
               ["succeeded", "failed", "blocked"].contains(report.resultStatus),
               !report.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               report.resultStatus != "succeeded" || !report.checks.isEmpty,
+              report.checks.isEmpty || report.checks.contains(where: { $0.status != .notApplicable }),
               Set(report.checks.map(\.criterionIndex)) == Set(0..<report.checks.count),
-              report.checks.allSatisfy({ [.passed, .failed, .notVerified, .blocked].contains($0.status)
+              report.checks.allSatisfy({ [.passed, .failed, .notVerified, .blocked, .notApplicable].contains($0.status)
                   && !$0.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { return nil }
         return report
@@ -102,17 +103,21 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
         checks.map(\.gateCheck)
     }
 
+    private var applicableGateChecks: [AgentExecutionAcceptanceGateCheck] {
+        gateChecks.filter { $0.status != .notApplicable }
+    }
+
     public var acceptanceCanComplete: Bool {
-        resultStatus == "succeeded" && AgentExecutionAcceptanceGate.canComplete(gateChecks)
+        resultStatus == "succeeded" && AgentExecutionAcceptanceGate.canComplete(applicableGateChecks)
     }
 
     public var acceptanceCanFinishBlocked: Bool {
-        resultStatus == "blocked" && AgentExecutionAcceptanceGate.canFinishBlocked(gateChecks)
+        resultStatus == "blocked" && AgentExecutionAcceptanceGate.canFinishBlocked(applicableGateChecks)
     }
 
     public var actionableChecks: [Check] {
         let actionableIndices = Set(
-            AgentExecutionAcceptanceGate.actionableChecks(gateChecks).map(\.criterionIndex)
+            AgentExecutionAcceptanceGate.actionableChecks(applicableGateChecks).map(\.criterionIndex)
         )
         return checks.filter { actionableIndices.contains($0.criterionIndex) }
     }

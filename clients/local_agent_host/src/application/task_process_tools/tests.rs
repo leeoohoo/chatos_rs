@@ -453,7 +453,9 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
             "task",
             json!({
                 "prompt": "do work",
-                "acceptance_criteria": ["Saved", "Verified"]
+                "acceptance_report_version": 1,
+                "source_user_message": "Saved",
+                "acceptance_criteria": ["Saved", "Verified", "Recheck unrelated roles"]
             }),
         )
         .await,
@@ -466,7 +468,8 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
             json!({
                 "acceptance_checks": [
                     {"criterion_index":0,"status":"passed","evidence":"Saved row exists"},
-                    {"criterion_index":1,"status":"in_progress"}
+                    {"criterion_index":1,"status":"in_progress"},
+                    {"criterion_index":2,"status":"not_applicable","evidence":"This project has no role routes or role configuration"}
                 ]
             }),
         ))
@@ -477,6 +480,7 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
     };
     assert_eq!(output["acceptance_checks"][0]["status"], "passed");
     assert_eq!(output["acceptance_checks"][1]["status"], "in_progress");
+    assert_eq!(output["acceptance_checks"][2]["status"], "not_applicable");
 
     let error = executor
         .execute_tool(&invocation(
@@ -486,6 +490,15 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
         .await
         .expect_err("failed progress requires evidence");
     assert!(error.contains("requires concrete evidence"));
+
+    let error = executor
+        .execute_tool(&invocation(
+            TASK_PROCESS_RECORD_TOOL,
+            json!({"acceptance_checks":[{"criterion_index":0,"status":"not_applicable","evidence":"Nothing saved"}]}),
+        ))
+        .await
+        .expect_err("a literal user criterion cannot be excluded in live progress");
+    assert!(error.contains("bound to the user request"));
 }
 
 #[tokio::test]
