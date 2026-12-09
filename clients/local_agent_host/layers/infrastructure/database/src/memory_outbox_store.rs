@@ -622,8 +622,10 @@ fn replay_with_original_created_at(existing: &Value, replay: &Value) -> Value {
     replay
 }
 
-const MEMORY_ROUTING_METADATA_KEYS: [&str; 7] = [
+const MEMORY_ROUTING_METADATA_KEYS: [&str; 9] = [
     "agent_id",
+    "source_conversation_id",
+    "source_turn_id",
     "project_id",
     "project_name",
     "memory_project_id",

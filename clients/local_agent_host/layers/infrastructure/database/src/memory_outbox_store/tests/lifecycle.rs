@@ -271,6 +271,8 @@ async fn synced_legacy_record_accepts_additive_memory_routing_metadata_on_upgrad
             "run_id": "run-1",
             "toolName": "read_file",
             "agent_id": "jiguli",
+            "source_conversation_id": null,
+            "source_turn_id": null,
             "project_id": null,
             "memory_project_id": null,
             "thread_project_aggregation_id": null,
@@ -299,7 +301,9 @@ async fn synced_legacy_record_accepts_additive_memory_routing_metadata_on_upgrad
             "tenant_id": "user-1",
             "run_id": "run-2",
             "toolName": "read_file",
-            "agent_id": "agent-1"
+            "agent_id": "agent-1",
+            "source_conversation_id": "conversation-1",
+            "source_turn_id": "turn-1"
         }
     });
     storage
@@ -313,27 +317,23 @@ async fn synced_legacy_record_accepts_additive_memory_routing_metadata_on_upgrad
         )
         .await
         .expect("concrete identity enqueue");
-    let conflicting_identity = json!({
-        "message_id": "run-2:tool:batch-1:0",
-        "content": "same tool result",
-        "metadata": {
-            "tenant_id": "user-1",
-            "run_id": "run-2",
-            "toolName": "read_file",
-            "agent_id": "different-agent"
-        }
-    });
-    assert!(storage
-        .enqueue_memory_record(
-            "run-2:tool:batch-1:0",
-            "user-1",
-            "chatos",
-            "task-2",
-            &conflicting_identity,
-            6_000,
-        )
-        .await
-        .is_err());
+    for key in ["agent_id", "source_conversation_id", "source_turn_id"] {
+        let mut conflicting_identity = concrete_identity.clone();
+        conflicting_identity["metadata"][key] = json!("different-identity");
+        assert!(matches!(
+            storage
+                .enqueue_memory_record(
+                    "run-2:tool:batch-1:0",
+                    "user-1",
+                    "chatos",
+                    "task-2",
+                    &conflicting_identity,
+                    6_000,
+                )
+                .await,
+            Err(ClientStorageError::Conflict(_))
+        ));
+    }
 
     let missing_identity = json!({
         "message_id": "run-2:tool:batch-1:0",
