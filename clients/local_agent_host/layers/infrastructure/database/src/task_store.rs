@@ -301,6 +301,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             owner_user_id,
             ready_task_ids,
             now_unix_ms,
+            self.isolated_project_terminals,
         )
         .await?;
         snapshot.commit().await.db()?;
@@ -463,6 +464,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             run_id,
             event_id,
             now_unix_ms,
+            self.isolated_project_terminals,
         )
         .await;
         Self::finish_write(&mut connection, result).await
@@ -507,6 +509,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             run_id,
             event_id,
             now_unix_ms,
+            self.isolated_project_terminals,
         )
         .await;
         Self::finish_write(&mut connection, result).await

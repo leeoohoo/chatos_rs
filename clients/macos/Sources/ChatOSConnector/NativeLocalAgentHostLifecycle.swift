@@ -191,6 +191,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
     public let memoryTimeoutMilliseconds: Int
     public let maximumConcurrentWorkItems: Int
     public let initialConcurrentWorkItems: Int
+    public let isolatedProjectTerminals: Bool
 
     public init(
         executableURL: URL,
@@ -207,7 +208,8 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         memorySourceID: String? = nil,
         memoryTimeoutMilliseconds: Int = 30_000,
         maximumConcurrentWorkItems: Int = NativeLocalAgentConcurrencyPolicy.adaptiveDefault,
-        initialConcurrentWorkItems: Int? = nil
+        initialConcurrentWorkItems: Int? = nil,
+        isolatedProjectTerminals: Bool = false
     ) {
         self.executableURL = executableURL
         self.databaseURL = databaseURL
@@ -221,6 +223,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         self.maximumConcurrentWorkItems = maximumConcurrentWorkItems
         self.initialConcurrentWorkItems = initialConcurrentWorkItems
             ?? maximumConcurrentWorkItems
+        self.isolatedProjectTerminals = isolatedProjectTerminals
     }
 }
 

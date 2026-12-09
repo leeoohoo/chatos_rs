@@ -130,8 +130,8 @@ pub use task::{
     LocalTaskWriteLockBlocker, RetryTaskCommand, StartTaskWithoutTerminalCommand,
 };
 pub use task_write_scope::{
-    local_task_runtime_write_scope, local_task_write_scope, local_task_write_scope_overlap,
-    task_input_without_terminal,
+    local_task_runtime_write_scope, local_task_runtime_write_scope_for_executor,
+    local_task_write_scope, local_task_write_scope_overlap, task_input_without_terminal,
 };
 pub use tool::{
     bound_history_project, local_agent_tool_execution_route, ClaimNextToolCommand,

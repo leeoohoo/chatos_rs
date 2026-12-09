@@ -33,6 +33,7 @@ struct Options {
     owner_user_id: String,
     mode: IpcMode,
     workers_enabled: bool,
+    isolated_project_terminals: bool,
     read_only_tools: Vec<String>,
     approval_exempt_tools: Vec<String>,
     memory: Option<MemoryOptions>,
@@ -68,7 +69,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "database owner already initialized",
         )
     })?;
-    let storage = Arc::new(SqliteClientStorage::connect_file(&database).await?);
+    let storage = Arc::new(
+        SqliteClientStorage::connect_file(&database)
+            .await?
+            .with_isolated_project_terminals(options.isolated_project_terminals),
+    );
     let hook_data_root = database
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "database has no parent"))?
@@ -241,6 +246,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     let mut owner_user_id = None;
     let mut mode = None;
     let mut workers_enabled = true;
+    let mut isolated_project_terminals = false;
     let mut read_only_tools = Vec::new();
     let mut approval_exempt_tools = Vec::new();
     let mut memory_base_url = None;
@@ -307,6 +313,9 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                 })?);
             }
             "--disable-workers" => workers_enabled = false,
+            "--isolated-project-terminals" if cfg!(target_os = "macos") => {
+                isolated_project_terminals = true;
+            }
             "--stdio" => set_mode(&mut mode, IpcMode::Stdio)?,
             #[cfg(unix)]
             "--socket" => {
@@ -356,6 +365,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
         owner_user_id: owner_user_id.ok_or_else(|| "--owner-user-id is required".to_string())?,
         mode: mode.ok_or_else(|| "one IPC mode is required".to_string())?,
         workers_enabled,
+        isolated_project_terminals,
         read_only_tools,
         approval_exempt_tools,
         memory,
@@ -411,6 +421,8 @@ fn print_help() {
     eprintln!(
         "  --disable-workers    Serve IPC without claiming model or tool work during bootstrap"
     );
+    #[cfg(target_os = "macos")]
+    eprintln!("  --isolated-project-terminals  Caller enforces private terminal workspaces for local project readers");
     eprintln!("  --stdio             Serve framed JSON on stdin/stdout");
     #[cfg(unix)]
     eprintln!("  --socket <path>     Serve a permission-restricted Unix socket");

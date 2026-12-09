@@ -10,7 +10,7 @@ For the common uncertain-defect graph, keep authority phase-specific:
 
 - `CodeMaintainerRead`: inspect and search project files. Use `project_git_snapshot` for HEAD, recent local commits and working-tree changes, and `project_git_diff` for the diff of a current change.
 - `CodeMaintainerWrite`: create, modify, or delete project files; read access is added by policy.
-- `TerminalController`: commands such as dependency tools, tests, builds, or checks without a suitable scoped tool. It takes a project-wide write lock, including during a task pause. Use project reads and browser page or network observation for read-only version triage whenever they cover the evidence.
+- `TerminalController`: commands such as dependency tools, tests, builds, or checks without a suitable scoped tool. Commands with shared project write access take a project-wide lock. On macOS, eligible local project readers can use a sandboxed terminal in an isolated workspace without reserving the source project. Use project reads and browser page or network observation for read-only version triage whenever they provide the required evidence.
 - Requirement Survey capabilities: inspect or create structured requirement surveys when present in the schema.
 - `Notepad`: read or write durable notes only when the user explicitly asks to record/save in Notepad, or identifies an existing note as Task input. For an optional selection, copy the exact authorizing phrase into `notepad_user_request_quote`; never paraphrase or cite generic task text. Never select it for scratch work, internal plans, generic persistence, cross-Task convenience, or as a fallback for a Plugin deliverable.
 

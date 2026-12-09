@@ -644,6 +644,9 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
         arguments += configuration.approvalExemptToolNames.sorted().flatMap {
             ["--approval-exempt-tool", $0]
         }
+        if configuration.isolatedProjectTerminals {
+            arguments.append("--isolated-project-terminals")
+        }
         if !workersEnabled {
             arguments.append("--disable-workers")
         }

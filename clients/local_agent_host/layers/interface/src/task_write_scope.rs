@@ -44,19 +44,35 @@ fn normalized_owned_paths(input: &Value, task_id: &str) -> Result<Option<Vec<Str
 
 /// Returns the project-relative write scope that must be held for the full Task Run.
 ///
-/// `CodeMaintainerWrite` can be constrained by declared `owned_paths`. Terminal and External MCP
-/// execution remain entire-project writers. Exclusive Plugin components hold one synthetic lock per
-/// selected component plus any declared paths. Components whose frozen release snapshot explicitly
-/// permits parallel execution do not take that synthetic lock, but declared project paths still do.
+/// `CodeMaintainerWrite` can be constrained by declared `owned_paths`. This default reserves the
+/// whole project for terminal and External MCP work. Exclusive Plugin components hold a lock
+/// per selected component plus any declared paths.
 pub fn local_task_runtime_write_scope(
     input: &Value,
     task_id: &str,
+) -> Result<Option<Vec<String>>, String> {
+    local_task_runtime_write_scope_for_executor(input, task_id, false)
+}
+
+/// Only the scheduler may opt in after matching the stored project conversation and an executor
+/// that enforces a private workspace and denies shell writes to the source project.
+pub fn local_task_runtime_write_scope_for_executor(
+    input: &Value,
+    task_id: &str,
+    isolates_project_terminal: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let plugin_components = task_selected_plugin_components(input, task_id)?;
     let parallel_plugin_components = task_parallel_plugin_components(input, task_id)?;
     let external_mcp_selected = task_selects_external_mcp(input, task_id)?;
     let code_write_scope = local_task_write_scope(input, task_id)?;
-    if task_enables_terminal(input) || external_mcp_selected {
+    let isolated_terminal = isolates_project_terminal
+        && input.pointer("/tool_options/requires_execution").and_then(Value::as_bool) == Some(true)
+        && task_uses_terminal_and_project_reads(input)
+        && input
+            .get("remote_connection_id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty());
+    if (task_enables_terminal(input) && !isolated_terminal) || external_mcp_selected {
         return Ok(Some(Vec::new()));
     }
     if !plugin_components.is_empty() {
@@ -75,13 +91,32 @@ pub fn local_task_runtime_write_scope(
         paths.dedup();
         return Ok((!paths.is_empty()).then_some(paths));
     }
+    if isolated_terminal {
+        return Ok(normalized_owned_paths(input, task_id)?.filter(|paths| !paths.is_empty()));
+    }
     Ok(code_write_scope)
+}
+
+fn task_uses_terminal_and_project_reads(input: &Value) -> bool {
+    task_enables_terminal(input)
+        && task_enables_builtin_kind(input, "CodeMaintainerRead")
+        && input
+            .pointer("/tool_options/enabled_builtin_kinds")
+            .and_then(Value::as_array)
+            .is_some_and(|kinds| {
+                kinds.iter().all(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        Some("TerminalController" | "CodeMaintainerRead" | "AskUser" | "RequirementSurveyRead")
+                    )
+                })
+            })
 }
 
 /// A queued task can drop terminal access if it already has project read access
 /// and the remaining selected capabilities require no write lock or remote commands.
 pub fn task_input_without_terminal(input: &Value, task_id: &str) -> Result<Option<Value>, String> {
-    if !task_enables_terminal(input) || !task_enables_builtin_kind(input, "CodeMaintainerRead") {
+    if !task_uses_terminal_and_project_reads(input) {
         return Ok(None);
     }
     let mut reduced = input.clone();
@@ -90,11 +125,6 @@ pub fn task_input_without_terminal(input: &Value, task_id: &str) -> Result<Optio
         .and_then(Value::as_array_mut)
         .ok_or_else(|| format!("invalid enabled_builtin_kinds for task: {task_id}"))?;
     kinds.retain(|kind| kind.as_str() != Some("TerminalController"));
-    if kinds.iter().any(|kind| {
-        !matches!(kind.as_str(), Some("CodeMaintainerRead" | "AskUser" | "RequirementSurveyRead"))
-    }) {
-        return Ok(None);
-    }
     Ok(local_task_runtime_write_scope(&reduced, task_id)?
         .is_none()
         .then_some(reduced))

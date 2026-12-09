@@ -12,6 +12,7 @@ pub(super) async fn start_next_task_run(
     run_id: &str,
     event_id: &str,
     now_unix_ms: i64,
+    isolated_project_terminals: bool,
 ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
     // Recover pending Tasks whose external prerequisites had already completed
     // before creation (including records left by older Hosts).
@@ -43,14 +44,15 @@ pub(super) async fn start_next_task_run(
         .fetch_all(&mut *connection)
         .await
         .db()?;
-    let active_write_scopes = active_write_scopes(connection, owner_user_id).await?;
+    let active_write_scopes =
+        active_write_scopes(connection, owner_user_id, isolated_project_terminals).await?;
     let mut candidate = None;
     for row in candidates {
         let task_id: String = row.try_get("task_id").db()?;
         let input_json: String = row.try_get("input_json").db()?;
         let input: Value = serde_json::from_str(&input_json)?;
-        let write_scope = local_task_runtime_write_scope(&input, &task_id)
-            .map_err(ClientStorageError::InvalidState)?;
+        let write_scope =
+            scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?;
         let scope_key: String = row.try_get("write_scope_key").db()?;
         let blocked = write_scope.as_ref().is_some_and(|paths| {
             find_write_lock_blocker(&active_write_scopes, &scope_key, paths).is_some()

@@ -72,10 +72,15 @@ enum RuntimeConfiguration {
 
     static var localAgentHostConfiguration: NativeLocalAgentHostConfiguration? {
         let executable: URL
+        let isolatedProjectTerminals: Bool
         if let configured = nonEmptyEnvironmentValue("CHATOS_LOCAL_AGENT_HOST_PATH") {
             executable = URL(fileURLWithPath: configured)
+            isolatedProjectTerminals = false
         } else if let bundled = Bundle.main.url(forAuxiliaryExecutable: "chatos_local_agent_host") {
             executable = bundled
+            // The bundled native executor denies terminal writes to the source project
+            // and refuses execution if an isolated workspace cannot be prepared.
+            isolatedProjectTerminals = FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
         } else {
             return nil
         }
@@ -89,7 +94,8 @@ enum RuntimeConfiguration {
             memoryBaseURL: memoryBaseURL,
             memorySourceID: nonEmptyEnvironmentValue("CHATOS_MEMORY_SOURCE_ID") ?? "chatos",
             maximumConcurrentWorkItems: localAgentHostSchedulerMaximumConcurrentWorkItems,
-            initialConcurrentWorkItems: localAgentMaximumConcurrentWorkItems
+            initialConcurrentWorkItems: localAgentMaximumConcurrentWorkItems,
+            isolatedProjectTerminals: isolatedProjectTerminals
         )
     }
 

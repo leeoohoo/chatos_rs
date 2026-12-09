@@ -146,9 +146,15 @@ pub struct SqliteClientStorage {
     pub(crate) memory_outbox_activity: watch::Sender<u64>,
     pub(crate) memory_outbox_revision_tracking: Arc<AtomicBool>,
     _temporary_root: Option<std::sync::Arc<tempfile::TempDir>>,
+    isolated_project_terminals: bool,
 }
 
 impl SqliteClientStorage {
+    pub fn with_isolated_project_terminals(mut self, enabled: bool) -> Self {
+        self.isolated_project_terminals = enabled;
+        self
+    }
+
     pub async fn connect_file(path: &Path) -> Result<Self, ClientStorageError> {
         maintenance::create_database_parent(path)?;
         let requires_existing_database_backup = path
@@ -225,6 +231,7 @@ impl SqliteClientStorage {
             memory_outbox_activity,
             memory_outbox_revision_tracking,
             _temporary_root: temporary_root,
+            isolated_project_terminals: false,
         };
         if let Some((path, _)) = file_context {
             maintenance::restrict_file_permissions(path)?;

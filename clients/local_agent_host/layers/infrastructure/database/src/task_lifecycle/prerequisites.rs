@@ -10,7 +10,9 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
            WHEN turn_conversation.conversation_id IS NOT NULL \
              THEN 'conversation:' || turn_conversation.conversation_id \
            ELSE g.source_entity_type || ':' || g.source_entity_id \
-         END AS write_scope_key FROM local_tasks t \
+         END AS write_scope_key, \
+         COALESCE(source_conversation.conversation_id, turn_conversation.conversation_id) \
+           AS scope_conversation_id FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          LEFT JOIN local_conversations source_conversation \
            ON g.source_entity_type = 'conversation' \
@@ -28,6 +30,30 @@ const READY_TO_START: &str =
      AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
           OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)";
 
+fn scheduled_task_write_scope(
+    row: &SqliteRow,
+    task_id: &str,
+    input: &Value,
+    isolated_project_terminals: bool,
+) -> Result<Option<Vec<String>>, ClientStorageError> {
+    let can_isolate = if isolated_project_terminals {
+        let scope: String = row.try_get("write_scope_key").db()?;
+        let profile: String = row.try_get("profile_key").db()?;
+        let conversation_id: Option<String> = row.try_get("scope_conversation_id").db()?;
+        let input_conversation = ["source_conversation_id", "conversation_id"]
+            .into_iter()
+            .find_map(|key| input.get(key).and_then(Value::as_str).filter(|id| !id.is_empty()));
+        scope.starts_with("project:")
+            && profile == "task_execution"
+            && conversation_id.is_some()
+            && conversation_id.as_deref() == input_conversation
+    } else {
+        false
+    };
+    local_task_runtime_write_scope_for_executor(input, task_id, can_isolate)
+        .map_err(ClientStorageError::InvalidState)
+}
+
 struct ActiveWriteScope {
     scope_key: String,
     paths: Vec<String>,
@@ -37,9 +63,10 @@ struct ActiveWriteScope {
 async fn active_write_scopes(
     connection: &mut SqliteConnection,
     owner_user_id: &str,
+    isolated_project_terminals: bool,
 ) -> Result<Vec<ActiveWriteScope>, ClientStorageError> {
     let sql = format!(
-        "SELECT t.task_id, t.title, t.input_json, \
+        "SELECT t.task_id, t.title, t.profile_key, t.input_json, \
          EXISTS(SELECT 1 FROM local_task_followup_reviews f \
            WHERE f.task_id = t.task_id AND f.state = 'held') AS paused, \
          {TASK_WRITE_SCOPE_FROM} \
@@ -56,8 +83,8 @@ async fn active_write_scopes(
         let task_id: String = row.try_get("task_id").db()?;
         let input_json: String = row.try_get("input_json").db()?;
         let input: Value = serde_json::from_str(&input_json)?;
-        if let Some(paths) = local_task_runtime_write_scope(&input, &task_id)
-            .map_err(ClientStorageError::InvalidState)?
+        if let Some(paths) =
+            scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?
         {
             scopes.push(ActiveWriteScope {
                 scope_key: row.try_get("write_scope_key").db()?,
@@ -93,9 +120,10 @@ pub(super) async fn task_write_lock_blockers(
     owner_user_id: &str,
     ready_task_ids: &[String],
     now_unix_ms: i64,
+    isolated_project_terminals: bool,
 ) -> Result<HashMap<String, LocalTaskWriteLockBlocker>, ClientStorageError> {
     let sql = format!(
-        "SELECT t.task_id, t.input_json, \
+        "SELECT t.task_id, t.profile_key, t.input_json, \
          NOT EXISTS (SELECT 1 FROM local_agent_runs r \
            WHERE r.owner_user_id = g.owner_user_id AND r.owner_entity_type = 'task' \
              AND r.owner_entity_id = t.task_id) \
@@ -116,8 +144,8 @@ pub(super) async fn task_write_lock_blockers(
         let task_id: String = row.try_get("task_id").db()?;
         let input_json: String = row.try_get("input_json").db()?;
         let input: Value = serde_json::from_str(&input_json)?;
-        if let Some(paths) = local_task_runtime_write_scope(&input, &task_id)
-            .map_err(ClientStorageError::InvalidState)?
+        if let Some(paths) =
+            scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?
         {
             let scope_key: String = row.try_get("write_scope_key").db()?;
             let can_modify: bool = row.try_get("can_modify").db()?;
@@ -127,7 +155,7 @@ pub(super) async fn task_write_lock_blockers(
     if waiting_writers.is_empty() {
         return Ok(HashMap::new());
     }
-    let active = active_write_scopes(connection, owner_user_id).await?;
+    let active = active_write_scopes(connection, owner_user_id, isolated_project_terminals).await?;
     let mut blockers = HashMap::new();
     for (task_id, scope_key, paths, input) in waiting_writers {
         let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &paths).cloned() else {

@@ -520,6 +520,91 @@ async fn cross_graph_write_locks_skip_conflicts_and_release_after_cancellation()
 }
 
 #[tokio::test]
+async fn isolated_terminal_diagnostic_starts_automatically_while_same_project_writer_is_held() {
+    let storage = SqliteClientStorage::connect_memory().await.expect("storage");
+    let conversation = "conversation-project-diagnosis";
+    let turn = "turn-project-diagnosis";
+    create_source_turn(
+        &storage,
+        conversation,
+        turn,
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            resource_id: "project-diagnosis".to_string(),
+        }),
+        100,
+    )
+    .await;
+    let writer = writer_graph("graph-paused-writer", turn, "paused-writer", &["web"]);
+    storage
+        .create_task_graph(&command("create-paused-writer"), &writer, 1_000)
+        .await
+        .expect("writer");
+    storage
+        .start_next_task_run_for_graph(
+            "user-1", &writer.graph_id, "run-paused-writer", "event-paused-writer", 1_100,
+        )
+        .await
+        .expect("start writer")
+        .expect("writer Run");
+    sqlx::query(
+        "INSERT INTO local_task_followup_reviews \
+         (task_id, conversation_id, main_chat_run_id, review_message_id, state, updated_at_unix_ms) \
+         VALUES ('paused-writer', ?, 'main-run-turn-project-diagnosis', 'message-turn-project-diagnosis', 'held', 1150)",
+    )
+    .bind(conversation)
+    .execute(&storage.pool)
+    .await
+    .expect("pause writer");
+
+    let mut diagnosis = builtin_graph("graph-diagnose", turn, "diagnose", "TerminalController");
+    diagnosis.tasks[0].input["source_conversation_id"] = json!(conversation);
+    diagnosis.tasks[0].input["tool_options"] = json!({
+        "requires_execution": true,
+        "enabled_builtin_kinds": ["CodeMaintainerRead", "TerminalController", "AskUser"],
+        "plugin_hints": [{"plugin_key": "browser", "component_key": "browser-cdp"}],
+        "plugin_release_snapshots": [{
+            "plugin_key": "browser", "component_key": "browser-cdp",
+            "allows_parallel_task_execution": true
+        }]
+    });
+    storage
+        .create_task_graph(&command("create-diagnose"), &diagnosis, 1_200)
+        .await
+        .expect("diagnostic");
+    let second = writer_graph("graph-second-writer", turn, "second-writer", &["web"]);
+    storage
+        .create_task_graph(&command("create-second-writer"), &second, 1_300)
+        .await
+        .expect("second writer");
+    let mut different_conversation = diagnosis.clone();
+    different_conversation.graph_id = "graph-wrong-conversation".to_string();
+    different_conversation.tasks[0].task_id = "wrong-conversation".to_string();
+    different_conversation.tasks[0].input["source_conversation_id"] = json!("other-conversation");
+    storage
+        .create_task_graph(&command("create-wrong-conversation"), &different_conversation, 1_400)
+        .await
+        .expect("mismatched conversation diagnostic");
+
+    // The same old durable records should start normally after only the trusted host config changes.
+    let ids = ["diagnose".to_string(), "second-writer".to_string(), "wrong-conversation".to_string()];
+    assert_eq!(storage.task_write_lock_blockers("user-1", &ids, 1_450).await.unwrap().len(), 3);
+    let storage = storage.with_isolated_project_terminals(true);
+    let blockers = storage.task_write_lock_blockers("user-1", &ids, 1_500).await.unwrap();
+    assert_eq!(blockers.len(), 2);
+    assert_eq!(blockers["second-writer"].task_id, "paused-writer");
+    assert!(blockers["second-writer"].paused);
+    assert_eq!(blockers["wrong-conversation"].task_id, "paused-writer");
+    let started = storage
+        .start_next_task_run("user-1", "run-auto-diagnose", "event-auto-diagnose", 1_600)
+        .await
+        .expect("scheduler tick")
+        .expect("diagnostic starts without user action");
+    assert_eq!(started.owner_entity_id, "diagnose");
+    assert_eq!(started.input["tool_options"], diagnosis.tasks[0].input["tool_options"]);
+}
+
+#[tokio::test]
 async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
     let storage = SqliteClientStorage::connect_memory()
         .await

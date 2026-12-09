@@ -134,6 +134,32 @@ fn rejects_unordered_overlapping_writers_and_accepts_safe_ownership() {
 }
 
 #[test]
+fn isolated_project_terminal_keeps_write_scope_when_writes_are_authorized() {
+    use crate::local_task_runtime_write_scope_for_executor;
+    let mut task = terminal_task("diagnosis");
+    task.input["tool_options"]["requires_execution"] = json!(true);
+    task.input["tool_options"]["enabled_builtin_kinds"] =
+        json!(["CodeMaintainerRead", "TerminalController"]);
+    let scope = |input: &Value| {
+        local_task_runtime_write_scope_for_executor(input, &task.task_id, true)
+            .expect("runtime scope")
+    };
+    assert!(scope(&task.input).is_none());
+    let mut command_with_paths = task.input.clone();
+    command_with_paths["owned_paths"] = json!(["web"]);
+    assert_eq!(scope(&command_with_paths), Some(vec!["web".to_string()]));
+    let mut remote = task.input.clone();
+    remote["remote_connection_id"] = json!("ssh-1");
+    assert_eq!(scope(&remote), Some(Vec::new()));
+    let mut external = task.input.clone();
+    external["tool_options"]["external_mcp_config_ids"] = json!(["external-1"]);
+    assert_eq!(scope(&external), Some(Vec::new()));
+    task.input["tool_options"]["enabled_builtin_kinds"] =
+        json!(["CodeMaintainerRead", "TerminalController", "CodeMaintainerWrite"]);
+    assert_eq!(scope(&task.input), Some(Vec::new()));
+}
+
+#[test]
 fn terminal_is_a_runtime_only_entire_project_writer() {
     let terminal = terminal_task("terminal");
     assert_eq!(
