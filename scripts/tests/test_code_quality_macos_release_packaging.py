@@ -82,8 +82,8 @@ class MacOSReleasePackagingPolicyTests(unittest.TestCase):
         package = self.read(MACOS_SCRIPTS / "package-release-dmg.sh")
         verify = self.read(MACOS_SCRIPTS / "verify-release-dmg.sh")
 
-        self.assertIn("EXPECTED_TEAM_ID=AHVN42RQS3", package)
-        self.assertIn("EXPECTED_TEAM_ID=AHVN42RQS3", verify)
+        self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", package)
+        self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", verify)
         self.assertIn("xcrun stapler validate", verify)
         self.assertIn("spctl --assess --type open", verify)
         self.assertIn("hdiutil attach -readonly -nobrowse", verify)

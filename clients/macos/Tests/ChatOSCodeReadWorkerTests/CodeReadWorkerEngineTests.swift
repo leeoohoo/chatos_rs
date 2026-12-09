@@ -6,6 +6,40 @@ import Foundation
 import XCTest
 
 final class CodeReadWorkerEngineTests: XCTestCase {
+    func testVersionedTaskReadRequiresTheSameFileAndStillEnforcesProjectScope() throws {
+        let fixture = try Fixture()
+        defer { fixture.dispose() }
+        let file = fixture.root.appendingPathComponent("script.txt")
+        try Data("first".utf8).write(to: file)
+        var arguments: [String: CodeReadWorkerJSONValue] = [
+            "read_operation": .string("read_file_raw"),
+            "read_arguments": .object(["path": .string("script.txt")]),
+        ]
+        let old = try fixture.execute("task_read_file_versioned_v1", arguments).object
+        arguments["known_version"] = .string(try old.string("file_version"))
+        let hit = try fixture.execute("task_read_file_versioned_v1", arguments).object
+        XCTAssertEqual(hit["unchanged"], .bool(true))
+        XCTAssertNil(hit["output"])
+
+        // Overwrite with the same size and restore mtime. The changed file must
+        // still miss the cache because the descriptor's ctime is different.
+        let mtime = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        )
+        try Data("later".utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: file.path)
+        let edited = try fixture.execute("task_read_file_versioned_v1", arguments).object
+        XCTAssertNil(edited["unchanged"])
+        XCTAssertEqual(try edited["output"]?.object.string("content"), "later")
+
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("hidden".utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside)
+        XCTAssertThrowsError(try fixture.execute("task_read_file_versioned_v1", arguments))
+    }
+
     func testReadsListsAndSearchesWithinAuthorizedRoot() throws {
         let fixture = try Fixture()
         defer { fixture.dispose() }

@@ -95,7 +95,11 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         let (mut current_input_items, reason) = if self.profile_key == MAIN_CHAT_PROFILE_KEY
             && checkpoint_is_task_route_phase(&claim.run.checkpoint)
         {
-            initial_step_input(&claim.run.input, self.initial_text_field, claim.run.model_attempt)?
+            initial_step_input(
+                &claim.run.input,
+                self.initial_text_field,
+                claim.run.model_attempt,
+            )?
         } else {
             durable_step_input(claim, self.initial_text_field)?
         };
@@ -134,6 +138,23 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
             capabilities.prefixed_input_items.push(contract);
         }
         if self.profile_key == TASK_EXECUTION_PROFILE_KEY {
+            if needs_context_after_compaction(&current_input_items, "task_resume_progress") {
+                if let Some(runtime) = &self.local_context_runtime {
+                    match task_resume_progress(runtime, claim).await {
+                        Ok(Some(progress)) => reassert_after_latest_compaction(
+                            &mut current_input_items,
+                            &progress,
+                            "task_resume_progress",
+                        ),
+                        Ok(None) => {}
+                        Err(error) => tracing::warn!(
+                            run_id = %claim.run.run_id,
+                            %error,
+                            "could not restore task progress after compaction"
+                        ),
+                    }
+                }
+            }
             capabilities.prefixed_input_items.push(message_item(
                 "system",
                 Value::String(json!({
@@ -404,7 +425,8 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
 fn refresh_task_followup_review(items: &mut Vec<Value>, review: Option<&Value>) {
     // Older checkpoints can include a repair prompt from a formerly required
     // review. Its constraint has ended, or belongs to a previous replacement.
-    let waiting_for_replacement = review.is_some_and(|review| review["replacement_pending"] == true);
+    let waiting_for_replacement =
+        review.is_some_and(|review| review["replacement_pending"] == true);
     items.retain(|item| {
         if item["role"] != "system" {
             return true;
@@ -495,20 +517,22 @@ fn task_acceptance_contract_item(input: &Value, profile_key: &str) -> Option<Val
     })
 }
 
-fn reassert_after_latest_compaction(items: &mut Vec<Value>, contract: &Value, contract_type: &str) {
+fn needs_context_after_compaction(items: &[Value], context_type: &str) -> bool {
     let Some(compaction_index) = items
         .iter()
         .rposition(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))
     else {
-        return;
+        return false;
     };
-    if items[compaction_index + 1..]
+    !items[compaction_index + 1..]
         .iter()
-        .any(|item| message_has_json_type(item, contract_type))
-    {
-        return;
+        .any(|item| message_has_json_type(item, context_type))
+}
+
+fn reassert_after_latest_compaction(items: &mut Vec<Value>, contract: &Value, contract_type: &str) {
+    if needs_context_after_compaction(items, contract_type) {
+        items.push(contract.clone());
     }
-    items.push(contract.clone());
 }
 
 fn message_has_json_type(item: &Value, expected: &str) -> bool {

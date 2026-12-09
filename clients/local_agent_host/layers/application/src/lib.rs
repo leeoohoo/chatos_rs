@@ -96,6 +96,7 @@ pub struct LocalAgentRuntime {
     conversation_transcript_source: Option<Arc<dyn LocalConversationTranscriptSource>>,
     clock: RuntimeClock,
     recovered_claims: AtomicU64,
+    model_transport_activity: tokio::sync::watch::Sender<()>,
 }
 
 impl LocalAgentRuntime {
@@ -109,6 +110,7 @@ impl LocalAgentRuntime {
             conversation_transcript_source: None,
             clock,
             recovered_claims: AtomicU64::new(0),
+            model_transport_activity: tokio::sync::watch::channel(()).0,
         }
     }
 

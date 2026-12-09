@@ -118,6 +118,7 @@ impl LocalAgentHostCoordinator {
         timeout_ms: u64,
     ) -> HostResponseEnvelope {
         let mut activity = self.activity.subscribe();
+        let mut model_transport = self.runtime.watch_model_transport_for_host_worker();
         let mut response = self.runtime.handle(request.clone()).await;
         if !response.ok || response_has_events(&response) {
             return response;
@@ -130,7 +131,12 @@ impl LocalAgentHostCoordinator {
                     // signal. Always perform one final durable read at the timeout boundary.
                     return self.runtime.handle(request.clone()).await;
                 },
-                changed = activity.changed() => {
+                changed = async {
+                    tokio::select! {
+                        result = activity.changed() => result,
+                        result = model_transport.changed() => result,
+                    }
+                } => {
                     if changed.is_err() {
                         return response;
                     }

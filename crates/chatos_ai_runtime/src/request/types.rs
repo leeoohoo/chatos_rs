@@ -71,6 +71,8 @@ pub struct AiRequestOptions {
     pub stream: bool,
     pub output_format: Option<JsonSchemaOutputFormat>,
     pub on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
+    /// Bounded transport milestones containing timings and correlation IDs.
+    pub on_transport_phase: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     /// Enables Responses server-side compaction at this rendered-token
     /// threshold. This is only sent to the official OpenAI API.
     pub responses_compaction_threshold: Option<usize>,
@@ -90,6 +92,7 @@ impl Default for AiRequestOptions {
             stream: true,
             output_format: None,
             on_before_send_model_request: None,
+            on_transport_phase: None,
             responses_compaction_threshold: None,
         }
     }

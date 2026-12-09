@@ -468,6 +468,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     private let writeStore: NativeMCPCodeWriteStore
     private let terminalStore: NativeLocalAgentTerminalStore
     private let codeReadWorker: any CodeReadWorkerExecuting
+    private let fileReads = NativeTaskFileReadCache()
     private let pluginTools: NativeLocalAgentPluginToolExecutor
     private let remoteConnections: NativeMCPRemoteConnectionController?
     private let executionWorkspaces: NativeLocalAgentExecutionWorkspaceStore
@@ -601,14 +602,21 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 guard NativeMCPCodeReadTools.workerToolNames.contains(invocation.toolName) else {
                     throw NativeLocalAgentPlatformToolError.projectToolFailed
                 }
-                result = try await NativeCodeReadWorkerBridge.execute(
-                    name: invocation.toolName,
-                    arguments: nativeArguments,
-                    projectRoot: context.executionRootURL,
-                    requestCWD: nil,
-                    defaultToolRoot: nil,
-                    client: codeReadWorker
-                )
+                if ["read_file_raw", "read_file_range", "read_file"].contains(invocation.toolName) {
+                    result = try await fileReads.read(
+                        ownerUserID: ownerUserID, invocation: invocation,
+                        arguments: nativeArguments, context: context, worker: codeReadWorker
+                    )
+                } else {
+                    result = try await NativeCodeReadWorkerBridge.execute(
+                        name: invocation.toolName,
+                        arguments: nativeArguments,
+                        projectRoot: context.executionRootURL,
+                        requestCWD: nil,
+                        defaultToolRoot: nil,
+                        client: codeReadWorker
+                    )
+                }
             }
             return .init(native: result)
         } catch let error as NativeLocalAgentPlatformToolError {
@@ -640,12 +648,14 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     }
 
     func reset() async {
+        await fileReads.reset()
         await terminalStore.cancelAll()
         await pluginTools.reset()
         await executionWorkspaces.reset()
     }
 
     func release(runID: String) async {
+        await fileReads.release(runID: runID)
         _ = await terminalStore.cancel(ownerRunID: runID)
         _ = await writeStore.discard(runID: runID)
         await pluginTools.release(runID: runID)

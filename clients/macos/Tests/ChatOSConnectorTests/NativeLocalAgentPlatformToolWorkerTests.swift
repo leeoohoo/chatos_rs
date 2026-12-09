@@ -519,7 +519,8 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
             [
                 "local_attachment_read", "todo_get_context", "team_asset_list", "team_asset_get",
                 "read_file_raw", "read_file_range", "list_dir",
-                "search_text", "read_file", "search_files", "process_poll", "process_log",
+                "search_text", "read_file", "search_files", "project_git_snapshot", "project_git_diff",
+                "process_poll", "process_log",
                 "process_wait", "remote_connection_controller_download_file",
                 "remote_connection_controller_list_directory",
                 "remote_connection_controller_read_file",
@@ -536,7 +537,8 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
             NativeLocalAgentPlatformToolCatalog.taskExecutionToolNames,
             Set([
                 "read_file_raw", "read_file_range", "list_dir", "search_text", "read_file",
-                "search_files", "open_edit_session", "stage_edit_batch",
+                "search_files", "project_git_snapshot", "project_git_diff",
+                "open_edit_session", "stage_edit_batch",
                 "commit_edit_session", "abort_edit_session",
                 "execute_command", "process_poll", "process_log", "process_wait",
                 "process_write", "process_kill",

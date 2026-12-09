@@ -326,9 +326,12 @@ extension PetMessageView {
                                 HStack(spacing: 3) {
                                     if isStale(activity) {
                                         Image(systemName: "clock.badge.exclamationmark")
-                                        Text("长时间未更新")
+                                    }
+                                    if let detail = activity.detail, !detail.isEmpty {
+                                        Text(detail).lineLimit(1)
+                                        Text(activity.updatedAt, style: .timer).monospacedDigit()
                                     } else {
-                                        Text("更新于")
+                                        Text(isStale(activity) ? "长时间未更新" : "更新于")
                                         Text(activity.updatedAt, style: .relative)
                                     }
                                 }

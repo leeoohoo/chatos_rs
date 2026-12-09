@@ -6,6 +6,34 @@ use sqlx::{QueryBuilder, Sqlite};
 
 #[async_trait]
 impl LocalAgentRunStore for SqliteClientStorage {
+    async fn record_model_transport_phase(
+        &self,
+        claim: &LocalAgentRunClaim,
+        event_id: &str,
+        payload: &Value,
+        observed_at_unix_ms: i64,
+    ) -> Result<(), ClientStorageError> {
+        let mut connection = self.acquire_write().await.db()?;
+        sqlx::query(
+            "INSERT INTO local_agent_events(event_id, run_id, event_type, payload_json, created_at_unix_ms) \
+             SELECT ?, run_id, 'model_transport_phase', ?, ? FROM local_agent_runs \
+             WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
+               AND claim_token = ? AND version = ? AND claim_until_unix_ms > ?",
+        )
+        .bind(event_id)
+        .bind(serde_json::to_string(payload)?)
+        .bind(observed_at_unix_ms)
+        .bind(&claim.run.run_id)
+        .bind(&claim.run.owner_user_id)
+        .bind(&claim.claim_token)
+        .bind(claim.run.version as i64)
+        .bind(observed_at_unix_ms)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        Ok(())
+    }
+
     async fn create_run(
         &self,
         command: &IdempotentCommand,

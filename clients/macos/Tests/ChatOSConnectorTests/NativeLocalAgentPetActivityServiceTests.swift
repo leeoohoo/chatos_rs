@@ -105,6 +105,27 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         ]))
     }
 
+    func testLiveModelPhaseUsesOnlyTheCurrentRunVersion() throws {
+        func phase(_ phase: String, version: Int, time: Int) throws -> LocalAgentEventRecord {
+            let json = """
+                {"cursor":\(time),"event_id":"phase-\(time)","run_id":"task-1",
+                 "event_type":"model_transport_phase","created_at_unix_ms":\(time),
+                 "payload":{"phase":"\(phase)","run_version":\(version)}}
+                """
+            return try JSONDecoder().decode(LocalAgentEventRecord.self, from: Data(json.utf8))
+        }
+        let headers = try phase("response_headers", version: 4, time: 2000)
+        let output = try phase("first_model_output", version: 4, time: 3000)
+        let old = try phase("response_terminal", version: 3, time: 1000)
+        let connected = NativeLocalAgentPetActivityService.modelPhase(events: [headers, old], version: 4)
+        XCTAssertEqual(connected?.detail, "已连接，等待模型响应内容")
+        XCTAssertEqual(connected?.since, Date(timeIntervalSince1970: 2))
+        let streaming = NativeLocalAgentPetActivityService.modelPhase(events: [output, headers, old], version: 4)
+        XCTAssertEqual(streaming?.detail, "正在接收模型输出")
+        XCTAssertEqual(streaming?.since, Date(timeIntervalSince1970: 3))
+        XCTAssertNil(NativeLocalAgentPetActivityService.modelPhase(events: [old], version: 4))
+    }
+
     func testMapsLocalRunsToPetActivities() async throws {
         let host = PetActivityHostStub()
         let service = NativeLocalAgentPetActivityService(host: host)

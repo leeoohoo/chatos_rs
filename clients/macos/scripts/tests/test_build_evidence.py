@@ -361,7 +361,7 @@ class BaselineTests(unittest.TestCase):
         result = subprocess.run(["/bin/zsh", str(scripts / "package-release-dmg.sh")],
                                 env=environment, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 2)
-        self.assertIn(b"AHVN42RQS3", result.stderr)
+        self.assertIn(b"WJG7NKDM37", result.stderr)
 
     def test_percentiles_use_all_raw_samples(self):
         rounds = [self.valid_result(), self.valid_result(), self.valid_result()]

@@ -202,6 +202,7 @@ fn build_ai_request_options(
         abort_token: options.abort_token.clone(),
         force_identity_encoding,
         on_before_send_model_request: options.callbacks.on_before_send_model_request.clone(),
+        on_transport_phase: options.callbacks.on_model_transport_phase.clone(),
         stream: provider_stream,
         output_format: request.output_format.clone(),
         responses_compaction_threshold: request

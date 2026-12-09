@@ -6,10 +6,10 @@ use super::{
     task_model_tools, task_process_model_tools, task_process_prompt_item, tool_result_model_tools,
     LocalAskUserToolExecutor, LocalNotepadToolExecutor, LocalRequirementSurveyToolExecutor,
     LocalSkillToolExecutor, LocalTaskProcessToolExecutor, LocalToolResultReader,
-    AGENT_SKILL_APPROVAL_EXEMPT_TOOLS, AGENT_SKILL_READ_ONLY_TOOLS,
-    ASK_USER_TOOL_NAMES, NOTEPAD_APPROVAL_EXEMPT_TOOLS, NOTEPAD_READ_ONLY_TOOLS,
-    NOTEPAD_TOOL_NAMES, REQUIREMENT_SURVEY_TOOL_NAMES, TASK_PROCESS_TOOL_NAMES,
-    TOOL_RESULT_READ_ONLY_TOOLS, TOOL_RESULT_TOOL_NAMES,
+    AGENT_SKILL_APPROVAL_EXEMPT_TOOLS, AGENT_SKILL_READ_ONLY_TOOLS, ASK_USER_TOOL_NAMES,
+    NOTEPAD_APPROVAL_EXEMPT_TOOLS, NOTEPAD_READ_ONLY_TOOLS, NOTEPAD_TOOL_NAMES,
+    REQUIREMENT_SURVEY_TOOL_NAMES, TASK_PROCESS_TOOL_NAMES, TOOL_RESULT_READ_ONLY_TOOLS,
+    TOOL_RESULT_TOOL_NAMES,
 };
 #[cfg(not(windows))]
 use crate::MacOsSeatbeltHookRunner;
@@ -224,7 +224,8 @@ impl LocalAgentHostAssembly {
             "task_run_process_",
             "tool_result_",
         ])?
-        .with_local_prefixed_input_items(vec![task_process_prompt_item()]);
+        .with_local_prefixed_input_items(vec![task_process_prompt_item()])
+        .with_local_conversation_context(Arc::clone(&runtime));
         if let Some(provider) = hook_context_provider.as_ref() {
             main_chat_planner = main_chat_planner.with_hook_context_provider(Arc::clone(provider));
             task_execution_planner =
@@ -235,11 +236,13 @@ impl LocalAgentHostAssembly {
             task_execution_planner = task_execution_planner.with_memory_source_id(source_id)?;
         }
         let mut main_profile = DurableAiProfile::new(
-            ChatosAiRuntimeStepExecutor::new(main_chat_planner),
+            ChatosAiRuntimeStepExecutor::new(main_chat_planner)
+                .with_transport_events(Arc::clone(&runtime)),
             safety.clone(),
         );
         let mut task_profile = DurableAiProfile::new(
-            ChatosAiRuntimeStepExecutor::new(task_execution_planner),
+            ChatosAiRuntimeStepExecutor::new(task_execution_planner)
+                .with_transport_events(Arc::clone(&runtime)),
             safety,
         );
         if let Some(hooks) = hook_context_provider.as_ref() {
@@ -325,10 +328,7 @@ impl LocalAgentHostAssembly {
             Some(model_scheduler),
             Some(tool_scheduler),
         )?
-        .with_attachment_vision(AttachmentVision::new(
-            Arc::clone(&runtime),
-            model_resolver,
-        ))
+        .with_attachment_vision(AttachmentVision::new(Arc::clone(&runtime), model_resolver))
         .with_reserved_ipc_tools(
             TASK_TOOL_NAMES
                 .into_iter()

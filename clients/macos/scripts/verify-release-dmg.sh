@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR=${0:A:h}
 DMG_PATH=${1:-}
 DISTRIBUTION_MANIFEST=${2:-}
-EXPECTED_TEAM_ID=AHVN42RQS3
+EXPECTED_TEAM_ID=WJG7NKDM37
 EXPECTED_BUNDLE_IDENTIFIER=com.chatos.swift-client
 
 if [[ "$(uname -m)" != "arm64" ]]; then

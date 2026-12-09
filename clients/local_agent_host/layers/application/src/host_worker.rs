@@ -3,10 +3,39 @@
 
 use crate::{LocalAgentRuntime, LocalAgentRuntimeError};
 use chatos_local_agent_ports::IdempotentCommand;
-use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentToolInvocationRecord};
+use chatos_local_agent_protocol::{
+    LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
+};
 use serde_json::Value;
 
 impl LocalAgentRuntime {
+    #[doc(hidden)]
+    pub fn watch_model_transport_for_host_worker(&self) -> tokio::sync::watch::Receiver<()> {
+        self.model_transport_activity.subscribe()
+    }
+
+    #[doc(hidden)]
+    pub async fn record_model_transport_phase_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+        mut phase: Value,
+        observed_at_unix_ms: i64,
+    ) -> Result<(), LocalAgentRuntimeError> {
+        phase["iteration"] = claim.run.iteration.into();
+        phase["model_attempt"] = claim.run.model_attempt.into();
+        phase["run_version"] = claim.run.version.into();
+        self.store
+            .record_model_transport_phase(
+                claim,
+                &uuid::Uuid::new_v4().to_string(),
+                &phase,
+                observed_at_unix_ms,
+            )
+            .await?;
+        self.model_transport_activity.send_replace(());
+        Ok(())
+    }
+
     /// Trusted workflow CAS used only by the Main Chat route tool after it has
     /// matched the current user quote to the exact Host-bound draft identity.
     #[doc(hidden)]

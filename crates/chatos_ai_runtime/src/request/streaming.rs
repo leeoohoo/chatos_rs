@@ -23,6 +23,7 @@ pub(super) async fn parse_stream_response(
     callbacks: StreamCallbacks,
     abort_token: Option<CancellationToken>,
     progress_timeout: Option<Duration>,
+    phase: &(impl Fn(&'static str) + Sync),
 ) -> Result<AiResponse, String> {
     let provider_http_status = response.status().as_u16();
     let provider_request_id = response
@@ -42,6 +43,7 @@ pub(super) async fn parse_stream_response(
         progress_timeout,
         provider_http_status,
         provider_request_id,
+        phase,
     )
     .await
     .map_err(|error| {
@@ -57,6 +59,7 @@ async fn parse_stream_chunks<S, E>(
     progress_timeout: Option<Duration>,
     provider_http_status: u16,
     provider_request_id: Option<String>,
+    phase: &(impl Fn(&'static str) + Sync),
 ) -> Result<AiResponse, String>
 where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
@@ -64,13 +67,39 @@ where
 {
     let mut state = StreamState::default();
     let mut sent_any_thinking = false;
+    let mut received_event = false;
+    let mut received_output = false;
+    let mut received_compaction = false;
 
     let stream_result = consume_sse_stream_with_progress_timeout(
         response_stream,
         abort_token,
         progress_timeout,
         |event| {
+            let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+            if !received_event
+                && (event_type.starts_with("response.")
+                    || event_type == "error"
+                    || event.get("output").is_some())
+            {
+                phase("first_response_event");
+                received_event = true;
+            }
+            if !received_compaction && contains_compaction_item(&event, event_type) {
+                phase("compaction_received");
+                received_compaction = true;
+            }
+            let terminal_seen = state.terminal_event_seen;
             let payload = apply_responses_stream_event(&mut state, &event);
+            if !received_output
+                && (!state.full_content.is_empty() || !state.tool_calls_map.is_empty())
+            {
+                phase("first_model_output");
+                received_output = true;
+            }
+            if !terminal_seen && state.terminal_event_seen {
+                phase("response_terminal");
+            }
             if let Some(chunk) = payload.chunk {
                 if let Some(cb) = &callbacks.on_chunk {
                     cb(chunk);
@@ -158,6 +187,21 @@ where
         parsed_stream_event_count: stream_stats.parsed_event_count,
         malformed_stream_event_count: stream_stats.malformed_event_count,
     })
+}
+
+fn contains_compaction_item(event: &Value, event_type: &str) -> bool {
+    let is_compaction =
+        |item: &Value| item.get("type").and_then(Value::as_str) == Some("compaction");
+    (event_type == "response.output_item.done"
+        && event
+            .get("item")
+            .or_else(|| event.get("output_item"))
+            .is_some_and(is_compaction))
+        || event
+            .pointer("/response/output")
+            .or_else(|| event.get("output"))
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(is_compaction))
 }
 
 fn stream_state_is_safely_completed(state: &StreamState) -> bool {
@@ -253,6 +297,39 @@ mod tests {
     use super::{parse_stream_chunks, StreamCallbacks};
 
     #[tokio::test]
+    async fn stream_milestones_distinguish_response_activity_from_model_output() {
+        let chunks = [
+            json!({"type":"response.created","response":{"id":"resp_trace"}}),
+            json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"opaque"}}),
+            json!({"type":"response.output_text.delta","delta":"hello"}),
+            json!({"type":"response.output_text.delta","delta":" world"}),
+            json!({"type":"response.completed","response":{"id":"resp_trace","status":"completed","output":[{"type":"compaction","encrypted_content":"opaque"}]}}),
+        ]
+        .map(|event| Ok::<Bytes, String>(Bytes::from(format!("data: {event}\n\n"))));
+        let phases = std::sync::Mutex::new(Vec::new());
+        parse_stream_chunks(
+            stream::iter(chunks),
+            StreamCallbacks::default(),
+            None,
+            None,
+            200,
+            None,
+            &|phase| phases.lock().unwrap().push(phase),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            phases.into_inner().unwrap(),
+            [
+                "first_response_event",
+                "compaction_received",
+                "first_model_output",
+                "response_terminal"
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn completed_responses_event_survives_trailing_body_error() {
         let completed = json!({
             "type": "response.completed",
@@ -275,6 +352,7 @@ mod tests {
             None,
             200,
             None,
+            &|_| {},
         )
         .await
         .expect("completed response should be recovered");
@@ -311,6 +389,7 @@ mod tests {
             None,
             200,
             None,
+            &|_| {},
         )
         .await
         .expect_err("incomplete tool arguments must remain a failure");
@@ -332,6 +411,7 @@ mod tests {
             None,
             200,
             None,
+            &|_| {},
         )
         .await
         .expect_err("malformed packet should be diagnostic");
@@ -359,6 +439,7 @@ mod tests {
             None,
             200,
             None,
+            &|_| {},
         )
         .await
         .expect("plain JSON response should parse");
@@ -389,6 +470,7 @@ mod tests {
             None,
             200,
             Some("req_123".to_string()),
+            &|_| {},
         )
         .await
         .expect("incomplete is a parsed provider terminal response");
@@ -431,6 +513,7 @@ mod tests {
             None,
             200,
             None,
+            &|_| {},
         )
         .await
         .expect_err("a Responses stream must have a terminal event");

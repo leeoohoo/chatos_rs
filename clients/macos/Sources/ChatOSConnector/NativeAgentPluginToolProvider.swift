@@ -32,7 +32,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         let query: String?
     }
 
-    private struct SelectionArguments: Decodable {
+    private struct SelectionArguments: Decodable, Hashable {
         let pluginOption: String
         let toolOption: String?
         let query: String?
@@ -83,6 +83,12 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let restoredCapabilityDisclosures: Set<LocalRunCapabilityDisclosure>
     private let skillToolNames: NativeAgentCapabilityBrokerToolCatalog.SkillToolNames
     private let options: [CapabilityOption]
+    private struct DiscoveryResult {
+        let callID: String
+        let outcome: AgentToolOutcome
+    }
+    private var cachedSearches: [[String]: DiscoveryResult] = [:]
+    private var cachedDescriptions: [SelectionArguments: DiscoveryResult] = [:]
     private var registries: [String: AgentToolProviderRegistry] = [:]
     private var pluginProvidersByOption: [String: [NativeAgentPluginToolProvider]] = [:]
     private var pluginCatalogRevisionByOption: [String: UInt64] = [:]
@@ -219,7 +225,11 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             guard !query.isEmpty else {
                 return .failure("请提供当前任务需要的能力关键词，不要枚举全部 Plugin。")
             }
-            let terms = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            let terms = Array(Set(query.lowercased().split(whereSeparator: { $0.isWhitespace })
+                .map(String.init))).sorted()
+            if let previous = cachedSearches[terms] {
+                return try reusedDiscovery(previous)
+            }
             let lexicalMatches = options.filter { option in
                 let builtInKeywords = if case .builtIn = option.kind {
                     " 文件 读写 代码 终端 shell command filesystem 需求调研 问卷 Human答案 备注 解决方案 执行计划 项目任务 survey requirement solution plan"
@@ -243,7 +253,10 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                     description: option.description
                 )
             }
-            return try outcome(SearchResponse(matches: Array(matches)))
+            let rendered = try outcome(SearchResponse(matches: Array(matches)))
+            if cachedSearches.count >= 32 { cachedSearches.removeAll() }
+            cachedSearches[terms] = .init(callID: call.id, outcome: rendered)
+            return rendered
 
         case Self.describeToolName:
             let arguments = try decode(SelectionArguments.self, from: call.arguments)
@@ -251,6 +264,10 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 return .failure("能力选项无效或已经过期，请重新搜索。")
             }
             let registry = try await registry(for: option)
+            let catalogRevision = pluginCatalogRevisionByOption[option.token]
+            if let previous = cachedDescriptions[arguments] {
+                return try reusedDiscovery(previous)
+            }
             var names: [String: String] = [:]
             var requiredSkillNames = Set<String>()
             if case .builtIn = option.kind {
@@ -297,11 +314,19 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 offset: arguments.offset ?? 0, limit: arguments.limit ?? 8,
                 schemaOffset: arguments.schemaOffset
             )
+            guard pluginCatalogRevisionByOption[option.token] == catalogRevision else {
+                return .failure("能力目录已更新，请重新查看工具定义。")
+            }
             recordDisclosedSkills(from: result, for: option)
             describedToolsByOption[option.token, default: []]
                 .formUnion(completeCapabilityToolOptions(in: result))
             let rendered = try outcome(result)
-            return .init(rendered.content, isError: result.jsonObject?["view"]?.jsonString == "error")
+            guard result.jsonObject?["view"]?.jsonString != "error" else {
+                return .init(rendered.content, isError: true)
+            }
+            if cachedDescriptions.count >= 32 { cachedDescriptions.removeAll() }
+            cachedDescriptions[arguments] = .init(callID: call.id, outcome: rendered)
+            return rendered
 
         case skillToolNames.activate:
             let arguments = try decode(SkillActivationArguments.self, from: call.arguments)
@@ -518,6 +543,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             toolNamesByOption[option.token] = nil
             describedToolsByOption[option.token] = nil
             disclosedSkillNamesByOption[option.token] = nil
+            cachedDescriptions = cachedDescriptions.filter { $0.key.pluginOption != option.token }
             registries[option.token] = registry
             return registry
         }
@@ -903,6 +929,13 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return .init(redact(String(decoding: try encoder.encode(value), as: UTF8.self)))
+    }
+
+    private func reusedDiscovery(_ previous: DiscoveryResult) throws -> AgentToolOutcome {
+        let value = try JSONDecoder().decode(NativeJSONValue.self, from: Data(previous.outcome.content.utf8))
+        guard var fields = value.jsonObject else { return previous.outcome }
+        fields["reused_from_call_id"] = .string(previous.callID)
+        return try outcome(NativeJSONValue.object(fields))
     }
 
     private func redact(_ value: String) -> String {

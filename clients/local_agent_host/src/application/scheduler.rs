@@ -267,6 +267,14 @@ impl LocalAgentScheduler {
                 },
                 _ = &mut timeout => {
                     let attempt = claim.run.model_attempt;
+                    let timeout_ms = self.step_timeout.as_millis() as u64;
+                    if let Err(error) = self.runtime.record_model_transport_phase_for_host_worker(
+                        claim,
+                        serde_json::json!({"phase":"step_timeout", "step_timeout_ms": timeout_ms}),
+                        chrono::Utc::now().timestamp_millis(),
+                    ).await {
+                        eprintln!("could not persist model step timeout for {}: {error}", claim.run.run_id);
+                    }
                     let outcome = if attempt < 3 {
                         LocalAgentStepOutcome::Retry {
                             resume_at_unix_ms: chrono::Utc::now().timestamp_millis() + 1_000,

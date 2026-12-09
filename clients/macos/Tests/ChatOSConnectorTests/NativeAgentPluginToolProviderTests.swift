@@ -791,6 +791,13 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         XCTAssertTrue(search.content.contains("plugin_1"))
         XCTAssertTrue(search.content.contains("test-agent-plugin"))
         XCTAssertFalse(search.content.contains("plugin-1"))
+        let repeatedSearch = try await broker.execute(.init(
+            id: "search-repeat", name: "capability_search", arguments: #"{"query":" TEST "}"#
+        ))
+        let searchFields = try JSONDecoder().decode(
+            NativeJSONValue.self, from: Data(repeatedSearch.content.utf8)
+        ).jsonObject
+        XCTAssertEqual(searchFields?["reused_from_call_id"], .string("search-1"))
 
         let guessedSkillActivation = try await broker.execute(.init(
             id: "activate-undisclosed-plugin-skill",
@@ -811,12 +818,20 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         XCTAssertTrue(description.content.contains("local_echo"))
         XCTAssertTrue(description.content.contains("test-agent-plugin"))
         XCTAssertFalse(description.content.contains("project-1"))
+        let repeatedDescription = try await broker.execute(.init(
+            id: "describe-repeat", name: "capability_describe", arguments: #"{"plugin_option":"plugin_1"}"#
+        ))
+        let repeatedFields = try JSONDecoder().decode(
+            NativeJSONValue.self, from: Data(repeatedDescription.content.utf8)
+        ).jsonObject
+        XCTAssertEqual(repeatedFields?["reused_from_call_id"], .string("describe-1"))
 
         let pluginDescription = try JSONDecoder().decode(
             NativeJSONValue.self,
             from: Data(description.content.utf8)
         ).jsonObject
         let pluginTools = try XCTUnwrap(pluginDescription?["tools"]?.jsonArray)
+        XCTAssertEqual(repeatedFields?["tools"]?.jsonArray, pluginTools)
         let echoTool = try XCTUnwrap(pluginTools.first?.jsonObject)
         XCTAssertEqual(pluginDescription?["view"], .string("catalog"))
         XCTAssertNotNil(echoTool["input_schema"], "A bounded catalog should freeze small schemas in one call")

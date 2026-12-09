@@ -3,6 +3,7 @@ import Foundation
 
 public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
     private let client: NativeLocalAgentRuntimeClient
+    private let taskClient: NativeLocalAgentTaskClient
     private let eventHub: NativeLocalAgentEventHub
     private let surveyClient: NativeLocalAgentRequirementSurveyClient
     private let dismissalStore: NativeLocalAgentPetActivityDismissalStore
@@ -14,6 +15,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         dismissalDefaultsSuiteName: String? = nil
     ) {
         self.client = NativeLocalAgentRuntimeClient(host: host)
+        self.taskClient = NativeLocalAgentTaskClient(host: host)
         self.surveyClient = NativeLocalAgentRequirementSurveyClient(host: host)
         self.eventHub = eventHub ?? NativeLocalAgentEventHub(host: host)
         self.dismissalStore = NativeLocalAgentPetActivityDismissalStore(
@@ -68,13 +70,19 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         let surveysByRun = Dictionary(actionableSurveys.map {
             ($0.sourceRunID, $0)
         }, uniquingKeysWith: { first, _ in first })
-        let activities = (pages.0.runs + pages.1.runs)
+        let runs = (pages.0.runs + pages.1.runs)
             .filter { run in
                 !Self.isTerminal(run.status)
                     || Self.date(run.updatedAtUnixMs) >= recentCutoff
             }
             .prefix(max(1, limit))
-            .map { Self.activity($0, survey: surveysByRun[$0.runID]) }
+        var activities: [PetActivity] = []
+        for run in runs {
+            let modelPhase = run.status == "model_running"
+                ? await latestModelPhase(ownerUserID: ownerUserID, run: run)
+                : nil
+            activities.append(Self.activity(run, survey: surveysByRun[run.runID], modelPhase: modelPhase))
+        }
         return activities.filter {
             !dismissalStore.contains(ownerUserID: ownerUserID, activity: $0)
         }
@@ -134,7 +142,54 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         ownerUserID
     }
 
-    private static func activity(_ run: LocalAgentRunRecord, survey: LocalAgentHostRequirementSurvey?) -> PetActivity {
+    private func latestModelPhase(
+        ownerUserID: String,
+        run: LocalAgentRunRecord
+    ) async -> (detail: String, since: Date)? {
+        guard let page = try? await taskClient.events(
+            ownerUserID: ownerUserID,
+            runID: run.runID,
+            limit: 8,
+            eventType: "model_transport_phase",
+            newestFirst: true
+        ) else { return nil }
+        return Self.modelPhase(events: page.events, version: run.version)
+    }
+
+    static func modelPhase(
+        events: [LocalAgentEventRecord],
+        version: UInt64
+    ) -> (detail: String, since: Date)? {
+        let current = events.compactMap { event -> (phase: String, since: Date)? in
+            guard case let .object(payload)? = event.payload,
+                  case let .number(runVersion)? = payload["run_version"],
+                  runVersion == Double(version),
+                  case let .string(phase)? = payload["phase"] else { return nil }
+            return (phase, date(event.createdAtUnixMs))
+        }
+        guard let latest = current.first else { return nil }
+        switch latest.phase {
+        case "request_finished", "response_terminal": return ("正在保存模型响应", latest.since)
+        case "request_failed", "step_timeout": return ("模型请求已中断，正在处理", latest.since)
+        default: break
+        }
+        if let output = current.first(where: { $0.phase == "first_model_output" }) {
+            return ("正在接收模型输出", output.since)
+        }
+        switch latest.phase {
+        case "compaction_received": return ("已收到上下文压缩结果，等待模型输出", latest.since)
+        case "first_response_event": return ("已收到模型事件，等待正文或工具调用", latest.since)
+        case "response_headers": return ("已连接，等待模型响应内容", latest.since)
+        case "request_started": return ("等待模型响应", latest.since)
+        default: return nil
+        }
+    }
+
+    private static func activity(
+        _ run: LocalAgentRunRecord,
+        survey: LocalAgentHostRequirementSurvey?,
+        modelPhase: (detail: String, since: Date)?
+    ) -> PetActivity {
         let source: PetActivitySource = run.profileKey == "main_chat" ? .chat : .taskExecution
         let conversationID = string("conversation_id", in: run.input)
             ?? string("source_conversation_id", in: run.input)
@@ -146,7 +201,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             ?? string("team_id", inObject: "team_executor_context", in: run.input)
         let agentTodoID = string("todo_id", in: run.input)
             ?? string("todo_id", inObject: "team_executor_context", in: run.input)
-        let updatedAt = date(run.updatedAtUnixMs)
+        let updatedAt = modelPhase?.since ?? date(run.updatedAtUnixMs)
         let kind = activityKind(run)
         return PetActivity(
             id: "local-run:\(run.runID)",
@@ -157,7 +212,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
                 $0.status == .open
                     ? "请填写需求调研，帮助我理解你的目标和想法。"
                     : "方案已生成，请查看并确认当前版本后继续。"
-            } ?? detail(run),
+            } ?? modelPhase?.detail ?? detail(run),
             route: .init(
                 projectID: survey?.projectResourceID,
                 conversationID: conversationID,
@@ -215,6 +270,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         return switch run.status {
         case "waiting_user": "等待你的回复"
         case "waiting_tool_result": "正在执行本地工具"
+        case "model_running": "正在准备模型请求"
         case "retry_scheduled": "等待本地重试"
         case "needs_review": "需要检查执行结果"
         default: nil

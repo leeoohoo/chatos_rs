@@ -7,7 +7,7 @@ INFO_PLIST="$PROJECT_DIR/Support/ChatOSSwift-Info.plist"
 ARCH=$(uname -m)
 SIGNING_IDENTITY=${CHATOS_CODESIGN_IDENTITY:-}
 NOTARY_PROFILE=${CHATOS_NOTARYTOOL_PROFILE:-}
-EXPECTED_TEAM_ID=AHVN42RQS3
+EXPECTED_TEAM_ID=WJG7NKDM37
 
 if [[ "$ARCH" != "arm64" ]]; then
   echo "The bundled ripgrep tool requires native arm64 Apple Silicon; refusing to label an $ARCH build as distributable." >&2
@@ -114,11 +114,12 @@ for executable in "${SIGNED_EXECUTABLES[@]}"; do
   fi
 done
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-if ! codesign -d --verbose=4 "$APP_PATH" 2>&1 | grep -q 'flags=.*runtime'; then
+APP_SIGNATURE=$(codesign -d --verbose=4 "$APP_PATH" 2>&1)
+if ! grep -q 'flags=.*runtime' <<< "$APP_SIGNATURE"; then
   echo "Release App is missing the hardened-runtime code-signing flag." >&2
   exit 1
 fi
-if ! codesign -d --verbose=4 "$APP_PATH" 2>&1 | grep -Fq "Authority=$SIGNING_IDENTITY"; then
+if ! grep -Fxq "Authority=$SIGNING_IDENTITY" <<< "$APP_SIGNATURE"; then
   echo "Release App is not signed by the requested Developer ID identity." >&2
   exit 1
 fi

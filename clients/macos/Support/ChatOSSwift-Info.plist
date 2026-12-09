@@ -302,9 +302,9 @@
         </dict>
     </dict>
     <key>CFBundleShortVersionString</key>
-    <string>3.0.10</string>
+    <string>3.0.11</string>
     <key>CFBundleVersion</key>
-    <string>31000</string>
+    <string>31100</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

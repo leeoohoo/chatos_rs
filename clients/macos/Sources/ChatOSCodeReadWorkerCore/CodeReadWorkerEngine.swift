@@ -121,6 +121,8 @@ public enum ChatOSCodeReadWorkerEngine {
         switch request.operation {
         case "read_file_raw":
             return try context.readFile(request.arguments)
+        case "task_read_file_versioned_v1":
+            return try context.readVersionedFile(request.arguments)
         case "read_file_range":
             return try context.readRange(request.arguments)
         case "list_dir":
@@ -261,6 +263,13 @@ public enum ChatOSCodeReadWorkerEngine {
 }
 
 private struct Context {
+    private struct TextFile {
+        let byteCount: Int
+        let content: String
+        let sha256: String
+        let version: String
+    }
+
     let root: URL
     let deadlineUnixMilliseconds: Int64
     let requestCWD: String?
@@ -271,7 +280,38 @@ private struct Context {
         _ arguments: [String: CodeReadWorkerJSONValue]
     ) throws -> CodeReadWorkerJSONValue {
         let path = try normalizedToolPath(requiredString(arguments, "path"))
-        let file = try readTextFile(path: path)
+        let file = try readTextFile(url: resolveExisting(path))
+        return rawFileResponse(file, path: path, arguments: arguments)
+    }
+
+    func readVersionedFile(
+        _ request: [String: CodeReadWorkerJSONValue]
+    ) throws -> CodeReadWorkerJSONValue {
+        let operation = try requiredString(request, "read_operation")
+        guard ["read_file_raw", "read_file_range", "read_file"].contains(operation),
+              case let .object(arguments)? = request["read_arguments"] else {
+            throw CodeReadWorkerCoreError.invalidRequest("任务文件读取参数无效")
+        }
+        let path = try normalizedToolPath(requiredString(arguments, "path"))
+        let isRange = operation == "read_file_range"
+            || (operation == "read_file" && (arguments.number("start_line") != nil
+                || arguments.number("end_line") != nil))
+        let range = isRange ? try readBounds(arguments) : nil
+        let knownVersion = request.string("known_version")
+        guard let file = try readTextFile(url: resolveExisting(path), unlessVersion: knownVersion) else {
+            return .object(["unchanged": .bool(true)])
+        }
+        let output = if let range {
+            fileRangeResponse(file, path: path, bounds: range, arguments: arguments)
+        } else {
+            rawFileResponse(file, path: path, arguments: arguments)
+        }
+        return .object(["file_version": .string(file.version), "output": output])
+    }
+
+    private func rawFileResponse(
+        _ file: TextFile, path: String, arguments: [String: CodeReadWorkerJSONValue]
+    ) -> CodeReadWorkerJSONValue {
         let lines = normalizedLines(file.content)
         var payload: [String: CodeReadWorkerJSONValue] = [
             "path": .string(path),
@@ -293,11 +333,27 @@ private struct Context {
         _ arguments: [String: CodeReadWorkerJSONValue]
     ) throws -> CodeReadWorkerJSONValue {
         let path = try normalizedToolPath(requiredString(arguments, "path"))
-        let start = max(1, Int(try requiredNumber(arguments, "start_line")))
-        let requestedEnd = max(1, Int(try requiredNumber(arguments, "end_line")))
-        let file = try readTextFile(path: path)
+        let bounds = try readBounds(arguments)
+        let file = try readTextFile(url: resolveExisting(path))
+        return fileRangeResponse(file, path: path, bounds: bounds, arguments: arguments)
+    }
+
+    private func readBounds(
+        _ arguments: [String: CodeReadWorkerJSONValue]
+    ) throws -> (start: Int, end: Int) {
+        (
+            max(1, Int(try requiredNumber(arguments, "start_line"))),
+            max(1, Int(try requiredNumber(arguments, "end_line")))
+        )
+    }
+
+    private func fileRangeResponse(
+        _ file: TextFile, path: String, bounds: (start: Int, end: Int),
+        arguments: [String: CodeReadWorkerJSONValue]
+    ) -> CodeReadWorkerJSONValue {
+        let start = bounds.start
         let lines = normalizedLines(file.content)
-        let end = min(requestedEnd, max(1, lines.count))
+        let end = min(bounds.end, max(1, lines.count))
         let selected: [String]
         if start <= end {
             selected = (start...end).map { lineNumber in
@@ -836,15 +892,14 @@ private struct Context {
         return result
     }
 
-    private func readTextFile(
-        path: String
-    ) throws -> (byteCount: Int, content: String, sha256: String) {
-        try readTextFile(url: resolveExisting(path))
+    private func readTextFile(url: URL) throws -> TextFile {
+        guard let file = try readTextFile(url: url, unlessVersion: nil) else {
+            throw CodeReadWorkerCoreError.invalidRequest("文件读取结果缺失")
+        }
+        return file
     }
 
-    private func readTextFile(
-        url: URL
-    ) throws -> (byteCount: Int, content: String, sha256: String) {
+    private func readTextFile(url: URL, unlessVersion knownVersion: String?) throws -> TextFile? {
         try checkDeadline()
         let descriptor = url.path.withCString {
             Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -859,6 +914,8 @@ private struct Context {
         guard before.st_size <= ChatOSCodeReadWorkerEngine.maximumReadBytes else {
             throw CodeReadWorkerCoreError.fileTooLarge(Int(before.st_size))
         }
+        let version = fileVersion(before)
+        if knownVersion == version { return nil }
         var data = Data()
         data.reserveCapacity(Int(before.st_size))
         var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
@@ -877,11 +934,7 @@ private struct Context {
         }
         var after = stat()
         guard fstat(descriptor, &after) == 0,
-              before.st_dev == after.st_dev,
-              before.st_ino == after.st_ino,
-              before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else {
+              version == fileVersion(after) else {
             throw CodeReadWorkerCoreError.invalidRequest("读取期间文件身份发生变化")
         }
         guard !data.prefix(8_000).contains(0),
@@ -889,7 +942,13 @@ private struct Context {
             throw CodeReadWorkerCoreError.binaryFile
         }
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return (data.count, content, digest)
+        return TextFile(byteCount: data.count, content: content, sha256: digest, version: version)
+    }
+
+    private func fileVersion(_ file: stat) -> String {
+        "\(file.st_dev):\(file.st_ino):\(file.st_size):"
+            + "\(file.st_mtimespec.tv_sec):\(file.st_mtimespec.tv_nsec):"
+            + "\(file.st_ctimespec.tv_sec):\(file.st_ctimespec.tv_nsec)"
     }
 
     private func checkDeadline(_ deadline: Int64? = nil) throws {

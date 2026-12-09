@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn raw_file_output_sends_one_copy_of_numbered_source_to_the_model() {
+    let checkpoint = json!({"response": {"request_input_items": [], "response_output_items": []}});
+    let result = json!({
+        "path": "example.txt",
+        "content": "first\nsecond",
+        "numbered_lines": [{"line": 1, "text": "first"}, {"line": 2, "text": "second"}],
+        "sha256": "version-1",
+    });
+    for (source, deduplicated) in [
+        (result.clone(), true),
+        (
+            {
+                let mut source = result.clone();
+                source["numbered_lines"][1]["text"] = json!("different");
+                source
+            },
+            false,
+        ),
+        (
+            {
+                let mut source = result.clone();
+                source["content"] = json!("first\r\nsecond");
+                source
+            },
+            false,
+        ),
+    ] {
+        let continuation = json!({
+            "type": "tool_results",
+            "invocations": [{
+                "call_id": "call-read", "tool_name": "read_file_raw",
+                "status": "succeeded", "result": source,
+            }]
+        });
+        let claim = claim(checkpoint.clone(), Some(continuation));
+        let (items, _) = durable_step_input(&claim, "message").unwrap();
+        let output: Value = serde_json::from_str(items[0]["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["numbered_lines"], source["numbered_lines"]);
+        assert_eq!(output["sha256"], source["sha256"]);
+        assert_eq!(output.get("content").is_none(), deduplicated);
+        assert_eq!(
+            claim.run.continuation_input.unwrap()["invocations"][0]["result"],
+            source
+        );
+    }
+}
+
+#[test]
 fn retry_guidance_and_attachments_remain_durable() {
     let mut retry = claim(Value::Null, None);
     retry.run.model_attempt = 2;

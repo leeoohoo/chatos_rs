@@ -135,6 +135,14 @@ pub trait LocalAgentRunStore: Send + Sync {
         run_id: Option<&str>,
     ) -> Result<Vec<LocalAgentEventRecord>, ClientStorageError>;
 
+    async fn record_model_transport_phase(
+        &self,
+        claim: &LocalAgentRunClaim,
+        event_id: &str,
+        payload: &Value,
+        observed_at_unix_ms: i64,
+    ) -> Result<(), ClientStorageError>;
+
     async fn list_events_for_owner(
         &self,
         owner_user_id: &str,

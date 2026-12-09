@@ -178,6 +178,7 @@ fn responses_payload_supports_prompt_cache_and_cwd() {
         abort_token: None,
         force_identity_encoding: false,
         on_before_send_model_request: None,
+        on_transport_phase: None,
         stream: true,
         output_format: None,
         responses_compaction_threshold: None,

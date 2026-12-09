@@ -498,9 +498,35 @@ fn array_value(value: &Value) -> Result<Vec<Value>, String> {
 }
 
 fn tool_output_items(claim: &LocalAgentRunClaim) -> Result<Vec<Value>, String> {
-    Ok(build_tool_output_items(
-        external_tool_results(claim)?.as_slice(),
-    ))
+    let mut results = external_tool_results(claim)?;
+    for result in &mut results {
+        if result.name == "read_file_raw" && result.success && !result.is_error {
+            if let Some(content) = without_duplicate_numbered_source(&result.content) {
+                result.content = content;
+            }
+        }
+    }
+    Ok(build_tool_output_items(&results))
+}
+
+fn without_duplicate_numbered_source(content: &str) -> Option<String> {
+    let mut output: Value = serde_json::from_str(content).ok()?;
+    let output = output.as_object_mut()?;
+    let source = output.get("content")?.as_str()?;
+    let numbered_lines = output.get("numbered_lines")?.as_array()?;
+    let mut source_lines = source.split('\n');
+    for (index, line) in numbered_lines.iter().enumerate() {
+        if line.get("line")?.as_u64()? != index as u64 + 1
+            || line.get("text")?.as_str()? != source_lines.next()?
+        {
+            return None;
+        }
+    }
+    if source_lines.next().is_some() {
+        return None;
+    }
+    output.remove("content");
+    serde_json::to_string(output).ok()
 }
 
 fn ask_user_output_item(response_items: &[Value], input: &Value) -> Result<Value, String> {

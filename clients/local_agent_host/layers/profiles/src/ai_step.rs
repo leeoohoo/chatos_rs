@@ -12,7 +12,7 @@ use chatos_local_agent_protocol::{
     task_acceptance_report_is_terminal, validate_task_acceptance_report, LocalAgentRunClaim,
     LocalAgentStepOutcome, LocalAgentToolCall,
 };
-use chatos_local_agent_runtime::LocalAgentProfile;
+use chatos_local_agent_runtime::{LocalAgentProfile, LocalAgentRuntime};
 use chatos_mcp_runtime::ToolResult;
 use serde_json::{json, Value};
 use std::{
@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 #[async_trait]
@@ -82,6 +83,7 @@ pub trait LocalAiStepPlanner: Send + Sync {
 
 pub struct ChatosAiRuntimeStepExecutor {
     planner: Arc<dyn LocalAiStepPlanner>,
+    transport_event_runtime: Option<Arc<LocalAgentRuntime>>,
 }
 
 impl ChatosAiRuntimeStepExecutor {
@@ -91,7 +93,13 @@ impl ChatosAiRuntimeStepExecutor {
     {
         Self {
             planner: Arc::new(planner),
+            transport_event_runtime: None,
         }
+    }
+
+    pub fn with_transport_events(mut self, runtime: Arc<LocalAgentRuntime>) -> Self {
+        self.transport_event_runtime = Some(runtime);
+        self
     }
 }
 
@@ -101,7 +109,7 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<ExecutedLocalAiStep, String> {
-        let prepared = self.planner.prepare_ai_step(claim).await?;
+        let mut prepared = self.planner.prepare_ai_step(claim).await?;
         if prepared.reason.trim().is_empty() {
             return Err("Local AI step reason must not be empty".to_string());
         }
@@ -117,14 +125,72 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
         let model_attempt = usize::try_from(claim.run.model_attempt)
             .map_err(|_| "model attempt exceeds usize".to_string())?;
         let tool_definitions = prepared.request.model_request.tools.clone();
-        let outcome = prepared
+        let (send_phase, mut phases) = tokio::sync::mpsc::channel(16);
+        let prior_observer = prepared
+            .request
+            .runtime_options
+            .callbacks
+            .on_model_transport_phase
+            .take();
+        let records_phases = self.transport_event_runtime.is_some();
+        prepared
+            .request
+            .runtime_options
+            .callbacks
+            .on_model_transport_phase = Some(Arc::new(move |phase| {
+            if let Some(observer) = &prior_observer {
+                observer(phase.clone());
+            }
+            if records_phases {
+                if let Ok(observed_at) = system_now_unix_ms() {
+                    let _ = send_phase.try_send((phase, observed_at));
+                }
+            }
+        }));
+        let model_step = prepared
             .runner
             .execute_once(prepared.request, iteration, prepared.reason, model_attempt)
-            .await?;
+            .instrument(tracing::info_span!(
+                "local_model_step",
+                run_id = %claim.run.run_id,
+                iteration,
+                model_attempt
+            ));
+        let outcome = if let Some(runtime) = &self.transport_event_runtime {
+            tokio::pin!(model_step);
+            let result = loop {
+                tokio::select! {
+                    result = &mut model_step => break result,
+                    Some((phase, observed_at)) = phases.recv() => {
+                        persist_transport_phase(runtime, claim, phase, observed_at).await;
+                    }
+                }
+            };
+            while let Ok((phase, observed_at)) = phases.try_recv() {
+                persist_transport_phase(runtime, claim, phase, observed_at).await;
+            }
+            result?
+        } else {
+            model_step.await?
+        };
         Ok(ExecutedLocalAiStep {
             outcome,
             tool_definitions,
         })
+    }
+}
+
+async fn persist_transport_phase(
+    runtime: &LocalAgentRuntime,
+    claim: &LocalAgentRunClaim,
+    phase: Value,
+    observed_at: i64,
+) {
+    if let Err(error) = runtime
+        .record_model_transport_phase_for_host_worker(claim, phase, observed_at)
+        .await
+    {
+        tracing::warn!(run_id = %claim.run.run_id, %error, "could not persist model transport phase");
     }
 }
 

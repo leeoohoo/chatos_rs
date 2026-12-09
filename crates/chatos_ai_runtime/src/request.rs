@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::request_payload::build_responses_request_payload;
@@ -144,9 +144,11 @@ impl AiRequestHandler {
         payload: Value,
         options: AiRequestOptions,
     ) -> Result<AiResponse, String> {
+        let preparation_started_at = Instant::now();
         let callbacks = options.callbacks.clone();
         let payload_body = serialize_request_payload(&payload)?;
-        validate_request_payload_size(payload_body.len(), options.request_body_limit_bytes)?;
+        let payload_bytes = payload_body.len();
+        validate_request_payload_size(payload_bytes, options.request_body_limit_bytes)?;
         if let Some(cb) = options.on_before_send_model_request {
             cb(payload.clone());
         }
@@ -154,11 +156,40 @@ impl AiRequestHandler {
         info!(
             transport = "responses",
             url = url.as_str(),
-            payload_bytes = payload_body.len(),
+            payload_bytes,
             stream = options.stream,
             "dispatching ai provider request"
         );
         let request_started_at = Instant::now();
+        let transport_phase = |phase, provider_request_id: Option<&str>, usage: Option<&Value>| {
+            let elapsed_ms = request_started_at.elapsed().as_millis() as u64;
+            let preparation_ms = (request_started_at - preparation_started_at).as_millis() as u64;
+            info!(
+                phase,
+                elapsed_ms,
+                preparation_ms,
+                payload_bytes,
+                provider_request_id,
+                "model transport milestone"
+            );
+            if let Some(observer) = &options.on_transport_phase {
+                let mut event = json!({
+                    "phase": phase,
+                    "elapsed_ms": elapsed_ms,
+                    "preparation_ms": preparation_ms,
+                    "payload_bytes": payload_bytes,
+                    "provider_request_id": provider_request_id,
+                });
+                if let Some(usage) = usage {
+                    let usage = crate::compat::extract_usage_snapshot(usage);
+                    event["input_tokens"] = json!(usage.input_tokens);
+                    event["cached_tokens"] = json!(usage.cached_tokens);
+                    event["output_tokens"] = json!(usage.output_tokens);
+                }
+                observer(event);
+            }
+        };
+        transport_phase("request_started", None, None);
         let response = send_json_request(
             &self.client,
             url.as_str(),
@@ -167,7 +198,23 @@ impl AiRequestHandler {
             options.abort_token.clone(),
             options.force_identity_encoding,
         )
-        .await?;
+        .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                transport_phase("request_failed", None, None);
+                return Err(error);
+            }
+        };
+        let provider_request_id = response
+            .headers()
+            .get("x-request-id")
+            .or_else(|| response.headers().get("openai-request-id"))
+            .and_then(|value| value.to_str().ok())
+            .filter(|id| id.len() <= 256)
+            .map(ToOwned::to_owned);
+        let phase = |name| transport_phase(name, provider_request_id.as_deref(), None);
+        phase("response_headers");
         let response_headers_ms = request_started_at.elapsed().as_millis();
         info!(
             transport = "responses",
@@ -176,12 +223,31 @@ impl AiRequestHandler {
             "ai provider response headers received"
         );
         if !response.status().is_success() {
-            return Err(provider_response_error(response, url.as_str()).await);
+            let error = provider_response_error(response, url.as_str()).await;
+            phase("request_failed");
+            return Err(error);
         }
 
-        let parsed =
-            parse_stream_response(response, callbacks, options.abort_token, self.read_timeout)
-                .await;
+        let parsed = parse_stream_response(
+            response,
+            callbacks,
+            options.abort_token,
+            self.read_timeout,
+            &phase,
+        )
+        .await;
+        transport_phase(
+            if parsed.is_ok() {
+                "request_finished"
+            } else {
+                "request_failed"
+            },
+            provider_request_id.as_deref(),
+            parsed
+                .as_ref()
+                .ok()
+                .and_then(|response| response.usage.as_ref()),
+        );
         log_parsed_response(&parsed, url.as_str(), options.stream, request_started_at);
         parsed
     }

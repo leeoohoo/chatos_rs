@@ -9,6 +9,7 @@ public enum ChatOSCodeReadWorkerProtocol {
     public static let operations = [
         "read_file_raw", "read_file_range", "list_dir", "search_text",
         "read_file", "search_files", "open_file_in_pet", "verify_file_identity_v1",
+        "task_read_file_versioned_v1",
         "artifact_stage_v1", "artifact_restore_v1",
         "artifact_stage_v2", "artifact_restore_v2",
         "cleanup_stale_temporary_files_v1",

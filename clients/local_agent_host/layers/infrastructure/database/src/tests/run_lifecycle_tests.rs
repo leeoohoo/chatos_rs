@@ -468,6 +468,64 @@ async fn compact_fingerprint_replays_legacy_receipt_and_rejects_changed_request(
 }
 
 #[tokio::test]
+async fn transport_events_only_attach_to_the_current_model_claim() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .create_run(&command("create-1", "create"), &run(1_000), "event-created")
+        .await
+        .unwrap();
+    let claim = storage
+        .claim_next_run(
+            &command("claim-1", "claim"),
+            "user-1",
+            "worker-1",
+            "token-1",
+            2_000,
+            12_000,
+            "event-claimed",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let phase = serde_json::json!({"phase":"response_headers","elapsed_ms":6});
+    storage
+        .record_model_transport_phase(&claim, "headers", &phase, 2_006)
+        .await
+        .unwrap();
+    let mut stale = claim.clone();
+    stale.claim_token = "old-token".to_string();
+    storage
+        .record_model_transport_phase(&stale, "stale", &phase, 2_007)
+        .await
+        .unwrap();
+    storage
+        .record_model_transport_phase(&claim, "expired", &phase, 12_000)
+        .await
+        .unwrap();
+
+    let events = storage
+        .list_events(0, 100, Some(&claim.run.run_id))
+        .await
+        .unwrap();
+    let model_events = events
+        .iter()
+        .filter(|event| event.event_type == "model_transport_phase")
+        .collect::<Vec<_>>();
+    assert_eq!(model_events.len(), 1);
+    assert_eq!(model_events[0].created_at_unix_ms, 2_006);
+    assert_eq!(model_events[0].payload, phase);
+    assert_eq!(
+        storage
+            .get_run(&claim.run.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .version,
+        claim.run.version
+    );
+}
+
+#[tokio::test]
 async fn create_and_claim_are_atomic_and_idempotent() {
     let storage = SqliteClientStorage::connect_memory()
         .await
