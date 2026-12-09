@@ -35,6 +35,24 @@ if ! print -r -- "$IDENTITY_DIAGNOSTICS" | grep -Fv 'CSSMERR_' >/dev/null; then
   print -r -- "$IDENTITY_DIAGNOSTICS" >&2
   exit 2
 fi
+
+# The Keychain can list a signing identity even when Gatekeeper rejects its
+# certificate. Verify the exact certificate selected by codesign before building.
+verify_release_certificate() (
+  probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/chatos-signing-probe.XXXXXX")
+  trap 'rm -rf -- "$probe_dir"' EXIT
+  cd "$probe_dir"
+  cp /usr/bin/true probe
+  codesign --force --timestamp=none --sign "$SIGNING_IDENTITY" probe
+  codesign -d --extract-certificates probe
+  certificates=(-c codesign0)
+  if [[ -f codesign1 ]]; then certificates+=(-c codesign1); fi
+  security verify-cert -p codeSign -R ocsp "${certificates[@]}"
+)
+if ! verify_release_certificate >&2; then
+  echo "The selected ChatOS signing certificate did not pass macOS trust verification." >&2
+  exit 2
+fi
 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")
@@ -72,7 +90,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-APP_PATH=$("$SCRIPT_DIR/package-release-app.sh" | tail -n 1)
+"$SCRIPT_DIR/package-release-app.sh" | tee "$WORK_DIR/app-build.log" >&2
+APP_PATH=$(tail -n 1 "$WORK_DIR/app-build.log")
 BUILD_MANIFEST="$APP_PATH.build-manifest.json"
 /usr/bin/arch -arm64 /usr/bin/python3 -B "$SCRIPT_DIR/build_evidence.py" verify \
   --app "$APP_PATH" \

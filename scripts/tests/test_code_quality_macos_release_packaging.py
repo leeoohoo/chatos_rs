@@ -84,6 +84,9 @@ class MacOSReleasePackagingPolicyTests(unittest.TestCase):
 
         self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", package)
         self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", verify)
+        self.assertIn("security verify-cert -p codeSign -R ocsp", package)
+        self.assertLess(package.index("if ! verify_release_certificate"),
+                        package.index('"$SCRIPT_DIR/package-release-app.sh"'))
         self.assertIn("xcrun stapler validate", verify)
         self.assertIn("spctl --assess --type open", verify)
         self.assertIn("hdiutil attach -readonly -nobrowse", verify)
