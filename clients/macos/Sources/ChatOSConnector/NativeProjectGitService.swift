@@ -109,6 +109,7 @@ public actor NativeProjectGitService: ProjectGitServicing {
             repositoryRoot: repository.root.path,
             currentBranch: currentBranch,
             detachedCommit: detachedCommit,
+            headCommit: hasHead ? headVerification.stdoutString.trimmedNonEmpty : nil,
             upstream: upstream,
             aheadCount: ahead,
             behindCount: behind,

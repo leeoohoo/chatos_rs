@@ -2,6 +2,8 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
+use chatos_local_agent_protocol::LocalTaskWriteLockBlocker;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalTaskListFilter {
@@ -60,6 +62,13 @@ pub trait LocalAgentTaskStore: Send + Sync {
         owner_user_id: &str,
         task_ids: &[String],
     ) -> Result<Vec<LocalMessageTaskGraphRunSummary>, ClientStorageError>;
+
+    async fn task_write_lock_blockers(
+        &self,
+        owner_user_id: &str,
+        ready_task_ids: &[String],
+        now_unix_ms: i64,
+    ) -> Result<HashMap<String, LocalTaskWriteLockBlocker>, ClientStorageError>;
 
     async fn list_tasks_for_conversation(
         &self,

@@ -115,6 +115,7 @@ public struct LocalAgentTaskGraphPage: Decodable, Sendable, Equatable {
 public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
     public let task: LocalAgentTaskRecord
     public let latestRun: LocalAgentMessageTaskGraphRunSummary?
+    public let writeLockBlocker: MessageTaskWriteLockBlocker?
     /// Distinguishes an authoritative `null` (the Host batch query found no Run) from an older
     /// fixture/peer that omitted the field and still requires the compatibility lookup path.
     public let hasEmbeddedLatestRun: Bool
@@ -125,6 +126,7 @@ public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case task, depth
         case latestRun = "latest_run"
+        case writeLockBlocker = "write_lock_blocker"
         case isRoot = "is_root"
         case isCurrentMessage = "is_current_message"
     }
@@ -136,6 +138,10 @@ public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
         latestRun = try container.decodeIfPresent(
             LocalAgentMessageTaskGraphRunSummary.self,
             forKey: .latestRun
+        )
+        writeLockBlocker = try container.decodeIfPresent(
+            MessageTaskWriteLockBlocker.self,
+            forKey: .writeLockBlocker
         )
         depth = try container.decode(UInt32.self, forKey: .depth)
         isRoot = try container.decode(Bool.self, forKey: .isRoot)

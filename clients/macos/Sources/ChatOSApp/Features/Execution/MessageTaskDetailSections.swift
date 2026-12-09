@@ -18,6 +18,13 @@ struct MessageTaskDetailSections: View {
 
     @ViewBuilder
     private var sections: some View {
+        if let blocker = MessageTaskStatusPresentation.writeLockDetail(for: task, localized: {
+            model.localized($0, english: $1)
+        }) {
+            TaskDetailDisclosureSection(title: "等待项目写锁", defaultExpanded: true) {
+                Text(blocker)
+            }
+        }
         if task.presentationStatus == .dependencyBlocked {
             TaskDetailDisclosureSection(title: "未启动原因", defaultExpanded: true) {
                 VStack(alignment: .leading, spacing: 8) {

@@ -322,6 +322,9 @@
 "被阻塞" = "Blocked";
 "已取消" = "Cancelled";
 "等待执行" = "Waiting";
+"运行记录" = "Run history";
+"等待项目写锁" = "Waiting for project lock";
+"%@（已暂停）" = "%@ (paused)";
 "暂无任务描述" = "No task description";
 "排队中" = "Queued";
 "已阻塞" = "Blocked";

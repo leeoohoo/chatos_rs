@@ -11,12 +11,13 @@ enum NativeMCPProjectGitReadTools {
     private static let maximumModelChanges = 250
     private static let maximumModelBranches = 100
     private static let maximumModelRemotes = 100
+    private static let maximumRecentCommits = 40
 
     static var toolDefinitions: [NativeJSONValue] {
         [
             definition(
                 name: "project_git_snapshot",
-                description: "读取当前项目的受限 Git 快照，包括分支、upstream、脱敏远端以及 staged、unstaged、untracked 变更。不会访问网络或修改仓库。",
+                description: "读取当前项目的受限 Git 快照，包括 HEAD、最近本地提交、分支、upstream、脱敏远端和工作区变更。不会访问网络或修改仓库。",
                 properties: [:],
                 required: []
             ),
@@ -84,10 +85,20 @@ enum NativeMCPProjectGitReadTools {
         let truncated = snapshot.changes.count > maximumModelChanges
             || snapshot.branches.count > maximumModelBranches
             || snapshot.remotes.count > maximumModelRemotes
+            || snapshot.commits.count > maximumRecentCommits
         return .object([
             "is_repository": .bool(snapshot.isRepository),
             "current_branch": optional(snapshot.currentBranch),
             "detached_commit": optional(snapshot.detachedCommit),
+            "head_commit": optional(snapshot.headCommit),
+            "recent_commits": .array(snapshot.commits.prefix(maximumRecentCommits).map { commit in
+                let subject = boundedUTF8(commit.subject, maximumBytes: 512)
+                return .object([
+                    "id": .string(commit.id),
+                    "subject": .string(subject.value),
+                    "subject_truncated": .bool(subject.truncated),
+                ])
+            }),
             "upstream": optional(snapshot.upstream),
             "ahead_count": .number(Double(snapshot.aheadCount)),
             "behind_count": .number(Double(snapshot.behindCount)),

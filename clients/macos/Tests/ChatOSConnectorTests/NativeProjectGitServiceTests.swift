@@ -10,6 +10,9 @@ final class NativeProjectGitServiceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: context.root) }
         try await context.service.initializeRepository(projectRoot: context.logicalRoot)
         try configureIdentity(in: context.root)
+        try Data("baseline\n".utf8).write(to: context.root.appendingPathComponent("baseline.txt"))
+        try await context.service.stage(projectRoot: context.logicalRoot, paths: ["baseline.txt"])
+        try await context.service.commit(projectRoot: context.logicalRoot, message: "Record baseline revision")
 
         let tracked = context.root.appendingPathComponent("tracked.txt")
         try Data("staged\n".utf8).write(to: tracked)
@@ -35,6 +38,11 @@ final class NativeProjectGitServiceTests: XCTestCase {
             projectRoot: context.root
         )
         let serialized = snapshot.canonicalJSONString
+        let git = try XCTUnwrap(snapshot.jsonObject)
+        let head = try XCTUnwrap(git["head_commit"]?.jsonString)
+        let recent = try XCTUnwrap(git["recent_commits"]?.jsonArray)
+        XCTAssertEqual(recent.first?.jsonObject?["id"]?.jsonString, head)
+        XCTAssertEqual(recent.first?.jsonObject?["subject"]?.jsonString, "Record baseline revision")
         XCTAssertTrue(serialized.contains("tracked.txt"))
         XCTAssertTrue(serialized.contains("untracked.txt"))
         XCTAssertTrue(serialized.contains("has_staged_changes"))

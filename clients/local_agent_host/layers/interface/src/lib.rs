@@ -127,7 +127,7 @@ pub use task::{
     LocalMessageTaskGraphRunSummary, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
     LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,
     LocalTaskGraphSummary, LocalTaskRecord, LocalTaskSpec, LocalTaskStatus, RestartTaskCommand,
-    RetryTaskCommand,
+    LocalTaskWriteLockBlocker, RetryTaskCommand,
 };
 pub use task_write_scope::{
     local_task_runtime_write_scope, local_task_write_scope, local_task_write_scope_overlap,

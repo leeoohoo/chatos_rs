@@ -1,6 +1,7 @@
 use super::dependency::DependencyReduction;
 use chatos_local_agent_protocol::{
     LocalAgentRunRecord, LocalTaskDependency, LocalTaskGraph, LocalTaskRecord, LocalTaskStatus,
+    LocalTaskWriteLockBlocker,
 };
 use chrono::DateTime;
 use serde_json::{json, Value};
@@ -127,6 +128,7 @@ pub(in crate::application) fn batch_creation_value(
     diagnostics: Option<&DependencyReduction>,
     idempotent_reused: bool,
     auto_started_runs: &[LocalAgentRunRecord],
+    write_lock_blockers: &HashMap<String, LocalTaskWriteLockBlocker>,
 ) -> Value {
     let refs_by_task = bindings
         .iter()
@@ -145,6 +147,9 @@ pub(in crate::application) fn batch_creation_value(
                 "effective_status": task_effective_status_for_agent(task),
                 "result_reason": task_result_reason_for_agent(task),
             });
+            if let Some(blocker) = write_lock_blockers.get(&task.task_id) {
+                value["write_lock_blocker"] = json!(blocker);
+            }
             if let Some(client_ref) = refs_by_task.get(task.task_id.as_str()) {
                 value["client_ref"] = Value::String((*client_ref).to_string());
             }

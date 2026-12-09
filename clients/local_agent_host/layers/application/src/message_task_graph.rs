@@ -134,6 +134,9 @@ impl LocalAgentRuntime {
             .into_iter()
             .map(|run| (run.owner_entity_id.clone(), run))
             .collect::<HashMap<_, _>>();
+        let mut write_lock_blockers = self
+            .task_write_lock_blockers(&command.owner_user_id, tasks.values())
+            .await?;
         let root_set = root_task_ids.iter().cloned().collect::<HashSet<_>>();
         let nodes = ordered_ids
             .into_iter()
@@ -141,6 +144,7 @@ impl LocalAgentRuntime {
                 let task = tasks.remove(&task_id)?;
                 Some(LocalMessageTaskGraphNode {
                     latest_run: latest_runs.get(&task_id).cloned(),
+                    write_lock_blocker: write_lock_blockers.remove(&task_id),
                     depth: depths.get(&task_id).copied().unwrap_or(0),
                     is_root: root_set.contains(&task_id),
                     is_current_message: root_set.contains(&task_id),

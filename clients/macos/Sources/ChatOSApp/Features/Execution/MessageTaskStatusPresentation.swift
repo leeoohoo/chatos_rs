@@ -8,6 +8,9 @@ enum MessageTaskStatusPresentation {
         for task: MessageTask,
         localized: Localizer
     ) -> String {
+        if task.writeLockBlocker != nil {
+            return localized("等待项目写锁", "Waiting for project lock")
+        }
         if task.presentationStatus == .dependencyBlocked,
            task.dependencyBlockingPrerequisites.contains(where: {
                $0.resultStatus?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,8 +58,16 @@ enum MessageTaskStatusPresentation {
         return fallback.isEmpty ? title(for: .unknown, localized: localized) : fallback
     }
 
+    static func writeLockDetail(for task: MessageTask, localized: Localizer) -> String? {
+        guard let blocker = task.writeLockBlocker else { return nil }
+        let title = blocker.title.isEmpty ? blocker.taskID : blocker.title
+        return blocker.paused
+            ? String(format: localized("%@（已暂停）", "%@ (paused)"), title)
+            : title
+    }
+
     static func color(for task: MessageTask) -> Color {
-        color(for: task.presentationStatus)
+        task.writeLockBlocker == nil ? color(for: task.presentationStatus) : .orange
     }
 
     static func color(for status: MessageTaskPresentationStatus) -> Color {

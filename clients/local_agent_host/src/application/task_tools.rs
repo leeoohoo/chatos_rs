@@ -245,22 +245,37 @@ impl LocalTaskToolExecutor {
                     .await
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("Task Graph not found: {}", task.graph_id))?;
-                let requested_task = task_for_agent_tool(&task, &graph.dependencies);
                 let replacement_chain = self
                     .replacement_chain(&parent.owner_user_id, conversation_id, &task)
                     .await?;
+                let blockers = self
+                    .runtime
+                    .task_write_lock_blockers(
+                        &parent.owner_user_id,
+                        std::iter::once(&task).chain(&replacement_chain),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let with_blocker = |candidate: &LocalTaskRecord, mut output: Value| {
+                    if let Some(blocker) = blockers.get(&candidate.task_id) {
+                        output["write_lock_blocker"] = json!(blocker);
+                    }
+                    output
+                };
+                let requested_task =
+                    with_blocker(&task, task_for_agent_tool(&task, &graph.dependencies));
                 let current_tasks = if replacement_chain.is_empty() {
                     vec![requested_task.clone()]
                 } else {
                     replacement_chain
                         .iter()
                         .filter(|candidate| candidate.replacement_task_ids.is_empty())
-                        .map(|candidate| task_for_agent_tool(candidate, &[]))
+                        .map(|candidate| with_blocker(candidate, task_for_agent_tool(candidate, &[])))
                         .collect::<Vec<_>>()
                 };
                 let chain_values = replacement_chain
                     .iter()
-                    .map(|candidate| task_for_agent_tool(candidate, &[]))
+                    .map(|candidate| with_blocker(candidate, task_for_agent_tool(candidate, &[])))
                     .collect::<Vec<_>>();
                 let mut output = requested_task.clone();
                 if let Some(object) = output.as_object_mut() {
@@ -383,6 +398,14 @@ impl LocalTaskToolExecutor {
                     .first()
                     .ok_or_else(|| "created Task Graph contains no Tasks".to_string())?;
                 let mut output = task_for_agent_tool(task, &graph.dependencies);
+                let blockers = self
+                    .runtime
+                    .task_write_lock_blockers(&parent.owner_user_id, [task])
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if let Some(blocker) = blockers.get(&task.task_id) {
+                    output["write_lock_blocker"] = json!(blocker);
+                }
                 if task.status == LocalTaskStatus::Blocked {
                     let dependency = self
                         .dependency_graph_for_task(conversation_id, task.clone())
@@ -524,12 +547,18 @@ impl LocalTaskToolExecutor {
                     .ok_or_else(|| {
                         format!("Task Graph not found after dispatch: {}", graph.graph_id)
                     })?;
+                let blockers = self
+                    .runtime
+                    .task_write_lock_blockers(&parent.owner_user_id, &graph.tasks)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 batch_creation_value(
                     &graph,
                     &plan.bindings,
                     (!reused).then_some(&plan.diagnostics),
                     reused,
                     &auto_started_runs,
+                    &blockers,
                 )
             }
             RETRY_TASK_TOOL => {

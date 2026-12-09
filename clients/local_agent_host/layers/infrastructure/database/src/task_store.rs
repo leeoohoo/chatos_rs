@@ -11,12 +11,12 @@ use chatos_local_agent_ports::LocalTaskListFilter;
 use chatos_local_agent_protocol::{
     validate_identifier, CreateTaskGraphCommand, LocalAgentRunRecord,
     LocalMessageTaskGraphRunSummary, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskGraphPage,
-    LocalTaskRecord, LocalTaskStatus,
+    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker,
 };
 #[cfg(test)]
 use chatos_local_agent_protocol::{LocalTaskDependency, LocalTaskGraphStatus};
 use sqlx::{sqlite::SqliteRow, QueryBuilder, Row, Sqlite};
-use std::str::FromStr;
+use std::{collections::HashMap, str::FromStr};
 
 use super::task_result::{decode_result_gate, decode_result_summary};
 
@@ -284,6 +284,27 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             .into_iter()
             .map(decode_message_task_graph_run)
             .collect()
+    }
+
+    async fn task_write_lock_blockers(
+        &self,
+        owner_user_id: &str,
+        ready_task_ids: &[String],
+        now_unix_ms: i64,
+    ) -> Result<HashMap<String, LocalTaskWriteLockBlocker>, ClientStorageError> {
+        if ready_task_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut snapshot = self.pool.begin().await.db()?;
+        let blockers = super::task_lifecycle::task_write_lock_blockers(
+            &mut snapshot,
+            owner_user_id,
+            ready_task_ids,
+            now_unix_ms,
+        )
+        .await?;
+        snapshot.commit().await.db()?;
+        Ok(blockers)
     }
 
     async fn list_tasks_for_conversation(

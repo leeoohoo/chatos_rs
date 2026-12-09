@@ -721,8 +721,17 @@ pub struct LocalMessageTaskGraphRunSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LocalTaskWriteLockBlocker {
+    pub task_id: String,
+    pub title: String,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalMessageTaskGraphNode {
     pub task: LocalTaskRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_lock_blocker: Option<LocalTaskWriteLockBlocker>,
     #[serde(default)]
     pub latest_run: Option<LocalMessageTaskGraphRunSummary>,
     pub depth: u32,

@@ -294,7 +294,9 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                     )
                     : nil
             }
-            return try await mapTask(node.task, dependencies: dependencies)
+            var task = try await mapTask(node.task, dependencies: dependencies)
+            task.writeLockBlocker = node.writeLockBlocker
+            return task
         }
         let graphs = try await matchingGraphs(lookup: lookup, requiredTaskID: taskID)
         guard let graph = graphs.first(where: { graph in
@@ -528,6 +530,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                     )
                 }
             )
+            task.writeLockBlocker = node.writeLockBlocker
             task.prerequisiteTasks = task.prerequisiteTaskIDs.compactMap { taskID in
                 tasksByID[taskID].map {
                     MessageTaskReference(

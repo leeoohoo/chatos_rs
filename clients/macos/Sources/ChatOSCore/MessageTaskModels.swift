@@ -16,6 +16,17 @@ public struct MessageTaskLookup: Codable, Sendable, Equatable {
     }
 }
 
+public struct MessageTaskWriteLockBlocker: Decodable, Sendable, Equatable {
+    public let taskID: String
+    public let title: String
+    public let paused: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case taskID = "task_id"
+        case title, paused
+    }
+}
+
 public struct MessageTask: Identifiable, Sendable, Equatable {
     public let id: String
     public var title: String
@@ -37,6 +48,7 @@ public struct MessageTask: Identifiable, Sendable, Equatable {
     public var lastRunID: String?
     public var lastRunStatus: String?
     public var lastRun: MessageTaskLastRunSummary?
+    public var writeLockBlocker: MessageTaskWriteLockBlocker?
     public var parentTaskID: String?
     public var parentTask: MessageTaskReference?
     public var sourceRunID: String?

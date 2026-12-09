@@ -46,7 +46,8 @@ struct MessageTaskGraphNodeCard: View {
             Text(node.task.title)
                 .appFont(.system(size: scaledFont(13), weight: .semibold))
                 .lineLimit(2)
-            Text(dependencyBlockedDetail
+            Text(writeLockDetail
+                 ?? dependencyBlockedDetail
                  ?? currentActivity?.detail
                  ?? node.task.description
                  ?? node.task.objective
@@ -54,6 +55,7 @@ struct MessageTaskGraphNodeCard: View {
                 .appFont(.system(size: scaledFont(11)))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .help(writeLockDetail ?? "")
             HStack(spacing: scaled(6)) {
                 actionButton("过程", systemImage: "waveform.path.ecg", action: onOpenProcess)
                 actionButton(
@@ -62,7 +64,7 @@ struct MessageTaskGraphNodeCard: View {
                         ? "exclamationmark.triangle" : "doc.text.magnifyingglass",
                     action: onOpenDetail
                 )
-                actionButton("运行", systemImage: "clock.arrow.circlepath", action: onOpenRun)
+                actionButton("运行记录", systemImage: "clock.arrow.circlepath", action: onOpenRun)
                     .disabled(node.task.lastRunID == nil)
                 if node.task.isCancellableFromGraph {
                     Menu {
@@ -144,7 +146,8 @@ struct MessageTaskGraphNodeCard: View {
     }
 
     private var statusTitle: String {
-        if node.task.resultDisposition != nil
+        if node.task.writeLockBlocker != nil
+            || node.task.resultDisposition != nil
             || node.task.presentationStatus == .dependencyBlocked {
             return MessageTaskStatusPresentation.title(
                 for: node.task,
@@ -188,7 +191,8 @@ struct MessageTaskGraphNodeCard: View {
     }
 
     private var statusColor: Color {
-        if node.task.resultDisposition != nil
+        if node.task.writeLockBlocker != nil
+            || node.task.resultDisposition != nil
             || node.task.presentationStatus == .dependencyBlocked {
             return MessageTaskStatusPresentation.color(for: node.task)
         }
@@ -208,6 +212,12 @@ struct MessageTaskGraphNodeCard: View {
             }
         }
         return MessageTaskStatusPresentation.color(for: node.task)
+    }
+
+    private var writeLockDetail: String? {
+        MessageTaskStatusPresentation.writeLockDetail(for: node.task) {
+            model.localized($0, english: $1)
+        }
     }
 
     private var dependencyBlockedDetail: String? {

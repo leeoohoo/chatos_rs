@@ -583,6 +583,26 @@ async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
         .await
         .expect("start terminal Task")
         .expect("terminal Run");
+    sqlx::query(
+        "INSERT INTO local_task_followup_reviews \
+         (task_id, conversation_id, main_chat_run_id, review_message_id, state, reason, updated_at_unix_ms) \
+         VALUES ('terminal', 'conversation-terminal-locks', 'main-run-turn-terminal-locks', \
+                 'message-turn-terminal-locks', 'held', 'Pause', 2050)",
+    )
+    .execute(&storage.pool)
+    .await
+    .expect("hold terminal Task");
+    let candidates = ["writer-after-terminal".to_string(), "reader-after-terminal".to_string()];
+    let blockers = storage
+        .task_write_lock_blockers("user-1", &candidates, 2_100)
+        .await
+        .expect("project lock projection");
+    assert_eq!(blockers.len(), 1);
+    assert_eq!(blockers["writer-after-terminal"], LocalTaskWriteLockBlocker {
+        task_id: "terminal".to_string(),
+        title: "terminal".to_string(),
+        paused: true,
+    });
     assert!(storage
         .start_next_task_run_for_graph(
             "user-1",
@@ -618,6 +638,11 @@ async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
         )
         .await
         .expect("cancel terminal Run");
+    assert!(storage
+        .task_write_lock_blockers("user-1", &candidates, 2_300)
+        .await
+        .expect("project lock projection after cancellation")
+        .is_empty());
     let writer = storage
         .start_next_task_run_for_graph(
             "user-1",

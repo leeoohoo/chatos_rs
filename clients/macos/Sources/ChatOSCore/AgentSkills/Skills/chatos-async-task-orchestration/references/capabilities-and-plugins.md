@@ -8,9 +8,9 @@ For the common uncertain-defect graph, keep authority phase-specific:
 - `fix`: `CodeMaintainerWrite` and, when focused commands are required, `TerminalController`; do not carry an observation Plugin merely because another phase needs it.
 - `verify`: the observation and command capabilities required to independently exercise the repaired behavior; no `CodeMaintainerWrite`.
 
-- `CodeMaintainerRead`: inspect and search project files.
+- `CodeMaintainerRead`: inspect and search project files. Use `project_git_snapshot` for HEAD, recent local commits and working-tree changes, and `project_git_diff` for the diff of a current change.
 - `CodeMaintainerWrite`: create, modify, or delete project files; read access is added by policy.
-- `TerminalController`: commands, dependency tools, Git, tests, type checks, builds, or runtime verification; read access is added by policy.
+- `TerminalController`: commands such as dependency tools, tests, builds, or checks without a suitable scoped tool. It takes a project-wide write lock, including during a task pause. Use project reads and browser page or network observation for read-only version triage whenever they cover the evidence.
 - Requirement Survey capabilities: inspect or create structured requirement surveys when present in the schema.
 - `Notepad`: read or write durable notes only when the user explicitly asks to record/save in Notepad, or identifies an existing note as Task input. For an optional selection, copy the exact authorizing phrase into `notepad_user_request_quote`; never paraphrase or cite generic task text. Never select it for scratch work, internal plans, generic persistence, cross-Task convenience, or as a fallback for a Plugin deliverable.
 

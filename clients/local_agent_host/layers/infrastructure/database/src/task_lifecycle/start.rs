@@ -26,47 +26,23 @@ pub(super) async fn start_next_task_run(
         propagate_blocked(connection, &owner_graph, now_unix_ms).await?;
         unlock_satisfied(connection, &owner_graph, now_unix_ms).await?;
     }
-    let candidates = sqlx::query(
+    let sql = format!(
         "SELECT t.task_id, t.graph_id, g.owner_user_id, t.profile_key, \
          t.model_config_ref, t.model_config_revision, t.capability_policy_revision, \
          t.input_json, t.max_iterations, t.version, \
-         CASE \
-           WHEN source_conversation.resource_kind = 'project' \
-             AND source_conversation.resource_id IS NOT NULL \
-             THEN 'project:' || source_conversation.resource_id \
-           WHEN turn_conversation.resource_kind = 'project' \
-             AND turn_conversation.resource_id IS NOT NULL \
-             THEN 'project:' || turn_conversation.resource_id \
-           WHEN source_conversation.conversation_id IS NOT NULL \
-             THEN 'conversation:' || source_conversation.conversation_id \
-           WHEN turn_conversation.conversation_id IS NOT NULL \
-             THEN 'conversation:' || turn_conversation.conversation_id \
-           ELSE g.source_entity_type || ':' || g.source_entity_id \
-         END AS write_scope_key FROM local_tasks t \
-         JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         LEFT JOIN local_conversations source_conversation \
-           ON g.source_entity_type = 'conversation' \
-          AND source_conversation.conversation_id = g.source_entity_id \
-         LEFT JOIN local_conversation_turns source_turn \
-           ON g.source_entity_type = 'conversation_turn' \
-          AND source_turn.turn_id = g.source_entity_id \
-         LEFT JOIN local_conversations turn_conversation \
-           ON turn_conversation.conversation_id = source_turn.conversation_id \
+         {TASK_WRITE_SCOPE_FROM} \
          WHERE g.owner_user_id = ? AND (? IS NULL OR t.graph_id = ?) \
-         AND t.status = 'ready' AND t.active_run_id IS NULL \
-         AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-           WHERE f.task_id = t.task_id AND f.state = 'held') \
-         AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
-              OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?) \
-         ORDER BY t.created_at_unix_ms, t.task_id",
-    )
-    .bind(owner_user_id)
-    .bind(graph_id)
-    .bind(graph_id)
-    .bind(now_unix_ms)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
+         {READY_TO_START} \
+         ORDER BY t.created_at_unix_ms, t.task_id"
+    );
+    let candidates = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(owner_user_id)
+        .bind(graph_id)
+        .bind(graph_id)
+        .bind(now_unix_ms)
+        .fetch_all(&mut *connection)
+        .await
+        .db()?;
     let active_write_scopes = active_write_scopes(connection, owner_user_id).await?;
     let mut candidate = None;
     for row in candidates {
@@ -77,10 +53,7 @@ pub(super) async fn start_next_task_run(
             .map_err(ClientStorageError::InvalidState)?;
         let scope_key: String = row.try_get("write_scope_key").db()?;
         let blocked = write_scope.as_ref().is_some_and(|paths| {
-            active_write_scopes.iter().any(|active| {
-                active.scope_key == scope_key
-                    && local_task_write_scope_overlap(paths, &active.paths).is_some()
-            })
+            find_write_lock_blocker(&active_write_scopes, &scope_key, paths).is_some()
         });
         if !blocked {
             candidate = Some(row);

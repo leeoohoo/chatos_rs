@@ -6,8 +6,9 @@ use chatos_local_agent_ports::{ClientStorageError, IdempotentCommand, LocalTaskL
 use chatos_local_agent_protocol::{
     CancelTaskCommand, CreateTaskGraphCommand, GetTaskRunsCommand, HostCommand, HostResult,
     ListTaskGraphsCommand, LocalAgentRunRecord, LocalTaskGraph, LocalTaskGraphPage,
-    LocalTaskRecord, RestartTaskCommand, RetryTaskCommand,
+    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker, RestartTaskCommand, RetryTaskCommand,
 };
+use std::collections::HashMap;
 use uuid::Uuid;
 
 impl LocalAgentRuntime {
@@ -98,6 +99,22 @@ impl LocalAgentRuntime {
             runs.push(run);
         }
         Ok(runs)
+    }
+
+    pub async fn task_write_lock_blockers<'a>(
+        &self,
+        owner_user_id: &str,
+        tasks: impl IntoIterator<Item = &'a LocalTaskRecord>,
+    ) -> Result<HashMap<String, LocalTaskWriteLockBlocker>, LocalAgentRuntimeError> {
+        let ready_task_ids = tasks
+            .into_iter()
+            .filter(|task| task.status == LocalTaskStatus::Ready && task.active_run_id.is_none())
+            .map(|task| task.task_id.clone())
+            .collect::<Vec<_>>();
+        Ok(self
+            .store
+            .task_write_lock_blockers(owner_user_id, &ready_task_ids, self.now()?)
+            .await?)
     }
 
     pub async fn list_tasks_for_conversation(
