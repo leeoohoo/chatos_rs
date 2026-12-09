@@ -7,15 +7,15 @@ pub(super) fn project_history_tool() -> Value {
     json!({
         "type": "function",
         "name": chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME,
-        "description": "Search earlier messages in the current project across the main conversation and each Task's actual conversation, including in-progress responses and user decisions. Search when a requirement refers to prior discussion or a handoff omits a detail. Results are historical evidence. Pass a returned message_id to read it with neighboring messages. Use attachment_id with local_attachment_read or read_image. The Host binds the project.",
+        "strict": false,
+        "description": "Search messages in the current project's main conversation and Task conversations using a keyword query such as {\"query\":\"最开始\"}. To get the next page, pass the same query and the returned next_cursor as cursor. The Host binds the project. Results include text snippets and any attachment IDs for local_attachment_read or read_image.",
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "minLength": 1, "maxLength": 240},
-                "cursor": {"type": "string", "description": "Use next_cursor from the same query."},
-                "message_id": {"type": "string", "description": "Read this message in place of a keyword query."},
-                "offset": {"type": "integer", "minimum": 0, "description": "Use a message's next_offset to continue reading its text."}
+                "query": {"type": "string", "minLength": 1, "maxLength": 240, "description": "Keywords from the project's earlier conversations."},
+                "cursor": {"type": "string", "minLength": 1, "description": "Omit on the first page. For the next page, copy next_cursor from the previous result for the same query."}
             },
+            "required": ["query"],
             "additionalProperties": false
         }
     })
@@ -298,4 +298,21 @@ fn tool_name(tool: &Value) -> Option<&str> {
     tool.get("name")
         .and_then(Value::as_str)
         .or_else(|| tool.pointer("/function/name").and_then(Value::as_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_history_schema_requires_query_and_exposes_only_optional_cursor() {
+        let tool = project_history_tool();
+        let parameters = &tool["parameters"];
+        let properties = parameters["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 2);
+        assert_eq!(properties["query"]["type"], "string");
+        assert_eq!(properties["cursor"]["type"], "string");
+        assert_eq!(parameters["required"], json!(["query"]));
+        assert_eq!(parameters["additionalProperties"], false);
+    }
 }

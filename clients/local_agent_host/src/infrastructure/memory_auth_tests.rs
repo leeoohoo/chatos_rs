@@ -79,6 +79,30 @@ impl AssertionServer {
                     ("200 OK", json!({"token":"renewed-token"}), "")
                 } else if authorization != format!("Bearer {expected_token}") {
                     ("401 Unauthorized", json!({"error":"expired"}), "")
+                } else if path == "/api/memory/project-history/search" {
+                    let lookup: ProjectHistoryQuery =
+                        serde_json::from_value(body["lookup"].clone()).unwrap();
+                    lookup.validate().unwrap();
+                    assert_eq!(body["project_id"], "first");
+                    assert_eq!(body["runtime_context_assertion"], "signed-assertion");
+                    assert_eq!(lookup.query.as_deref(), Some("最开始"));
+                    let page = if let Some(cursor) = lookup.cursor.as_deref() {
+                        assert_eq!(cursor, "next-page");
+                        json!({"messages":[
+                            {"message_id":"page-two","source":"task","task_id":"older-task",
+                             "role":"user","created_at":"2026-12-09T06:59:00Z",
+                             "text":"最开始的另一条任务消息","attachments":[]}
+                        ],"next_cursor":null})
+                    } else {
+                        json!({"messages":[
+                            {"message_id":"main-message","source":"conversation","role":"user",
+                             "created_at":"2026-12-09T07:00:00Z","text":"最开始的主会话","attachments":[]},
+                            {"message_id":"task-message","source":"task","task_id":"older-task",
+                             "role":"assistant","created_at":"2026-12-09T07:01:00Z","text":"最开始的任务",
+                             "attachments":[{"attachment_id":"older-image","display_name":"old.png","media_type":"image/png"}]}
+                        ],"next_cursor":"next-page"})
+                    };
+                    ("200 OK", page, "")
                 } else if path.starts_with("/api/memory/") {
                     expected_token = "rotated-token";
                     (
@@ -113,6 +137,75 @@ impl AssertionServer {
             thread: Some(thread),
         }
     }
+}
+
+#[tokio::test]
+async fn project_history_calls_the_assertion_service_and_reads_remote_messages() {
+    let server = AssertionServer::start();
+    let store = Arc::new(
+        chatos_client_storage::SqliteClientStorage::connect_memory()
+            .await
+            .unwrap(),
+    );
+    let services = LocalMemoryRuntimeConfig::new(
+        format!("{}/api/memory", server.base_url),
+        "chatos",
+        Duration::from_secs(2),
+    )
+    .with_access_token(Some("renewed-token".into()))
+    .build_services(store, "owner-1")
+    .unwrap();
+    let result = services
+        .project_history
+        .search(
+            "owner-1",
+            "first",
+            "jiguli",
+            "client-agent:agent:jiguli",
+            ProjectHistoryQuery {
+                query: Some("最开始".into()),
+                message_id: None,
+                cursor: None,
+                offset: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["messages"][0]["source"], "conversation");
+    assert_eq!(result["messages"][1]["task_id"], "older-task");
+    assert_eq!(
+        result["messages"][1]["attachments"][0]["attachment_id"],
+        "older-image"
+    );
+    assert!(result.get("coverage").is_none());
+    let cursor = result["next_cursor"].as_str().unwrap();
+    let next = services
+        .project_history
+        .search(
+            "owner-1",
+            "first",
+            "jiguli",
+            "client-agent:agent:jiguli",
+            ProjectHistoryQuery {
+                query: Some("最开始".into()),
+                message_id: None,
+                cursor: Some(cursor.into()),
+                offset: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(next["messages"][0]["message_id"], "page-two");
+    assert!(next["next_cursor"].is_null());
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].0, "/api/local/runtime-context-assertions");
+    assert_eq!(requests[0].2["operation"], PROJECT_HISTORY_OPERATION);
+    assert_eq!(requests[0].2["project_id"], "first");
+    assert_eq!(requests[1].0, "/api/memory/project-history/search");
+    assert_eq!(requests[1].2["lookup"]["query"], "最开始");
+    assert_eq!(requests[3].2["lookup"]["cursor"], cursor);
+    assert_eq!(requests[3].2["lookup"]["query"], "最开始");
 }
 
 impl Drop for AssertionServer {

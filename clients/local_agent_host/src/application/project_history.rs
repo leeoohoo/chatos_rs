@@ -23,9 +23,7 @@ pub(super) struct LocalProjectHistoryTool {
 
 impl LocalProjectHistoryTool {
     async fn read(&self, invocation: &LocalAgentToolInvocationRecord) -> Result<Value, String> {
-        let query: ProjectHistoryQuery = serde_json::from_value(invocation.arguments.clone())
-            .map_err(|error| format!("invalid project history input: {error}"))?;
-        query.validate().map_err(str::to_owned)?;
+        let query = parse_tool_lookup(&invocation.arguments)?;
         let run = self
             .runtime
             .get_run_for_host_worker(&invocation.run_id)
@@ -43,6 +41,31 @@ impl LocalProjectHistoryTool {
             .search(&run.owner_user_id, project, &agent_id, &thread, query)
             .await
     }
+}
+
+fn parse_tool_lookup(arguments: &Value) -> Result<ProjectHistoryQuery, String> {
+    let legacy: ProjectHistoryQuery = serde_json::from_value(arguments.clone())
+        .map_err(|error| format!("invalid project history input: {error}"))?;
+    // Durable calls created with the old schema may still carry empty fields.
+    if legacy
+        .message_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+        || legacy.offset.unwrap_or(0) != 0
+    {
+        return Err("search_project_history accepts query and an optional search cursor".into());
+    }
+    let query = legacy
+        .query
+        .ok_or("search_project_history requires a query keyword string")?;
+    let lookup = ProjectHistoryQuery {
+        query: Some(query),
+        message_id: None,
+        cursor: legacy.cursor.filter(|cursor| !cursor.trim().is_empty()),
+        offset: None,
+    };
+    lookup.validate().map_err(str::to_owned)?;
+    Ok(lookup)
 }
 
 #[async_trait]
@@ -89,4 +112,42 @@ fn memory_identity(run: &LocalAgentRunRecord) -> Result<(String, String), String
         _ => return Err("project history is unavailable in this profile".into()),
     };
     Ok((agent_id.into(), thread))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_tool_accepts_query_and_old_calls_with_empty_padding() {
+        let lookup = parse_tool_lookup(&json!({
+            "query":"最开始", "message_id":"", "cursor":"", "offset":0
+        }))
+        .unwrap();
+        assert_eq!(lookup.query.as_deref(), Some("最开始"));
+        assert_eq!(
+            (lookup.message_id, lookup.cursor, lookup.offset),
+            (None, None, None)
+        );
+
+        let simple = parse_tool_lookup(&json!({"query":"最开始"})).unwrap();
+        assert_eq!(simple.query.as_deref(), Some("最开始"));
+        let next = parse_tool_lookup(&json!({"query":"最开始","cursor":"next-page"})).unwrap();
+        assert_eq!(next.cursor.as_deref(), Some("next-page"));
+    }
+
+    #[test]
+    fn history_tool_rejects_message_ids_offsets_and_model_project_ids() {
+        for arguments in [
+            json!({"query":"","message_id":"","cursor":"","offset":0}),
+            json!({"query":"keyword","message_id":"old-message"}),
+            json!({"message_id":"old-message"}),
+            json!({"query":"keyword","offset":2}),
+            json!({"cursor":"next"}),
+            json!({"message_id":"old-message","cursor":"next"}),
+            json!({"query":"keyword","project_id":"different-project"}),
+        ] {
+            assert!(parse_tool_lookup(&arguments).is_err(), "{arguments}");
+        }
+    }
 }

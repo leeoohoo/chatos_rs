@@ -128,6 +128,7 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
     for (task, history_mode) in [
         (false, None),
         (true, None),
+        (false, Some("project-1")),
         (true, Some("project-1")),
         (true, Some("other-project")),
     ] {
@@ -216,7 +217,12 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                     tool_calls: vec![LocalAgentToolCall {
                         call_id: "search-history-call".into(),
                         tool_name: SEARCH_PROJECT_HISTORY_TOOL_NAME.into(),
-                        arguments: json!({"query":"只在旧任务里出现的截图"}),
+                        arguments: json!({
+                            "query":"只在旧任务里出现的截图",
+                            "message_id":"",
+                            "cursor":"",
+                            "offset":0
+                        }),
                         side_effecting: false,
                         requires_approval: false,
                     }],
