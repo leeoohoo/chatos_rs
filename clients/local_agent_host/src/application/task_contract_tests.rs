@@ -29,22 +29,25 @@ async fn requirement_quote_must_come_from_the_authoritative_user_message() {
 #[tokio::test]
 async fn model_supplied_source_message_id_is_ignored_and_rebound() {
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
-    let mut call = invocation(json!({
-        "requirements": [{
-            "requirement_id":"R1",
-            "source_message_id":"forged-message",
-            "source_quote":"plan this",
-            "interpreted_requirement":"Return an observable configuration report",
-            "requires_change":false
-        }],
-        "title":"Inspect",
-        "objective":"Read configuration",
-        "expected_outputs":["[R1] Configuration report"],
-        "acceptance_criteria":["[R1] Report cites source evidence"],
-        "requires_execution":false,
-        "enabled_builtin_kinds":["CodeMaintainerRead"]
-    }));
-    call.tool_name = CREATE_TASK_TOOL.into();
+    let call = LocalAgentToolInvocationRecord {
+        tool_name: CREATE_TASK_TOOL.into(),
+        arguments: json!({
+            "requirements": [{
+                "requirement_id":"R1",
+                "source_message_id":"forged-message",
+                "source_quote":"plan this",
+                "interpreted_requirement":"Return an observable configuration report",
+                "requires_change":false
+            }],
+            "title":"Inspect",
+            "objective":"Read configuration",
+            "expected_outputs":["Configuration report"],
+            "acceptance_criteria":["Report cites source evidence"],
+            "requires_execution":false,
+            "enabled_builtin_kinds":["CodeMaintainerRead"]
+        }),
+        ..invocation(json!({}))
+    };
     assert!(matches!(
         executor.execute_tool(&call).await.unwrap(),
         LocalAgentToolOutcome::Succeeded { .. }
@@ -58,6 +61,15 @@ async fn model_supplied_source_message_id_is_ignored_and_rebound() {
     assert_eq!(
         graph.tasks[0].input["requirements"][0]["source_message_id"],
         "message-1"
+    );
+    assert_eq!(graph.tasks[0].input["requirement_refs"], json!(["R1"]));
+    assert_eq!(
+        graph.tasks[0].input["expected_outputs"],
+        json!(["Configuration report"])
+    );
+    assert_eq!(
+        graph.tasks[0].input["acceptance_criteria"],
+        json!(["Report cites source evidence"])
     );
 }
 
@@ -249,7 +261,7 @@ async fn confirmed_requirement_plan_is_an_authoritative_quote_source() {
         }));
         call.tool_name = CREATE_TASK_TOOL.into();
         if selected {
-            call.arguments["confirmed_plan_ref"] = json!({"plan_id":"plan-1","revision":1});
+            call.arguments["use_confirmed_plan"] = json!(true);
         }
         let expected = match (confirmed_at, selected) {
             (Some(_), true) => "requires its source conversation",

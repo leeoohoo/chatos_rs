@@ -314,15 +314,22 @@ async fn creating_tasks_from_a_plan_requires_the_exact_confirmed_revision() {
     let plan = json!({"plan_id":"plan-1", "revision":7, "confirmed_at_unix_ms":1000});
     let runtime = runtime_with_parent_requirement_plan(Some(plan)).await;
     let turn = runtime.get_run_for_host_worker("parent-run").await.unwrap().unwrap();
-    assert_eq!(confirmed_plan_reference(&turn, None).unwrap(), None);
+    assert_eq!(confirmed_plan_reference(&turn, false, None).unwrap(), None);
     let exact = ConfirmedPlanRef { plan_id: "plan-1".into(), revision: 7 };
     let stale = ConfirmedPlanRef { revision: 6, ..exact.clone() };
-    assert!(confirmed_plan_reference(&turn, Some(stale)).is_err());
-    assert_eq!(confirmed_plan_reference(&turn, Some(exact.clone())).unwrap(), Some(exact.clone()));
+    assert!(confirmed_plan_reference(&turn, false, Some(stale)).is_err());
+    assert_eq!(
+        confirmed_plan_reference(&turn, false, Some(exact.clone())).unwrap(),
+        Some(exact.clone())
+    );
+    assert_eq!(
+        confirmed_plan_reference(&turn, true, None).unwrap(),
+        Some(exact.clone())
+    );
 
     let mut resumed = turn;
     resumed.input["requirement_plan_binding"] = json!({"confirmed_for_this_run":true});
-    assert_eq!(confirmed_plan_reference(&resumed, None).unwrap(), Some(exact));
+    assert_eq!(confirmed_plan_reference(&resumed, false, None).unwrap(), Some(exact));
 }
 
 #[tokio::test]
@@ -1462,10 +1469,21 @@ fn task_model_definitions_are_host_owned_and_closed() {
         .find(|tool| tool["name"] == CREATE_TASKS_TOOL)
         .expect("create_tasks definition");
     assert!(!names.contains(&DECIDE_TASK_ROUTE_TOOL));
-    assert_eq!(
-        create["parameters"]["properties"]["confirmed_plan_ref"],
-        create_many["parameters"]["properties"]["confirmed_plan_ref"]
-    );
+    let single_properties = &create["parameters"]["properties"];
+    let graph_properties = &create_many["parameters"]["properties"];
+    let graph_task_properties = &graph_properties["tasks"]["items"]["properties"];
+    for properties in [single_properties, graph_properties] {
+        assert!(properties.get("confirmed_plan_ref").is_none());
+        assert_eq!(properties["use_confirmed_plan"]["type"], "boolean");
+    }
+    for properties in [single_properties, graph_task_properties] {
+        assert!(properties.get("input_payload").is_none());
+        assert!(properties.get("priority").is_none());
+        assert!(properties.get("external_mcp_config_ids").is_none());
+        let schedule = &properties["schedule"]["properties"];
+        assert_eq!(schedule.as_object().unwrap().len(), 1);
+        assert_eq!(schedule["run_at"]["type"], "string");
+    }
     assert_eq!(
         create_many["parameters"]["properties"]["tasks"]["maxItems"],
         50

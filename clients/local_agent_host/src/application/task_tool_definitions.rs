@@ -87,7 +87,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CREATE_TASK_TOOL,
-            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, expected outputs, and acceptance criteria. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
+            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, expected outputs, and acceptance criteria. Write outputs and acceptance criteria as plain text. The Host binds all supplied requirements directly to the Task. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -102,7 +102,7 @@ pub fn task_model_tools() -> Vec<Value> {
                         "default": "deliver_plan",
                         "description": "For task_kind=planning, use deliver_plan when the user's requested outcome is the plan itself; confirmation then closes the workflow without creating a delivery Task. Use execute_plan only when the user already requested implementation or another durable action after confirmation. Ignored for execution Tasks."
                     },
-                    "confirmed_plan_ref": confirmed_plan_ref_schema(),
+                    "use_confirmed_plan": use_confirmed_plan_schema(),
                     "requirements": task_requirements_schema(),
                     "title": {"type": "string", "minLength": 1, "description": "Optional display title. The Host uses the first line of the objective by default."},
                     "objective": {"type": "string", "minLength": 1},
@@ -112,8 +112,6 @@ pub fn task_model_tools() -> Vec<Value> {
                     "description": task_description_schema(),
                     "context_summary": task_context_summary_schema("Omit when no prior context is needed."),
                     "attachment_refs": task_attachment_refs_schema(),
-                    "input_payload": {},
-                    "priority": {"type": "integer"},
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -128,12 +126,6 @@ pub fn task_model_tools() -> Vec<Value> {
                     "git_evidence": git_evidence_schema(),
                     "enabled_builtin_kinds": builtin_kind_selection_schema(),
                     "notepad_user_request_quote": notepad_user_request_quote_schema(),
-                    "external_mcp_config_ids": {
-                        "type": "array",
-                        "maxItems": 0,
-                        "items": {"type": "string"},
-                        "description": "External MCP configurations are only selectable when the current Agent binding exposes them."
-                    },
                     "plugin_hints": plugin_hints_schema(),
                     "owned_paths": task_owned_paths_schema(),
                     "prerequisite_task_ids": prerequisite_task_ids_schema(),
@@ -151,7 +143,7 @@ pub fn task_model_tools() -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "confirmed_plan_ref": confirmed_plan_ref_schema(),
+                    "use_confirmed_plan": use_confirmed_plan_schema(),
                     "requirements": task_requirements_schema(),
                     "supersedes_task_ids": supersedes_task_ids_schema(),
                     "graph_goal": {"type": "string", "minLength": 1, "maxLength": 8000},
@@ -170,6 +162,7 @@ pub fn task_model_tools() -> Vec<Value> {
                         "type": "array",
                         "minItems": 2,
                         "maxItems": 50,
+                        "description": "Prefix each expected_outputs and acceptance_criteria entry with one or more defined requirement markers such as [R1]. The Host derives each graph Task's requirement bindings from these markers.",
                         "items": create_task_item_schema()
                     }
                 },
@@ -259,7 +252,7 @@ fn task_requirements_schema() -> Value {
             "required": ["requirement_id", "source_quote", "interpreted_requirement", "requires_change"],
             "additionalProperties": false
         },
-        "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Prefix every expected_outputs and acceptance_criteria entry with one or more defined markers such as [R1]. The Host derives each graph Task's requirement bindings from those markers. Assign each change requirement to at least one execution Task with write capability."
+        "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Assign each change requirement to at least one execution Task with write capability."
     })
 }
 
@@ -304,16 +297,10 @@ fn verification_contract_schema() -> Value {
     })
 }
 
-fn confirmed_plan_ref_schema() -> Value {
+fn use_confirmed_plan_schema() -> Value {
     json!({
-        "type": "object",
-        "description": "Select the exact confirmed plan only when the user requests work from it. Omit for independent work. The Host supplies the reference automatically when resuming after the user confirms a plan for execution.",
-        "properties": {
-            "plan_id": {"type": "string", "minLength": 1},
-            "revision": {"type": "integer", "minimum": 1}
-        },
-        "required": ["plan_id", "revision"],
-        "additionalProperties": false
+        "type": "boolean",
+        "description": "Set to true when the user requests execution of the confirmed plan available to this turn. The Host binds its exact revision. Omit for independent work or when resuming after confirmation."
     })
 }
 
@@ -419,8 +406,6 @@ fn create_task_item_schema() -> Value {
             "description": task_description_schema(),
             "context_summary": task_context_summary_schema("If no prior context is needed, state that explicitly."),
             "attachment_refs": task_attachment_refs_schema(),
-            "input_payload": {},
-            "priority": {"type": "integer"},
             "tags": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -432,11 +417,6 @@ fn create_task_item_schema() -> Value {
             "git_evidence": git_evidence_schema(),
             "enabled_builtin_kinds": builtin_kind_selection_schema(),
             "notepad_user_request_quote": notepad_user_request_quote_schema(),
-            "external_mcp_config_ids": {
-                "type": "array",
-                "maxItems": 0,
-                "items": {"type": "string"}
-            },
             "plugin_hints": plugin_hints_schema(),
             "owned_paths": task_owned_paths_schema(),
             "notification_milestone": notification_milestone_schema(),
@@ -490,11 +470,10 @@ fn task_schedule_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "mode": {"type": "string", "enum": ["manual", "once", "interval", "contact_async"]},
-            "run_at": {"type": "string", "description": "Optional RFC 3339 time at which this Task may start."},
-            "interval_seconds": {"type": "integer", "minimum": 1}
+            "run_at": {"type": "string", "description": "RFC 3339 time at which this Task may start."}
         },
+        "required": ["run_at"],
         "additionalProperties": false,
-        "description": "Optional scheduling request. Main Chat Tasks retain contact_async behavior; a supplied run_at delays execution."
+        "description": "Supply this only when the user requests a later start."
     })
 }

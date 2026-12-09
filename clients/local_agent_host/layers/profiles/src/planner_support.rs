@@ -74,6 +74,27 @@ pub(super) fn main_chat_scoped_tools(mut tools: Vec<Value>, input: &Value) -> Ve
         });
     }
     tools.retain(|tool| tool_name(tool) != Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME));
+    let can_select_confirmed_plan = input
+        .pointer("/requirement_plan/confirmed_at_unix_ms")
+        .and_then(Value::as_i64)
+        .is_some()
+        && input.pointer("/requirement_plan_binding/confirmed_for_this_run")
+            != Some(&Value::Bool(true));
+    if !can_select_confirmed_plan {
+        for tool in tools.iter_mut().filter(|tool| {
+            matches!(
+                tool_name(tool),
+                Some("create_task" | "create_tasks_with_prerequisites")
+            )
+        }) {
+            if let Some(properties) = tool
+                .pointer_mut("/parameters/properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.remove("use_confirmed_plan");
+            }
+        }
+    }
     tools
 }
 
@@ -106,7 +127,10 @@ fn merge_task_selection_schema(local: &mut Value, controlled: &Value) {
         "plugin_hints",
         "thinking_level",
     ] {
-        if let Some(schema) = controlled_properties.get(key) {
+        if let Some(schema) = controlled_properties.get(key).filter(|schema| {
+            key != "external_mcp_config_ids"
+                || schema.get("maxItems").and_then(Value::as_u64) != Some(0)
+        }) {
             local_properties.insert(key.to_string(), schema.clone());
         }
     }

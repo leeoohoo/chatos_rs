@@ -285,8 +285,12 @@ impl LocalTaskToolExecutor {
                 let mut args: CreateTaskArgs = serde_json::from_value(invocation.arguments.clone())
                     .map_err(|error| format!("invalid create_task input: {error}"))?;
                 if args.task_kind == TaskKind::Execution {
-                    args.confirmed_plan_ref = confirmed_plan_reference(&parent, args.confirmed_plan_ref)?;
-                } else if args.confirmed_plan_ref.is_some() {
+                    args.confirmed_plan_ref = confirmed_plan_reference(
+                        &parent,
+                        args.use_confirmed_plan,
+                        args.confirmed_plan_ref,
+                    )?;
+                } else if args.use_confirmed_plan || args.confirmed_plan_ref.is_some() {
                     return Err("A confirmed execution plan belongs to execution tasks".into());
                 }
                 validate_task_context_package(
@@ -327,6 +331,7 @@ impl LocalTaskToolExecutor {
                         requirement_refs: requirement_refs.iter().map(String::as_str).collect(),
                         expected_outputs: &args.expected_outputs,
                         acceptance_criteria: &args.acceptance_criteria,
+                        requires_requirement_markers: false,
                         requires_execution,
                         enabled_builtin_kinds: &args.enabled_builtin_kinds,
                         plugin_hints: &args.plugin_hints,
@@ -399,7 +404,11 @@ impl LocalTaskToolExecutor {
                     serde_json::from_value(invocation.arguments.clone()).map_err(|error| {
                         format!("invalid create_tasks_with_prerequisites input: {error}")
                     })?;
-                args.confirmed_plan_ref = confirmed_plan_reference(&parent, args.confirmed_plan_ref)?;
+                args.confirmed_plan_ref = confirmed_plan_reference(
+                    &parent,
+                    args.use_confirmed_plan,
+                    args.confirmed_plan_ref,
+                )?;
                 let source_message = source_user_message(&parent);
                 for task in &mut args.tasks {
                     validate_task_context_package(
@@ -443,6 +452,7 @@ impl LocalTaskToolExecutor {
                             .collect(),
                         expected_outputs: &task.expected_outputs,
                         acceptance_criteria: &task.acceptance_criteria,
+                        requires_requirement_markers: true,
                         requires_execution: task.requires_execution,
                         enabled_builtin_kinds: &task.enabled_builtin_kinds,
                         plugin_hints: &task.plugin_hints,
@@ -764,6 +774,8 @@ struct CreateTaskArgs {
     #[serde(default)]
     task_kind: TaskKind,
     #[serde(default)]
+    use_confirmed_plan: bool,
+    #[serde(default)]
     confirmed_plan_ref: Option<ConfirmedPlanRef>,
     #[serde(default)]
     after_plan_confirmation: AfterPlanConfirmation,
@@ -859,6 +871,8 @@ enum AfterPlanConfirmation {
 #[serde(deny_unknown_fields)]
 struct CreateTasksArgs {
     #[serde(default)]
+    use_confirmed_plan: bool,
+    #[serde(default)]
     confirmed_plan_ref: Option<ConfirmedPlanRef>,
     requirements: Vec<TaskRequirement>,
     graph_goal: String,
@@ -881,11 +895,12 @@ struct ConfirmedPlanRef {
 
 fn confirmed_plan_reference(
     parent: &LocalAgentRunRecord,
+    use_confirmed_plan: bool,
     requested: Option<ConfirmedPlanRef>,
 ) -> Result<Option<ConfirmedPlanRef>, String> {
     let resumed = parent.input.pointer("/requirement_plan_binding/confirmed_for_this_run")
         == Some(&Value::Bool(true));
-    if requested.is_none() && !resumed {
+    if !use_confirmed_plan && requested.is_none() && !resumed {
         return Ok(None);
     }
     let plan = &parent.input["requirement_plan"];

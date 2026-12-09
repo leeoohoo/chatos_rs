@@ -159,6 +159,35 @@ fn pending_draft_keeps_survey_and_task_tools_for_independent_requests() {
 }
 
 #[test]
+fn task_tools_only_offer_plan_selection_when_the_host_needs_it() {
+    let tools = ["create_task", "create_tasks_with_prerequisites"]
+        .into_iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "parameters": {"properties": {"use_confirmed_plan": {"type": "boolean"}}}
+            })
+        })
+        .collect::<Vec<_>>();
+    for (input, selectable) in [
+        (json!({}), false),
+        (json!({"requirement_plan": {"confirmed_at_unix_ms": 42}}), true),
+        (json!({
+            "requirement_plan": {"confirmed_at_unix_ms": 42},
+            "requirement_plan_binding": {"confirmed_for_this_run": true}
+        }), false),
+    ] {
+        let scoped = main_chat_scoped_tools(tools.clone(), &input);
+        for tool in scoped {
+            assert_eq!(
+                tool.pointer("/parameters/properties/use_confirmed_plan").is_some(),
+                selectable
+            );
+        }
+    }
+}
+
+#[test]
 fn pending_followup_candidates_keep_task_tools_available() {
     let tools = vec![
         json!({"name": "list_tasks"}),
@@ -969,7 +998,7 @@ fn local_tool_definitions_replace_control_plane_copies() {
 
 #[test]
 fn local_task_tools_keep_request_scoped_plugin_and_external_mcp_choices() {
-    let controlled = vec![json!({
+    let mut controlled = vec![json!({
         "type": "function",
         "name": "create_task",
         "parameters": {
@@ -996,14 +1025,13 @@ fn local_task_tools_keep_request_scoped_plugin_and_external_mcp_choices() {
             "type": "object",
             "properties": {
                 "title": {"type": "string"},
-                "plugin_hints": {"type": "array", "maxItems": 0},
-                "external_mcp_config_ids": {"type": "array", "maxItems": 0}
+                "plugin_hints": {"type": "array", "maxItems": 0}
             },
             "additionalProperties": false
         }
     })];
 
-    let merged = merge_local_tools(controlled, &local, &[]).expect("merge Task schema");
+    let merged = merge_local_tools(controlled.clone(), &local, &[]).expect("merge Task schema");
 
     assert_eq!(merged.len(), 1);
     assert_eq!(
@@ -1018,6 +1046,13 @@ fn local_task_tools_keep_request_scoped_plugin_and_external_mcp_choices() {
         merged[0].pointer("/parameters/additionalProperties"),
         Some(&json!(false))
     );
+
+    controlled[0]["parameters"]["properties"]["external_mcp_config_ids"]["maxItems"] = json!(0);
+    let merged =
+        merge_local_tools(controlled, &local, &[]).expect("merge Task schema without MCP choices");
+    assert!(merged[0]
+        .pointer("/parameters/properties/external_mcp_config_ids")
+        .is_none());
 }
 
 #[tokio::test]

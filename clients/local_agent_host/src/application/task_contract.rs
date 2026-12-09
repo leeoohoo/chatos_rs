@@ -16,6 +16,7 @@ pub(super) struct TaskContractView<'a> {
     pub(super) requirement_refs: Vec<&'a str>,
     pub(super) expected_outputs: &'a [String],
     pub(super) acceptance_criteria: &'a [String],
+    pub(super) requires_requirement_markers: bool,
     pub(super) requires_execution: bool,
     pub(super) enabled_builtin_kinds: &'a [String],
     pub(super) plugin_hints: &'a [TaskPluginHint],
@@ -153,18 +154,20 @@ pub(super) async fn validate_task_contracts(
                 change_owners.insert(reference.to_string());
             }
         }
-        for (field, entries) in [
-            ("expected_outputs", task.expected_outputs),
-            ("acceptance_criteria", task.acceptance_criteria),
-        ] {
-            for entry in entries {
-                if !task_refs
-                    .iter()
-                    .any(|id| entry.contains(&format!("[{id}]")))
-                {
-                    return Err(format!(
-                        "every {field} entry must include a bound requirement marker such as [R1]"
-                    ));
+        if task.requires_requirement_markers {
+            for (field, entries) in [
+                ("expected_outputs", task.expected_outputs),
+                ("acceptance_criteria", task.acceptance_criteria),
+            ] {
+                for entry in entries {
+                    if !task_refs
+                        .iter()
+                        .any(|id| entry.contains(&format!("[{id}]")))
+                    {
+                        return Err(format!(
+                            "every {field} entry must include a bound requirement marker such as [R1]"
+                        ));
+                    }
                 }
             }
         }
