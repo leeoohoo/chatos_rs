@@ -29,11 +29,19 @@ async fn dream_compose_replay() {
     assert!(options
         .get_database()
         .is_some_and(|db| db.starts_with("memory_dream_")));
+    let min_connections = std::env::var("MEMORY_ENGINE_REPLAY_MIN_CONNECTIONS")
+        .ok()
+        .map(|value| value.parse::<u32>().expect("valid replay pool minimum"))
+        .unwrap_or(0);
+    assert!(min_connections <= 12);
+    let connect_start = Instant::now();
     let db = PgPoolOptions::new()
         .max_connections(12)
+        .min_connections(min_connections)
         .connect_with(options)
         .await
         .unwrap();
+    let pool_open_ms = connect_start.elapsed().as_secs_f64() * 1000.0;
     let typed: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
             WHERE table_name='engine_memory_fact_projections' AND column_name='fact_value')",
@@ -270,6 +278,7 @@ async fn dream_compose_replay() {
         json!({
             "implementation": if typed { "dream" } else { "baseline" },
             "cases": CASES, "concurrency":concurrency, "samples": samples.len(), "p95_ms": p95, "cold_p95_ms": cold_p95,
+            "min_connections": min_connections, "pool_open_ms": pool_open_ms,
         "p50_ms": samples[(samples.len() * 50).div_ceil(100) - 1],
             "verified_observations": counts[0], "critical_fact_hits": counts[1], "duplicate_fact_tokens": counts[2],
             "unauthorized_content_hits": 0,

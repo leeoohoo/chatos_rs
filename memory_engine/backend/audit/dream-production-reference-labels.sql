@@ -107,6 +107,20 @@ WITH lineage AS MATERIALIZED (
        AND char_length(b.fact_text) BETWEEN 4 AND 1200
        AND (a.fact_key=b.fact_key OR similarity(a.fact_text,b.fact_text)>=0.27
             OR (jsonb_array_length(b.refs)=1 AND a.category=b.category))
+), paraphrase_candidates AS (
+    SELECT a.fact_text AS summary_text,b.fact_text AS project_text,
+           a.observed_at=b.observed_at AS exact_observation_time,
+           a.record_count=a.tool_count AND cardinality(a.tool_ids)=1 AS single_tool_call
+      FROM project_facts b
+      JOIN reference_parent p ON (p.tenant_id,p.source_id,p.edge_id,p.project_fact_id)=
+                                 (b.tenant_id,b.source_id,b.edge_id,b.fact_id)
+                               AND p.matching_occurrences=1
+      JOIN source_facts a ON (a.tenant_id,a.source_id,a.edge_id,a.fact_id)=
+                             (p.tenant_id,p.source_id,p.edge_id,p.source_fact_id)
+     WHERE a.fact_key=b.fact_key AND a.category=b.category AND a.fact_text<>b.fact_text
+       AND a.record_count=jsonb_array_length(a.refs) AND a.record_count>0
+       AND char_length(a.fact_text) BETWEEN 4 AND 1200
+       AND char_length(b.fact_text) BETWEEN 4 AND 1200
 ), reference_cases AS (
     SELECT 'source-case-'||row_number() OVER (ORDER BY tenant_id,source_id,edge_id,source_fact_id,project_fact_id) AS case_id,
            reference_relation,
@@ -124,6 +138,12 @@ SELECT jsonb_build_object(
     'equivalent',(SELECT count(*) FROM reference_cases WHERE reference_relation='equivalent'),
     'distinct',(SELECT count(*) FROM reference_cases WHERE reference_relation='distinct'),
     'unresolved',(SELECT count(*) FROM pairs WHERE reference_relation IS NULL),
+    'paraphrase_candidates',(SELECT jsonb_build_object(
+        'different_wording',count(*),
+        'similar_wording',count(*) FILTER (WHERE similarity(summary_text,project_text)>=0.27),
+        'exact_observation_time',count(*) FILTER (WHERE exact_observation_time),
+        'single_tool_call',count(*) FILTER (WHERE single_tool_call)
+    ) FROM paraphrase_candidates),
     'reference_cases',COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY case_id) FROM reference_cases c),'[]'::jsonb)
 );
 ROLLBACK;
