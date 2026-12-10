@@ -88,7 +88,7 @@ use agent_conversation::{
     load_agent_conversation_activity, load_agent_profile_activity, load_agent_team,
     load_agent_team_conversation, load_agent_team_dashboard, load_agent_team_member_activity,
     load_agent_team_runs, prepare_agent_conversation, queue_agent_team_message,
-    remove_agent_from_team, save_agent_team_asset, send_agent_conversation_draft,
+    remove_agent_from_team, review_agent_memory, save_agent_team_asset, send_agent_conversation_draft,
     set_agent_team_default_agent, set_agent_team_project_manager, update_agent_team_member,
     AgentConversationStore,
 };
@@ -528,6 +528,7 @@ pub fn run() {
             queue_agent_team_message,
             dispatch_next_agent_team_delivery,
             prepare_agent_conversation,
+            review_agent_memory,
             load_agent_conversation_activity,
             load_agent_profile_activity,
             load_agent_team_member_activity,

@@ -24,6 +24,7 @@ import {
 } from "./AgentActivityViews";
 import { AgentSkillManagementSheet } from "./AgentSkillManagementSheet";
 import { AgentCard, AgentProfileEditor } from "./AgentProfileViews";
+import { AgentMemoryReviewButton } from "./AgentMemoryReview";
 import { AgentTeamCatalog } from "./AgentTeamCatalog";
 import {
   AgentTeamMemberSheet,
@@ -286,6 +287,12 @@ export function AgentManagementView({
                 <p>Agent 私聊 · 模型、身份、权限与 Skill 由本机原生层锁定</p>
               </div>
             </div>
+            {port.reviewMemory && <AgentMemoryReviewButton
+              key={`${ownerUserId}/${directConversation.roomId}`}
+              ownerUserId={ownerUserId}
+              target={{ kind: "direct", room_id: directConversation.roomId }}
+              review={port.reviewMemory}
+            />}
           </header>
           {port.loadConversationActivity && (
             <AgentConversationActivity

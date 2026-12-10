@@ -8,6 +8,7 @@ import type {
 } from "../domain/agentManagement";
 import type { AgentManagementPort } from "../ports/AgentManagementPort";
 import { AgentStaffingProposalPanel } from "./AgentActivityViews";
+import { AgentMemoryReviewButton } from "./AgentMemoryReview";
 import { AgentTeamAssetsView } from "./AgentTeamAssetsView";
 import { AgentTeamConversationView } from "./AgentTeamConversationView";
 import { AgentTeamOverviewView } from "./AgentTeamOverviewView";
@@ -77,6 +78,7 @@ export function AgentTeamCatalog({
     () => new Map(projects.map((project) => [project.id, project.title])),
     [projects],
   );
+  const memoryAgentId = detail?.team.projectManagerAgentId ?? detail?.team.defaultAgentId ?? detail?.members[0]?.agentId;
   return (
     <div className={selectedTeamId ? "agent-team-catalog agent-team-catalog--selected" : "agent-team-catalog"}>
       {error && (
@@ -148,6 +150,12 @@ export function AgentTeamCatalog({
                 </div>
                 <div>
                   {isDetailLoading && <span aria-label="正在读取团队成员" className="mini-spinner" />}
+                  {detail?.team.id === selectedTeamId && port.reviewMemory && memoryAgentId && <AgentMemoryReviewButton
+                    key={`${ownerUserId}/${detail.team.id}/${memoryAgentId}`}
+                    ownerUserId={ownerUserId}
+                    target={{ kind: "team", team_id: detail.team.id, agent_id: memoryAgentId }}
+                    review={port.reviewMemory}
+                  />}
                   <div className="agent-team-members__segmented" aria-label="团队工作区">
                     <button aria-pressed={workspaceSection === "overview"} onClick={() => setWorkspaceSection("overview")} type="button">总览</button>
                     <button aria-pressed={workspaceSection === "conversation"} onClick={() => setWorkspaceSection("conversation")} type="button">聊天</button>

@@ -659,6 +659,57 @@ impl AuthenticationApiClient {
         .await
     }
 
+    pub(crate) async fn issue_memory_review_context(
+        &self,
+        access_token: &str,
+        owner: &str,
+        agent: &str,
+        project: Option<&str>,
+        operation: &str,
+    ) -> Result<memory_engine_sdk::MemoryReviewContext, ApiError> {
+        #[derive(Deserialize)]
+        struct Assertion {
+            runtime_context_assertion: String,
+            source_id: String,
+            canonical_agent_subject_id: String,
+            thread_id: String,
+            project_partition_key: String,
+        }
+        let source = "chatos";
+        let subject = format!("agent:{agent}");
+        let thread = format!("client-agent:{subject}");
+        let expected_partition = project.map(|id| format!("project:{id}"));
+        let assertion: Assertion = self.control_plane_mutation(
+            "api/local-connectors/runtime-context-assertions", None, "POST",
+            &serde_json::json!({
+                "runtime_kind":"local_agent","project_id":project,"runtime_id":thread,
+                "operation":operation,"source_id":source,"canonical_agent_subject_id":subject,"thread_id":thread,
+            }),
+            access_token,
+        ).await?;
+        if assertion.source_id != source || assertion.canonical_agent_subject_id != subject
+            || assertion.thread_id != thread || assertion.runtime_context_assertion.is_empty()
+            || assertion.project_partition_key != expected_partition.as_deref().unwrap_or("__none__")
+        {
+            return Err(ApiError { message: "记忆授权范围不匹配。".into(), unauthorized: false });
+        }
+        Ok(memory_engine_sdk::MemoryReviewContext {
+            tenant_id: owner.to_owned(), source_id: source.to_owned(), thread_id: thread,
+            context_project_subject_id: expected_partition,
+            runtime_context_assertion: assertion.runtime_context_assertion,
+        })
+    }
+
+    pub(crate) async fn post_memory_review<B: Serialize, R: DeserializeOwned>(
+        &self, access_token: &str, body: &B, write: bool,
+    ) -> Result<R, ApiError> {
+        let endpoint = if write { "api/memory/context/review/actions" } else { "api/memory/context/review" };
+        let url = self.gateway_url.join(endpoint).map_err(|_| ApiError {
+            message: "ChatOS 记忆服务地址无效。".into(), unauthorized: false,
+        })?;
+        self.send(url, "POST", Some(body), Some(access_token)).await.map(|reply| reply.value)
+    }
+
     pub(crate) async fn authenticated_user_service<R: DeserializeOwned>(
         &self,
         endpoint: &str,

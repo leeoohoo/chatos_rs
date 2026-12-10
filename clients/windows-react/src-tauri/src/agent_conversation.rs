@@ -44,6 +44,7 @@ mod direct_send_commands;
 pub(crate) mod documents;
 pub(crate) mod heartbeat;
 mod host_runtime;
+mod memory_review;
 pub(crate) mod proposals;
 mod runtime_support;
 mod team_admin_commands;
@@ -65,6 +66,7 @@ pub(crate) use communication_commands::{
     dispatch_next_agent_communication_delivery, reconcile_agent_communication_runs,
 };
 pub(crate) use direct_send_commands::send_agent_conversation_draft;
+pub(crate) use memory_review::review_agent_memory;
 use host_runtime::*;
 use runtime_support::*;
 pub(crate) use team_admin_commands::{

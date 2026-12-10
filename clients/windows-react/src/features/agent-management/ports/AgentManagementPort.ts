@@ -40,7 +40,10 @@ import type {
 } from "../domain/agentSkillManagement";
 import type { AgentArtifactPage, AgentArtifactPreview } from "../domain/agentArtifact";
 
+import type { AgentMemoryReviewInput, AgentMemoryReviewObservation } from "../domain/agentMemoryReview";
+
 export interface AgentManagementPort {
+  reviewMemory?(input: AgentMemoryReviewInput): Promise<AgentMemoryReviewObservation[] | null>;
   listProfiles(ownerUserId: string): Promise<AgentProfileSummary[]>;
   loadEditorCatalog(ownerUserId: string): Promise<AgentProfileEditorCatalog>;
   loadProfileEditor(ownerUserId: string, agentId: string): Promise<AgentProfileEditorData>;

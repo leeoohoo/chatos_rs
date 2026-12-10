@@ -817,3 +817,11 @@
 @media (max-width: 900px) { .agent-management__toolbar { align-items: flex-start; flex-direction: column; } .agent-management__actions { width: 100%; flex-wrap: wrap; } }
 @media (max-width: 900px) { .agent-skill-sheet__header { align-items: flex-start; flex-wrap: wrap; } .agent-skill-sheet__header > div:first-child { width: calc(100% - 44px); } .agent-skill-sheet__workspace { grid-template-columns: 250px minmax(0,1fr); } }
 @media (max-width: 640px) { .agent-editor-backdrop { align-items: end; padding: 0; } .agent-editor { max-height: 92vh; border-radius: 18px 18px 0 0; } .agent-skill-sheet { height: 96vh; border-radius: 18px 18px 0 0; } .agent-skill-sheet__workspace { grid-template-columns: 1fr; } .agent-skill-catalog { max-height: 230px; border-right: 0; border-bottom: 1px solid var(--separator); } .agent-skill-overview > div { grid-template-columns: 1fr; } .agent-skill-references { grid-template-columns: 1fr; } .agent-skill-references > div { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--separator); } }
+
+.agent-memory-review { position: fixed; width: min(620px, calc(100% - 32px)); padding: 0; }
+.agent-memory-review:not([open]) { display: none; }
+.agent-memory-review::backdrop { background: rgba(0,0,0,.35); }
+.agent-memory-review__fact { display: grid; gap: 7px; padding: 12px; border-radius: 10px; background: rgba(255,255,255,.7); overflow-wrap: anywhere; }
+.agent-memory-review__fact p { margin: 0; white-space: pre-wrap; }
+.agent-memory-review__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-memory-review-trigger { margin-inline: 6px; }

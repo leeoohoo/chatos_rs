@@ -34,6 +34,7 @@ import {
   type SaveAgentTeamTodoInput,
 } from "../domain/agentManagement";
 import { z } from "zod";
+import { memoryReviewObservationSchema, type AgentMemoryReviewInput } from "../domain/agentMemoryReview";
 import type { AgentManagementPort } from "../ports/AgentManagementPort";
 import { mediaStudioHistoryPageSchema } from "../../media-studio/domain/mediaStudio";
 import {
@@ -150,6 +151,11 @@ export class TauriAgentManagementAdapter implements AgentManagementPort {
     return agentSkillDefinitionSchema.parse(
       await invoke("reset_agent_skill_override", { ownerUserId, kind, key }),
     );
+  }
+
+  async reviewMemory(input: AgentMemoryReviewInput) {
+    const response = await invoke("review_agent_memory", { input });
+    return z.array(memoryReviewObservationSchema).nullable().parse(response);
   }
 
   async prepareConversation(ownerUserId: string, agentId: string) {

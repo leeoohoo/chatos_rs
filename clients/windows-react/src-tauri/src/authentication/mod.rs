@@ -219,6 +219,41 @@ impl AuthenticationManager {
         Ok(())
     }
 
+    pub(crate) async fn memory_review_context(
+        &self, owner: &str, generation: u64, agent: &str, project: Option<&str>, operation: &str,
+    ) -> Result<memory_engine_sdk::MemoryReviewContext, String> {
+        self.require_session_generation(owner, generation).await?;
+        let token = self.access_token_for_owner(owner).await?;
+        let context = self.client.issue_memory_review_context(&token, owner, agent, project, operation)
+            .await.map_err(api_message)?;
+        self.require_session_generation(owner, generation).await?;
+        Ok(context)
+    }
+
+    pub(crate) async fn read_memory_review(
+        &self, owner: &str, generation: u64, request: &memory_engine_sdk::MemoryReviewRequest,
+    ) -> Result<Vec<memory_engine_sdk::MemoryReviewFact>, String> {
+        self.require_session_generation(owner, generation).await?;
+        let token = self.access_token_for_owner(owner).await?;
+        let observations = self.client.post_memory_review(&token, request, false).await.map_err(api_message)?;
+        self.require_session_generation(owner, generation).await?;
+        Ok(observations)
+    }
+
+    pub(crate) async fn change_memory_review(
+        &self, owner: &str, generation: u64, request: &memory_engine_sdk::MemoryReviewWriteRequest,
+    ) -> Result<(), String> {
+        self.require_session_generation(owner, generation).await?;
+        let token = self.access_token_for_owner(owner).await?;
+        let receipt: memory_engine_sdk::MemoryReviewReceipt =
+            self.client.post_memory_review(&token, request, true).await.map_err(api_message)?;
+        self.require_session_generation(owner, generation).await?;
+        if receipt.operation_id != request.operation_id || receipt.revision <= request.expected_revision {
+            return Err("记忆操作回执不匹配。".into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn authenticated_user_service<R: DeserializeOwned>(
         &self,
         owner_user_id: &str,
