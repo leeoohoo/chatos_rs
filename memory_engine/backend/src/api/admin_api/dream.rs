@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::memory_auth::MemoryAuthContext;
+use crate::state::AppState;
+
+use super::reliability::{actions::insert_operator_action, internal_error};
+
+#[derive(Deserialize)]
+pub struct DreamScopeQuery {
+    tenant_id: String,
+    source_id: String,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DreamScopeRow {
+    scope_id: i64,
+    scope_kind: String,
+    scope_key: String,
+    project_partition_key: String,
+    input_revision: i64,
+    published_revision: Option<i64>,
+    paused: bool,
+    consecutive_failures: i32,
+    ready_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct DreamVersionRow {
+    input_revision: i64,
+    policy_revision: String,
+    input_count: i32,
+    merged_count: i32,
+    published_at: DateTime<Utc>,
+}
+
+pub async fn list_dream_scopes(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Query(query): Query<DreamScopeQuery>,
+) -> Result<Json<Vec<DreamScopeRow>>, (StatusCode, String)> {
+    require_scope(&auth, &query.tenant_id, &query.source_id)?;
+    sqlx::query_as(
+        "SELECT scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
+                published_revision,paused,consecutive_failures,ready_at \
+           FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 \
+          ORDER BY (published_revision IS DISTINCT FROM input_revision) DESC,scope_id LIMIT $3",
+    )
+    .bind(query.tenant_id.trim())
+    .bind(query.source_id.trim())
+    .bind(query.limit.unwrap_or(50).clamp(1, 200))
+    .fetch_all(&state.pool)
+    .await
+    .map(Json)
+    .map_err(internal_error)
+}
+
+pub async fn list_dream_versions(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Path(scope_id): Path<i64>,
+    Query(query): Query<DreamScopeQuery>,
+) -> Result<Json<Vec<DreamVersionRow>>, (StatusCode, String)> {
+    require_scope(&auth, &query.tenant_id, &query.source_id)?;
+    sqlx::query_as(
+        "SELECT input_revision,policy_revision,input_count,merged_count,published_at \
+           FROM engine_memory_dream_versions WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
+          ORDER BY input_revision DESC LIMIT $4",
+    )
+    .bind(query.tenant_id.trim())
+    .bind(query.source_id.trim())
+    .bind(scope_id)
+    .bind(query.limit.unwrap_or(30).clamp(1, 200))
+    .fetch_all(&state.pool)
+    .await
+    .map(Json)
+    .map_err(internal_error)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DreamOperation {
+    Pause,
+    Resume,
+    Requeue,
+    Withdraw,
+}
+
+#[derive(Deserialize)]
+pub struct DreamOperationRequest {
+    tenant_id: String,
+    source_id: String,
+    expected_input_revision: i64,
+    expected_published_revision: Option<i64>,
+    expected_paused: bool,
+    operation: DreamOperation,
+    reason: String,
+}
+
+pub async fn operate_dream_scope(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Path(scope_id): Path<i64>,
+    Json(request): Json<DreamOperationRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    operate(&state.pool, &auth, scope_id, request).await
+}
+
+async fn operate(
+    db: &crate::db::Db,
+    auth: &MemoryAuthContext,
+    scope_id: i64,
+    request: DreamOperationRequest,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let tenant = request.tenant_id.trim();
+    let source = request.source_id.trim();
+    require_scope(auth, tenant, source)?;
+    let reason = request.reason.trim();
+    if !(8..=512).contains(&reason.chars().count()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "reason must contain 8–512 characters".to_owned(),
+        ));
+    }
+    let mut tx = db.begin().await.map_err(internal_error)?;
+    let before = sqlx::query_as::<_, DreamScopeRow>(
+        "SELECT scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
+                published_revision,paused,consecutive_failures,ready_at \
+           FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
+            FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(source)
+    .bind(scope_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(|| (StatusCode::NOT_FOUND, "dream scope not found".to_owned()))?;
+    if (
+        before.input_revision,
+        before.published_revision,
+        before.paused,
+    ) != (
+        request.expected_input_revision,
+        request.expected_published_revision,
+        request.expected_paused,
+    ) {
+        return Err((
+            StatusCode::CONFLICT,
+            "dream scope changed since it was inspected".to_owned(),
+        ));
+    }
+    let (action, paused, withdraw, requeue) = match request.operation {
+        DreamOperation::Pause => ("dream_pause", true, false, false),
+        DreamOperation::Resume => ("dream_resume", false, false, false),
+        DreamOperation::Requeue => ("dream_requeue", before.paused, false, true),
+        DreamOperation::Withdraw => ("dream_withdraw", true, true, false),
+    };
+    let after = sqlx::query_as::<_, DreamScopeRow>(
+        "UPDATE engine_memory_dream_scopes SET paused=$4, \
+                published_revision=CASE WHEN $5 THEN NULL ELSE published_revision END, \
+                input_revision=input_revision + CASE WHEN $6 OR $5 THEN 1 ELSE 0 END, \
+                lease_token=NULL,lease_expires_at=NULL,ready_at=now(),consecutive_failures=0 \
+          WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
+          RETURNING scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
+                    published_revision,paused,consecutive_failures,ready_at",
+    )
+    .bind(tenant)
+    .bind(source)
+    .bind(scope_id)
+    .bind(paused)
+    .bind(withdraw)
+    .bind(requeue)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal_error)?;
+    let action_id = insert_operator_action(
+        &mut tx,
+        auth,
+        tenant,
+        source,
+        action,
+        "dream_scope",
+        &scope_id.to_string(),
+        (!before.project_partition_key.is_empty()).then_some(before.project_partition_key.as_str()),
+        reason,
+        serde_json::json!(before),
+        serde_json::json!(after),
+    )
+    .await?;
+    tx.commit().await.map_err(internal_error)?;
+    Ok(Json(
+        serde_json::json!({"operation_id":action_id,"scope":after}),
+    ))
+}
+
+fn require_scope(
+    auth: &MemoryAuthContext,
+    tenant: &str,
+    source: &str,
+) -> Result<(), (StatusCode, String)> {
+    auth.require_super_admin_or_operator()?;
+    auth.ensure_tenant_scope(tenant)?;
+    if source.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "source_id is required".to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn withdraw_fences_the_reviewed_version_and_records_the_operator_action() {
+        let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
+            return;
+        };
+        let db = sqlx::PgPool::connect(&url).await.unwrap();
+        let tenant = format!("dream-admin-{}", uuid::Uuid::new_v4());
+        let source = "tests";
+        let scope_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO engine_memory_dream_scopes(tenant_id,source_id,scope_kind,scope_key,project_partition_key) \
+             VALUES($1,$2,'project','project:one','project:one') RETURNING scope_id",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let mut setup = db.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO engine_memory_dream_versions(tenant_id,source_id,scope_id,input_revision, \
+                                                      policy_revision,input_count,merged_count) \
+             VALUES($1,$2,$3,1,'test',0,0)",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .bind(scope_id)
+        .execute(&mut *setup)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE engine_memory_dream_scopes SET published_revision=1 WHERE scope_id=$1")
+            .bind(scope_id)
+            .execute(&mut *setup)
+            .await
+            .unwrap();
+        setup.commit().await.unwrap();
+        let request = || DreamOperationRequest {
+            tenant_id: tenant.clone(),
+            source_id: source.to_owned(),
+            expected_input_revision: 1,
+            expected_published_revision: Some(1),
+            expected_paused: false,
+            operation: DreamOperation::Withdraw,
+            reason: "Review identified an incorrect merge".to_owned(),
+        };
+        let auth = MemoryAuthContext::Operator;
+        let Json(result) = operate(&db, &auth, scope_id, request()).await.unwrap();
+        assert_eq!(result["scope"]["input_revision"], 2);
+        assert_eq!(result["scope"]["paused"], true);
+        assert!(result["scope"]["published_revision"].is_null());
+        assert_eq!(
+            operate(&db, &auth, scope_id, request())
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        let actions = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM engine_reliability_operator_actions \
+             WHERE tenant_id=$1 AND source_id=$2 AND action_kind='dream_withdraw'",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(actions, 1);
+    }
+}

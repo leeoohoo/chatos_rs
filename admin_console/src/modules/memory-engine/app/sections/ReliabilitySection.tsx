@@ -5,6 +5,7 @@ import { Alert, App, Button, Card, Form, Input, InputNumber, Select, Space, Tabl
 import { useState } from 'react';
 
 import { api } from '../../api';
+import { DreamSection } from './DreamSection';
 import type {
   ComposeDryRunItem,
   DerivationLineage,
@@ -149,6 +150,11 @@ export function ReliabilitySection() {
               { title: '缺失', dataIndex: 'missing', render: compactJSON },
             ]} />
           </Space>,
+        },
+        {
+          key: 'dream',
+          label: '做梦',
+          children: <DreamSection resolveScope={scope} />,
         },
         {
           key: 'migrations',

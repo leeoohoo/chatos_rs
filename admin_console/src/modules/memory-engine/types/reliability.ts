@@ -7,6 +7,35 @@ export type ReliabilityScope = {
   limit?: number;
 };
 
+export type DreamScope = {
+  scope_id: number;
+  scope_kind: 'thread' | 'project' | 'agent';
+  scope_key: string;
+  project_partition_key: string;
+  input_revision: number;
+  published_revision: number | null;
+  paused: boolean;
+  consecutive_failures: number;
+  ready_at: string;
+};
+
+export type DreamVersion = {
+  input_revision: number;
+  policy_revision: string;
+  input_count: number;
+  merged_count: number;
+  published_at: string;
+};
+
+export type DreamOperation = 'pause' | 'resume' | 'requeue' | 'withdraw';
+export type DreamOperationRequest = ReliabilityScope & {
+  expected_input_revision: number;
+  expected_published_revision: number | null;
+  expected_paused: boolean;
+  operation: DreamOperation;
+  reason: string;
+};
+
 export type ReliabilityMigrationRun = {
   id: string;
   migration_kind: string;

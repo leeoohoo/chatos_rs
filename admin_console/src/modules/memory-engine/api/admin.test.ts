@@ -195,4 +195,27 @@ describe('adminApi', () => {
     await adminApi.rearmReliabilityQueue(queueRearm);
     expect(client.post).toHaveBeenNthCalledWith(6, '/admin/reliability/queues/rearm', queueRearm);
   });
+
+  it('scopes dream history and version-guarded withdrawals', async () => {
+    const scope = { tenant_id: 'tenant-1', source_id: 'source-1' };
+    const request = {
+      ...scope,
+      expected_input_revision: 5,
+      expected_published_revision: 5,
+      expected_paused: false,
+      operation: 'withdraw' as const,
+      reason: 'Review identified an incorrect merge',
+    };
+    vi.mocked(client.get)
+      .mockResolvedValueOnce({ data: [{ scope_id: 42 }] } as never)
+      .mockResolvedValueOnce({ data: [{ input_revision: 5 }] } as never);
+    vi.mocked(client.post).mockResolvedValueOnce({ data: { scope: { scope_id: 42 } } } as never);
+
+    await expect(adminApi.listDreamScopes(scope)).resolves.toEqual([{ scope_id: 42 }]);
+    await expect(adminApi.listDreamVersions(42, scope)).resolves.toEqual([{ input_revision: 5 }]);
+    await expect(adminApi.operateDreamScope(42, request)).resolves.toEqual({ scope: { scope_id: 42 } });
+    expect(client.get).toHaveBeenNthCalledWith(1, '/admin/reliability/dream/scopes', { params: scope });
+    expect(client.get).toHaveBeenNthCalledWith(2, '/admin/reliability/dream/scopes/42/versions', { params: scope });
+    expect(client.post).toHaveBeenCalledWith('/admin/reliability/dream/scopes/42/operate', request);
+  });
 });

@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 #[path = "reliability_actions.rs"]
-mod actions;
+pub(super) mod actions;
 
 pub use actions::{
     rearm_rebuild_backlog, rearm_reliability_queue, restore_record_pending,
@@ -498,7 +498,7 @@ fn validated_scope<'a>(
     Ok((tenant, source, query.limit.unwrap_or(200).clamp(1, 1_000)))
 }
 
-fn internal_error(error: sqlx::Error) -> (StatusCode, String) {
+pub(super) fn internal_error(error: sqlx::Error) -> (StatusCode, String) {
     tracing::error!(error = %error, "load Memory Engine reliability administration data failed");
     (
         StatusCode::INTERNAL_SERVER_ERROR,

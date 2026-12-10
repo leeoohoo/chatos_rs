@@ -329,7 +329,7 @@ pub async fn rearm_reliability_queue(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_operator_action(
+pub(in crate::api::admin_api) async fn insert_operator_action(
     tx: &mut Transaction<'_, Postgres>,
     auth: &MemoryAuthContext,
     tenant_id: &str,

@@ -15,6 +15,9 @@ import type {
   DerivationLineage,
   ComposeDryRunRequest,
   ComposeDryRunResponse,
+  DreamOperationRequest,
+  DreamScope,
+  DreamVersion,
   PartitionRebuildBacklogItem,
   RearmRebuildRequest,
   ResummarizeCoveredRangeRequest,
@@ -62,6 +65,21 @@ function normalizeJobPolicy(data: Partial<EngineJobPolicy>): EngineJobPolicy {
 }
 
 export const adminApi = {
+  async listDreamScopes(params: ReliabilityScope): Promise<DreamScope[]> {
+    const { data } = await client.get('/admin/reliability/dream/scopes', { params });
+    return data ?? [];
+  },
+
+  async listDreamVersions(scopeId: number, params: ReliabilityScope): Promise<DreamVersion[]> {
+    const { data } = await client.get(`/admin/reliability/dream/scopes/${scopeId}/versions`, { params });
+    return data ?? [];
+  },
+
+  async operateDreamScope(scopeId: number, payload: DreamOperationRequest): Promise<{ scope: DreamScope }> {
+    const { data } = await client.post(`/admin/reliability/dream/scopes/${scopeId}/operate`, payload);
+    return data;
+  },
+
   async getReliabilityDashboard(params: ReliabilityScope): Promise<ReliabilityDashboard> {
     const { data } = await client.get('/admin/reliability/dashboard', { params });
     return data;
