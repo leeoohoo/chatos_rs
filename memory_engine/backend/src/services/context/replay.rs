@@ -12,6 +12,9 @@ use super::*;
 use crate::models::{UpsertSubjectMemoryRequest, UpsertThreadRequest};
 use crate::repositories::{subject_memories, summaries};
 
+#[path = "replay_answers.rs"]
+mod answer_cases;
+
 const CASES: usize = 40;
 const RUNS: usize = 10;
 const WARMUP_RUNS: usize = 4;
@@ -209,6 +212,10 @@ async fn dream_compose_replay() {
     if typed {
         publish_fixture(&db, &tenant, source).await;
     }
+    if let Some(path) = std::env::var_os("MEMORY_ENGINE_REPLAY_ANSWER_INPUT_PATH") {
+        answer_cases::export(&db, typed, &requests[0].0, &path).await;
+        return;
+    }
     sqlx::query("ANALYZE").execute(&db).await.unwrap();
     let concurrency = std::env::var("MEMORY_ENGINE_REPLAY_CONCURRENCY")
         .ok()
@@ -355,13 +362,13 @@ async fn store_fact(db: &Db, typed: bool, fact: ReplayFact<'_>) {
             scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash,searchable_text, \
             status,confidence,source_refs,fact_value,observed_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,'completed '||$10::text,'active','tool_evidence', \
-                jsonb_build_array($11::text),to_jsonb($10::text),'2026-12-10 01:00:00+00')"
+                jsonb_build_array($11::text),to_jsonb($10::text),$12::text::timestamptz)"
     } else {
         "INSERT INTO engine_memory_fact_projections(tenant_id,source_id,fact_id,output_kind,output_id, \
             scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash,searchable_text, \
             status,confidence,source_refs,observed_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,'completed '||$10::text,'active','tool_evidence', \
-                jsonb_build_array($11::text),'2026-12-10 01:00:00+00')"
+                jsonb_build_array($11::text),$12::text::timestamptz)"
     };
     sqlx::query(insert)
         .bind(fact.tenant)
@@ -375,6 +382,11 @@ async fn store_fact(db: &Db, typed: bool, fact: ReplayFact<'_>) {
         .bind(fact.key)
         .bind(fact.value)
         .bind(fact.evidence)
+        .bind(if fact.id.ends_with("-independent") {
+            "2026-12-10T02:00:00Z"
+        } else {
+            "2026-12-10T01:00:00Z"
+        })
         .execute(db)
         .await
         .unwrap();

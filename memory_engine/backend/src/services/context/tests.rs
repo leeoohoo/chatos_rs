@@ -44,6 +44,32 @@ async fn compose_reads_published_dream_states_and_conflicts_until_erasure() {
     assert!(text.contains("deployment.handoff [unresolved conflict]: handoff approved"));
     assert!(text.contains("deployment.handoff [unresolved conflict]: handoff blocked"));
 
+    let mut historical = request.clone();
+    historical.query_text = Some("What was deployment.status as of 2026-12-09T12:00:00Z?".into());
+    let history = super::compose_context(&db, historical.clone())
+        .await
+        .unwrap();
+    let observations = history
+        .blocks
+        .iter()
+        .filter(|block| block.block_type == "historical_fact")
+        .collect::<Vec<_>>();
+    assert!(observations
+        .iter()
+        .any(|block| block.text.contains("awaiting validation")
+            && block.text.contains("record-3")
+            && block.text.contains("2026-12-09T12:00:00+00:00")));
+    assert!(observations
+        .iter()
+        .all(|block| !block.text.contains("validated and released")));
+
+    historical.context_project_subject_id = Some("project:elsewhere".into());
+    let outside = super::compose_context(&db, historical).await.unwrap();
+    assert!(outside
+        .blocks
+        .iter()
+        .all(|block| !block.text.contains("awaiting validation")));
+
     crate::repositories::erasure::erase_thread(
         &db,
         &request.tenant_id,

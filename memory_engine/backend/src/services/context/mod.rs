@@ -7,6 +7,7 @@ mod expiry_tests;
 mod facts;
 #[cfg(test)]
 mod forgetting_tests;
+mod history;
 #[cfg(test)]
 mod occurrence_tests;
 mod policy;

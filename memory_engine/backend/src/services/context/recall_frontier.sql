@@ -98,6 +98,7 @@ SELECT d.lane,
                'fact_value',COALESCE(to_jsonb(fact.corrected_value),fact.fact_value),
                'corrected',fact.corrected_value IS NOT NULL,'source_refs',fact.source_refs,
                'source_fact_refs',fact.source_fact_refs,
+               'tool_execution',engine_memory_verified_tool_execution(fact.tenant_id,fact.source_id,fact.fact_id),
                'observed_at',fact.observed_at,'expires_at',fact.expires_at,'canonical_id',dream.canonical_id,
                'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted
            ) ORDER BY fact.fact_key,fact.fact_id) AS facts

@@ -35,6 +35,8 @@ struct RecallFact {
     source_fact_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
     expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    tool_execution: Option<String>,
 }
 
 pub(super) struct RecallBlock {
@@ -162,7 +164,7 @@ impl RecallObservation {
 }
 
 impl RecallBlock {
-    fn unchanged(block: ComposeContextBlock) -> Self {
+    pub(super) fn unchanged(block: ComposeContextBlock) -> Self {
         Self {
             block,
             sections: None,
@@ -194,6 +196,7 @@ impl RecallBlock {
                 source_fact_refs: fact.source_fact_refs.clone(),
                 observed_at: fact.observed_at,
                 expires_at: fact.expires_at,
+                tool_execution: fact.tool_execution.clone(),
             },
             false,
         )?;
@@ -240,6 +243,9 @@ impl RecallBlock {
                     " [observed at {}]",
                     at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
                 ));
+            }
+            if let Some(execution) = fact.tool_execution.filter(|_| !fact.corrected) {
+                text.push_str(&format!(" [verified tool execution {execution}]"));
             }
         }
         let mut source_refs = fact.source_refs;
@@ -468,6 +474,7 @@ mod tests {
             source_fact_refs: Vec::new(),
             observed_at: None,
             expires_at: None,
+            tool_execution: None,
         }
     }
 

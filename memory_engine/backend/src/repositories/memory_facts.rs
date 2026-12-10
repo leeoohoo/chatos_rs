@@ -51,6 +51,7 @@ pub(crate) struct RelevantMemoryFact {
     pub fact_value: Option<Json<serde_json::Value>>,
     pub observed_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
+    pub tool_execution: Option<String>,
     pub created_at: DateTime<Utc>,
     pub lexical_score: f64,
 }
@@ -324,7 +325,9 @@ pub(crate) async fn search_relevant(
            AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08 \
              OR fact.corrected_value ILIKE ANY($6) OR similarity(fact.corrected_value,$7)>=0.08) \
          ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8) \
-         SELECT shortlist.*,annotation.* FROM shortlisted shortlist \
+         SELECT shortlist.*,annotation.*, \
+           engine_memory_verified_tool_execution(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) AS tool_execution \
+           FROM shortlisted shortlist \
          CROSS JOIN LATERAL engine_memory_recall_annotation(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) annotation \
          ORDER BY lexical_score DESC,created_at DESC,fact_id",
     )
@@ -341,6 +344,44 @@ pub(crate) async fn search_relevant(
     .map_err(|error| error.to_string())
 }
 
+pub(crate) async fn search_timeline_keys(
+    db: &crate::db::Db,
+    tenant: &str,
+    source: &str,
+    thread: &str,
+    partition: &str,
+    query: &str,
+) -> Result<Vec<(i64, String)>, String> {
+    let query = normalize_query(query);
+    let patterns = lexical_terms(&query)
+        .into_iter()
+        .map(|term| format!("%{}%", term.replace('_', "\\_")))
+        .collect::<Vec<_>>();
+    if patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT scope.scope_id,f.fact_key FROM engine_memory_dream_scopes scope \
+         JOIN engine_memory_eligible_facts f \
+           ON (f.tenant_id,f.source_id,f.scope_kind,f.scope_key,f.project_partition_key)= \
+              (scope.tenant_id,scope.source_id,scope.scope_kind,scope.scope_key,scope.project_partition_key) \
+         LEFT JOIN engine_memory_user_fact_controls c \
+           ON (c.tenant_id,c.source_id,c.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
+         WHERE scope.tenant_id=$1 AND scope.source_id=$2 AND scope.project_partition_key=$4 \
+           AND ((scope.scope_kind='thread' AND scope.scope_key=$3) \
+             OR (scope.scope_kind='project' AND scope.scope_key=$4)) \
+           AND f.fact_value IS NOT NULL AND f.status IN ('active','uncertain','superseded') \
+           AND NOT COALESCE(c.forgotten,false) \
+           AND (f.searchable_text ILIKE ANY($5) OR c.corrected_value ILIKE ANY($5)) \
+         GROUP BY scope.scope_id,f.fact_key \
+         ORDER BY max(GREATEST(similarity(f.searchable_text,$6), \
+                               COALESCE(similarity(c.corrected_value,$6),0))) DESC, \
+                  scope.scope_id,f.fact_key LIMIT 4",
+    )
+    .bind(tenant).bind(source).bind(thread).bind(partition).bind(patterns).bind(query)
+    .fetch_all(db).await.map_err(|error| error.to_string())
+}
+
 pub(crate) async fn list_dream_frontier(
     db: &crate::db::Db,
     tenant_id: &str,
@@ -348,42 +389,48 @@ pub(crate) async fn list_dream_frontier(
     subject_ids: &[String],
 ) -> Result<Vec<RelevantMemoryFact>, String> {
     sqlx::query_as::<_, RelevantMemoryFact>(
-        "WITH candidates AS ( \
+        "WITH scoped_members AS MATERIALIZED ( \
+             SELECT s.scope_id,member.fact_id,member.canonical_id \
+               FROM engine_memory_dream_scopes s \
+               JOIN engine_memory_dream_members member \
+                 ON (member.tenant_id,member.source_id,member.scope_id,member.input_revision)= \
+                    (s.tenant_id,s.source_id,s.scope_id,s.published_revision) \
+               JOIN engine_memory_fact_projections f ON (f.tenant_id,f.source_id,f.fact_id)= \
+                                                          (member.tenant_id,member.source_id,member.fact_id) \
+               JOIN engine_subject_memories m ON (m.tenant_id,m.source_id,m.id)= \
+                                                  (f.tenant_id,f.source_id,f.output_id) \
+              WHERE s.tenant_id=$1 AND s.source_id=$2 AND s.scope_key=ANY($3) \
+                AND s.published_revision=s.input_revision \
+                AND f.output_kind='subject_memory' AND f.fact_value IS NOT NULL \
+                AND f.status IN ('active','uncertain') AND m.status='active' AND m.recall_eligible \
+                AND m.subject_id=s.scope_key \
+                AND ((s.scope_kind='project' AND m.memory_type='project_summary' \
+                        AND m.project_partition_key=s.project_partition_key) \
+                  OR (s.scope_kind='agent' AND m.memory_type='agent_memory' AND m.generation_profile=$4 \
+                        AND engine_memory_agent_experience_ready(f.tenant_id,f.source_id,f.fact_id))) \
+         ), candidates AS ( \
             SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
                    f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs,f.source_fact_refs, \
                    COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value, \
                    f.observed_at,f.expires_at,f.created_at,member.canonical_id,f.corrected_value IS NOT NULL AS corrected, \
                    f.user_pinned AS pinned,false AS deprioritized, \
-                   row_number() OVER (PARTITION BY s.scope_id,member.canonical_id \
+                   row_number() OVER (PARTITION BY member.scope_id,member.canonical_id \
                        ORDER BY f.created_at DESC,f.fact_id) AS evidence_order, \
                    CASE split_part(f.searchable_text,' ',1) \
                        WHEN 'open_items' THEN 1 WHEN 'blockers' THEN 1 \
                        WHEN 'constraints' THEN 2 WHEN 'stable_preferences' THEN 2 \
                        WHEN 'decisions' THEN 3 WHEN 'completed' THEN 4 ELSE 5 END AS priority \
-              FROM engine_memory_dream_scopes s \
-              JOIN engine_memory_dream_members member \
-                ON (member.tenant_id,member.source_id,member.scope_id,member.input_revision)= \
-                   (s.tenant_id,s.source_id,s.scope_id,s.published_revision) \
-              JOIN engine_memory_dream_recall_facts f ON (f.tenant_id,f.source_id,f.fact_id)= \
-                                                        (member.tenant_id,member.source_id,member.fact_id) \
-              JOIN engine_subject_memories m ON (m.tenant_id,m.source_id,m.id)= \
-                                                (f.tenant_id,f.source_id,f.output_id) \
-             WHERE s.tenant_id=$1 AND s.source_id=$2 AND s.scope_key=ANY($3) \
-               AND s.scope_kind IN ('project','agent') AND s.published_revision=s.input_revision \
-               AND f.output_kind='subject_memory' AND f.fact_value IS NOT NULL \
-               AND f.status IN ('active','uncertain') AND m.status='active' AND m.recall_eligible \
-               AND m.subject_id=s.scope_key \
-               AND NOT f.user_deprioritized \
-               AND ((s.scope_kind='project' AND m.memory_type='project_summary' \
-                         AND m.project_partition_key=s.project_partition_key) \
-                 OR (s.scope_kind='agent' AND m.memory_type='agent_memory' \
-                         AND m.generation_profile=$4 \
-                         AND engine_memory_agent_experience_ready(f.tenant_id,f.source_id,f.fact_id))) \
+              FROM scoped_members member CROSS JOIN LATERAL ( \
+                   SELECT * FROM engine_memory_dream_recall_facts f \
+                    WHERE (f.tenant_id,f.source_id,f.fact_id)=($1,$2,member.fact_id) \
+                      AND NOT f.user_deprioritized OFFSET 0 \
+              ) f \
          ), ranked AS ( \
              SELECT *,row_number() OVER (PARTITION BY scope_kind,scope_key \
                  ORDER BY (status='active') DESC,priority,created_at DESC,fact_id) AS rank \
              FROM candidates WHERE evidence_order=1 \
-         ) SELECT ranked.*,annotation.*,0.0::float8 AS lexical_score FROM ranked \
+         ) SELECT ranked.*,annotation.*,0.0::float8 AS lexical_score, \
+              engine_memory_verified_tool_execution(ranked.tenant_id,ranked.source_id,ranked.fact_id) AS tool_execution FROM ranked \
             CROSS JOIN LATERAL engine_memory_recall_annotation(ranked.tenant_id,ranked.source_id,ranked.fact_id) annotation \
             WHERE rank<=24 \
            ORDER BY scope_kind DESC,rank,scope_key",
@@ -420,7 +467,7 @@ pub(crate) async fn list_user_preferred(
                 OR (f.scope_kind='project' AND f.scope_key=$4 AND f.project_partition_key=$4) \
                 OR (f.scope_kind='agent' AND f.scope_key=$5 AND f.project_partition_key IS NULL)) \
             ORDER BY corrected DESC,changed_at DESC,f.fact_id LIMIT 24 \
-         ) SELECT shortlist.*,annotation.* FROM shortlist \
+         ) SELECT shortlist.*,annotation.*,NULL::text AS tool_execution FROM shortlist \
           CROSS JOIN LATERAL engine_memory_recall_annotation(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) annotation \
           ORDER BY corrected DESC,changed_at DESC,fact_id",
     )

@@ -39,11 +39,11 @@ async fn identical_results_in_one_summary_keep_independent_time_and_controls() {
     let refs = vec![record_id.clone(), independent_record.clone()];
     thread(&pool, &tenant, &source, &thread_id, &subject).await;
     let mut tx = pool.begin().await.unwrap();
-    for (index, (id, at)) in refs.iter().zip(moments).enumerate() {
+    for (id, at) in refs.iter().zip(moments) {
         crate::repositories::records::upsert_record_row(&mut tx,&crate::models::EngineRecord {
             id:id.clone(),tenant_id:tenant.clone(),source_id:source.clone(),thread_id:thread_id.clone(),
             external_record_id:None,role:"tool".into(),record_type:"tool_result".into(),content:body.into(),structured_payload:None,
-            metadata:Some(json!({"memory_project_id":PARTITION,"tool_call_id":format!("acceptance-{index}")})),
+            metadata:Some(json!({"memory_project_id":PARTITION,"tool_call_id":"acceptance-check","toolName":"run_acceptance"})),
             summary_status:"pending".into(),summary_id:None,summarized_at:None,created_at:at.into(),
         }).await.unwrap();
         sqlx::query("UPDATE engine_records SET project_partition_key=$4 WHERE tenant_id=$1 AND source_id=$2 AND id=$3")
@@ -134,6 +134,40 @@ async fn identical_results_in_one_summary_keep_independent_time_and_controls() {
             .bind(&summary.id).bind(id).bind(ordinal).bind(&generation.generation_id)
             .execute(&pool).await.unwrap();
     }
+    let mut tx = pool.begin().await.unwrap();
+    let tool_proof = |fact| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT engine_memory_verified_tool_execution($1,$2,$3)",
+        )
+        .bind(&tenant)
+        .bind(&source)
+        .bind(fact)
+    };
+    let first_proof = tool_proof(first)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .unwrap();
+    let second_proof = tool_proof(second)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first_proof.starts_with("run_acceptance/"));
+    assert_ne!(first_proof, second_proof);
+    sqlx::query(
+        "UPDATE engine_summary_record_coverage SET status='retired' \
+                 WHERE tenant_id=$1 AND source_id=$2 AND summary_id=$3 AND record_id=$4",
+    )
+    .bind(&tenant)
+    .bind(&source)
+    .bind(&summary.id)
+    .bind(&record_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(tool_proof(first).fetch_one(&mut *tx).await.unwrap(), None);
+    tx.rollback().await.unwrap();
     let project_refs = vec![summary.id.clone()];
     let profile = "project_memory_v2";
     let project_generation = claimed_final_generation(
@@ -239,6 +273,20 @@ async fn identical_results_in_one_summary_keep_independent_time_and_controls() {
     };
     let compose = || crate::services::context::compose_context(&pool, request.clone());
     let context = compose().await.unwrap();
+    let rendered = context
+        .blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for proof in [first_proof, second_proof] {
+        assert_eq!(
+            rendered
+                .matches(&format!("[verified tool execution {proof}]"))
+                .count(),
+            1
+        );
+    }
     for at in moments {
         let rendered = format!("{body} [observed at {at}]");
         assert_eq!(

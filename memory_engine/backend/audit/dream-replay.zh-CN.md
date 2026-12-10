@@ -172,3 +172,36 @@ MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
 | 独立事件 | 5 | 4 对独立，1 对不确定 | 5 对保留原样 |
 
 本样本的自动归并精确率是 19/19，误并为 0，等价事实归并率为 19/23。精确率的 95% Wilson 区间为 83.2%–100%。四对等价复述因限定条件校验仍保留原样。样本量和取样范围限制了结果可推及的范围。
+
+## 从本轮消息到 Agent 答复的对照
+
+回放在本地库构造六个虚构问题，用真实的 `compose_context` 与 ChatOS Runtime 序列化函数导出上下文。基线和候选采用同一策略预算，并用已配置的 `gpt-6.1-sol` 和同一模型能力版本评测答复。生产配置只读，提供方请求使用 `store=false`。六个用例覆盖同结果的独立执行、关键交接、当前发布状态、指定时点状态、冲突和跨项目隔离。
+
+按上面的步骤分别准备基线和候选数据库，同时复制 `src/services/context/replay_answers.rs` 到基线检出目录。各运行一次回放，`MEMORY_ENGINE_REPLAY_ANSWER_INPUT_PATH` 分别指向尚未创建的 `baseline.json` 和 `dream.json`。然后生成成对请求，执行已配置的评测模型，把答复和捕获信息按请求包中的 `capture_contract` 保存到私有文件，最后离线验证。每侧必须使用和本次捕获相同的导出文件。
+
+```sh
+MEMORY_ENGINE_REPLAY_ANSWER_INPUT_PATH=baseline.json \
+  cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
+  --bin memory_engine dream_compose_replay -- --ignored --nocapture --test-threads=1
+python3 memory_engine/backend/audit/dream-answer-replay.py prepare baseline.json dream.json packet.json
+python3 memory_engine/backend/audit/dream-answer-replay.py verify baseline.json dream.json captures.json
+```
+
+第一次答复对照为基线 4/6、候选 5/6。候选找到了指定时点的旧状态并给出证据，但仅凭两个观察时间无法确认两次独立执行。迁移 54 为真实工具结果附上可校验的调用标识。所有引用记录须由有效摘要覆盖、处于同一授权分区并指向同一次调用。对复述还须校验派生链和对应的原始事实。覆盖被撤回时调用标识立即失效，工具调用编号被复用时也不会将不同执行标成同一次。
+
+指定时点的历史问题会在已有事实预算内附带历史值、观察时间和证据。日期目前支持 ISO 日期和带时区的 RFC3339 时间。没有时间限定的普通问题继续使用当前事实。`compose_reads_published_dream_states_and_conflicts_until_erasure` 和 `identical_results_in_one_summary_keep_independent_time_and_controls` 覆盖查询范围、当前视图、历史、独立执行、更正、撤回和擦除。
+
+迁移 54 复测为基线 4/6、候选 6/6。新增通过的两道题分别是指定时点的发布状态与两次独立执行的准确计数。六道题使用虚构事实和真实配置模型。另有 28 对脱敏生产样本用于语义归并评测，两组数据有不同用途。
+
+同一批次也修复了冷库候选查询。PostgreSQL 原先会先扫描待过滤的整理事实，六个答复用例的 `list_dream_frontier` 共执行约 81 秒。先限定已授权范围的成员，再按事实 ID 检查召回资格后，干净库里的六次查询共执行约 29 毫秒。其它指标采用八组交替的 Release 回放，每侧 4,480 次、并发数为 8。
+
+| 指标 | 基线 | 候选 |
+| --- | ---: | ---: |
+| 整体取记忆 P95 | 14.01 ms | 11.93 ms |
+| 首轮 P95 | 23.14 ms | 29.61 ms |
+| 热态 P95 | 13.27 ms | 7.29 ms |
+| 关键事实命中 | 3,200 | 3,200 |
+| 重复事实估算 token | 62,400 | 0 |
+| 越权内容命中 | 0 | 0 |
+
+整体 P95 下降 14.8%，首轮 P95 增加 28.0%。这些计时是本地 Memory Engine 组装上下文的耗时。召回没有引入模型请求，模型只用于后台整理及本次答复评测。

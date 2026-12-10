@@ -36,7 +36,13 @@ pub(crate) async fn build_context_blocks(
 ) -> Result<BuiltContextBlocks, String> {
     let tenant_id = request.tenant_id.as_str();
     let source_id = request.source_id.as_str();
-    let ((mut candidates, summary_count), dream_frontier, relevant_candidates, mut preferred) = tokio::try_join!(
+    let (
+        (mut candidates, summary_count),
+        dream_frontier,
+        relevant_candidates,
+        mut preferred,
+        timeline,
+    ) = tokio::try_join!(
         load_frontier_blocks(
             db,
             tenant_id,
@@ -69,12 +75,19 @@ pub(crate) async fn build_context_blocks(
                 Ok(Vec::new())
             }
         },
+        super::history::load_requested_timeline(
+            db,
+            request,
+            &thread.id,
+            context_project_subject_id
+        ),
     )?;
     let subject_start = candidates
         .iter()
         .take_while(|candidate| candidate.block.pool == "thread_continuity")
         .count();
     candidates.splice(subject_start..subject_start, dream_frontier);
+    candidates.extend(timeline);
     candidates.extend(relevant_candidates);
     preferred.append(&mut candidates);
     let candidates = preferred;
