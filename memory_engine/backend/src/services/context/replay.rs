@@ -202,6 +202,7 @@ async fn dream_compose_replay() {
             needle,
             handoff,
             foreign,
+            (refs[0].clone(), memory.id),
         ));
     }
 
@@ -220,7 +221,8 @@ async fn dream_compose_replay() {
     for round in 0..WARMUP_RUNS + RUNS {
         let db = &db;
         let mut responses = stream::iter(&requests)
-            .map(|(request, repeated, distinct, foreign)| async move {
+            .enumerate()
+            .map(|(case, (request, repeated, distinct, foreign, (original, derivative)))| async move {
                 let start = Instant::now();
                 let result = compose_context(db, request.clone()).await.unwrap();
                 let elapsed = start.elapsed().as_secs_f64() * 1000.0;
@@ -238,6 +240,16 @@ async fn dream_compose_replay() {
                 );
                 if typed {
                     assert_eq!(count, 2, "one copy per independent event");
+                    let folded_fact = format!("project-fact-{case}-verification.result");
+                    assert!(
+                        result.blocks.iter().any(|block| {
+                            block.text.contains(repeated)
+                                && block.source_refs.contains(original)
+                                && block.source_refs.contains(derivative)
+                                && block.source_refs.contains(&folded_fact)
+                        }),
+                        "the recalled observation lost a visible derivation"
+                    );
                 } else {
                     assert!(count >= 3, "baseline did not reproduce duplicate recall");
                 }

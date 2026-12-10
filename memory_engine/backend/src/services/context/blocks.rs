@@ -187,7 +187,7 @@ fn select_recall_blocks(
     let mut seen_source_frontiers = std::collections::BTreeSet::new();
     let mut seen_content = std::collections::BTreeSet::new();
     for candidate in candidates {
-        let (rendered, pending, removed) = candidate.render(&accepted_facts);
+        let (rendered, pending, removed) = candidate.render(&accepted_facts, &mut selected);
         let Some(block) = rendered else {
             duplicates += 1;
             duplicate_facts += removed;
@@ -242,7 +242,7 @@ fn select_recall_blocks(
             seen_content.insert(normalized_content);
         }
         seen_block_ids.insert(block.block_id.clone());
-        accepted_facts.extend(pending);
+        accepted_facts.extend(pending, selected.len());
         duplicate_facts += removed;
         selected.push(block);
     }

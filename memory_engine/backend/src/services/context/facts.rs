@@ -72,42 +72,48 @@ struct RecallKey {
 
 #[derive(Default)]
 pub(super) struct AcceptedFacts {
-    evidence: HashMap<RecallKey, Vec<RecallObservation>>,
-    canonical_ids: std::collections::HashSet<String>,
-    fact_ids: std::collections::HashSet<String>,
+    evidence: HashMap<RecallKey, Vec<(RecallObservation, usize)>>,
+    canonical_ids: HashMap<String, usize>,
+    fact_ids: HashMap<String, usize>,
 }
 
 impl AcceptedFacts {
-    fn contains(&self, candidate: &RecallObservation) -> bool {
-        self.fact_ids.contains(&candidate.id)
-            || candidate
-                .equivalent_ids
-                .iter()
-                .any(|id| self.fact_ids.contains(id))
-            || candidate
-                .canonical_id
-                .as_ref()
-                .is_some_and(|id| self.canonical_ids.contains(id))
-            || self
-                .evidence
-                .get(&candidate.key)
-                .is_some_and(|observations| {
-                    observations
-                        .iter()
-                        .any(|previous| candidate.covered_by(previous))
-                })
+    fn matching_block(&self, candidate: &RecallObservation) -> Option<usize> {
+        self.fact_ids
+            .get(&candidate.id)
+            .or_else(|| {
+                candidate
+                    .equivalent_ids
+                    .iter()
+                    .find_map(|id| self.fact_ids.get(id))
+            })
+            .or_else(|| {
+                candidate
+                    .canonical_id
+                    .as_ref()
+                    .and_then(|id| self.canonical_ids.get(id))
+            })
+            .copied()
+            .or_else(|| {
+                self.evidence
+                    .get(&candidate.key)?
+                    .iter()
+                    .find_map(|(observation, block)| {
+                        candidate.covered_by(observation).then_some(*block)
+                    })
+            })
     }
 
-    pub(super) fn extend(&mut self, pending: PendingFacts) {
+    pub(super) fn extend(&mut self, pending: PendingFacts, block: usize) {
         for observation in pending.0 {
-            self.fact_ids.insert(observation.id.clone());
+            self.fact_ids.insert(observation.id.clone(), block);
             if let Some(id) = &observation.canonical_id {
-                self.canonical_ids.insert(id.clone());
+                self.canonical_ids.insert(id.clone(), block);
             }
             self.evidence
                 .entry(observation.key.clone())
                 .or_default()
-                .push(observation);
+                .push((observation, block));
         }
     }
 }
@@ -233,6 +239,7 @@ impl RecallBlock {
     pub(super) fn render(
         self,
         accepted: &AcceptedFacts,
+        selected: &mut [ComposeContextBlock],
     ) -> (Option<ComposeContextBlock>, PendingFacts, usize) {
         let Some(sections) = self.sections else {
             return (Some(self.block), PendingFacts::default(), 0);
@@ -242,13 +249,25 @@ impl RecallBlock {
         let mut block = self.block;
         let mut text = Vec::new();
         let mut refs = Vec::new();
+        let mut folded_refs = Vec::new();
         for section in sections {
             let mut lines = Vec::new();
             for line in section.lines {
                 if let Some(fact) = line.fact {
-                    if accepted.contains(&fact)
-                        || pending.0.iter().any(|prior| fact.covered_by(prior))
-                    {
+                    if let Some(index) = accepted.matching_block(&fact) {
+                        let original = &mut selected[index];
+                        if original.project_partition_key == block.project_partition_key {
+                            // Both observations were eligible candidates in this partition.
+                            // Cite their fact and document IDs without expanding raw lineage.
+                            add_reference(&mut original.source_refs, &fact.id);
+                            add_reference(&mut original.source_refs, &section.source_id);
+                        }
+                        dropped += 1;
+                        continue;
+                    }
+                    if pending.0.iter().any(|prior| fact.covered_by(prior)) {
+                        add_reference(&mut folded_refs, &fact.id);
+                        add_reference(&mut folded_refs, &section.source_id);
                         dropped += 1;
                         continue;
                     }
@@ -266,10 +285,19 @@ impl RecallBlock {
         if text.is_empty() {
             return (None, pending, dropped);
         }
+        for reference in folded_refs {
+            add_reference(&mut refs, &reference);
+        }
         block.source_refs = refs;
         block.text = text.join("\n\n---\n\n");
         block.estimated_tokens = super::estimate_tokens(&block.text).saturating_add(12);
         (Some(block), pending, dropped)
+    }
+}
+
+fn add_reference(refs: &mut Vec<String>, reference: &str) {
+    if !refs.iter().any(|existing| existing == reference) {
+        refs.push(reference.to_owned());
     }
 }
 
@@ -419,14 +447,17 @@ mod tests {
     #[test]
     fn collapse_a_fact_repeated_by_its_derivative_but_keep_independent_evidence() {
         let mut accepted = AcceptedFacts::default();
+        let mut selected = Vec::new();
         let (first, pending, _) = candidate(
             "summary",
             "project:one",
             vec![fact("original", &["record-1"], json!("PASSED 91"))],
         )
-        .render(&accepted);
-        assert_eq!(first.unwrap().text, "verification.result: PASSED 91");
-        accepted.extend(pending);
+        .render(&accepted, &mut selected);
+        let first = first.unwrap();
+        assert_eq!(first.text, "verification.result: PASSED 91");
+        accepted.extend(pending, selected.len());
+        selected.push(first);
 
         let (derived, _, removed) = candidate(
             "memory",
@@ -437,7 +468,7 @@ mod tests {
                 fact("case-sensitive", &["summary"], json!("Passed 91")),
             ],
         )
-        .render(&accepted);
+        .render(&accepted, &mut selected);
         assert_eq!(removed, 1);
         let derived = derived.unwrap();
         assert_eq!(
@@ -448,18 +479,24 @@ mod tests {
             derived.source_refs,
             ["independent", "case-sensitive", "memory"]
         );
+        assert_eq!(
+            selected[0].source_refs,
+            ["original", "summary", "derived", "memory"]
+        );
     }
 
     #[test]
     fn a_derivative_selected_first_cannot_mask_independent_source_observations() {
         let mut accepted = AcceptedFacts::default();
-        let (_, pending, _) = candidate(
+        let mut selected = Vec::new();
+        let (first, pending, _) = candidate(
             "memory",
             "project:one",
             vec![fact("derived", &["summary"], json!("PASSED 91"))],
         )
-        .render(&accepted);
-        accepted.extend(pending);
+        .render(&accepted, &mut selected);
+        accepted.extend(pending, selected.len());
+        selected.push(first.unwrap());
 
         let (source, _, dropped) = candidate(
             "summary",
@@ -469,7 +506,7 @@ mod tests {
                 fact("second-run", &["record-2"], json!("PASSED 91")),
             ],
         )
-        .render(&accepted);
+        .render(&accepted, &mut selected);
         assert_eq!(dropped, 0);
         let source = source.unwrap();
         assert_eq!(source.source_refs, ["first-run", "second-run", "summary"]);
@@ -479,17 +516,20 @@ mod tests {
     #[test]
     fn shared_text_and_source_id_do_not_collapse_distinct_partitions_or_times() {
         let mut accepted = AcceptedFacts::default();
+        let mut selected = Vec::new();
         let mut original = fact("before", &["record"], json!("PASSED 91"));
         original.observed_at = Some("2026-12-09T08:00:00Z".parse().unwrap());
-        let (_, pending, _) = candidate("summary", "project:one", vec![original]).render(&accepted);
-        accepted.extend(pending);
+        let (first, pending, _) =
+            candidate("summary", "project:one", vec![original]).render(&accepted, &mut selected);
+        accepted.extend(pending, selected.len());
+        selected.push(first.unwrap());
 
         let second = fact("other-partition", &["record"], json!("PASSED 91"));
         let mut later = fact("after", &["record"], json!("PASSED 91"));
         later.observed_at = Some("2026-12-10T08:00:00Z".parse().unwrap());
         for (partition, observation) in [("project:two", second), ("project:one", later)] {
             let (kept, _, dropped) =
-                candidate("latest", partition, vec![observation]).render(&accepted);
+                candidate("latest", partition, vec![observation]).render(&accepted, &mut selected);
             assert_eq!(dropped, 0);
             assert!(kept.is_some());
         }
@@ -626,7 +666,7 @@ mod tests {
             .into_iter()
             .next()
             .unwrap()
-            .render(&AcceptedFacts::default());
+            .render(&AcceptedFacts::default(), &mut []);
         let block = block.unwrap();
         assert_eq!(block.text, "verification.result: NEW Case");
         assert!(block.source_refs.iter().any(|id| id == "current"));
