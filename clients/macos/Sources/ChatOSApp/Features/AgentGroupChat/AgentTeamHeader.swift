@@ -10,11 +10,21 @@ struct AgentTeamHeader: View {
     let isStopping: Bool
     let onPause: () -> Void
     let onStop: () -> Void
+    var memoryAgents: [(id: String, name: String)] = []
+    var onInspectMemory: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 identity
+                if !memoryAgents.isEmpty {
+                    Menu("记忆", systemImage: "tray.full") {
+                        ForEach(memoryAgents, id: \.id) { agent in
+                            Button(agent.name) { onInspectMemory(agent.id) }
+                        }
+                    }
+                    .fixedSize()
+                }
                 controls
             }
             sectionPicker

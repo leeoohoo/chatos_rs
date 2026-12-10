@@ -15,6 +15,9 @@ WITH scope AS (
      WHERE member.tenant_id=$1 AND member.source_id=$2 AND member.scope_id=$3 AND member.input_revision=$4
        AND f.status='active' AND jsonb_typeof(f.fact_value)='string'
        AND char_length(f.fact_value#>>'{}') BETWEEN 4 AND 1200
+       AND NOT EXISTS (SELECT 1 FROM engine_memory_user_fact_controls c
+                        WHERE (c.tenant_id,c.source_id,c.fact_id)=(f.tenant_id,f.source_id,f.fact_id)
+                          AND (c.forgotten OR c.corrected_value IS NOT NULL))
 ), proposal_pairs AS (
     SELECT a.fact_id AS left_id,b.fact_id AS right_id,false AS cross_layer,
            CASE WHEN a.fact_key=b.fact_key THEN 1.1 ELSE similarity(a.value,b.value) END AS score,
@@ -57,6 +60,9 @@ WITH scope AS (
         AND b.scope_kind='thread' AND b.project_partition_key=s.project_partition_key
         AND jsonb_typeof(b.fact_value)='string' AND char_length(b.fact_value#>>'{}') BETWEEN 4 AND 1200
      WHERE s.scope_kind='project' AND a.fact_id<>b.fact_id
+       AND NOT EXISTS (SELECT 1 FROM engine_memory_user_fact_controls c
+                        WHERE (c.tenant_id,c.source_id,c.fact_id)=(b.tenant_id,b.source_id,b.fact_id)
+                          AND (c.forgotten OR c.corrected_value IS NOT NULL))
        AND (a.fact_key=b.fact_key OR similarity(a.value,b.fact_value#>>'{}')>=0.27
             OR (jsonb_array_length(a.source_refs)=1 AND a.collection=split_part(b.searchable_text,' ',1)))
 )

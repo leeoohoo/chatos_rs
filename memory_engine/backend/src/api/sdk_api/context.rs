@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::{extract::State, http::StatusCode, Json};
+use memory_engine_sdk::{MemoryRecallEpoch, MemoryReviewContext};
 
 use crate::models::{ComposeContextRequest, ComposeContextResponse};
 use crate::services::context;
@@ -12,6 +13,23 @@ use crate::state::AppState;
 use super::auth::SdkAuthContext;
 use super::internal_error;
 use super::requests::SdkComposeContextRequest;
+
+pub async fn recall_epoch(
+    State(state): State<Arc<AppState>>,
+    auth: SdkAuthContext,
+    Json(req): Json<MemoryReviewContext>,
+) -> Result<Json<MemoryRecallEpoch>, (StatusCode, String)> {
+    auth.require_tenant(&req.tenant_id)?;
+    if auth.source_id() != req.source_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "memory recall source does not match the SDK source".to_owned(),
+        ));
+    }
+    crate::api::memory_review_api::read_epoch(&state, &req)
+        .await
+        .map(Json)
+}
 
 pub async fn compose_context(
     State(state): State<Arc<AppState>>,

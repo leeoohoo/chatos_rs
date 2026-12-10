@@ -29,6 +29,7 @@ struct RecallFact {
     canonical_id: Option<String>,
     equivalent_ids: Vec<String>,
     conflicted: bool,
+    corrected: bool,
     fact_value: Option<Value>,
     source_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
@@ -172,6 +173,7 @@ impl RecallBlock {
                 canonical_id: fact.canonical_id.clone(),
                 equivalent_ids: fact.equivalent_ids.clone(),
                 conflicted: fact.conflicted,
+                corrected: fact.corrected,
                 fact_value: Some(value.0.clone()),
                 source_refs: fact.source_refs.clone(),
                 observed_at: fact.observed_at,
@@ -200,7 +202,13 @@ impl RecallBlock {
         fact: RecallFact,
     ) -> Result<RecallLine, String> {
         let value = fact.fact_value.ok_or("recall fact has no typed value")?;
-        let text = render_fact(&fact.fact_key, &fact.status, fact.conflicted, &value)?;
+        let text = render_fact(
+            &fact.fact_key,
+            &fact.status,
+            fact.conflicted,
+            fact.corrected,
+            &value,
+        )?;
         let mut source_refs = fact.source_refs;
         source_refs.sort_unstable();
         Ok(RecallLine {
@@ -285,13 +293,13 @@ pub(super) async fn render_recall_documents(
         "WITH documents AS ( \
              SELECT id,'thread_summary' AS kind,payload_schema,structured_payload, \
                     data->>'summary_text' AS archived_text \
-             FROM engine_summaries \
+             FROM engine_memory_input_summaries \
              WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='done' AND recall_eligible \
              UNION ALL \
              SELECT id,'subject_memory',payload_schema,structured_payload, \
                     format('[subject_id=%s][memory_type=%s][level=%s][memory_key=%s]%s%s', \
                            subject_id,memory_type,level,memory_key,chr(10),data->>'text') \
-             FROM engine_subject_memories \
+             FROM engine_memory_input_subject_memories \
              WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='active' AND recall_eligible \
          ) SELECT d.id,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS payload_schema, \
                   d.structured_payload->>'current_goal' AS current_goal,d.archived_text, \
@@ -300,15 +308,17 @@ pub(super) async fn render_recall_documents(
              LEFT JOIN LATERAL ( \
                  SELECT jsonb_agg(jsonb_build_object('fact_id',fact.fact_id,'fact_key',fact.fact_key, \
                             'collection',split_part(fact.searchable_text,' ',1),'status',fact.status, \
-                            'fact_value',fact.fact_value,'source_refs',fact.source_refs, \
+                            'fact_value',COALESCE(to_jsonb(control.corrected_value),fact.fact_value), \
+                            'corrected',control.corrected_value IS NOT NULL,'source_refs',fact.source_refs, \
                             'observed_at',fact.observed_at,'canonical_id',dream.canonical_id, \
                             'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted) \
                             ORDER BY fact.fact_key,fact.fact_id) AS facts \
                   FROM engine_memory_dream_recall_facts fact \
                   LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
+                  LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
                   CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation \
                   WHERE fact.tenant_id=$1 AND fact.source_id=$2 AND fact.output_kind=d.kind \
-                    AND fact.output_id=d.id AND fact.status IN ('active','uncertain') \
+                    AND fact.output_id=d.id AND NOT COALESCE(control.deprioritized,false) \
              ) f ON d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL",
     )
     .bind(tenant_id)
@@ -390,8 +400,16 @@ fn render_block(
     }))
 }
 
-fn render_fact(key: &str, status: &str, conflicted: bool, value: &Value) -> Result<String, String> {
-    let uncertainty = if conflicted {
+fn render_fact(
+    key: &str,
+    status: &str,
+    conflicted: bool,
+    corrected: bool,
+    value: &Value,
+) -> Result<String, String> {
+    let uncertainty = if corrected {
+        " [user correction]"
+    } else if conflicted {
         " [unresolved conflict]"
     } else if status == "uncertain" {
         " [uncertain]"
@@ -418,6 +436,7 @@ mod tests {
             canonical_id: None,
             equivalent_ids: Vec::new(),
             conflicted: false,
+            corrected: false,
             fact_value: Some(value),
             source_refs: refs
                 .iter()

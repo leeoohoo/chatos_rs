@@ -14,6 +14,7 @@ pub(crate) mod memory_dream;
 pub(crate) mod memory_dream_adjudication;
 pub(crate) mod memory_dream_history;
 pub(crate) mod memory_facts;
+pub(crate) mod memory_user_controls;
 pub mod observability;
 pub(crate) mod partition_rebuilds;
 pub(crate) mod postgres;

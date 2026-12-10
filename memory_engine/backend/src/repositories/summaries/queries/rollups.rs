@@ -15,7 +15,7 @@ pub async fn list_pending_summary_partition_keys_by_level(
     level: i64,
 ) -> Result<Vec<String>, String> {
     sqlx::query_scalar(
-        "SELECT project_partition_key FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 \
+        "SELECT project_partition_key FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 \
          AND thread_id=$3 AND summary_type='thread_incremental' AND level=$4 AND status='done' \
          AND rollup_status='pending' AND recall_eligible AND project_partition_key IS NOT NULL \
          GROUP BY project_partition_key ORDER BY min(created_at),project_partition_key",
@@ -38,7 +38,7 @@ pub async fn list_pending_summaries_by_level_and_partition(
     level: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND project_partition_key=$4 AND summary_type='thread_incremental' AND level=$5 \
          AND status='done' AND rollup_status='pending' AND recall_eligible ORDER BY created_at,id",
     )
@@ -64,7 +64,7 @@ pub async fn list_summaries_by_ids(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND id=ANY($4) AND recall_eligible",
     )
     .bind(tenant_id)
@@ -99,7 +99,7 @@ pub async fn list_summaries_by_ids_in_source(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) \
+        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) \
          AND recall_eligible",
     )
     .bind(tenant_id)
@@ -128,7 +128,7 @@ pub async fn list_threads_with_pending_rollups(
     source_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<(String, String, String)>, String> {
-    let mut q=QueryBuilder::<Postgres>::new("SELECT tenant_id,source_id,thread_id FROM engine_summaries WHERE recall_eligible AND summary_type='thread_incremental' AND status='done' AND rollup_status='pending'");
+    let mut q=QueryBuilder::<Postgres>::new("SELECT tenant_id,source_id,thread_id FROM engine_memory_input_summaries WHERE recall_eligible AND summary_type='thread_incremental' AND status='done' AND rollup_status='pending'");
     if let Some(v) = tenant_id.map(str::trim).filter(|v| !v.is_empty()) {
         q.push(" AND tenant_id=").push_bind(v);
     }
@@ -149,6 +149,6 @@ pub async fn list_pending_summary_levels(
     source_id: &str,
     thread_id: &str,
 ) -> Result<Vec<i64>, String> {
-    sqlx::query_scalar("SELECT DISTINCT level FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND recall_eligible AND summary_type='thread_incremental' AND status='done' AND rollup_status='pending' ORDER BY level")
+    sqlx::query_scalar("SELECT DISTINCT level FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND recall_eligible AND summary_type='thread_incremental' AND status='done' AND rollup_status='pending' ORDER BY level")
         .bind(tenant_id).bind(source_id).bind(thread_id).fetch_all(db).await.map_err(|e| e.to_string())
 }

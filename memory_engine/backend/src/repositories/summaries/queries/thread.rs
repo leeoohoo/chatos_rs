@@ -15,7 +15,7 @@ pub async fn get_summary_by_id(
     summary_id: &str,
 ) -> Result<Option<EngineSummary>, String> {
     sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=$3 \
+        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=$3 \
          AND recall_eligible",
     )
     .bind(tenant_id)
@@ -38,7 +38,7 @@ pub async fn list_latest_thread_summary_frontier(
     limit: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT summary.data FROM engine_summaries summary \
+        "SELECT summary.data FROM engine_memory_input_summaries summary \
          WHERE summary.tenant_id=$1 AND summary.source_id=$2 AND summary.thread_id=$3 \
            AND summary.summary_type=$4 AND summary.status='done' AND summary.recall_eligible \
            AND NOT EXISTS( \
@@ -76,7 +76,7 @@ pub async fn list_latest_thread_summaries_at_level_for_project(
     limit: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     let mut q = build_summary_query(
-        "SELECT data FROM engine_summaries",
+        "SELECT data FROM engine_memory_input_summaries",
         thread_id,
         Some(tenant_id),
         Some(source_id),
@@ -100,7 +100,7 @@ pub async fn get_highest_thread_summary_for_project(
     project_subject_id: Option<&str>,
 ) -> Result<Option<EngineSummary>, String> {
     let mut q = build_summary_query(
-        "SELECT data FROM engine_summaries",
+        "SELECT data FROM engine_memory_input_summaries",
         thread_id,
         Some(tenant_id),
         Some(source_id),
@@ -119,7 +119,7 @@ pub async fn list_thread_summaries(
     values: ListSummariesQuery<'_>,
 ) -> Result<(Vec<EngineSummary>, bool), String> {
     let mut q = build_summary_query(
-        "SELECT data FROM engine_summaries",
+        "SELECT data FROM engine_memory_input_summaries",
         values.thread_id,
         values.tenant_id,
         values.source_id,

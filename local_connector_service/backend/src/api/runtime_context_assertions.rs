@@ -57,12 +57,25 @@ fn issue_for_runtime(
             | "summarize"
             | "repair"
             | memory_engine_sdk::PROJECT_HISTORY_OPERATION
+            | memory_engine_sdk::MEMORY_REVIEW_READ_OPERATION
+            | memory_engine_sdk::MEMORY_REVIEW_WRITE_OPERATION
+            | memory_engine_sdk::MEMORY_RECALL_EPOCH_OPERATION
     ) {
         return Err(ApiError::bad_request(
             "unsupported Memory runtime assertion operation",
         ));
     }
     let owner_user_id = user.effective_owner_user_id();
+    if matches!(
+        operation,
+        memory_engine_sdk::MEMORY_REVIEW_READ_OPERATION
+            | memory_engine_sdk::MEMORY_REVIEW_WRITE_OPERATION
+    ) && (runtime_kind != "local_agent" || user.principal_type != "human_user")
+    {
+        return Err(ApiError::bad_request(
+            "memory review requires a human user's local Agent",
+        ));
+    }
     let project_id = req
         .project_id
         .as_deref()

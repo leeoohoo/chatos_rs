@@ -14,7 +14,7 @@ mod summaries;
 mod threads;
 
 pub use auth::auth_status;
-pub use context::compose_context;
+pub use context::{compose_context, recall_epoch};
 pub use jobs::{
     run_pending_rollups_once, run_pending_summaries_once, run_subject_memory_scopes_once,
 };

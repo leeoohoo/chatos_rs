@@ -46,7 +46,7 @@ pub(crate) async fn build_context_blocks(
     blocks.extend(
         load_subject_memory_blocks(db, tenant_id, source_id, subject_memory_subject_ids).await?,
     );
-    let (mut candidates, dream_frontier, relevant_candidates) = tokio::try_join!(
+    let (mut candidates, dream_frontier, relevant_candidates, mut preferred) = tokio::try_join!(
         super::facts::render_recall_documents(db, tenant_id, source_id, blocks),
         load_dream_frontier_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
         load_relevant_history_blocks(
@@ -58,6 +58,7 @@ pub(crate) async fn build_context_blocks(
             subject_memory_subject_ids,
             query_text,
         ),
+        load_user_preferred_blocks(db, tenant_id, source_id, thread, context_project_subject_id),
     )?;
     let subject_start = candidates
         .iter()
@@ -65,6 +66,8 @@ pub(crate) async fn build_context_blocks(
         .count();
     candidates.splice(subject_start..subject_start, dream_frontier);
     candidates.extend(relevant_candidates);
+    preferred.append(&mut candidates);
+    let candidates = preferred;
     let mut candidate_count_by_pool = BTreeMap::new();
     for candidate in &candidates {
         *candidate_count_by_pool
@@ -91,6 +94,57 @@ pub(crate) async fn build_context_blocks(
         dropped_count_by_reason,
         deduplicated_count: duplicates,
     })
+}
+
+async fn load_user_preferred_blocks(
+    db: &Db,
+    tenant: &str,
+    source: &str,
+    thread: &EngineThread,
+    project: Option<&str>,
+) -> Result<Vec<RecallBlock>, String> {
+    let Some(agent) = thread_agent_subject_id(thread) else {
+        return Ok(Vec::new());
+    };
+    memory_facts::list_user_preferred(
+        db,
+        tenant,
+        source,
+        &thread.id,
+        project.unwrap_or("__none__"),
+        &agent,
+    )
+    .await?
+    .into_iter()
+    .map(|fact| {
+        let pool = match fact.scope_kind.as_str() {
+            "thread" => "thread_continuity",
+            "project" => "project_state",
+            _ => "agent_stable_memory",
+        };
+        let reason = if fact.corrected {
+            "user_correction"
+        } else {
+            "user_pin"
+        };
+        RecallBlock::from_fact(
+            context_block(
+                format!("memory-fact:{}", fact.fact_id),
+                reason,
+                pool,
+                (fact.scope_kind != "thread").then(|| fact.scope_key.clone()),
+                fact.project_partition_key
+                    .clone()
+                    .unwrap_or_else(|| "__none__".to_owned()),
+                None,
+                vec![fact.output_id.clone(), fact.fact_id.clone()],
+                fact.searchable_text.clone(),
+                reason,
+            ),
+            &fact,
+        )
+    })
+    .collect()
 }
 
 pub(crate) fn count_blocks_by_pool(blocks: &[ComposeContextBlock]) -> BTreeMap<String, usize> {
@@ -268,9 +322,17 @@ async fn load_relevant_history_blocks(
                 0.0
             };
             let uncertainty_penalty = if fact.status == "uncertain" { 0.2 } else { 0.0 };
+            let user_priority = if fact.pinned || fact.corrected {
+                0.8
+            } else if fact.deprioritized {
+                -0.8
+            } else {
+                0.0
+            };
             let total_score =
                 fact.lexical_score * 2.0 + scope_score + recency_score + open_item_score
-                    - uncertainty_penalty;
+                    - uncertainty_penalty
+                    + user_priority;
             let mut score_components = BTreeMap::new();
             score_components.insert("lexical_match".to_string(), fact.lexical_score);
             score_components.insert("scope_match".to_string(), scope_score);

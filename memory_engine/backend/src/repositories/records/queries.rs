@@ -158,7 +158,7 @@ pub(crate) async fn list_records_by_ids(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND id=ANY($4) AND recall_eligible",
     )
     .bind(tenant_id)
@@ -191,7 +191,7 @@ pub async fn list_pending_records(
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
     let mut query = build_record_query(
-        "SELECT data FROM engine_records",
+        "SELECT data FROM engine_memory_input_records",
         thread_id,
         Some(tenant_id),
         Some(source_id),
@@ -214,7 +214,7 @@ pub async fn list_pending_records_for_partition(
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND project_partition_key=$4 AND summary_status='pending' AND recall_eligible \
          ORDER BY created_at,id LIMIT $5",
     )
@@ -240,7 +240,7 @@ pub(crate) async fn find_first_pending_terminal_record(
     let mut offset = 0_i64;
     loop {
         let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-            "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+            "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
              AND project_partition_key=$4 AND summary_status='pending' AND recall_eligible \
              ORDER BY created_at,id LIMIT $5 OFFSET $6",
         )
@@ -278,8 +278,8 @@ pub(crate) async fn list_pending_records_for_partition_conversation_through_reco
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT record.data FROM engine_records record \
-         JOIN engine_records boundary ON boundary.tenant_id=record.tenant_id \
+        "SELECT record.data FROM engine_memory_input_records record \
+         JOIN engine_memory_input_records boundary ON boundary.tenant_id=record.tenant_id \
           AND boundary.source_id=record.source_id AND boundary.thread_id=record.thread_id \
           AND boundary.project_partition_key=record.project_partition_key AND boundary.id=$6 \
          WHERE record.tenant_id=$1 AND record.source_id=$2 AND record.thread_id=$3 \
@@ -354,8 +354,9 @@ async fn list_context_records_inner(
     excluded_turn_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
-    let mut query =
-        QueryBuilder::<Postgres>::new("SELECT data FROM engine_records WHERE tenant_id=");
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT data FROM engine_memory_input_records WHERE tenant_id=",
+    );
     query
         .push_bind(tenant_id)
         .push(" AND source_id=")

@@ -81,6 +81,18 @@ pub async fn erase_thread(
         .filter(|(kind, _)| kind == "subject_memory")
         .map(|(_, id)| id.clone())
         .collect::<Vec<_>>();
+    sqlx::query(
+        "DELETE FROM engine_memory_withheld_outputs WHERE tenant_id=$1 AND source_id=$2 AND \
+          ((output_kind='thread_summary' AND output_id=ANY($3)) \
+            OR (output_kind='subject_memory' AND output_id=ANY($4)))",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(&summary_ids)
+    .bind(&memory_ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
 
     let memory_subject_ids = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT subject_id FROM engine_subject_memories \

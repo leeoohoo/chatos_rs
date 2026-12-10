@@ -66,8 +66,8 @@ async fn claimed_generation(
     thread_id: &str,
     subject: &str,
     suffix: &str,
-    kind: &str,
-    profile: &str,
+    (kind, profile): (&str, &str),
+    input_manifest: Option<serde_json::Value>,
 ) -> GenerationCommit {
     let job_id = format!("summary-generation-job-{suffix}");
     sqlx::query(
@@ -83,7 +83,7 @@ async fn claimed_generation(
     .execute(pool)
     .await
     .expect("create summary generation job");
-    let input_manifest = manifest(format!("record-{suffix}").as_str());
+    let input_manifest = input_manifest.unwrap_or_else(|| manifest(&format!("record-{suffix}")));
     let config_snapshot = config(profile);
     let input_digest = format!("sha256:{}", "a".repeat(64));
     let prepared = crate::repositories::generation_commits::prepare_generation(
@@ -176,6 +176,292 @@ fn output<'a>(
 }
 
 #[tokio::test]
+async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
+    use crate::repositories::{memory_facts, memory_user_controls as controls};
+    use memory_engine_sdk::MemoryReviewAction;
+
+    let Some(pool) = pool().await else { return };
+    let suffix = Uuid::new_v4().to_string();
+    let tenant = format!("tenant-{suffix}");
+    let source = format!("source-{suffix}");
+    let thread_id = format!("thread-{suffix}");
+    let subject = format!("agent:{suffix}");
+    let record_id = format!("record-{suffix}");
+    let independent_record = format!("deployment-{suffix}");
+    let observations = [
+        (&record_id, "Release is awaiting certification"),
+        (&independent_record, "Deployment target is Frankfurt"),
+    ];
+    thread(&pool, &tenant, &source, &thread_id, &subject).await;
+    let mut tx = pool.begin().await.unwrap();
+    for (id, content) in observations {
+        crate::repositories::records::upsert_record_row(
+            &mut tx,
+            &crate::models::EngineRecord {
+                id: id.clone(),
+                thread_id: thread_id.clone(),
+                tenant_id: tenant.clone(),
+                source_id: source.clone(),
+                external_record_id: None,
+                role: "user".into(),
+                record_type: "message".into(),
+                content: content.into(),
+                structured_payload: None,
+                metadata: Some(json!({"memory_project_id":PARTITION})),
+                summary_status: "pending".into(),
+                summary_id: None,
+                summarized_at: None,
+                created_at: "2026-12-09T09:00:00Z".into(),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE engine_records SET project_partition_key=$4 WHERE tenant_id=$1 AND source_id=$2 AND id=$3")
+            .bind(&tenant).bind(&source).bind(id).bind(PARTITION).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let mut input = manifest(&record_id);
+    let mut second = manifest(&independent_record)["inputs"][0].clone();
+    second["ordinal"] = json!(1);
+    input["inputs"].as_array_mut().unwrap().push(second);
+    let generation = claimed_generation(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        &subject,
+        &suffix,
+        ("thread_summary", PROFILE),
+        Some(input),
+    )
+    .await;
+    let mut output = output(
+        &generation,
+        &thread_id,
+        &subject,
+        0,
+        PROFILE,
+        "Awaiting certification. Deployment target is Frankfurt.",
+    );
+    let observations = [
+        (&record_id, "Awaiting certification"),
+        (&independent_record, "Deployment target is Frankfurt"),
+    ];
+    let mut payload = output.structured_payload.clone();
+    payload["open_items"] = json!(observations.map(|(id, text)| {
+        crate::models::structured_payload::build_generated_payload(
+            &generation.generation_id,
+            crate::models::structured_payload::GeneratedPayloadScope {
+                kind: "thread",
+                subject_id: &subject,
+                project_partition_key: Some(PARTITION),
+            },
+            text,
+            std::slice::from_ref(id),
+            None,
+        )
+        .unwrap()["open_items"][0]
+            .clone()
+    }));
+    output.structured_payload = &payload;
+    let summary = crate::repositories::generation_output_commits::commit_thread_summary_generation(
+        &pool,
+        &generation,
+        output,
+    )
+    .await
+    .unwrap();
+    for (ordinal, (id, _)) in (0i64..).zip(observations) {
+        sqlx::query(
+            "INSERT INTO engine_summary_record_coverage(id,tenant_id,source_id,thread_id,project_partition_key,summary_id, \
+                      record_id,ordinal,source_ref,coverage_kind,status,generation_id) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$7,'full','active',$9)",
+        )
+        .bind(format!("{suffix}-{ordinal}")).bind(&tenant).bind(&source).bind(&thread_id)
+        .bind(PARTITION).bind(&summary.id).bind(id).bind(ordinal).bind(&generation.generation_id)
+        .execute(&pool).await.unwrap();
+    }
+    let fact_id = payload["open_items"][0]["fact_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let independent_fact = payload["open_items"][1]["fact_id"].as_str().unwrap();
+
+    let edit = |partition, revision, operation_id, action| controls::Change {
+        boundary: controls::ReviewBoundary {
+            tenant: &tenant,
+            source: &source,
+            kind: "thread",
+            key: &thread_id,
+            partition,
+        },
+        fact_id: &fact_id,
+        actor: &tenant,
+        expected_revision: revision,
+        operation_id,
+        action,
+    };
+    assert!(matches!(
+        controls::change(
+            &pool,
+            edit(
+                Some("project:other"),
+                0,
+                Uuid::new_v4(),
+                MemoryReviewAction::Pin
+            )
+        )
+        .await,
+        Err(controls::ControlError::Missing)
+    ));
+    let before = controls::epoch(&pool, &tenant, &source).await.unwrap();
+    let operation = Uuid::new_v4();
+    let correct = || {
+        edit(
+            Some(PARTITION),
+            0,
+            operation,
+            MemoryReviewAction::Correct {
+                replacement: "Release certified".into(),
+            },
+        )
+    };
+    let (first, retry) = tokio::join!(
+        controls::change(&pool, correct()),
+        controls::change(&pool, correct()),
+    );
+    let first = first.unwrap();
+    assert_eq!(retry.unwrap().revision, first.revision);
+    assert_eq!(
+        first.revision,
+        controls::epoch(&pool, &tenant, &source).await.unwrap()
+    );
+    assert!(first.revision > before);
+    assert!(matches!(
+        controls::change(
+            &pool,
+            edit(Some(PARTITION), 0, Uuid::new_v4(), MemoryReviewAction::Pin)
+        )
+        .await,
+        Err(controls::ControlError::Changed)
+    ));
+    let fixed = controls::change(
+        &pool,
+        edit(
+            Some(PARTITION),
+            first.revision,
+            Uuid::new_v4(),
+            MemoryReviewAction::Pin,
+        ),
+    )
+    .await
+    .unwrap();
+    let preferred =
+        memory_facts::list_user_preferred(&pool, &tenant, &source, &thread_id, PARTITION, &subject)
+            .await
+            .unwrap();
+    assert_eq!(preferred.len(), 1);
+    assert!(preferred[0].pinned && preferred[0].corrected);
+    assert_eq!(
+        &preferred[0].fact_value.as_ref().unwrap().0,
+        &json!("Release certified")
+    );
+    let matching = memory_facts::search_relevant(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        PARTITION,
+        &[],
+        "certified",
+        10,
+    )
+    .await
+    .unwrap();
+    assert!(matching
+        .iter()
+        .any(|hit| hit.fact_id == fact_id && hit.corrected));
+
+    let receipt = controls::change(
+        &pool,
+        edit(
+            Some(PARTITION),
+            fixed.revision,
+            Uuid::new_v4(),
+            MemoryReviewAction::Forget,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(receipt.revision > fixed.revision);
+    let forgotten = memory_facts::search_relevant(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        PARTITION,
+        &[],
+        "certified",
+        10,
+    )
+    .await
+    .unwrap();
+    assert!(forgotten.is_empty());
+    let retained = memory_facts::search_relevant(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        PARTITION,
+        &[],
+        "Frankfurt",
+        10,
+    )
+    .await
+    .unwrap();
+    assert!(retained.iter().any(|hit| hit.fact_id == independent_fact));
+    let recent = crate::repositories::records::list_context_records_for_project(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        Some(PARTITION),
+        None,
+        20,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].id, independent_record);
+    let mixed_summary_withheld: bool =
+        sqlx::query_scalar("SELECT engine_memory_output_withheld($1,$2,'thread_summary',$3)")
+            .bind(&tenant)
+            .bind(&source)
+            .bind(&summary.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(mixed_summary_withheld);
+    assert!(crate::repositories::records::get_record_by_id(
+        &pool,
+        &record_id,
+        &tenant,
+        &source,
+        Some(&thread_id)
+    )
+    .await
+    .unwrap()
+    .is_some());
+    let retained_corrections=sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM engine_memory_user_actions WHERE tenant_id=$1 AND source_id=$2 AND correction_value IS NOT NULL",
+    ).bind(&tenant).bind(&source).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained_corrections, 0);
+    assert!(controls::verify_generation_inputs(&pool,&json!({
+        "tenant_id":tenant,"source_id":source,"generation":{"input_manifest":{"inputs":[{"id":record_id}]}}
+    })).await.is_err());
+}
+
+#[tokio::test]
 async fn thread_summary_generation_commit_is_idempotent_and_persists_frozen_identity() {
     let Some(pool) = pool().await else {
         return;
@@ -193,8 +479,8 @@ async fn thread_summary_generation_commit_is_idempotent_and_persists_frozen_iden
         &thread_id,
         &subject,
         &suffix,
-        "thread_summary",
-        PROFILE,
+        ("thread_summary", PROFILE),
+        None,
     )
     .await;
 
@@ -313,8 +599,8 @@ async fn summary_generation_scope_constraint_rolls_back_wrong_thread_then_allows
         &expected_thread,
         &subject,
         &suffix,
-        "thread_summary",
-        PROFILE,
+        ("thread_summary", PROFILE),
+        None,
     )
     .await;
 
@@ -391,8 +677,8 @@ async fn thread_rollup_generation_requires_rollup_kind_and_matching_frozen_confi
         &thread_id,
         &subject,
         &suffix,
-        "thread_rollup",
-        rollup_profile,
+        ("thread_rollup", rollup_profile),
+        None,
     )
     .await;
     let config_error =
@@ -964,8 +1250,8 @@ async fn thread_rollup_final_commit_atomically_marks_sources_releases_claim_and_
         &thread_id,
         &subject,
         &format!("source-{suffix}"),
-        "thread_summary",
-        PROFILE,
+        ("thread_summary", PROFILE),
+        None,
     )
     .await;
     let mut source_output = output(

@@ -87,6 +87,8 @@ pub struct ComposeContextMeta {
     pub needs_compaction: bool,
     pub oldest_pending_record_at: Option<String>,
     pub project_context_verified: bool,
+    #[serde(default)]
+    pub recall_epoch: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

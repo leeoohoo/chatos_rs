@@ -3,11 +3,59 @@
 
 use reqwest::Method;
 
-use crate::models::{ComposeContextRequest, ComposeContextResponse, SdkComposeContextRequest};
+use crate::models::{
+    ComposeContextRequest, ComposeContextResponse, MemoryRecallEpoch, MemoryReviewContext,
+    MemoryReviewFact, MemoryReviewReceipt, MemoryReviewRequest, MemoryReviewWriteRequest,
+    SdkComposeContextRequest,
+};
 
 use super::{require_direct_source_id, AuthMode, MemoryEngineClient};
 
 impl MemoryEngineClient {
+    pub async fn memory_review(
+        &self,
+        req: &MemoryReviewRequest,
+    ) -> Result<Vec<MemoryReviewFact>, String> {
+        self.require_review_source(&req.context)?;
+        self.send_json(Method::POST, "/context/review", Some(req))
+            .await
+    }
+
+    pub async fn change_memory(
+        &self,
+        req: &MemoryReviewWriteRequest,
+    ) -> Result<MemoryReviewReceipt, String> {
+        self.require_review_source(&req.context)?;
+        self.send_json(Method::POST, "/context/review/actions", Some(req))
+            .await
+    }
+
+    pub async fn memory_recall_epoch(
+        &self,
+        req: &MemoryReviewContext,
+    ) -> Result<MemoryRecallEpoch, String> {
+        let path = match &self.auth {
+            AuthMode::Direct { .. } => {
+                self.require_review_source(req)?;
+                "/context/recall-epoch"
+            }
+            AuthMode::SystemKey { .. } => "/sdk/context/recall-epoch",
+        };
+        self.send_json(Method::POST, path, Some(req)).await
+    }
+
+    fn require_review_source(&self, req: &MemoryReviewContext) -> Result<(), String> {
+        let AuthMode::Direct { source_id } = &self.auth else {
+            return Err("memory review requires a user-scoped Memory client".to_owned());
+        };
+        if require_direct_source_id(source_id, "memory_review")? != req.source_id {
+            return Err(
+                "memory review source does not match the configured Memory source".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     pub async fn compose_context(
         &self,
         req: &SdkComposeContextRequest,

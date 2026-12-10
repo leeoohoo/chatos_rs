@@ -36,7 +36,8 @@ pub(crate) fn build_subject_memory_query<'a>(
     memory_type: Option<&'a str>,
     level: Option<i64>,
 ) -> QueryBuilder<Postgres> {
-    let mut query = QueryBuilder::new("SELECT data FROM engine_subject_memories WHERE tenant_id=");
+    let mut query =
+        QueryBuilder::new("SELECT data FROM engine_memory_input_subject_memories WHERE tenant_id=");
     query
         .push_bind(tenant_id)
         .push(" AND source_id=")

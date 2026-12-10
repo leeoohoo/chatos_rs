@@ -21,6 +21,10 @@ pub(crate) struct TimelineObservation {
     pub conflicts_with: Vec<String>,
     pub equivalent_to: Vec<String>,
     pub source_refs: Vec<String>,
+    pub revision: i64,
+    pub corrected: bool,
+    pub pinned: bool,
+    pub deprioritized: bool,
 }
 
 pub(crate) struct TimelineScope<'a> {
@@ -41,11 +45,22 @@ pub(crate) async fn timeline(
             SELECT scope_kind,scope_key,project_partition_key \
               FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
          ), facts AS MATERIALIZED ( \
-            SELECT f.* FROM requested s JOIN engine_memory_eligible_facts f \
+            SELECT f.*,COALESCE(control.revision,0) AS revision, \
+                   COALESCE(control.pinned,false) AS pinned,COALESCE(control.deprioritized,false) AS deprioritized, \
+                   CASE WHEN $5::timestamptz IS NULL THEN control.corrected_value ELSE history.correction_value END AS correction \
+              FROM requested s JOIN engine_memory_eligible_facts f \
               ON f.scope_kind=s.scope_kind AND f.scope_key=s.scope_key \
              AND f.project_partition_key IS NOT DISTINCT FROM NULLIF(s.project_partition_key,'') \
+             LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
+             LEFT JOIN LATERAL ( \
+                SELECT a.correction_value FROM engine_memory_user_actions a \
+                 WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
+                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action='correct' \
+                   AND a.created_at<=$5 AND a.correction_value IS NOT NULL ORDER BY a.revision DESC LIMIT 1 \
+             ) history ON $5::timestamptz IS NOT NULL \
              WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.status IN ('active','uncertain','superseded') \
                AND ($4::text IS NULL OR f.fact_key=$4) AND f.fact_value IS NOT NULL \
+               AND NOT COALESCE(control.forgotten,false) \
                AND ($5::timestamptz IS NULL OR COALESCE(f.observed_at,f.created_at)<=$5) \
          ), events AS ( \
             SELECT r.from_fact_id AS previous, \
@@ -55,9 +70,12 @@ pub(crate) async fn timeline(
             UNION \
             SELECT s.superseded_fact_id,s.newer_fact_id FROM engine_memory_fact_supersessions s \
              WHERE s.tenant_id=$1 AND s.source_id=$2 \
-         ) SELECT f.fact_id,f.fact_key,f.fact_value AS value,f.observed_at,f.created_at AS recorded_at, \
-                  f.confidence, \
-                  CASE WHEN EXISTS (SELECT 1 FROM events e JOIN facts successor ON successor.fact_id=e.next \
+         ) SELECT f.fact_id,f.fact_key,COALESCE(to_jsonb(f.correction),f.fact_value) AS value, \
+                  f.observed_at,f.created_at AS recorded_at, f.revision, f.pinned,f.deprioritized, \
+                  f.correction IS NOT NULL AS corrected, \
+                  CASE WHEN f.correction IS NOT NULL THEN 'explicit_user' ELSE f.confidence END AS confidence, \
+                  CASE WHEN f.correction IS NOT NULL THEN 'active' \
+                       WHEN EXISTS (SELECT 1 FROM events e JOIN facts successor ON successor.fact_id=e.next \
                                     WHERE e.previous=f.fact_id) THEN 'superseded' \
                        WHEN f.status='superseded' AND $5::timestamptz IS NULL THEN 'superseded' \
                        WHEN f.status='uncertain' THEN 'uncertain' ELSE 'active' END AS state, \

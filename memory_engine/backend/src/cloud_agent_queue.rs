@@ -40,6 +40,11 @@ impl CloudAgentProfile for MemoryCloudAgentProfile {
     ) -> Result<CloudAgentSingleStepExecution, String> {
         let input = serde_json::from_value::<MemoryCloudAgentInput>(run.input.clone())
             .map_err(|error| format!("decode Memory Cloud Agent input failed: {error}"))?;
+        crate::repositories::memory_user_controls::verify_generation_inputs(
+            &self.state.pool,
+            &input.terminal_context,
+        )
+        .await?;
         refresh_domain_slots(&self.state, &input.terminal_context).await?;
         let ai = crate::services::control_plane::build_ai_client_for_profile_id(
             &self.state.config,

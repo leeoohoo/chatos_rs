@@ -233,13 +233,13 @@ impl MemoryContextComposer {
             return Err(error);
         };
         match cache.load(scope).await {
-            Ok(Some(response)) => {
-                warn!(
-                    error = error.as_str(),
-                    "retained Memory temporarily unavailable; using fresh local context cache"
-                );
-                Ok(response)
-            }
+            Ok(Some(response)) => match self.revalidated_cache(scope, response).await {
+                Some(fresh) => Ok(fresh),
+                None => {
+                    warn!("Local Memory cache revision could not be validated");
+                    Ok(empty_context(scope))
+                }
+            },
             Ok(None) => {
                 warn!(
                     error = error.as_str(),
@@ -256,6 +256,31 @@ impl MemoryContextComposer {
                 Ok(empty_context(scope))
             }
         }
+    }
+
+    async fn revalidated_cache(
+        &self,
+        scope: &MemoryScope,
+        response: ComposeContextResponse,
+    ) -> Option<ComposeContextResponse> {
+        let epoch = response.meta.recall_epoch?;
+        let source = self.source_id.as_deref()?;
+        let assertion = self
+            .issue_assertion(scope, memory_engine_sdk::MEMORY_RECALL_EPOCH_OPERATION)
+            .await
+            .ok()?;
+        let current = self
+            .client
+            .memory_recall_epoch(&memory_engine_sdk::MemoryReviewContext {
+                tenant_id: scope.tenant_id.clone(),
+                source_id: source.to_owned(),
+                thread_id: scope.thread_id.clone(),
+                context_project_subject_id: scope.context_project_subject_id.clone(),
+                runtime_context_assertion: assertion,
+            })
+            .await
+            .ok()?;
+        (current.recall_epoch == epoch).then_some(response)
     }
 
     fn start_background_compaction(&self, scope: &MemoryScope, response: &ComposeContextResponse) {

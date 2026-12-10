@@ -250,6 +250,17 @@ pub(crate) async fn publish(
     if locked.len() != ids.len() {
         return Ok(false);
     }
+    let eligible=sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM engine_memory_eligible_facts f WHERE f.tenant_id=$1 AND f.source_id=$2 \
+          AND f.fact_id=ANY($3) AND NOT EXISTS(SELECT 1 FROM engine_memory_user_fact_controls c \
+            WHERE (c.tenant_id,c.source_id,c.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
+              AND (c.forgotten OR c.corrected_value IS NOT NULL))",
+    ).bind(&lease.tenant_id).bind(&lease.source_id)
+     .bind(ids.iter().map(|id|id.as_str()).collect::<Vec<_>>())
+     .fetch_one(&mut *tx).await.map_err(db_error)?;
+    if eligible != ids.len() as i64 {
+        return Ok(false);
+    }
     let owned = sqlx::query_scalar::<_, i64>(
         "SELECT s.scope_id FROM engine_memory_dream_versions v \
          JOIN engine_memory_dream_scopes s USING (tenant_id,source_id,scope_id) \

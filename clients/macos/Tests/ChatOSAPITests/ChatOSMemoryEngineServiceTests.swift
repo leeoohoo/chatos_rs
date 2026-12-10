@@ -89,6 +89,38 @@ final class ChatOSMemoryEngineServiceTests: XCTestCase {
         XCTAssertEqual(try object(requests[1].body)["trigger_reason"] as? String, "agent_run_terminal")
     }
 
+    func testMemoryReviewUsesScopedAssertionsAndExactRevision() async throws {
+        let (scope, transport, client) = try fixture()
+        let service = try await ChatOSMemoryEngineService(client: client, scope: scope)
+        let facts = try await service.reviewMemory(in: .project)
+        let fact = try XCTUnwrap(facts.first)
+        let operation = UUID()
+        try await service.changeMemory(fact, in: .project, action: .correct("Certified"), operationID: operation)
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map(\.url.path), [
+            "/prefix/api/local/runtime-context-assertions",
+            "/prefix/api/memory/context/review",
+            "/prefix/api/local/runtime-context-assertions",
+            "/prefix/api/memory/context/review/actions",
+        ])
+        XCTAssertTrue(requests.allSatisfy { $0.headers["Authorization"] == "Bearer user-token" })
+        XCTAssertEqual(try object(requests[0].body)["operation"] as? String, "memory_review_read")
+        XCTAssertEqual(try object(requests[2].body)["operation"] as? String, "memory_review_write")
+        let read = try object(requests[1].body)
+        let write = try object(requests[3].body)
+        let readContext = try XCTUnwrap(read["context"] as? [String: Any])
+        let writeContext = try XCTUnwrap(write["context"] as? [String: Any])
+        XCTAssertEqual(readContext["context_project_subject_id"] as? String, scope.projectSubjectID)
+        XCTAssertEqual(writeContext["thread_id"] as? String, scope.threadID)
+        XCTAssertNotEqual(readContext["runtime_context_assertion"] as? String, writeContext["runtime_context_assertion"] as? String)
+        XCTAssertEqual(read["scope"] as? String, "project")
+        XCTAssertEqual(write["scope"] as? String, "project")
+        XCTAssertEqual(write["operation_id"] as? String, operation.uuidString)
+        XCTAssertEqual(write["expected_revision"] as? Int64, 9_007_199_254_740_993)
+        XCTAssertEqual(fact.text, "Awaiting certification")
+        XCTAssertEqual(write["action"] as? [String: String], ["kind": "correct", "replacement": "Certified"])
+    }
+
     func testBudgetCompactionStartsBackgroundActiveSummary() async throws {
         let (scope, transport, client) = try fixture()
         let service = try await ChatOSMemoryEngineService(client: client, scope: scope)
@@ -375,6 +407,13 @@ private actor MemoryTransport: HTTPTransport {
         let body = try request.body.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? nil
         let result: [String: Any]
         let path = request.url.path
+        if statusCode == 200 && path.hasSuffix("/context/review") {
+            return .init(statusCode: 200, headers: [:], body: try JSONSerialization.data(withJSONObject: [[
+                "fact_id": "observation-1", "fact_key": "release.certification",
+                "state": "active", "source_refs": ["record-1"], "revision": Int64(9_007_199_254_740_993),
+                "corrected": false, "pinned": false, "deprioritized": false, "value": "Awaiting certification",
+            ]]))
+        }
         if statusCode != 200 { result = ["error": "test error"] }
         else if path.hasSuffix("/records/batch-sync") {
             if remainingBatchSyncFailures > 0 {
@@ -400,6 +439,8 @@ private actor MemoryTransport: HTTPTransport {
         } else if path.hasSuffix("/context/compose") {
             result = ["thread_id": scope.threadID, "blocks": [], "recent_records": stored,
                       "meta": ["summary_count": 0, "recent_record_count": stored.count]]
+        } else if path.hasSuffix("/context/review/actions") {
+            result = ["operation_id": body?["operation_id"] as Any? ?? NSNull(), "revision": Int64(9_007_199_254_740_994)]
         } else if path.contains("/active-summary/") {
             result = ["thread_id": scope.threadID, "job_run_id": "job/a?b", "accepted": true, "running": false,
                       "completed": summaryError == nil, "failed": summaryError != nil,

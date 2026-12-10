@@ -40,6 +40,9 @@ pub(crate) struct RelevantMemoryFact {
     pub canonical_id: Option<String>,
     pub equivalent_ids: Vec<String>,
     pub conflicted: bool,
+    pub corrected: bool,
+    pub pinned: bool,
+    pub deprioritized: bool,
     #[sqlx(json)]
     pub source_refs: Vec<String>,
     pub fact_value: Option<Json<serde_json::Value>>,
@@ -194,12 +197,18 @@ pub(crate) async fn search_relevant(
         "WITH shortlisted AS (SELECT fact.tenant_id,fact.source_id,fact.fact_id, \
          fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
          fact.project_partition_key,fact.fact_key, \
-         fact.searchable_text,fact.status,fact.source_refs,fact.fact_value,fact.observed_at,fact.created_at, \
+         fact.searchable_text,fact.status,fact.source_refs, \
+         COALESCE(to_jsonb(control.corrected_value),fact.fact_value) AS fact_value,fact.observed_at,fact.created_at, \
+         control.corrected_value IS NOT NULL AS corrected,COALESCE(control.pinned,false) AS pinned, \
+         COALESCE(control.deprioritized,false) AS deprioritized, \
          dream.canonical_id, \
          GREATEST(similarity(fact.searchable_text,$7), \
-           CASE WHEN fact.searchable_text ILIKE ANY($6) THEN 0.65 ELSE 0.0 END)::float8 AS lexical_score \
+           COALESCE(similarity(control.corrected_value,$7),0.0), \
+           CASE WHEN fact.searchable_text ILIKE ANY($6) OR control.corrected_value ILIKE ANY($6) \
+           THEN 0.65 ELSE 0.0 END)::float8 AS lexical_score \
          FROM engine_memory_dream_recall_facts fact \
          LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
+         LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
          WHERE fact.tenant_id=$1 AND fact.source_id=$2 \
            AND ((fact.scope_kind='thread' AND fact.scope_key=$3 \
                  AND fact.project_partition_key=$4) \
@@ -207,7 +216,8 @@ pub(crate) async fn search_relevant(
                  AND fact.project_partition_key=$4) \
              OR (fact.scope_kind='agent' AND fact.scope_key=ANY($5) \
                  AND fact.project_partition_key IS NULL)) \
-           AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08) \
+           AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08 \
+             OR control.corrected_value ILIKE ANY($6) OR similarity(control.corrected_value,$7)>=0.08) \
          ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8) \
          SELECT shortlist.*,annotation.* FROM shortlisted shortlist \
          CROSS JOIN LATERAL engine_memory_recall_annotation(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) annotation \
@@ -236,7 +246,9 @@ pub(crate) async fn list_dream_frontier(
         "WITH candidates AS ( \
             SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
                    f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
-                   f.fact_value,f.observed_at,f.created_at,member.canonical_id, \
+                   COALESCE(to_jsonb(control.corrected_value),f.fact_value) AS fact_value, \
+                   f.observed_at,f.created_at,member.canonical_id,control.corrected_value IS NOT NULL AS corrected, \
+                   COALESCE(control.pinned,false) AS pinned,false AS deprioritized, \
                    row_number() OVER (PARTITION BY s.scope_id,member.canonical_id \
                        ORDER BY f.created_at DESC,f.fact_id) AS evidence_order, \
                    CASE split_part(f.searchable_text,' ',1) \
@@ -251,11 +263,14 @@ pub(crate) async fn list_dream_frontier(
                                                         (member.tenant_id,member.source_id,member.fact_id) \
               JOIN engine_subject_memories m ON (m.tenant_id,m.source_id,m.id)= \
                                                 (f.tenant_id,f.source_id,f.output_id) \
+              LEFT JOIN engine_memory_user_fact_controls control \
+                ON (control.tenant_id,control.source_id,control.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
              WHERE s.tenant_id=$1 AND s.source_id=$2 AND s.scope_key=ANY($3) \
                AND s.scope_kind IN ('project','agent') AND s.published_revision=s.input_revision \
                AND f.output_kind='subject_memory' AND f.fact_value IS NOT NULL \
                AND f.status IN ('active','uncertain') AND m.status='active' AND m.recall_eligible \
                AND m.subject_id=s.scope_key \
+               AND NOT COALESCE(control.deprioritized,false) \
                AND ((s.scope_kind='project' AND m.memory_type='project_summary' \
                          AND m.project_partition_key=s.project_partition_key) \
                  OR (s.scope_kind='agent' AND m.memory_type='agent_memory' \
@@ -276,6 +291,38 @@ pub(crate) async fn list_dream_frontier(
     .fetch_all(db)
     .await
     .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn list_user_preferred(
+    db: &crate::db::Db,
+    tenant: &str,
+    source: &str,
+    thread: &str,
+    partition: &str,
+    agent_subject: &str,
+) -> Result<Vec<RelevantMemoryFact>, String> {
+    sqlx::query_as(
+        "WITH shortlist AS ( \
+           SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
+                  f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
+                  COALESCE(to_jsonb(c.corrected_value),f.fact_value) AS fact_value,f.observed_at,f.created_at, \
+                  d.canonical_id,c.corrected_value IS NOT NULL AS corrected,c.pinned,c.deprioritized,c.changed_at, \
+                  0.0::float8 AS lexical_score \
+             FROM engine_memory_user_fact_controls c JOIN engine_memory_dream_recall_facts f \
+               USING (tenant_id,source_id,fact_id) \
+             LEFT JOIN engine_memory_dream_current_members d USING (tenant_id,source_id,fact_id) \
+            WHERE c.tenant_id=$1 AND c.source_id=$2 AND NOT c.deprioritized \
+              AND (c.corrected_value IS NOT NULL OR c.pinned) \
+              AND ((f.scope_kind='thread' AND f.scope_key=$3 AND f.project_partition_key=$4) \
+                OR (f.scope_kind='project' AND f.scope_key=$4 AND f.project_partition_key=$4) \
+                OR (f.scope_kind='agent' AND f.scope_key=$5 AND f.project_partition_key IS NULL)) \
+            ORDER BY corrected DESC,c.changed_at DESC,f.fact_id LIMIT 24 \
+         ) SELECT shortlist.*,annotation.* FROM shortlist \
+          CROSS JOIN LATERAL engine_memory_recall_annotation(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) annotation \
+          ORDER BY corrected DESC,changed_at DESC,fact_id",
+    )
+    .bind(tenant).bind(source).bind(thread).bind(partition).bind(agent_subject)
+    .fetch_all(db).await.map_err(|error|error.to_string())
 }
 
 pub(crate) async fn verify_lexical_index_ready(db: &crate::db::Db) -> Result<(), String> {
@@ -629,7 +676,7 @@ fn versioned_hash(value: &[u8]) -> String {
     format!("sha256-v1:{}", hex::encode(hasher.finalize()))
 }
 
-fn reject_secret_material(value: &str) -> Result<(), String> {
+pub(crate) fn reject_secret_material(value: &str) -> Result<(), String> {
     let normalized = value.to_ascii_lowercase();
     let forbidden = [
         "authorization: bearer ",

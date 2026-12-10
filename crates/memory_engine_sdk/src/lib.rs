@@ -33,9 +33,13 @@ pub use self::models::{
     SystemListSummariesByThreadLabelRequest, SystemQuerySubjectMemoriesRequest,
     SystemUpsertSubjectMemoryScopeRequest, ThreadRecordsPageResponse, ThreadSnapshotLookupResponse,
     TurnProcessRecordsResponse, TurnRecordSlice, UpsertRecordInput, UpsertSourceRequest,
-    UpsertSubjectMemoryScopeRequest, UpsertThreadSnapshotRequest,
-    PROJECT_HISTORY_EXCERPT_CHARS, PROJECT_HISTORY_MESSAGE_CHARS, PROJECT_HISTORY_OPERATION,
-    PROJECT_HISTORY_PAGE_SIZE,
+    UpsertSubjectMemoryScopeRequest, UpsertThreadSnapshotRequest, PROJECT_HISTORY_EXCERPT_CHARS,
+    PROJECT_HISTORY_MESSAGE_CHARS, PROJECT_HISTORY_OPERATION, PROJECT_HISTORY_PAGE_SIZE,
+};
+pub use self::models::{
+    MemoryRecallEpoch, MemoryReviewAction, MemoryReviewContext, MemoryReviewFact,
+    MemoryReviewReceipt, MemoryReviewRequest, MemoryReviewScope, MemoryReviewWriteRequest,
+    MEMORY_RECALL_EPOCH_OPERATION, MEMORY_REVIEW_READ_OPERATION, MEMORY_REVIEW_WRITE_OPERATION,
 };
 pub use self::runtime_context::{
     issue_runtime_context_assertion, runtime_context_assertion_key_id,

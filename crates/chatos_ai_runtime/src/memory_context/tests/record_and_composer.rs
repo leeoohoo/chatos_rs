@@ -222,22 +222,40 @@ impl MemoryContextCache for TestContextCache {
 }
 
 #[tokio::test]
-async fn composer_uses_fresh_cache_when_remote_is_temporarily_unavailable() {
-    use axum::{http::StatusCode, Router};
+async fn composer_uses_cache_only_when_its_recall_epoch_can_be_revalidated() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
     let address = listener.local_addr().expect("address");
+    let epoch = Arc::new(AtomicI64::new(3));
+    let server_epoch = epoch.clone();
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().fallback(|| async {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Memory temporarily offline",
+            Router::new()
+                .route(
+                    "/api/memory-engine/v1/context/recall-epoch",
+                    post(move || {
+                        let e = server_epoch.load(Ordering::Relaxed);
+                        async move {
+                            if e < 0 {
+                                return Err(StatusCode::SERVICE_UNAVAILABLE);
+                            }
+                            Ok(Json(memory_engine_sdk::MemoryRecallEpoch {
+                                recall_epoch: e,
+                            }))
+                        }
+                    }),
                 )
-            }),
+                .fallback(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Memory temporarily offline",
+                    )
+                }),
         )
         .await
         .expect("server");
@@ -260,7 +278,10 @@ async fn composer_uses_fresh_cache_when_remote_is_temporarily_unavailable() {
             ..Default::default()
         }],
         recent_records: Vec::new(),
-        meta: ComposeContextMeta::default(),
+        meta: ComposeContextMeta {
+            recall_epoch: Some(3),
+            ..Default::default()
+        },
     };
     let composer = MemoryContextComposer::new_direct(
         format!("http://{address}"),
@@ -272,6 +293,18 @@ async fn composer_uses_fresh_cache_when_remote_is_temporarily_unavailable() {
     .with_resilient_cache(TestContextCache(Some(cached)));
     let response = composer.compose(&scope).await.expect("cached fallback");
     assert_eq!(response.blocks[0].text, "cached context");
+    epoch.store(4, Ordering::Relaxed);
+    let response = composer
+        .compose(&scope)
+        .await
+        .expect("invalidated cache fallback");
+    assert!(response.blocks.is_empty());
+    epoch.store(-1, Ordering::Relaxed);
+    let response = composer
+        .compose(&scope)
+        .await
+        .expect("unverified cache fallback");
+    assert!(response.blocks.is_empty());
 
     let composer = MemoryContextComposer::new_direct(
         format!("http://{address}"),

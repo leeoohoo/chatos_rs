@@ -9,8 +9,8 @@ use axum::{
 };
 
 use crate::api::{
-    context_api, erasure_api, health_api, history_migrations_api, jobs_api, project_history_api,
-    queue_operations_api, records_api, sources_api, subject_memories_api,
+    context_api, erasure_api, health_api, history_migrations_api, jobs_api, memory_review_api,
+    project_history_api, queue_operations_api, records_api, sources_api, subject_memories_api,
     subject_memory_scopes_api, subjects_api, summaries_api, system_api, thread_snapshots_api,
     threads_api,
 };
@@ -176,5 +176,17 @@ pub fn data_routes() -> Router<Arc<AppState>> {
         .route(
             "/api/memory-engine/v1/context/compose",
             post(context_api::compose_context),
+        )
+        .route(
+            "/api/memory-engine/v1/context/review",
+            post(memory_review_api::review),
+        )
+        .route(
+            "/api/memory-engine/v1/context/review/actions",
+            post(memory_review_api::change),
+        )
+        .route(
+            "/api/memory-engine/v1/context/recall-epoch",
+            post(memory_review_api::recall_epoch),
         )
 }

@@ -1,0 +1,162 @@
+import ChatOSAPI
+import ChatOSAgentRuntime
+import SwiftUI
+
+struct AgentMemoryReviewSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let tenantID: String
+    let agentID: String
+    let projectID: String?
+    @State private var selectedScope: MemoryReviewScope = .agent
+    @State private var facts: [MemoryReviewFact] = []
+    @State private var loading = true
+    @State private var errorMessage: String?
+    @State private var pendingFact: MemoryReviewFact?
+    @State private var replacement = ""
+    @State private var forgettingFact: MemoryReviewFact?
+
+    init(tenantID: String, agentID: String, projectID: String?) {
+        self.tenantID = tenantID
+        self.agentID = agentID
+        self.projectID = projectID
+        _selectedScope = State(initialValue: projectID == nil ? .agent : .project)
+    }
+
+    private var scopes: [MemoryReviewScope] { projectID == nil ? [.agent, .thread] : [.agent, .project, .thread] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("记忆").font(.title2.bold())
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Picker("记忆范围", selection: $selectedScope) {
+                ForEach(scopes, id: \.self) { scope in
+                    Text(scopeTitle(scope)).tag(scope)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(loading)
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
+                Button("重新加载") { Task { await load() } }.disabled(loading)
+            }
+            if loading && facts.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if facts.isEmpty && errorMessage == nil {
+                ContentUnavailableView("暂无记忆", systemImage: "tray")
+            } else {
+                List(facts) { fact in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(fact.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            Menu {
+                                Button("更正") { replacement = fact.text; pendingFact = fact }
+                                Button(fact.pinned ? "取消固定" : "固定") {
+                                    Task { await change(fact, action: fact.pinned ? .unpin : .pin) }
+                                }
+                                Button("降低召回频率") { Task { await change(fact, action: .deprioritize) } }
+                                Button("遗忘", role: .destructive) { forgettingFact = fact }
+                            } label: {
+                                Image(systemName: "ellipsis.circle").accessibilityLabel("记忆操作")
+                            }
+                            .fixedSize()
+                            .disabled(loading)
+                        }
+                        HStack {
+                            if fact.corrected { Text("已更正") }
+                            if fact.pinned { Label("已固定", systemImage: "pin.fill") }
+                            if fact.deprioritized { Text("降低召回频率") }
+                            if fact.state == "superseded" { Text("历史状态") }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        if !fact.source_refs.isEmpty {
+                            DisclosureGroup("来源") {
+                                Text(fact.source_refs.joined(separator: "\n"))
+                                    .font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listStyle(.inset)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, minHeight: 440)
+        .task(id: selectedScope) { await load() }
+        .sheet(item: $pendingFact) { fact in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("更正记忆").font(.headline)
+                TextEditor(text: $replacement).frame(minHeight: 100)
+                HStack {
+                    Button("取消") { pendingFact = nil }
+                    Spacer()
+                    Button("保存更正") {
+                        let text = replacement
+                        pendingFact = nil
+                        Task { await change(fact, action: .correct(text)) }
+                    }
+                    .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || replacement.count > 2000)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20).frame(minWidth: 420)
+        }
+        .alert("遗忘这条记忆？", isPresented: Binding(
+            get: { forgettingFact != nil }, set: { if !$0 { forgettingFact = nil } }
+        ), presenting: forgettingFact) { fact in
+            Button("遗忘", role: .destructive) { Task { await change(fact, action: .forget) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("这条记忆及其依赖的证据将退出自动召回。原始聊天记录仍可在历史里查看。")
+        }
+    }
+
+    private func scopeTitle(_ scope: MemoryReviewScope) -> String {
+        switch scope {
+        case .agent: "Agent"
+        case .project: "项目"
+        case .thread: "会话"
+        }
+    }
+
+    private func service() async throws -> ChatOSMemoryEngineService {
+        let scope = try AgentMemoryScope(
+            tenantID: tenantID, agentID: agentID, projectID: projectID,
+            runID: UUID(), runtimeScope: "memory-review"
+        )
+        return try await ChatOSMemoryEngineService(client: model.apiClient, scope: scope)
+    }
+
+    private func load() async {
+        let scope = selectedScope
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let result = try await service().reviewMemory(in: scope)
+            if scope == selectedScope { facts = result }
+        } catch {
+            facts = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func change(_ fact: MemoryReviewFact, action: MemoryReviewAction) async {
+        let scope = selectedScope
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let client = try await service()
+            try await client.changeMemory(fact, in: scope, action: action, operationID: UUID())
+            facts = try await client.reviewMemory(in: scope)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

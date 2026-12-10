@@ -2,6 +2,63 @@ import ChatOSAgentRuntime
 import CryptoKit
 import Foundation
 
+public enum MemoryReviewScope: String, CaseIterable, Sendable {
+    case thread
+    case project
+    case agent
+}
+
+public struct MemoryReviewFact: Decodable, Identifiable, Sendable {
+    public let fact_id: String
+    public let fact_key: String
+    public let observed_at: String?
+    public let state: String
+    public let source_refs: [String]
+    public let revision: Int64
+    public let corrected: Bool
+    public let pinned: Bool
+    public let deprioritized: Bool
+    private let value: JSONValue
+
+    public var id: String { fact_id }
+    public var text: String {
+        if case let .string(text) = value { return text }
+        return (try? JSONEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}
+
+public enum MemoryReviewAction: Sendable {
+    case correct(String)
+    case pin
+    case unpin
+    case deprioritize
+    case forget
+
+    fileprivate var payload: JSONValue {
+        switch self {
+        case let .correct(replacement): .object(["kind": .string("correct"), "replacement": .string(replacement)])
+        case .pin: .object(["kind": .string("pin")])
+        case .unpin: .object(["kind": .string("unpin")])
+        case .deprioritize: .object(["kind": .string("deprioritize")])
+        case .forget: .object(["kind": .string("forget")])
+        }
+    }
+}
+
+private struct MemoryReviewReceipt: Decodable, Sendable {
+    let operation_id: UUID
+    let revision: Int64
+}
+
+private struct MemoryReviewWriteBody: Encodable, Sendable {
+    let context: JSONValue
+    let scope: String
+    let fact_id: String
+    let expected_revision: Int64
+    let operation_id: UUID
+    let action: JSONValue
+}
+
 /// Uses the existing authenticated gateway, not a model provider URL or internal service secret.
 public struct ChatOSMemoryEngineService: AgentMemoryServicing {
     private let client: ChatOSAPIClient
@@ -11,6 +68,45 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
     public init(client: ChatOSAPIClient, scope: AgentMemoryScope) async throws {
         self.client = client; self.scope = scope
         self.sessionID = try await client.currentAuthenticationSessionID()
+    }
+
+    public func reviewMemory(in scopeKind: MemoryReviewScope) async throws -> [MemoryReviewFact] {
+        let body: [String: JSONValue] = [
+            "context": try await reviewContext(operation: "memory_review_read"),
+            "scope": .string(scopeKind.rawValue),
+            "limit": .number(80),
+        ]
+        return try await request("/context/review", method: "POST", body: body)
+    }
+
+    public func changeMemory(
+        _ fact: MemoryReviewFact,
+        in scopeKind: MemoryReviewScope,
+        action: MemoryReviewAction,
+        operationID: UUID
+    ) async throws {
+        let body = MemoryReviewWriteBody(
+            context: try await reviewContext(operation: "memory_review_write"),
+            scope: scopeKind.rawValue,
+            fact_id: fact.id,
+            expected_revision: fact.revision,
+            operation_id: operationID,
+            action: action.payload
+        )
+        let result: MemoryReviewReceipt = try await request("/context/review/actions", method: "POST", body: body)
+        guard result.operation_id == operationID, result.revision > fact.revision else {
+            throw ChatOSAPIError.invalidResponse
+        }
+    }
+
+    private func reviewContext(operation: String) async throws -> JSONValue {
+        let assertion = try await runtimeAssertion(operation: operation)
+        return .object([
+            "tenant_id": .string(scope.tenantID), "source_id": .string(scope.sourceID),
+            "thread_id": .string(scope.threadID),
+            "context_project_subject_id": scope.projectSubjectID.map(JSONValue.string) ?? .null,
+            "runtime_context_assertion": .string(assertion.runtime_context_assertion),
+        ])
     }
 
     public func ensureThread() async throws {

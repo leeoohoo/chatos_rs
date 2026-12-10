@@ -4,6 +4,8 @@ import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: AgentDirectChatViewModel
+    @State private var reviewingMemory = false
+    private let ownerUserID: String
 
     init(
         ownerUserID: String,
@@ -13,6 +15,7 @@ struct AgentDirectChatView: View {
         builderService: LocalAgentBuilderService,
         projectsService: NativeLocalProjectsService
     ) {
+        self.ownerUserID = ownerUserID
         _viewModel = StateObject(wrappedValue: AgentDirectChatViewModel(
             ownerUserID: ownerUserID,
             conversationID: conversationID,
@@ -44,6 +47,11 @@ struct AgentDirectChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await viewModel.activate() }
+        .sheet(isPresented: $reviewingMemory) {
+            if let agentID = viewModel.conversation?.defaultAgentID {
+                AgentMemoryReviewSheet(tenantID: ownerUserID, agentID: agentID, projectID: nil)
+            }
+        }
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -91,6 +99,10 @@ struct AgentDirectChatView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
+                Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
+                    .accessibilityLabel("查看和管理 Agent 记忆")
+            }
             if viewModel.isRunningAgents {
                 ProgressView().controlSize(.small)
             }

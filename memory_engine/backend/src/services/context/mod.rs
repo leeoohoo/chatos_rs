@@ -26,6 +26,28 @@ pub async fn compose_context(
     db: &Db,
     req: ComposeContextRequest,
 ) -> Result<ComposeContextResponse, String> {
+    for _ in 0..2 {
+        let epoch =
+            crate::repositories::memory_user_controls::epoch(db, &req.tenant_id, &req.source_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        let mut response = compose_context_snapshot(db, &req).await?;
+        if crate::repositories::memory_user_controls::epoch(db, &req.tenant_id, &req.source_id)
+            .await
+            .map_err(|error| error.to_string())?
+            == epoch
+        {
+            response.meta.recall_epoch = Some(epoch);
+            return Ok(response);
+        }
+    }
+    Err("memory recall changed during compose; retry required".to_owned())
+}
+
+async fn compose_context_snapshot(
+    db: &Db,
+    req: &ComposeContextRequest,
+) -> Result<ComposeContextResponse, String> {
     let thread = threads::get_thread_by_id(
         db,
         req.tenant_id.as_str(),
@@ -145,7 +167,7 @@ pub async fn compose_context(
             summary_count: context_blocks.summary_count,
             recent_record_count: recent_records.len(),
             policy_revision: CONTEXT_POLICY_REVISION.to_string(),
-            model_capability_revision: req.model_capability_revision,
+            model_capability_revision: req.model_capability_revision.clone(),
             budget_requested,
             budget_effective,
             budget_used,
@@ -158,6 +180,7 @@ pub async fn compose_context(
             needs_compaction: retained_records.dropped > 0,
             oldest_pending_record_at,
             project_context_verified: true,
+            recall_epoch: None,
         },
     })
 }
@@ -299,6 +322,30 @@ fn validate_requested_project(
     }
     if !allow_dynamic && !bound.iter().any(|subject| subject == project) {
         return Err("thread does not allow dynamic project recall".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_review_thread(
+    db: &Db,
+    tenant: &str,
+    source: &str,
+    thread_id: &str,
+    agent: &str,
+    partition: &str,
+) -> Result<(), String> {
+    let thread = threads::get_thread_by_id(db, tenant, source, thread_id)
+        .await?
+        .ok_or("memory review thread is unavailable")?;
+    if blocks::thread_agent_subject_id(&thread).as_deref() != Some(agent) {
+        return Err("memory review Agent does not match the thread".to_owned());
+    }
+    if partition != "__none__" {
+        validate_requested_project(
+            &thread_identity_subject_ids(&thread),
+            thread_allows_dynamic_project_recall(&thread),
+            partition,
+        )?;
     }
     Ok(())
 }

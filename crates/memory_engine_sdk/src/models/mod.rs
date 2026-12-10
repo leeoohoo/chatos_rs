@@ -6,6 +6,7 @@ mod common;
 mod context;
 mod project_history;
 mod records;
+mod review;
 mod snapshots;
 mod subject_memories;
 mod summaries;
@@ -34,6 +35,7 @@ pub use self::records::{
     SdkListThreadRecordsRequest, ThreadRecordsPageResponse, TurnProcessRecordsResponse,
     TurnRecordSlice, UpsertRecordInput,
 };
+pub use self::review::*;
 pub use self::snapshots::{
     EngineThreadSnapshot, SdkGetLatestThreadSnapshotRequest, SdkGetThreadSnapshotByTurnRequest,
     SdkUpsertThreadSnapshotRequest, ThreadSnapshotLookupResponse, UpsertThreadSnapshotRequest,

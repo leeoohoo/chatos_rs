@@ -285,6 +285,9 @@ fn validate_operation(value: &str) -> Result<(), String> {
             | "summarize"
             | "repair"
             | crate::models::PROJECT_HISTORY_OPERATION
+            | crate::models::MEMORY_REVIEW_READ_OPERATION
+            | crate::models::MEMORY_REVIEW_WRITE_OPERATION
+            | crate::models::MEMORY_RECALL_EPOCH_OPERATION
     ) {
         return Err(format!("unsupported runtime context operation: {value}"));
     }

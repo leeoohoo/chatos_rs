@@ -15,6 +15,7 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
 }
 
 struct ProjectAgentGroupChatView: View {
+    private struct MemorySelection: Identifiable { let id: String }
     @EnvironmentObject var model: AppModel
     @StateObject var viewModel: AgentGroupChatViewModel
     @State private var showsCreateRoom = false
@@ -22,6 +23,7 @@ struct ProjectAgentGroupChatView: View {
     @State var showsAddExistingAgent = false
     @State var showsAgentBuilder = false
     @State private var showsStopAllConfirmation = false
+    @State private var memorySelection: MemorySelection?
     @State var editingMember: AgentGroupChatViewModel.MemberPresentation?
     @State var preparingMemberEditorAgentID: String?
     @State var selectedSection: AgentTeamSection = .overview
@@ -79,6 +81,11 @@ struct ProjectAgentGroupChatView: View {
         }
         .sheet(isPresented: $showsCreateRoom) {
             CreateAgentRoomSheet(viewModel: viewModel)
+        }
+        .sheet(item: $memorySelection) { selected in
+            AgentMemoryReviewSheet(
+                tenantID: viewModel.ownerUserID, agentID: selected.id, projectID: viewModel.projectID
+            )
         }
         .sheet(isPresented: $showsCreateAgent) {
             CreateLocalAgentSheet(viewModel: viewModel)
@@ -539,7 +546,11 @@ struct ProjectAgentGroupChatView: View {
             isPausing: viewModel.isPausingAgents,
             isStopping: viewModel.isStoppingAgents,
             onPause: { Task { await viewModel.pauseAgents() } },
-            onStop: { showsStopAllConfirmation = true }
+            onStop: { showsStopAllConfirmation = true },
+            memoryAgents: viewModel.members.compactMap { member in
+                viewModel.profilesByID[member.agentID].map { (member.agentID, $0.draft.name) }
+            },
+            onInspectMemory: { memorySelection = .init(id: $0) }
         )
     }
 
