@@ -264,9 +264,11 @@ fn normalized_action(
                 .map_err(ControlError::Invalid)?;
             ("correct", Some(replacement.to_owned()))
         }
+        MemoryReviewAction::ClearCorrection => ("clear_correction", None),
         MemoryReviewAction::Pin => ("pin", None),
         MemoryReviewAction::Unpin => ("unpin", None),
         MemoryReviewAction::Deprioritize => ("deprioritize", None),
+        MemoryReviewAction::RestorePriority => ("restore_priority", None),
         MemoryReviewAction::Forget => ("forget", None),
     })
 }
@@ -277,6 +279,10 @@ fn apply_action(current: &mut Control, action: &MemoryReviewAction, replacement:
             current.corrected_value = replacement.map(str::to_owned);
             current.corrected_at = Some(Utc::now());
         }
+        MemoryReviewAction::ClearCorrection => {
+            current.corrected_value = None;
+            current.corrected_at = None;
+        }
         MemoryReviewAction::Pin => {
             current.pinned = true;
             current.deprioritized = false;
@@ -286,6 +292,7 @@ fn apply_action(current: &mut Control, action: &MemoryReviewAction, replacement:
             current.pinned = false;
             current.deprioritized = true;
         }
+        MemoryReviewAction::RestorePriority => current.deprioritized = false,
         MemoryReviewAction::Forget => {
             current.forgotten = true;
             current.pinned = false;

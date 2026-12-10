@@ -140,7 +140,8 @@ function AgentMemoryReviewDialog({ ownerUserId, target, review, onClose }: {
         <div className="agent-memory-review__actions">
           <button disabled={saving} onClick={() => setCorrection({ fact: item, text: typeof item.value === "string" ? item.value : "" })} type="button">更正</button>
           <button disabled={saving} onClick={() => change(item, { kind: item.pinned ? "unpin" : "pin" })} type="button">{item.pinned ? "取消固定" : "固定"}</button>
-          <button disabled={saving || item.deprioritized} onClick={() => change(item, { kind: "deprioritize" })} type="button">降低优先级</button>
+          {item.corrected && <button disabled={saving} onClick={() => change(item, { kind: "clear_correction" })} type="button">撤销更正</button>}
+          <button disabled={saving} onClick={() => change(item, { kind: item.deprioritized ? "restore_priority" : "deprioritize" })} type="button">{item.deprioritized ? "恢复优先级" : "降低优先级"}</button>
           <button disabled={saving} onClick={() => setForgetting(item)} type="button">遗忘</button>
         </div>
         {correction?.fact.factId === item.factId && <div>

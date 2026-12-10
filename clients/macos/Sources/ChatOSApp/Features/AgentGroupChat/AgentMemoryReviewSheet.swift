@@ -15,6 +15,14 @@ struct AgentMemoryReviewSheet: View {
     @State private var pendingFact: MemoryReviewFact?
     @State private var replacement = ""
     @State private var forgettingFact: MemoryReviewFact?
+    @State private var retryableEdit: Edit?
+
+    private struct Edit {
+        let fact: MemoryReviewFact
+        let scope: MemoryReviewScope
+        let action: MemoryReviewAction
+        let operationID = UUID()
+    }
 
     init(tenantID: String, agentID: String, projectID: String?) {
         self.tenantID = tenantID
@@ -41,7 +49,15 @@ struct AgentMemoryReviewSheet: View {
             .disabled(loading)
             if let errorMessage {
                 Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
-                Button("重新加载") { Task { await load() } }.disabled(loading)
+                HStack {
+                    if let edit = retryableEdit, edit.scope == selectedScope {
+                        Button("重试操作") { Task { await submit(edit) } }.disabled(loading)
+                    }
+                    Button("重新加载") {
+                        retryableEdit = nil
+                        Task { await load() }
+                    }.disabled(loading)
+                }
             }
             if loading && facts.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -54,10 +70,15 @@ struct AgentMemoryReviewSheet: View {
                             Text(fact.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             Menu {
                                 Button("更正") { replacement = fact.text; pendingFact = fact }
+                                if fact.corrected {
+                                    Button("撤销更正") { Task { await change(fact, action: .clearCorrection) } }
+                                }
                                 Button(fact.pinned ? "取消固定" : "固定") {
                                     Task { await change(fact, action: fact.pinned ? .unpin : .pin) }
                                 }
-                                Button("降低召回频率") { Task { await change(fact, action: .deprioritize) } }
+                                Button(fact.deprioritized ? "恢复召回优先级" : "降低召回优先级") {
+                                    Task { await change(fact, action: fact.deprioritized ? .restorePriority : .deprioritize) }
+                                }
                                 Button("遗忘", role: .destructive) { forgettingFact = fact }
                             } label: {
                                 Image(systemName: "ellipsis.circle").accessibilityLabel("记忆操作")
@@ -147,14 +168,20 @@ struct AgentMemoryReviewSheet: View {
     }
 
     private func change(_ fact: MemoryReviewFact, action: MemoryReviewAction) async {
-        let scope = selectedScope
+        await submit(Edit(fact: fact, scope: selectedScope, action: action))
+    }
+
+    private func submit(_ edit: Edit) async {
+        guard edit.scope == selectedScope, !loading else { return }
         loading = true
         errorMessage = nil
+        retryableEdit = edit
         defer { loading = false }
         do {
             let client = try await service()
-            try await client.changeMemory(fact, in: scope, action: action, operationID: UUID())
-            facts = try await client.reviewMemory(in: scope)
+            try await client.changeMemory(edit.fact, in: edit.scope, action: edit.action, operationID: edit.operationID)
+            retryableEdit = nil
+            facts = try await client.reviewMemory(in: edit.scope)
         } catch {
             errorMessage = error.localizedDescription
         }

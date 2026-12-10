@@ -56,9 +56,11 @@ pub struct MemoryReviewFact {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryReviewAction {
     Correct { replacement: String },
+    ClearCorrection,
     Pin,
     Unpin,
     Deprioritize,
+    RestorePriority,
     Forget,
 }
 

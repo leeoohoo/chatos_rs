@@ -55,8 +55,8 @@ pub(crate) async fn timeline(
              LEFT JOIN LATERAL ( \
                 SELECT a.correction_value FROM engine_memory_user_actions a \
                  WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
-                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action='correct' \
-                   AND a.created_at<=$5 AND a.correction_value IS NOT NULL ORDER BY a.revision DESC LIMIT 1 \
+                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action IN ('correct','clear_correction') \
+                   AND a.created_at<=$5 ORDER BY a.revision DESC LIMIT 1 \
              ) history ON $5::timestamptz IS NOT NULL \
              WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.status IN ('active','uncertain','superseded') \
                AND ($4::text IS NULL OR f.fact_key=$4) AND f.fact_value IS NOT NULL \

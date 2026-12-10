@@ -40,6 +40,7 @@ pub(crate) struct Observation {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub(crate) struct Pair {
     pub left: Observation,
     pub right: Observation,

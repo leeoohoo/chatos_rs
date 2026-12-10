@@ -44,3 +44,15 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 ```
 
 另外分别运行 `history_repair_quarantines_untrusted_outputs_and_restores_partition_backlog` 和 `rebuild_rearm_preserves_attempt_history_and_resets_retry_budget`。关系复核、版本争抢、历史状态、原文保留、跨范围召回、独立证据和擦除回归均包含在后端测试中。
+
+## 语义判定评测
+
+评测文件用 JSON 数组保存批次。每个批次包含 `pairs`、`model_response` 和 `expected`。候选与模型答复沿用后台判定协议，`expected` 为与候选顺序一致的人工标签。标签可用 `equivalent`、`left_superseded`、`right_superseded`、`conflict`、`distinct` 和 `review`。脱敏时对同一事实、输出和证据使用一致的替代 ID，保留决定时序、数量、否定和适用范围的文字。
+
+评测重放冻结答复，使用实际发布前的判定逻辑，并统计误并、漏并和转人工复核数量。脚本读取本地文件，评测期间无模型调用。
+
+```sh
+MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
+  cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
+  --bin memory_engine dream_semantic_precision_replay -- --ignored --nocapture
+```

@@ -383,18 +383,82 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
         .iter()
         .any(|hit| hit.fact_id == fact_id && hit.corrected));
 
+    let corrected_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let change = async |revision, action| {
+        controls::change(
+            &pool,
+            edit(Some(PARTITION), revision, Uuid::new_v4(), action),
+        )
+        .await
+        .unwrap()
+    };
+    let cleared = change(fixed.revision, MemoryReviewAction::ClearCorrection).await;
+    let scope_id = controls::scope_id(
+        &pool,
+        &edit(
+            Some(PARTITION),
+            cleared.revision,
+            Uuid::new_v4(),
+            MemoryReviewAction::Unpin,
+        )
+        .boundary,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let review_at = async |as_of| {
+        crate::repositories::memory_dream_history::timeline(
+            &pool,
+            crate::repositories::memory_dream_history::TimelineScope {
+                tenant: &tenant,
+                source: &source,
+                id: scope_id,
+                fact_key: None,
+                as_of,
+                limit: 20,
+            },
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|fact| fact.fact_id == fact_id)
+        .unwrap()
+    };
+    assert_eq!(
+        review_at(Some(corrected_at)).await.value.0,
+        json!("Release certified")
+    );
+    let current = review_at(None).await;
+    assert_eq!(current.value.0, json!("Awaiting certification"));
+    assert!(current.pinned && !current.corrected);
+    let lowered = change(cleared.revision, MemoryReviewAction::Deprioritize).await;
+    assert!(review_at(None).await.deprioritized);
+    let restored = change(lowered.revision, MemoryReviewAction::RestorePriority).await;
+    assert!(!review_at(None).await.deprioritized);
+    let corrected = change(
+        restored.revision,
+        MemoryReviewAction::Correct {
+            replacement: "Release certified".into(),
+        },
+    )
+    .await;
+
     let receipt = controls::change(
         &pool,
         edit(
             Some(PARTITION),
-            fixed.revision,
+            corrected.revision,
             Uuid::new_v4(),
             MemoryReviewAction::Forget,
         ),
     )
     .await
     .unwrap();
-    assert!(receipt.revision > fixed.revision);
+    assert!(receipt.revision > corrected.revision);
     let forgotten = memory_facts::search_relevant(
         &pool,
         &tenant,

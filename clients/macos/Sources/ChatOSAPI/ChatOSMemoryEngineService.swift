@@ -29,17 +29,21 @@ public struct MemoryReviewFact: Decodable, Identifiable, Sendable {
 
 public enum MemoryReviewAction: Sendable {
     case correct(String)
+    case clearCorrection
     case pin
     case unpin
     case deprioritize
+    case restorePriority
     case forget
 
     fileprivate var payload: JSONValue {
         switch self {
         case let .correct(replacement): .object(["kind": .string("correct"), "replacement": .string(replacement)])
+        case .clearCorrection: .object(["kind": .string("clear_correction")])
         case .pin: .object(["kind": .string("pin")])
         case .unpin: .object(["kind": .string("unpin")])
         case .deprioritize: .object(["kind": .string("deprioritize")])
+        case .restorePriority: .object(["kind": .string("restore_priority")])
         case .forget: .object(["kind": .string("forget")])
         }
     }

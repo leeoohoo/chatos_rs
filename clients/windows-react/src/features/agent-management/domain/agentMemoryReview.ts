@@ -9,7 +9,7 @@ export type AgentMemoryReviewScope = typeof memoryReviewScopes[number];
 
 export type AgentMemoryReviewAction =
   | { kind: "correct"; replacement: string }
-  | { kind: "pin" | "unpin" | "deprioritize" | "forget" };
+  | { kind: "pin" | "unpin" | "deprioritize" | "restore_priority" | "clear_correction" | "forget" };
 
 export type AgentMemoryReviewMutation = {
   factId: string;

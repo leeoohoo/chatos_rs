@@ -527,6 +527,80 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires labeled, consistently redacted observations and frozen model answers"]
+    fn dream_semantic_precision_replay() {
+        #[derive(Deserialize)]
+        struct LabeledBatch {
+            pairs: Vec<Pair>,
+            model_response: serde_json::Value,
+            expected: Vec<String>,
+        }
+        let path = std::env::var_os("MEMORY_ENGINE_DREAM_LABELED_REPLAY")
+            .expect("path to a labeled semantic replay");
+        let batches: Vec<LabeledBatch> = serde_json::from_reader(
+            std::fs::File::open(path).expect("open semantic replay dataset"),
+        )
+        .expect("decode labeled batches");
+
+        let mut decisions = 0;
+        let mut reviewed = 0;
+        let mut expected_merges = 0;
+        let mut automatic_merges = 0;
+        let mut correct_merges = 0;
+        let mut outcomes = std::collections::BTreeMap::new();
+        for batch in batches {
+            assert_eq!(batch.pairs.len(), batch.expected.len());
+            let resolved = resolve(&batch.model_response.to_string(), batch.pairs)
+                .expect("validate and replay frozen model output");
+            for ((_, relation), expected) in resolved.into_iter().zip(batch.expected) {
+                let actual = match relation {
+                    Relation::Equivalent => "equivalent",
+                    Relation::LeftSuperseded => "left_superseded",
+                    Relation::RightSuperseded => "right_superseded",
+                    Relation::Conflict => "conflict",
+                    Relation::Distinct => "distinct",
+                    Relation::Review => "review",
+                };
+                assert!(matches!(
+                    expected.as_str(),
+                    "equivalent"
+                        | "left_superseded"
+                        | "right_superseded"
+                        | "conflict"
+                        | "distinct"
+                        | "review"
+                ));
+                decisions += 1;
+                reviewed += usize::from(actual == "review");
+                automatic_merges += usize::from(actual == "equivalent");
+                expected_merges += usize::from(expected == "equivalent");
+                correct_merges += usize::from(actual == "equivalent" && actual == expected);
+                *outcomes
+                    .entry(format!("{expected}/{actual}"))
+                    .or_insert(0usize) += 1;
+            }
+        }
+        assert!(
+            automatic_merges > 0 && expected_merges > 0,
+            "merge precision needs positive examples"
+        );
+        let precision = correct_merges as f64 / automatic_merges as f64;
+        println!(
+            "{}",
+            json!({
+                "labeled_pairs":decisions, "sent_to_review":reviewed,
+                "automatic_merges":automatic_merges,"correct_merges":correct_merges,
+                "merge_precision":precision,"merge_recall":correct_merges as f64 / expected_merges as f64,
+                "expected_vs_actual":outcomes,
+            })
+        );
+        assert!(
+            precision >= 0.995,
+            "automatic merge precision is below 99.5%"
+        );
+    }
+
+    #[test]
     fn provider_cannot_skip_or_duplicate_an_input_pair() {
         let item = || pair("待验证", "验证通过", false);
         assert_eq!(
