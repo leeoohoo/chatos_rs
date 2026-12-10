@@ -100,9 +100,23 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 
 迁移 29 的生产库抽查 100 条有效派生关系得到 818 对候选，其中 5 对可核实为等价，813 对依据现有规则待核实。这是参考判定覆盖率。模型表现需要把候选与开发环境生成的冻结答复对照后计算。隔离数据库中的同事件复述及不同工具调用夹具各生成 1 条对应参考判定。撤掉派生事实对应的原始引用后，两个参考判定都退出结果。
 
+将覆盖验证的查询限制在单条引用，并使用哈希连接关联候选后，同样的 6 秒只读会话覆盖了 734 条有效派生关系。3,711 对候选中自动核实 6 对等价，3,705 对待核实。覆盖到的 6 对已生成私有的脱敏待审样本。这个子集覆盖可举证的精确复述，完整精确率验收还需要包含语义复述和相似的独立事件。
+
 评测文件用 JSON 数组保存批次。每个批次包含 `pairs`、`model_response` 和 `expected`。`expected` 是与候选顺序一致的证据参考判定。标签可用 `equivalent`、`left_superseded`、`right_superseded`、`conflict`、`distinct` 和 `review`。脱敏时对同一事实、输出和证据使用一致的替代 ID，保留决定时序、数量、否定和适用范围的文字。
 
-评测重放冻结答复，使用实际发布前的判定逻辑，并统计误并、漏并和转人工复核数量。脚本读取本地文件，评测期间无模型调用。
+评测重放冻结答复，使用实际发布前的判定逻辑，并统计误并、漏并和转人工复核数量。脚本读取本地文件，评测期间无模型调用。精确率验收需要应合并与应保留为独立事实的案例。报告同时列出两组参考案例的数量。
+
+开发环境可用 `dream_capture_frozen_answers` 从已脱敏的候选和参考判定生成回放文件。它调用后台相同的提示词、输出结构、令牌容量检查和响应校验，保存模型版本、请求及答复校验值。使用可用于评测的开发连接配置，配置文件含 `profile` 和已发布的 `capability`。输入批次含 `pairs` 和 `expected`。捕获器只创建新的私有输出文件。
+
+```sh
+MEMORY_ENGINE_DREAM_REFERENCE_REPLAY=/path/to/reference-replay.json \
+MEMORY_ENGINE_DREAM_DEV_PROFILE=/path/to/development-model.json \
+MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
+  cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
+  --bin memory_engine dream_capture_frozen_answers -- --ignored --nocapture
+```
+
+使用冻结文件执行离线回放。
 
 ```sh
 MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \

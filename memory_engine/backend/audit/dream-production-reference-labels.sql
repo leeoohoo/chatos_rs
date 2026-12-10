@@ -8,6 +8,7 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='6s';
 SET LOCAL lock_timeout='1200ms';
 SET LOCAL jit=off;
+SET LOCAL enable_nestloop=off;
 
 WITH lineage AS MATERIALIZED (
     SELECT e.tenant_id,e.source_id,e.id AS edge_id,e.input_id,e.output_id,
@@ -22,7 +23,7 @@ WITH lineage AS MATERIALIZED (
        AND m.status='active' AND m.recall_eligible
        AND s.structured_payload IS NOT NULL AND m.structured_payload IS NOT NULL
      ORDER BY e.created_at DESC,e.tenant_id,e.source_id,e.id
-     LIMIT 100
+     LIMIT 1000
 ), observations AS MATERIALIZED (
     SELECT l.tenant_id,l.source_id,l.edge_id,l.input_id,l.output_id,payload.is_summary,
            category.key AS category,fact.value->>'fact_id' AS fact_id,
@@ -55,9 +56,12 @@ WITH lineage AS MATERIALIZED (
             JOIN engine_summary_record_coverage coverage
               ON (coverage.tenant_id,coverage.source_id,coverage.summary_id,coverage.record_id)=
                  (f.tenant_id,f.source_id,f.input_id,cited.record_id) AND coverage.status='active'
-            JOIN engine_records r
-              ON (r.tenant_id,r.source_id,r.id)=(coverage.tenant_id,coverage.source_id,coverage.record_id)
-             AND r.recall_eligible
+            CROSS JOIN LATERAL (
+                SELECT r.id,r.role,r.data FROM engine_records r
+                 WHERE (r.tenant_id,r.source_id,r.id)=(coverage.tenant_id,coverage.source_id,coverage.record_id)
+                   AND r.recall_eligible
+                 LIMIT 1
+            ) r
             CROSS JOIN LATERAL (SELECT CASE WHEN r.role='tool'
                 THEN NULLIF(btrim(r.data #>> '{metadata,tool_call_id}'),'') END AS call_id) tool
       ) proof
