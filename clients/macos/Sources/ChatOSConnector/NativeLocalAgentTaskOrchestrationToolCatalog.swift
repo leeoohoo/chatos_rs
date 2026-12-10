@@ -78,7 +78,7 @@ extension NativeLocalAgentPlatformToolCatalog {
           "Concrete artifacts, decisions, reports, or verified changes this Task must return."
         ),
         "acceptance_criteria": taskContractList(
-          "Observable, evidence-based conditions required before completion."
+          "Optional verbatim checks explicitly required by the current user or selected confirmed plan.", minimumCount: 0
         ),
         "final_response_max_chars": taskFinalResponseLimit,
         "description": taskDescriptionSchema,
@@ -94,7 +94,7 @@ extension NativeLocalAgentPlatformToolCatalog {
         "supersedes_task_ids": supersedesTaskIDs,
         "schedule": taskSchedule,
       ],
-      required: ["objective", "expected_outputs", "acceptance_criteria"]
+      required: ["objective", "expected_outputs"]
     ),
     .object([
       "type": .string("function"),
@@ -146,7 +146,7 @@ extension NativeLocalAgentPlatformToolCatalog {
                   "Concrete artifacts, decisions, reports, or verified changes owned by this Task."
                 ),
                 "acceptance_criteria": taskContractList(
-                  "Observable, evidence-based completion conditions for this Task."
+                  "Optional verbatim checks explicitly required by the current user or selected confirmed plan.", minimumCount: 0
                 ),
                 "final_response_max_chars": taskFinalResponseLimit,
                 "description": taskDescriptionSchema,
@@ -187,7 +187,7 @@ extension NativeLocalAgentPlatformToolCatalog {
               ]),
               "required": .array([
                 .string("client_ref"), .string("title"), .string("objective"),
-                .string("expected_outputs"), .string("acceptance_criteria"),
+                .string("expected_outputs"),
                 .string("requires_execution"),
                 .string("enabled_builtin_kinds"),
               ]),
@@ -403,10 +403,10 @@ extension NativeLocalAgentPlatformToolCatalog {
     ])
   }
 
-  private static func taskContractList(_ description: String) -> LocalAgentJSONValue {
+  private static func taskContractList(_ description: String, minimumCount: Double = 1) -> LocalAgentJSONValue {
     .object([
       "type": .string("array"),
-      "minItems": .number(1),
+      "minItems": .number(minimumCount),
       "maxItems": .number(50),
       "items": .object([
         "type": .string("string"), "minLength": .number(1),

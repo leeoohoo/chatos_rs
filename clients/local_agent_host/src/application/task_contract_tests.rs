@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::tests::{invocation, runtime_with_parent, runtime_with_parent_requirement_plan};
+use super::tests::{
+    invocation, runtime_with_parent, runtime_with_parent_message,
+    runtime_with_parent_requirement_plan,
+};
 use super::*;
 
 #[tokio::test]
@@ -42,7 +45,7 @@ async fn model_supplied_source_message_id_is_ignored_and_rebound() {
             "title":"Inspect",
             "objective":"Read configuration",
             "expected_outputs":["Configuration report"],
-            "acceptance_criteria":["Report cites source evidence"],
+            "acceptance_criteria":["Report cites source evidence", "plan this", "plan this and retain the site-wide blocked status", "plan this"],
             "requires_execution":false,
             "enabled_builtin_kinds":["CodeMaintainerRead"]
         }),
@@ -69,7 +72,95 @@ async fn model_supplied_source_message_id_is_ignored_and_rebound() {
     );
     assert_eq!(
         graph.tasks[0].input["acceptance_criteria"],
-        json!(["Report cites source evidence"])
+        json!(["plan this"])
+    );
+}
+
+#[tokio::test]
+async fn scoped_retry_drops_the_planners_old_blocked_status_before_dispatch() {
+    let user_request = "刚才工具有问题 你重新试试";
+    let runtime = runtime_with_parent_message(user_request).await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let mut call = invocation(json!({
+        "requirements": [{
+            "requirement_id":"R1", "source_quote":user_request,
+            "interpreted_requirement":"重新复核可访问的候选 PC 页面", "requires_change":false
+        }],
+        "objective":"独立复核候选 PC 页面",
+        "expected_outputs":["实际访问的页面、观察与证据"],
+        "acceptance_criteria":[
+            "补验不可访问角色、特殊状态和深流程，保留原全站 blocked。"
+        ]
+    }));
+    call.tool_name = CREATE_TASK_TOOL.into();
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&call).await.unwrap()
+    else {
+        panic!("a scoped retry should dispatch with an empty checklist");
+    };
+    assert_eq!(output["acceptance_criteria"], json!([]));
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
+    let task = &graph.tasks[0];
+    let run = runtime
+        .get_run_for_host_worker(task.active_run_id.as_deref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.input["acceptance_criteria"], json!([]));
+    assert_eq!(run.input["source_user_message"], user_request);
+    assert!(!run.input["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("原全站 blocked"));
+    assert!(
+        chatos_local_agent_protocol::task_acceptance_report_is_complete(
+            &run.input,
+            &json!({
+                "result_status":"succeeded", "reason":"已实际查看候选页面并记录三种宽度的观察。",
+                "final_response":"复核完成。", "acceptance_checks":[]
+            })
+        )
+        .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn replay_keeps_the_prior_graphs_frozen_checklist() {
+    let runtime = runtime_with_parent().await;
+    let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
+    let mut call = invocation(json!({
+        "objective":"Inspect configuration",
+        "expected_outputs":["Configuration report"],
+        "acceptance_criteria":["Report cites source evidence"]
+    }));
+    call.tool_name = CREATE_TASK_TOOL.into();
+    let parent = executor.parent_run(&call.run_id).await.unwrap();
+    let args = serde_json::from_value(call.arguments.clone()).unwrap();
+    let mut legacy = create_single_graph(&call, &parent, args, parent.max_iterations).unwrap();
+    legacy.tasks[0]
+        .input
+        .as_object_mut()
+        .unwrap()
+        .remove("acceptance_criteria_grounded");
+    legacy.tasks[0].input["acceptance_criteria"] = call.arguments["acceptance_criteria"].clone();
+    runtime
+        .try_handle(envelope(
+            format!("task-tool-create-{}", call.invocation_id),
+            HostCommand::CreateTaskGraph(legacy),
+        ))
+        .await
+        .unwrap();
+
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&call).await.unwrap()
+    else {
+        panic!("the original tool request must resume its existing graph");
+    };
+    assert_eq!(
+        output["acceptance_criteria"],
+        call.arguments["acceptance_criteria"]
     );
 }
 
@@ -98,6 +189,12 @@ async fn every_change_requirement_needs_an_implementation_owner() {
     call.arguments["tasks"][0]["acceptance_criteria"] =
         json!(["[R1][R2] Both requested behaviors are implemented"]);
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
+    let error = preparation_error(executor.execute_tool(&call).await.unwrap());
+    assert!(
+        error.contains("R2") && error.contains("read-only verification"),
+        "{error}"
+    );
+    call.arguments["tasks"][0]["expected_outputs"] = json!(["[R1][R2] Both implemented changes"]);
     assert!(matches!(
         executor.execute_tool(&call).await.unwrap(),
         LocalAgentToolOutcome::Succeeded { .. }
@@ -111,6 +208,7 @@ async fn every_change_requirement_needs_an_implementation_owner() {
     assert_eq!(graph.tasks.len(), 2);
     for task in graph.tasks {
         assert_eq!(task.input["requirement_refs"], json!(["R1", "R2"]));
+        assert_eq!(task.input["acceptance_criteria"], json!([]));
     }
 }
 

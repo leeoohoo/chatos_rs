@@ -81,16 +81,18 @@ pub(in crate::application) fn task_prompt(
         expected_outputs,
         "expected_outputs",
     )?;
-    append_task_contract_list(
-        &mut prompt,
-        if english {
-            "Acceptance Criteria"
-        } else {
-            "验收标准"
-        },
-        acceptance_criteria,
-        "acceptance_criteria",
-    )?;
+    if !acceptance_criteria.is_empty() {
+        append_task_contract_list(
+            &mut prompt,
+            if english {
+                "Acceptance Criteria"
+            } else {
+                "验收标准"
+            },
+            acceptance_criteria,
+            "acceptance_criteria",
+        )?;
+    }
     if !input_payload.is_null() {
         prompt.push_str(if english {
             "\n\nInput Data:\n"

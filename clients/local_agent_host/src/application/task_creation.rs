@@ -194,7 +194,8 @@ pub(in crate::application) struct CreateTaskItem {
     title: String,
     objective: String,
     pub(in crate::application) expected_outputs: Vec<String>,
-    pub(in crate::application) acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    acceptance_criteria: Vec<String>,
     #[serde(skip)]
     pub(in crate::application) requirement_refs: Vec<String>,
     #[serde(default)]
@@ -254,7 +255,6 @@ impl CreateTaskItem {
                 let marker = format!("[{}]", requirement.requirement_id.trim());
                 self.expected_outputs
                     .iter()
-                    .chain(&self.acceptance_criteria)
                     .any(|entry| entry.contains(&marker))
             })
             .map(|requirement| requirement.requirement_id.clone())

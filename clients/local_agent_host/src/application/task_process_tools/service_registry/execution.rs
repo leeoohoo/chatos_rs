@@ -1,5 +1,7 @@
 use super::*;
-use chatos_local_agent_protocol::validate_task_acceptance_scope_exclusion;
+use chatos_local_agent_protocol::{
+    task_has_no_explicit_acceptance_criteria, validate_task_acceptance_scope_exclusion,
+};
 
 #[async_trait]
 impl LocalToolExecutor for LocalTaskProcessToolExecutor {
@@ -181,6 +183,7 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                     "status": result_status,
                     "reason": reason,
                     "acceptance_checks": checks,
+                    "acceptance_without_criteria": task_has_no_explicit_acceptance_criteria(&run.input),
                     "final_response_chars": args.final_response.as_ref().map(|text| text.chars().count()),
                     "final_response": args.final_response,
                     "verification_report": args.verification_report,

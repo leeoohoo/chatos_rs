@@ -37,6 +37,20 @@ final class MessageTaskAcceptanceTests: XCTestCase {
         XCTAssertNil(task.resultDisposition, "Do not guess from unstructured model prose")
     }
 
+    func testOutcomeWithoutExplicitCriteriaDecodesAsCompleted() throws {
+        let report = try XCTUnwrap(MessageTaskAcceptanceReport.decode(json:
+            #"{"result_status":"succeeded","reason":"Verified the page rendered","acceptance_without_criteria":true,"acceptance_checks":[]}"#
+        ))
+        XCTAssertTrue(report.withoutExplicitCriteria)
+        XCTAssertTrue(report.acceptanceCanComplete)
+        let task = MessageTask(id: "review", title: "Review", status: "succeeded")
+            .merging(run: MessageTaskRun(id: "run", taskID: "review", status: "succeeded", acceptanceReport: report))
+        XCTAssertEqual(task.presentationStatus, .completed)
+        XCTAssertNil(MessageTaskAcceptanceReport.decode(json:
+            #"{"result_status":"succeeded","reason":"Missing checklist","acceptance_without_criteria":true}"#
+        ))
+    }
+
     func testResultStatusUsesTheNewUnambiguousField() throws {
         let json = #"{"result_status":"blocked","reason":"Waiting for prerequisite","acceptance_checks":[{"criterion_index":0,"status":"not_verified","evidence":"Credential missing"}]}"#
         let report = try XCTUnwrap(MessageTaskAcceptanceReport.decode(json: json))

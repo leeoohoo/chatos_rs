@@ -18,6 +18,21 @@ pub fn validate_task_final_response_limit(input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub fn task_has_no_explicit_acceptance_criteria(input: &Value) -> bool {
+    input
+        .get("acceptance_report_version")
+        .and_then(Value::as_u64)
+        == Some(1)
+        && input
+            .get("acceptance_criteria_grounded")
+            .and_then(Value::as_bool)
+            == Some(true)
+        && input
+            .get("acceptance_criteria")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+}
+
 /// This verifies coverage and deterministic constraints, not the truth of model evidence.
 pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<(), String> {
     if input
@@ -51,7 +66,6 @@ pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<
     let criteria = input
         .get("acceptance_criteria")
         .and_then(Value::as_array)
-        .filter(|c| !c.is_empty())
         .ok_or("Task has no bound acceptance criteria")?;
     let checks = report
         .get("acceptance_checks")
@@ -62,6 +76,30 @@ pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<
             "acceptance_checks must cover all {} criteria exactly once",
             criteria.len()
         ));
+    }
+    if criteria.is_empty() {
+        if !task_has_no_explicit_acceptance_criteria(input) {
+            return Err("Task has no bound acceptance criteria".into());
+        }
+        report
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.trim().is_empty())
+            .ok_or("Report what was verified or what prevented delivery in reason")?;
+        if result_status == "blocked" {
+            let classification = report
+                .pointer("/blocker/classification")
+                .and_then(Value::as_str);
+            let evidence = report.pointer("/blocker/evidence").and_then(Value::as_str);
+            if !matches!(
+                classification,
+                Some("replan_required" | "user_action_required")
+            ) || !evidence.is_some_and(|text| !text.trim().is_empty())
+            {
+                return Err("A blocked Task without explicit acceptance criteria requires a concrete structured blocker".into());
+            }
+        }
+        return Ok(());
     }
     let mut seen = vec![false; criteria.len()];
     let mut applicable_count = 0;
@@ -104,6 +142,13 @@ pub fn validate_task_acceptance_report(input: &Value, report: &Value) -> Result<
 /// matching protects literal user requirements, and the worker must compare
 /// paraphrased criteria against the authoritative request before using it.
 pub fn validate_task_acceptance_scope_exclusion(input: &Value, index: usize) -> Result<(), String> {
+    if input
+        .get("acceptance_criteria_grounded")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Err(format!("Acceptance check {index} is grounded in the user's request or confirmed plan and cannot be marked not_applicable"));
+    }
     let is_bound_contract = ["confirmed_plan_ref", "verification_contract"]
         .iter()
         .any(|key| input.get(key).is_some_and(|value| !value.is_null()));
@@ -409,6 +454,9 @@ pub fn task_acceptance_report_is_blocked(input: &Value, report: &Value) -> Resul
     {
         return Ok(false);
     }
+    if task_has_no_explicit_acceptance_criteria(input) {
+        return Ok(true);
+    }
     let checks = report
         .get("acceptance_checks")
         .and_then(Value::as_array)
@@ -425,6 +473,10 @@ pub fn task_acceptance_report_is_blocked(input: &Value, report: &Value) -> Resul
 }
 
 pub fn task_acceptance_report_is_terminal(input: &Value, report: &Value) -> Result<bool, String> {
+    if task_has_no_explicit_acceptance_criteria(input) {
+        validate_task_acceptance_report(input, report)?;
+        return Ok(true);
+    }
     Ok(task_acceptance_report_is_complete(input, report)?
         || task_acceptance_report_is_blocked(input, report)?)
 }
@@ -587,6 +639,34 @@ mod tests {
         assert!(validate_task_acceptance_report(&input, &report)
             .unwrap_err()
             .contains("bound to the user request"));
+    }
+
+    #[test]
+    fn an_empty_grounded_checklist_requires_an_evidenced_outcome() {
+        let mut input = json!({
+            "acceptance_report_version":1, "acceptance_criteria_grounded":true,
+            "acceptance_criteria":[]
+        });
+        let mut report = json!({
+            "result_status":"succeeded", "reason":"Checked the current page in the browser",
+            "final_response":"The page rendered successfully", "acceptance_checks":[]
+        });
+        assert!(task_acceptance_report_is_complete(&input, &report).unwrap());
+        report["acceptance_checks"] =
+            json!([{"criterion_index":0, "status":"passed", "evidence":"Invented a check"}]);
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
+        report["acceptance_checks"] = json!([]);
+        report["result_status"] = json!("failed");
+        assert!(task_acceptance_report_is_terminal(&input, &report).unwrap());
+        assert!(!task_acceptance_report_is_complete(&input, &report).unwrap());
+        report["result_status"] = json!("blocked");
+        assert!(task_acceptance_report_is_terminal(&input, &report).is_err());
+        report["blocker"] = json!({"classification":"user_action_required", "evidence":"Required page returned HTTP 403 for the provided account"});
+        assert!(task_acceptance_report_is_blocked(&input, &report).unwrap());
+        report["reason"] = json!(" ");
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
+        input["acceptance_criteria_grounded"] = Value::Null;
+        assert!(validate_task_acceptance_report(&input, &report).is_err());
     }
 
     #[test]

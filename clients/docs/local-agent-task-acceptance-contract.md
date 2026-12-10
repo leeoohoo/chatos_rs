@@ -13,6 +13,8 @@ FinFlow 上轮纯文字测试中，A/B 的最终回复分别为 438/442 个 Unic
 - `create_task`、`create_tasks_with_prerequisites.tasks[]` 新增可选 `final_response_max_chars`，整数 1..32000。
 - 主聊天仅在最终文字交付确有长度限制时填写。Unicode scalar 计数包含全部标题、标点、Markdown、空格及换行；不是 UTF-16 单元、token、单词数或导出文件正文限制。不同计数口径应明确，不能强行转换。
 - Host 为这些工具新建的 Task 注入 `acceptance_report_version=1`，与 `acceptance_criteria`、可选长度限制一起冻结。模型不能选择旧版来关闭验收。
+- 创建工具的 `acceptance_criteria` 可省略或留空。Host 只保留绑定到本任务需求、并与本轮用户原文或所选确认方案的 `source_quote` 一致的检查。批量任务的需求归属由 `expected_outputs` 的标记决定。旧任务和旧报告保留原契约。
+- 新任务没有独立验收项时，上报 `acceptance_checks: []`，在 `reason` 写明实际核验依据或交付缺口。真实阻塞必须提供结构化 `blocker`。专用 `verification_contract` 和已声明的 Git 证据仍须履行。
 - 已有 Task（含重试）没有该标记时维持原契约，不改写历史结果。直接协议创建 Task 的调用方若使用新版，须传入标记与非空标准。
 - 每步向 worker 独立发送 `task_acceptance_contract` 数据，避免历史裁剪丢失标准。指导来自统一 worker policy Skill，业务场景定义来自编排 Skill。
 

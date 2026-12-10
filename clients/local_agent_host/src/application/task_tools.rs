@@ -345,7 +345,6 @@ impl LocalTaskToolExecutor {
                     &[TaskContractView {
                         requirement_refs: requirement_refs.iter().map(String::as_str).collect(),
                         expected_outputs: &args.expected_outputs,
-                        acceptance_criteria: &args.acceptance_criteria,
                         requires_requirement_markers: false,
                         requires_execution,
                         enabled_builtin_kinds: &args.enabled_builtin_kinds,
@@ -474,7 +473,6 @@ impl LocalTaskToolExecutor {
                             .map(String::as_str)
                             .collect(),
                         expected_outputs: &task.expected_outputs,
-                        acceptance_criteria: &task.acceptance_criteria,
                         requires_requirement_markers: true,
                         requires_execution: task.requires_execution,
                         enabled_builtin_kinds: &task.enabled_builtin_kinds,
@@ -813,6 +811,7 @@ struct CreateTaskArgs {
     title: Option<String>,
     objective: String,
     expected_outputs: Vec<String>,
+    #[serde(default)]
     acceptance_criteria: Vec<String>,
     #[serde(default)]
     final_response_max_chars: Option<u64>,

@@ -59,8 +59,10 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
     public let resultStatus: String
     public let reason: String
     public let checks: [Check]
+    public let withoutExplicitCriteria: Bool
     enum CodingKeys: String, CodingKey {
         case resultStatus = "result_status", status, reason, checks = "acceptance_checks"
+        case withoutExplicitCriteria = "acceptance_without_criteria"
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,7 +70,10 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
         resultStatus = try container.decodeIfPresent(String.self, forKey: .resultStatus)
             ?? container.decode(String.self, forKey: .status)
         reason = try container.decode(String.self, forKey: .reason)
-        checks = try container.decodeIfPresent([Check].self, forKey: .checks) ?? []
+        let reportedChecks = try container.decodeIfPresent([Check].self, forKey: .checks)
+        checks = reportedChecks ?? []
+        withoutExplicitCriteria = try container.decodeIfPresent(Bool.self, forKey: .withoutExplicitCriteria) == true
+            && reportedChecks?.isEmpty == true
     }
 
     /// Compatibility name for older call sites and persisted payloads. This is
@@ -80,7 +85,7 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
               let report = try? JSONDecoder().decode(Self.self, from: data),
               ["succeeded", "failed", "blocked"].contains(report.resultStatus),
               !report.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              report.resultStatus != "succeeded" || !report.checks.isEmpty,
+              report.resultStatus != "succeeded" || report.withoutExplicitCriteria || !report.checks.isEmpty,
               report.checks.isEmpty || report.checks.contains(where: { $0.status != .notApplicable }),
               Set(report.checks.map(\.criterionIndex)) == Set(0..<report.checks.count),
               report.checks.allSatisfy({ [.passed, .failed, .notVerified, .blocked, .notApplicable].contains($0.status)
@@ -108,11 +113,13 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
     }
 
     public var acceptanceCanComplete: Bool {
-        resultStatus == "succeeded" && AgentExecutionAcceptanceGate.canComplete(applicableGateChecks)
+        resultStatus == "succeeded" && (withoutExplicitCriteria
+            || AgentExecutionAcceptanceGate.canComplete(applicableGateChecks))
     }
 
     public var acceptanceCanFinishBlocked: Bool {
-        resultStatus == "blocked" && AgentExecutionAcceptanceGate.canFinishBlocked(applicableGateChecks)
+        resultStatus == "blocked" && (withoutExplicitCriteria
+            || AgentExecutionAcceptanceGate.canFinishBlocked(applicableGateChecks))
     }
 
     public var actionableChecks: [Check] {
@@ -128,7 +135,9 @@ public extension MessageTask {
         let runtimeStatus = lastRun?.status?.lowercased()
         if ["failed", "error"].contains(runtimeStatus ?? "") { return .executionFailed }
         guard runtimeStatus == "succeeded" else { return nil }
-        return lastRun?.acceptanceReport?.disposition
+        guard let report = lastRun?.acceptanceReport else { return nil }
+        if report.withoutExplicitCriteria && report.resultStatus == "succeeded" { return nil }
+        return report.disposition
     }
 
     var dependencyBlockingPrerequisites: [MessageTaskReference] {

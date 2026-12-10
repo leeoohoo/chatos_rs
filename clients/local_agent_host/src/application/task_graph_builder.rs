@@ -3,6 +3,7 @@
 
 use super::super::{CreateTaskArgs, CreateTasksArgs};
 use crate::application::{
+    task_contract::freeze_task_acceptance,
     task_tool_source_context::{source_conversation_context, source_user_message},
     task_tool_support::*,
 };
@@ -41,12 +42,14 @@ pub(in crate::application::task_tools) fn create_single_graph(
     )?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
+    let acceptance_criteria =
+        freeze_task_acceptance(parent, &args.requirements, &args.acceptance_criteria);
     let prompt = task_prompt(
         &args.objective,
         &args.description,
         args.context_summary.as_deref(),
         &args.expected_outputs,
-        &args.acceptance_criteria,
+        &acceptance_criteria,
         &args.input_payload,
     )?;
     let schedule = contact_async_schedule(args.schedule)?;
@@ -84,7 +87,8 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "prompt": prompt,
                 "objective": args.objective,
                 "expected_outputs": args.expected_outputs,
-                "acceptance_criteria": args.acceptance_criteria,
+                "acceptance_criteria": acceptance_criteria,
+                "acceptance_criteria_grounded": true,
                 "requirements": args.requirements,
                 "requirement_refs": requirement_refs,
                 "unassigned_requirement_refs": [],
@@ -213,12 +217,14 @@ pub(in crate::application::task_tools) fn create_batch_graph(
             item.client_ref.trim(),
             &item.context_refs,
         );
+        let acceptance_criteria =
+            freeze_task_acceptance(parent, &task_requirements, &item.acceptance_criteria);
         let prompt = task_prompt(
             &item.objective,
             &item.description,
             Some(&item.context_summary),
             &item.expected_outputs,
-            &item.acceptance_criteria,
+            &acceptance_criteria,
             &input_payload,
         )?;
         let schedule = contact_async_schedule(item.schedule)?;
@@ -248,7 +254,8 @@ pub(in crate::application::task_tools) fn create_batch_graph(
                 "prompt": prompt,
                 "objective": item.objective,
                 "expected_outputs": item.expected_outputs,
-                "acceptance_criteria": item.acceptance_criteria,
+                "acceptance_criteria": acceptance_criteria,
+                "acceptance_criteria_grounded": true,
                 "requirements": task_requirements,
                 "requirement_refs": item.requirement_refs,
                 "unassigned_requirement_refs": unassigned_requirement_refs,

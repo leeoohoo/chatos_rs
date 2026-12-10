@@ -32,6 +32,14 @@ pub(super) async fn reconcile_task_after_run(
     }
     let task_status = match run.status {
         LocalAgentRunStatus::Succeeded if result_status.as_deref() == Some("blocked") => "blocked",
+        LocalAgentRunStatus::Succeeded
+            if result_status.as_deref() == Some("failed")
+                && chatos_local_agent_protocol::task_has_no_explicit_acceptance_criteria(
+                    &run.input,
+                ) =>
+        {
+            "failed"
+        }
         LocalAgentRunStatus::Succeeded => "succeeded",
         LocalAgentRunStatus::Failed => "failed",
         LocalAgentRunStatus::Cancelled => "cancelled",

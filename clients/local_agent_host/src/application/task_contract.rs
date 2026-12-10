@@ -15,7 +15,6 @@ use std::collections::HashSet;
 pub(super) struct TaskContractView<'a> {
     pub(super) requirement_refs: Vec<&'a str>,
     pub(super) expected_outputs: &'a [String],
-    pub(super) acceptance_criteria: &'a [String],
     pub(super) requires_requirement_markers: bool,
     pub(super) requires_execution: bool,
     pub(super) enabled_builtin_kinds: &'a [String],
@@ -136,7 +135,10 @@ pub(super) async fn validate_task_contracts(
     .flatten();
     for task in tasks {
         if task.requirement_refs.is_empty() {
-            return Err("Every Task must use a known requirement marker such as [R1] in expected_outputs or acceptance_criteria".to_string());
+            return Err(
+                "Every Task must use a known requirement marker such as [R1] in expected_outputs"
+                    .to_string(),
+            );
         }
         let mut task_refs = HashSet::new();
         for reference in &task.requirement_refs {
@@ -155,19 +157,12 @@ pub(super) async fn validate_task_contracts(
             }
         }
         if task.requires_requirement_markers {
-            for (field, entries) in [
-                ("expected_outputs", task.expected_outputs),
-                ("acceptance_criteria", task.acceptance_criteria),
-            ] {
-                for entry in entries {
-                    if !task_refs
-                        .iter()
-                        .any(|id| entry.contains(&format!("[{id}]")))
-                    {
-                        return Err(format!(
-                            "every {field} entry must include a bound requirement marker such as [R1]"
-                        ));
-                    }
+            for entry in task.expected_outputs {
+                if !task_refs
+                    .iter()
+                    .any(|id| entry.contains(&format!("[{id}]")))
+                {
+                    return Err("every expected_outputs entry must include a bound requirement marker such as [R1]".to_string());
                 }
             }
         }
@@ -184,6 +179,58 @@ pub(super) async fn validate_task_contracts(
         ));
     }
     Ok(())
+}
+
+/// The source IDs were resolved by validate_task_contracts. It binds a quote
+/// from the selected confirmed plan to the current turn as well. Earlier user
+/// requests still inform the Task but cannot silently add gates to a retry.
+pub(super) fn freeze_task_acceptance(
+    parent: &LocalAgentRunRecord,
+    requirements: &[TaskRequirement],
+    proposed: &[String],
+) -> Vec<String> {
+    let Some(message_id) = parent
+        .input
+        .get("message_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut criteria = Vec::new();
+    for entry in proposed {
+        let mut text = entry.trim();
+        let mut markers = Vec::new();
+        while let Some((marker, rest)) = text
+            .strip_prefix('[')
+            .and_then(|value| value.split_once(']'))
+        {
+            if !requirements
+                .iter()
+                .any(|requirement| requirement.requirement_id.trim() == marker)
+            {
+                break;
+            }
+            markers.push(marker);
+            text = rest.trim_start();
+        }
+        if !text.is_empty()
+            && requirements.iter().any(|requirement| {
+                requirement.source_message_id == message_id
+                    && requirement.source_quote.trim() == text
+                    && (markers.is_empty() || markers.contains(&requirement.requirement_id.trim()))
+            })
+            && seen.insert(text)
+        {
+            criteria.push(text.to_owned());
+            if criteria.len() == 50 {
+                break;
+            }
+        }
+    }
+    criteria
 }
 
 fn resolve_source_message_id(

@@ -87,7 +87,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": CREATE_TASK_TOOL,
-            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, expected outputs, and acceptance criteria. Write outputs and acceptance criteria as plain text. The Host binds all supplied requirements directly to the Task. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
+            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, and expected outputs. Acceptance criteria are optional and carry only exact quotes of explicitly requested checks. The Host binds all supplied requirements directly to the Task. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -107,7 +107,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "title": {"type": "string", "minLength": 1, "description": "Optional display title. The Host uses the first line of the objective by default."},
                     "objective": {"type": "string", "minLength": 1},
                     "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes this Task must return."),
-                    "acceptance_criteria": task_contract_list_schema("Observable completion conditions needed for this Task's current scope, grounded in the user request, confirmed plan, or verified project facts. Put unconfirmed leads, execution boundaries, and prior Task statuses in context rather than here."),
+                    "acceptance_criteria": task_acceptance_criteria_schema(),
                     "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
                     "description": task_description_schema(),
                     "context_summary": task_context_summary_schema("Omit when no prior context is needed."),
@@ -132,7 +132,7 @@ pub fn task_model_tools() -> Vec<Value> {
                     "supersedes_task_ids": supersedes_task_ids_schema(),
                     "schedule": task_schedule_schema()
                 },
-                "required": ["requirements", "objective", "expected_outputs", "acceptance_criteria"],
+                "required": ["requirements", "objective", "expected_outputs"],
                 "additionalProperties": false
             }
         }),
@@ -162,7 +162,7 @@ pub fn task_model_tools() -> Vec<Value> {
                         "type": "array",
                         "minItems": 2,
                         "maxItems": 50,
-                        "description": "Prefix each expected_outputs and acceptance_criteria entry with one or more defined requirement markers such as [R1]. The Host derives each graph Task's requirement bindings from these markers.",
+                        "description": "Prefix each expected_outputs entry with its requirement markers, such as [R1]. The Host assigns phase ownership from the outputs. Optional acceptance_criteria quote an explicit check of a requirement owned by that phase.",
                         "items": create_task_item_schema()
                     }
                 },
@@ -254,6 +254,12 @@ fn task_requirements_schema() -> Value {
         },
         "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Assign each change requirement to at least one execution Task with write capability."
     })
+}
+
+fn task_acceptance_criteria_schema() -> Value {
+    let mut schema = task_contract_list_schema("Optional. Include only exact bound source_quote text for an acceptance check required by this turn or its selected confirmed plan. Omit or leave empty when the user specified no separate check. The Host drops unsupported text.");
+    schema["minItems"] = json!(0);
+    schema
 }
 
 fn git_evidence_schema() -> Value {
@@ -401,7 +407,7 @@ fn create_task_item_schema() -> Value {
             "title": {"type": "string", "minLength": 1},
             "objective": {"type": "string", "minLength": 1},
             "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes owned by this Task."),
-            "acceptance_criteria": task_contract_list_schema("Observable completion conditions needed for this Task's current scope, grounded in the user request, confirmed plan, or verified project facts. Put unconfirmed leads, execution boundaries, and prior Task statuses in context rather than here."),
+            "acceptance_criteria": task_acceptance_criteria_schema(),
             "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
             "description": task_description_schema(),
             "context_summary": task_context_summary_schema("If no prior context is needed, state that explicitly."),
@@ -435,7 +441,7 @@ fn create_task_item_schema() -> Value {
             "prerequisite_task_ids": prerequisite_task_ids_schema(),
             "schedule": task_schedule_schema()
         },
-        "required": ["client_ref", "title", "objective", "context_summary", "expected_outputs", "acceptance_criteria", "requires_execution", "enabled_builtin_kinds"],
+        "required": ["client_ref", "title", "objective", "context_summary", "expected_outputs", "requires_execution", "enabled_builtin_kinds"],
         "additionalProperties": false
     })
 }

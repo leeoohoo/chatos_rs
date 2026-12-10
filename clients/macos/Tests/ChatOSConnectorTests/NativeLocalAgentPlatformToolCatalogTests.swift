@@ -176,7 +176,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
         XCTAssertTrue(toolDescription.contains("Browser CDP is currently selectable through plugin_hints"))
         XCTAssertTrue(externalMCPDescription.contains("Installed components are selectable through plugin_hints"))
         XCTAssertEqual(parameters["required"], .array([
-            .string("objective"), .string("expected_outputs"), .string("acceptance_criteria"),
+            .string("objective"), .string("expected_outputs"),
         ]))
         let identities = choices.compactMap { choice -> String? in
             guard case .object(let object) = choice,
@@ -331,7 +331,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             return XCTFail("missing single Task required contract")
         }
         XCTAssertTrue(singleRequired.contains(.string("expected_outputs")))
-        XCTAssertTrue(singleRequired.contains(.string("acceptance_criteria")))
+        XCTAssertFalse(singleRequired.contains(.string("acceptance_criteria")))
         XCTAssertFalse(singleRequired.contains(.string("single_task_rationale")))
 
         let createTasks = try XCTUnwrap(tools.first { value in

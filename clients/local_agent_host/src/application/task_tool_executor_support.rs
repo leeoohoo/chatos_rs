@@ -67,6 +67,31 @@ impl LocalTaskToolExecutor {
         command: CreateTaskGraphCommand,
         side_effects_started: &mut bool,
     ) -> Result<LocalTaskGraph, String> {
+        // A replay across the checklist upgrade keeps the already committed
+        // contract. Recompiling it changes the command receipt fingerprint.
+        if let Some(existing) = self
+            .runtime
+            .task_graph_by_id(&command.owner_user_id, &command.graph_id)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            let request_hash = command
+                .tasks
+                .first()
+                .and_then(|task| task.input["source_task_request_sha256"].as_str());
+            if existing.source_entity_type == command.source_entity_type
+                && existing.source_entity_id == command.source_entity_id
+                && request_hash.is_some()
+                && !existing.tasks.is_empty()
+                && existing.tasks.iter().all(|task| {
+                    task.input.get("acceptance_criteria_grounded").is_none()
+                        && task.input["source_task_request_sha256"].as_str() == request_hash
+                })
+            {
+                *side_effects_started = true;
+                return Ok(existing);
+            }
+        }
         self.validate_declared_git_tools(&command).await?;
         let result = self
             .runtime

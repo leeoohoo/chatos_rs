@@ -28,13 +28,19 @@ async fn runtime_with_parent_workflow(
             .expect("storage"),
     );
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
-    initialize_parent(runtime, requirement_plan, requirement_plan_binding).await
+    initialize_parent(runtime, requirement_plan, requirement_plan_binding, "plan this").await
+}
+
+pub(super) async fn runtime_with_parent_message(message: &str) -> Arc<LocalAgentRuntime> {
+    let store = Arc::new(SqliteClientStorage::connect_memory().await.expect("storage"));
+    initialize_parent(Arc::new(LocalAgentRuntime::new(store)), None, None, message).await
 }
 
 async fn initialize_parent(
     runtime: Arc<LocalAgentRuntime>,
     requirement_plan: Option<Value>,
     requirement_plan_binding: Option<Value>,
+    message: &str,
 ) -> Arc<LocalAgentRuntime> {
     runtime.initialize("user-1").await.expect("initialize");
     let mut input = json!({
@@ -43,7 +49,7 @@ async fn initialize_parent(
         "conversation_id": "conversation-1",
         "turn_id": "turn-1",
         "message_id": "message-1",
-        "message": "plan this",
+        "message": message,
         "runtime_settings": {
             "remote_connection_id": "connection-1",
             "reasoning_enabled": false
@@ -286,7 +292,7 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
     );
     assert_eq!(
         graph.tasks[0].input["acceptance_criteria"],
-        call.arguments["acceptance_criteria"]
+        json!([])
     );
     assert!(graph.tasks[0].input.get("required_evidence").is_none());
 }
@@ -412,11 +418,6 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
     let valid = json!({"title": "Inspect", "objective": "Read configuration", "expected_outputs": ["Configuration report"],
         "acceptance_criteria": ["Report cites source evidence"], "requires_execution": false, "enabled_builtin_kinds": ["CodeMaintainerRead"]});
-    let mut missing = valid.clone();
-    missing
-        .as_object_mut()
-        .unwrap()
-        .remove("acceptance_criteria");
     let mut empty = valid.clone();
     empty["expected_outputs"] = json!([]);
     let mut unknown = valid.clone();
@@ -432,7 +433,6 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
     let mut invalid_limit = valid.clone();
     invalid_limit["final_response_max_chars"] = json!(0);
     for arguments in [
-        missing,
         empty,
         unknown,
         unsafe_write,
@@ -684,19 +684,18 @@ async fn task_creation_requires_a_minimal_self_contained_context_package() {
 }
 
 #[tokio::test]
-async fn single_task_defaults_from_the_four_required_fields() {
+async fn single_task_defaults_without_model_written_acceptance_criteria() {
     let runtime = runtime_with_parent().await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let mut call = invocation(json!({
         "objective": "Summarize the supplied configuration\nCover the three input options.",
-        "expected_outputs": ["Configuration summary"],
-        "acceptance_criteria": ["The summary explains all three options"]
+        "expected_outputs": ["Configuration summary"]
     }));
     call.tool_name = CREATE_TASK_TOOL.into();
     let arguments = call.arguments.as_object_mut().unwrap();
     arguments.remove("context_summary");
     arguments.remove("attachment_refs");
-    assert_eq!(arguments.len(), 4);
+    assert_eq!(arguments.len(), 3);
 
     let mut change_without_capabilities = call.clone();
     change_without_capabilities.arguments["requirements"][0]["requires_change"] = json!(true);
@@ -904,7 +903,7 @@ async fn dispatch_error_after_committed_graph_remains_unknown_not_preparation_fa
             }
         }),
     ));
-    let runtime = initialize_parent(runtime, None, None).await;
+    let runtime = initialize_parent(runtime, None, None, "plan this").await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     // The first clock read creates the graph; the next begins Task Run dispatch.
     remaining.store(2, Ordering::SeqCst);
@@ -1076,7 +1075,7 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
             .iter()
             .find(|item| item["client_ref"] == task.input["client_ref"])
             .unwrap();
-        for field in ["objective", "description", "expected_outputs", "acceptance_criteria"] {
+        for field in ["objective", "description", "expected_outputs"] {
             assert_eq!(task.input[field], original[field]);
         }
         let description = original["description"].as_str().unwrap();
@@ -1585,7 +1584,6 @@ fn task_model_definitions_are_host_owned_and_closed() {
             "objective",
             "context_summary",
             "expected_outputs",
-            "acceptance_criteria",
             "requires_execution",
             "enabled_builtin_kinds"
         ])
@@ -1654,8 +1652,7 @@ fn task_model_definitions_are_host_owned_and_closed() {
         json!([
             "requirements",
             "objective",
-            "expected_outputs",
-            "acceptance_criteria"
+            "expected_outputs"
         ])
     );
 }
