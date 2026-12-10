@@ -38,6 +38,8 @@ pub(crate) struct RelevantMemoryFact {
     pub searchable_text: String,
     pub status: String,
     pub canonical_id: Option<String>,
+    pub equivalent_ids: Vec<String>,
+    pub conflicted: bool,
     #[sqlx(json)]
     pub source_refs: Vec<String>,
     pub fact_value: Option<Json<serde_json::Value>>,
@@ -189,16 +191,16 @@ pub(crate) async fn search_relevant(
         return Ok(Vec::new());
     }
     sqlx::query_as::<_, RelevantMemoryFact>(
-        "SELECT fact.fact_id,fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
+        "WITH shortlisted AS (SELECT fact.tenant_id,fact.source_id,fact.fact_id, \
+         fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
          fact.project_partition_key,fact.fact_key, \
          fact.searchable_text,fact.status,fact.source_refs,fact.fact_value,fact.observed_at,fact.created_at, \
          dream.canonical_id, \
          GREATEST(similarity(fact.searchable_text,$7), \
            CASE WHEN fact.searchable_text ILIKE ANY($6) THEN 0.65 ELSE 0.0 END)::float8 AS lexical_score \
-         FROM engine_memory_fact_projections fact \
+         FROM engine_memory_dream_recall_facts fact \
          LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
          WHERE fact.tenant_id=$1 AND fact.source_id=$2 \
-           AND fact.status IN ('active','uncertain') \
            AND ((fact.scope_kind='thread' AND fact.scope_key=$3 \
                  AND fact.project_partition_key=$4) \
              OR (fact.scope_kind='project' AND fact.scope_key=$4 \
@@ -206,15 +208,10 @@ pub(crate) async fn search_relevant(
              OR (fact.scope_kind='agent' AND fact.scope_key=ANY($5) \
                  AND fact.project_partition_key IS NULL)) \
            AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08) \
-           AND ((fact.output_kind='thread_summary' AND EXISTS( \
-                  SELECT 1 FROM engine_summaries output WHERE output.tenant_id=fact.tenant_id \
-                  AND output.source_id=fact.source_id AND output.id=fact.output_id \
-                  AND output.status='done' AND output.recall_eligible)) \
-             OR (fact.output_kind='subject_memory' AND EXISTS( \
-                  SELECT 1 FROM engine_subject_memories output WHERE output.tenant_id=fact.tenant_id \
-                  AND output.source_id=fact.source_id AND output.id=fact.output_id \
-                  AND output.status='active' AND output.recall_eligible))) \
-         ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8",
+         ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8) \
+         SELECT shortlist.*,annotation.* FROM shortlisted shortlist \
+         CROSS JOIN LATERAL engine_memory_recall_annotation(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) annotation \
+         ORDER BY lexical_score DESC,created_at DESC,fact_id",
     )
     .bind(tenant_id)
     .bind(source_id)
@@ -237,7 +234,7 @@ pub(crate) async fn list_dream_frontier(
 ) -> Result<Vec<RelevantMemoryFact>, String> {
     sqlx::query_as::<_, RelevantMemoryFact>(
         "WITH candidates AS ( \
-            SELECT f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
+            SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
                    f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
                    f.fact_value,f.observed_at,f.created_at,member.canonical_id, \
                    row_number() OVER (PARTITION BY s.scope_id,member.canonical_id \
@@ -250,7 +247,7 @@ pub(crate) async fn list_dream_frontier(
               JOIN engine_memory_dream_members member \
                 ON (member.tenant_id,member.source_id,member.scope_id,member.input_revision)= \
                    (s.tenant_id,s.source_id,s.scope_id,s.published_revision) \
-              JOIN engine_memory_fact_projections f ON (f.tenant_id,f.source_id,f.fact_id)= \
+              JOIN engine_memory_dream_recall_facts f ON (f.tenant_id,f.source_id,f.fact_id)= \
                                                         (member.tenant_id,member.source_id,member.fact_id) \
               JOIN engine_subject_memories m ON (m.tenant_id,m.source_id,m.id)= \
                                                 (f.tenant_id,f.source_id,f.output_id) \
@@ -267,7 +264,9 @@ pub(crate) async fn list_dream_frontier(
              SELECT *,row_number() OVER (PARTITION BY scope_kind,scope_key \
                  ORDER BY (status='active') DESC,priority,created_at DESC,fact_id) AS rank \
              FROM candidates WHERE evidence_order=1 \
-         ) SELECT *,0.0::float8 AS lexical_score FROM ranked WHERE rank<=24 \
+         ) SELECT ranked.*,annotation.*,0.0::float8 AS lexical_score FROM ranked \
+            CROSS JOIN LATERAL engine_memory_recall_annotation(ranked.tenant_id,ranked.source_id,ranked.fact_id) annotation \
+            WHERE rank<=24 \
            ORDER BY scope_kind DESC,rank,scope_key",
     )
     .bind(tenant_id)

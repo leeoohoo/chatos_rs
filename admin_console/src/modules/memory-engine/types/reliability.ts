@@ -25,6 +25,27 @@ export type DreamVersion = {
   input_count: number;
   merged_count: number;
   published_at: string;
+  adjudication_status: 'pending' | 'ready' | 'running' | 'done' | 'failed';
+  adjudication_attempt: number;
+};
+
+export type DreamObservation = {
+  fact_id: string;
+  fact_key: string;
+  value: unknown;
+  observed_at: string | null;
+  recorded_at: string;
+  confidence: string;
+  state: 'active' | 'uncertain' | 'superseded';
+  replaces: string[];
+  conflicts_with: string[];
+  equivalent_to: string[];
+  source_refs: string[];
+};
+
+export type DreamTimelineQuery = ReliabilityScope & {
+  fact_key?: string;
+  as_of?: string;
 };
 
 export type DreamOperation = 'pause' | 'resume' | 'requeue' | 'withdraw';

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::memory_auth::MemoryAuthContext;
+use crate::repositories::memory_dream_history::{timeline, TimelineObservation, TimelineScope};
 use crate::state::AppState;
 
 use super::reliability::{actions::insert_operator_action, internal_error};
@@ -44,6 +45,8 @@ pub struct DreamVersionRow {
     input_count: i32,
     merged_count: i32,
     published_at: DateTime<Utc>,
+    adjudication_status: String,
+    adjudication_attempt: i32,
 }
 
 pub async fn list_dream_scopes(
@@ -75,7 +78,7 @@ pub async fn list_dream_versions(
 ) -> Result<Json<Vec<DreamVersionRow>>, (StatusCode, String)> {
     require_scope(&auth, &query.tenant_id, &query.source_id)?;
     sqlx::query_as(
-        "SELECT input_revision,policy_revision,input_count,merged_count,published_at \
+        "SELECT input_revision,policy_revision,input_count,merged_count,published_at,adjudication_status,adjudication_attempt \
            FROM engine_memory_dream_versions WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
           ORDER BY input_revision DESC LIMIT $4",
     )
@@ -84,6 +87,38 @@ pub async fn list_dream_versions(
     .bind(scope_id)
     .bind(query.limit.unwrap_or(30).clamp(1, 200))
     .fetch_all(&state.pool)
+    .await
+    .map(Json)
+    .map_err(internal_error)
+}
+
+#[derive(Deserialize)]
+pub struct DreamTimelineQuery {
+    tenant_id: String,
+    source_id: String,
+    limit: Option<i64>,
+    fact_key: Option<String>,
+    as_of: Option<DateTime<Utc>>,
+}
+
+pub async fn read_dream_timeline(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Path(scope_id): Path<i64>,
+    Query(query): Query<DreamTimelineQuery>,
+) -> Result<Json<Vec<TimelineObservation>>, (StatusCode, String)> {
+    require_scope(&auth, &query.tenant_id, &query.source_id)?;
+    timeline(
+        &state.pool,
+        TimelineScope {
+            tenant: query.tenant_id.trim(),
+            source: query.source_id.trim(),
+            id: scope_id,
+            fact_key: query.fact_key.as_deref(),
+            as_of: query.as_of,
+            limit: query.limit.unwrap_or(50),
+        },
+    )
     .await
     .map(Json)
     .map_err(internal_error)
@@ -186,6 +221,18 @@ async fn operate(
     .fetch_one(&mut *tx)
     .await
     .map_err(internal_error)?;
+    if withdraw {
+        sqlx::query(
+            "UPDATE engine_memory_dream_relations SET withdrawn_at=now() \
+             WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 AND withdrawn_at IS NULL",
+        )
+        .bind(tenant)
+        .bind(source)
+        .bind(scope_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal_error)?;
+    }
     let action_id = insert_operator_action(
         &mut tx,
         auth,
@@ -222,6 +269,16 @@ fn require_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_query_accepts_a_typed_history_time_and_limit() {
+        let uri = "/timeline?tenant_id=owner&source_id=source&limit=50&fact_key=release.status&as_of=2026-12-10T10%3A00%3A00Z"
+            .parse().unwrap();
+        let Query(query) = Query::<DreamTimelineQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(query.limit, Some(50));
+        assert_eq!(query.fact_key.as_deref(), Some("release.status"));
+        assert_eq!(query.as_of.unwrap().timestamp(), 1796896800);
+    }
 
     #[tokio::test]
     async fn withdraw_fences_the_reviewed_version_and_records_the_operator_action() {

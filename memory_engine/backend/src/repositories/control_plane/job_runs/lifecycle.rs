@@ -77,21 +77,29 @@ pub async fn finish_job_run(
     req: FinishEngineJobRunRequest,
 ) -> Result<Option<EngineJobRun>, String> {
     let mut tx = db.begin().await.map_err(|error| error.to_string())?;
+    let job = finish_job_run_in_tx(&mut tx, id, req).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(job)
+}
+
+pub(crate) async fn finish_job_run_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    req: FinishEngineJobRunRequest,
+) -> Result<Option<EngineJobRun>, String> {
     let data = sqlx::query_scalar::<_, Json<serde_json::Value>>(
         "SELECT data FROM engine_job_runs WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
     let Some(data) = data else {
-        tx.commit().await.map_err(|error| error.to_string())?;
         return Ok(None);
     };
     let mut job: EngineJobRun = decode(data)?;
     if job.status != "running" {
         warn!(job_run_id = id, existing_status = %job.status, "finish skipped for terminal job run");
-        tx.commit().await.map_err(|error| error.to_string())?;
         return Ok(Some(job));
     }
     job.status = req.status;
@@ -108,10 +116,9 @@ pub async fn finish_job_run(
         .bind(&job.status)
         .bind(optional_timestamp(job.finished_at.as_deref())?)
         .bind(json(&job)?)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
-    tx.commit().await.map_err(|error| error.to_string())?;
     info!(job_run_id = id, status = %job.status, "finished Memory Engine job run");
     Ok(Some(job))
 }

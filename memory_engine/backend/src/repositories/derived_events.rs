@@ -217,6 +217,9 @@ pub async fn mark_published(db: &Db, event: &DerivedEventOutbox) -> Result<bool,
         "subject_memory_rollup_requested" => {
             validate_subject_memory_output_event(&mut tx, event).await?
         }
+        "memory_dream_adjudication_requested" => {
+            crate::repositories::memory_dream_adjudication::mark_ready(&mut tx, event).await?
+        }
         value => {
             return Err(format!(
                 "unsupported derived event kind for publisher: {value}"

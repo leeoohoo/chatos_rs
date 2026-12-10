@@ -27,6 +27,8 @@ struct RecallFact {
     collection: String,
     status: String,
     canonical_id: Option<String>,
+    equivalent_ids: Vec<String>,
+    conflicted: bool,
     fact_value: Option<Value>,
     source_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
@@ -53,6 +55,7 @@ struct RecallObservation {
     id: String,
     output_id: String,
     canonical_id: Option<String>,
+    equivalent_ids: Vec<String>,
     key: RecallKey,
     source_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
@@ -71,14 +74,20 @@ struct RecallKey {
 pub(super) struct AcceptedFacts {
     evidence: HashMap<RecallKey, Vec<RecallObservation>>,
     canonical_ids: std::collections::HashSet<String>,
+    fact_ids: std::collections::HashSet<String>,
 }
 
 impl AcceptedFacts {
     fn contains(&self, candidate: &RecallObservation) -> bool {
-        candidate
-            .canonical_id
-            .as_ref()
-            .is_some_and(|id| self.canonical_ids.contains(id))
+        self.fact_ids.contains(&candidate.id)
+            || candidate
+                .equivalent_ids
+                .iter()
+                .any(|id| self.fact_ids.contains(id))
+            || candidate
+                .canonical_id
+                .as_ref()
+                .is_some_and(|id| self.canonical_ids.contains(id))
             || self
                 .evidence
                 .get(&candidate.key)
@@ -91,6 +100,7 @@ impl AcceptedFacts {
 
     pub(super) fn extend(&mut self, pending: PendingFacts) {
         for observation in pending.0 {
+            self.fact_ids.insert(observation.id.clone());
             if let Some(id) = &observation.canonical_id {
                 self.canonical_ids.insert(id.clone());
             }
@@ -114,6 +124,9 @@ impl PendingFacts {
 impl RecallObservation {
     fn same_fact(&self, other: &Self) -> bool {
         if self.id == other.id {
+            return true;
+        }
+        if self.equivalent_ids.contains(&other.id) || other.equivalent_ids.contains(&self.id) {
             return true;
         }
         if self.canonical_id.is_some() && self.canonical_id == other.canonical_id {
@@ -157,6 +170,8 @@ impl RecallBlock {
                 collection: collection.to_owned(),
                 status: fact.status.clone(),
                 canonical_id: fact.canonical_id.clone(),
+                equivalent_ids: fact.equivalent_ids.clone(),
+                conflicted: fact.conflicted,
                 fact_value: Some(value.0.clone()),
                 source_refs: fact.source_refs.clone(),
                 observed_at: fact.observed_at,
@@ -185,7 +200,7 @@ impl RecallBlock {
         fact: RecallFact,
     ) -> Result<RecallLine, String> {
         let value = fact.fact_value.ok_or("recall fact has no typed value")?;
-        let text = render_fact(&fact.fact_key, &fact.status, &value)?;
+        let text = render_fact(&fact.fact_key, &fact.status, fact.conflicted, &value)?;
         let mut source_refs = fact.source_refs;
         source_refs.sort_unstable();
         Ok(RecallLine {
@@ -194,6 +209,7 @@ impl RecallBlock {
                 id: fact.fact_id,
                 output_id: output_id.to_owned(),
                 canonical_id: fact.canonical_id,
+                equivalent_ids: fact.equivalent_ids,
                 key: RecallKey {
                     partition: block.project_partition_key.clone(),
                     collection: fact.collection,
@@ -285,10 +301,12 @@ pub(super) async fn render_recall_documents(
                  SELECT jsonb_agg(jsonb_build_object('fact_id',fact.fact_id,'fact_key',fact.fact_key, \
                             'collection',split_part(fact.searchable_text,' ',1),'status',fact.status, \
                             'fact_value',fact.fact_value,'source_refs',fact.source_refs, \
-                            'observed_at',fact.observed_at,'canonical_id',dream.canonical_id) \
+                            'observed_at',fact.observed_at,'canonical_id',dream.canonical_id, \
+                            'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted) \
                             ORDER BY fact.fact_key,fact.fact_id) AS facts \
-                  FROM engine_memory_fact_projections fact \
+                  FROM engine_memory_dream_recall_facts fact \
                   LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
+                  CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation \
                   WHERE fact.tenant_id=$1 AND fact.source_id=$2 AND fact.output_kind=d.kind \
                     AND fact.output_id=d.id AND fact.status IN ('active','uncertain') \
              ) f ON d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL",
@@ -372,8 +390,10 @@ fn render_block(
     }))
 }
 
-pub(super) fn render_fact(key: &str, status: &str, value: &Value) -> Result<String, String> {
-    let uncertainty = if status == "uncertain" {
+fn render_fact(key: &str, status: &str, conflicted: bool, value: &Value) -> Result<String, String> {
+    let uncertainty = if conflicted {
+        " [unresolved conflict]"
+    } else if status == "uncertain" {
         " [uncertain]"
     } else {
         ""
@@ -396,6 +416,8 @@ mod tests {
             collection: "completed".to_owned(),
             status: "active".to_owned(),
             canonical_id: None,
+            equivalent_ids: Vec::new(),
+            conflicted: false,
             fact_value: Some(value),
             source_refs: refs
                 .iter()

@@ -10,7 +10,7 @@ mod queries;
 mod reliability;
 
 pub use agents::{list_agent_conversations, list_agent_projects, list_agents};
-pub use dream::{list_dream_scopes, list_dream_versions, operate_dream_scope};
+pub use dream::{list_dream_scopes, list_dream_versions, operate_dream_scope, read_dream_timeline};
 pub use job_runs::{dashboard_overview, job_run_stats, job_runs_bundle, list_job_runs};
 pub use policies::{get_job_policy, list_job_policies};
 pub use reliability::{

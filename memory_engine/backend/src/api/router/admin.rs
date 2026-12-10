@@ -78,6 +78,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(admin_api::list_dream_versions),
         )
         .route(
+            "/api/memory-engine/v1/admin/reliability/dream/scopes/{scope_id}/timeline",
+            get(admin_api::read_dream_timeline),
+        )
+        .route(
             "/api/memory-engine/v1/admin/reliability/dream/scopes/{scope_id}/operate",
             post(admin_api::operate_dream_scope),
         )

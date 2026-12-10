@@ -93,7 +93,7 @@ pub async fn erase_thread(
     .await
     .map_err(|error| error.to_string())?;
 
-    let generation_rows = sqlx::query_as::<_, (String, String)>(
+    let mut generation_rows = sqlx::query_as::<_, (String, String)>(
         "SELECT generation_id,job_run_id FROM engine_generation_commits \
          WHERE tenant_id=$1 AND source_id=$2 AND generation_id IN ( \
            SELECT generation_id FROM engine_summaries WHERE tenant_id=$1 AND source_id=$2 \
@@ -110,6 +110,17 @@ pub async fn erase_thread(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
+    generation_rows.extend(
+        crate::repositories::memory_dream_adjudication::fence_erased_evidence(
+            &mut tx,
+            tenant_id,
+            source_id,
+            &summary_ids,
+            &memory_ids,
+        )
+        .await
+        .map_err(|error| error.to_string())?,
+    );
     let generation_ids = generation_rows
         .iter()
         .map(|(generation_id, _)| generation_id.clone())

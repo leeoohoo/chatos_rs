@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-import { App, Button, Card, Input, Space, Table, Tag } from 'antd';
+import { App, Button, Card, DatePicker, Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 
 import { api } from '../../api';
-import type { DreamOperation, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
+import type { DreamObservation, DreamOperation, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
 
 const operationLabels: Record<DreamOperation, string> = {
   pause: '暂停',
@@ -14,12 +14,23 @@ const operationLabels: Record<DreamOperation, string> = {
   withdraw: '撤回发布',
 };
 
+const adjudicationLabels: Record<DreamVersion['adjudication_status'], string> = {
+  pending: '等待派发',
+  ready: '待比较',
+  running: '比较中',
+  done: '已比较',
+  failed: '比较失败',
+};
+
 export function DreamSection({ resolveScope }: { resolveScope: () => Promise<ReliabilityScope> }) {
   const { message, modal } = App.useApp();
   const [loadedScope, setLoadedScope] = useState<ReliabilityScope | null>(null);
   const [scopes, setScopes] = useState<DreamScope[]>([]);
   const [selected, setSelected] = useState<DreamScope | null>(null);
   const [versions, setVersions] = useState<DreamVersion[]>([]);
+  const [observations, setObservations] = useState<DreamObservation[]>([]);
+  const [factKey, setFactKey] = useState('');
+  const [asOf, setAsOf] = useState<string>();
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -39,10 +50,16 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
     setLoadedScope(scope);
     setSelected(null);
     setVersions([]);
+    setObservations([]);
   });
   const inspect = (row: DreamScope) => void execute(async () => {
     if (!loadedScope) return;
-    setVersions(await api.listDreamVersions(row.scope_id, loadedScope));
+    const [nextVersions, nextObservations] = await Promise.all([
+      api.listDreamVersions(row.scope_id, loadedScope),
+      api.readDreamTimeline(row.scope_id, { ...loadedScope, fact_key: factKey.trim() || undefined, as_of: asOf }),
+    ]);
+    setVersions(nextVersions);
+    setObservations(nextObservations);
     setSelected(row);
   });
   const operate = (row: DreamScope, operation: DreamOperation) => {
@@ -68,6 +85,10 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
           reason: details,
         });
         setScopes((current) => current.map((item) => item.scope_id === row.scope_id ? result.scope : item));
+        if (selected?.scope_id === row.scope_id) {
+          setSelected(null);
+          setObservations([]);
+        }
         setReason('');
         message.success(`已${operationLabels[operation]}`);
       }),
@@ -107,7 +128,29 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
         { title: '策略', dataIndex: 'policy_revision' },
         { title: '事实数', dataIndex: 'input_count' },
         { title: '归并数', dataIndex: 'merged_count' },
+        { title: '语义比较', dataIndex: 'adjudication_status', render: (value: DreamVersion['adjudication_status']) => adjudicationLabels[value] },
         { title: '发布时间', dataIndex: 'published_at' },
+      ]} />
+      <Space wrap>
+        <Input aria-label="事实键" placeholder="事实键" value={factKey}
+          onChange={(event) => setFactKey(event.target.value)} />
+        <DatePicker showTime aria-label="有效时间" placeholder="选择历史时点"
+          onChange={(value) => setAsOf(value?.toISOString())} />
+        <Button loading={loading} onClick={() => inspect(selected)}>查询事实时间线</Button>
+      </Space>
+      <Table rowKey="fact_id" dataSource={observations} scroll={{ x: 1200 }} columns={[
+        { title: '事实键', dataIndex: 'fact_key' },
+        { title: '值', dataIndex: 'value', render: (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value) },
+        { title: '观测时间', dataIndex: 'observed_at', render: (value) => value ?? '未记录' },
+        { title: '状态', render: (_value, row) => {
+          if (row.state === 'superseded') return <Tag>已更新</Tag>;
+          if (row.conflicts_with.length) return <Tag color="warning">有冲突</Tag>;
+          if (row.state === 'uncertain') return <Tag color="warning">待确认</Tag>;
+          return <Tag color="success">有效</Tag>;
+        } },
+        { title: '替换', dataIndex: 'replaces', render: (ids: string[]) => ids.join(', ') },
+        { title: '冲突', dataIndex: 'conflicts_with', render: (ids: string[]) => ids.join(', ') },
+        { title: '证据', dataIndex: 'source_refs', render: (ids: string[]) => ids.join(', ') },
       ]} />
     </Card>}
   </Space>;

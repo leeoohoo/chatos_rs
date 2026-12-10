@@ -11,6 +11,8 @@ pub(crate) mod generation_output_commits;
 pub(crate) mod history_migrations;
 pub(crate) mod lineage;
 pub(crate) mod memory_dream;
+pub(crate) mod memory_dream_adjudication;
+pub(crate) mod memory_dream_history;
 pub(crate) mod memory_facts;
 pub mod observability;
 pub(crate) mod partition_rebuilds;

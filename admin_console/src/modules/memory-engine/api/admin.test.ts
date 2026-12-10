@@ -208,14 +208,18 @@ describe('adminApi', () => {
     };
     vi.mocked(client.get)
       .mockResolvedValueOnce({ data: [{ scope_id: 42 }] } as never)
-      .mockResolvedValueOnce({ data: [{ input_revision: 5 }] } as never);
+      .mockResolvedValueOnce({ data: [{ input_revision: 5 }] } as never)
+      .mockResolvedValueOnce({ data: [{ fact_id: 'fact-1' }] } as never);
     vi.mocked(client.post).mockResolvedValueOnce({ data: { scope: { scope_id: 42 } } } as never);
 
     await expect(adminApi.listDreamScopes(scope)).resolves.toEqual([{ scope_id: 42 }]);
     await expect(adminApi.listDreamVersions(42, scope)).resolves.toEqual([{ input_revision: 5 }]);
+    const timeline = { ...scope, fact_key: 'release.status', as_of: '2026-12-10T10:00:00.000Z' };
+    await expect(adminApi.readDreamTimeline(42, timeline)).resolves.toEqual([{ fact_id: 'fact-1' }]);
     await expect(adminApi.operateDreamScope(42, request)).resolves.toEqual({ scope: { scope_id: 42 } });
     expect(client.get).toHaveBeenNthCalledWith(1, '/admin/reliability/dream/scopes', { params: scope });
     expect(client.get).toHaveBeenNthCalledWith(2, '/admin/reliability/dream/scopes/42/versions', { params: scope });
+    expect(client.get).toHaveBeenNthCalledWith(3, '/admin/reliability/dream/scopes/42/timeline', { params: timeline });
     expect(client.post).toHaveBeenCalledWith('/admin/reliability/dream/scopes/42/operate', request);
   });
 });

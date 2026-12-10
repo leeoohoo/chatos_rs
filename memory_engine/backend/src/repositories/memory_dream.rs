@@ -123,6 +123,8 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
     .bind(lease.input_revision)
     .execute(&mut *tx)
     .await?;
+    super::memory_dream_adjudication::enqueue(&mut tx, lease.scope_id, lease.input_revision)
+        .await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -149,8 +151,12 @@ async fn release(db: &Db, lease: &ScopeLease, failed: bool) -> Result<(), sqlx::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::UpsertThreadRequest;
+    use crate::models::{CreateEngineJobRunRequest, UpsertThreadRequest};
+    use crate::repositories::memory_dream_adjudication::{self as adjudication, Relation};
+    use crate::repositories::memory_dream_history::{timeline, TimelineScope};
+    use crate::repositories::{control_plane, derived_events, generation_commits as registry};
     use crate::repositories::{summaries, threads};
+    use serde_json::json;
 
     async fn lease(db: &Db, tenant: &str) -> ScopeLease {
         sqlx::query_as(
@@ -255,6 +261,164 @@ mod tests {
         assert_eq!(members[0].1, members[1].1);
         assert_ne!(members[0].1, members[2].1);
 
+        insert("d", "record-3").await;
+        insert("e", "record-4").await;
+        sqlx::query(
+            "UPDATE engine_memory_fact_projections SET fact_key='deployment.status', \
+                    fact_value=to_jsonb(CASE WHEN fact_id='d' THEN 'awaiting validation' ELSE 'validated and released' END), \
+                    observed_at=CASE WHEN fact_id='d' THEN '2026-12-09T10:00:00Z'::timestamptz \
+                                     ELSE '2026-12-10T10:00:00Z'::timestamptz END \
+             WHERE tenant_id=$1 AND source_id=$2 AND fact_id IN ('d','e')",
+        )
+        .bind(&tenant).bind(source).execute(&db).await.unwrap();
+        let latest = lease(&db, &tenant).await;
+        assert!(publish(&db, &latest).await.unwrap());
+        let events = derived_events::claim_publish_batch_for_scope(
+            &db,
+            "dream-test",
+            30,
+            30,
+            Some(&tenant),
+            Some(source),
+        )
+        .await
+        .unwrap();
+        assert!(events.iter().any(|event| event.event_kind
+            == "memory_dream_adjudication_requested"
+            && event.dispatch_version == latest.input_revision));
+        for event in events {
+            assert!(derived_events::mark_published(&db, &event).await.unwrap());
+        }
+        let claim = adjudication::claim_in_scope(&db, Some(latest.scope_id))
+            .await
+            .unwrap()
+            .unwrap();
+        let decisions: Vec<_> = adjudication::candidates(&db, &claim)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|pair| {
+                let relation = if pair.left.id == "d" && pair.right.id == "e" {
+                    Relation::LeftSuperseded
+                } else {
+                    Relation::Distinct
+                };
+                (pair, relation)
+            })
+            .collect();
+        assert!(decisions
+            .iter()
+            .any(|(_, decision)| *decision == Relation::LeftSuperseded));
+        let job = control_plane::create_job_run(
+            &db,
+            CreateEngineJobRunRequest {
+                job_type: "dream_adjudication".into(),
+                trigger_type: "scheduler".into(),
+                tenant_id: Some(tenant.clone()),
+                source_id: Some(source.into()),
+                thread_id: Some(thread.into()),
+                subject_id: None,
+                thread_label: None,
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+        let manifest = json!({
+            "schema_version":"memory_generation_input_v1",
+            "digest_algorithm":"sha256",
+            "canonicalizer_revision":"canonical-json-v1",
+            "inputs":decisions.iter().enumerate().map(|(index,(pair,_))|
+               json!({"id":index.to_string(),"left":pair.left.id,"right":pair.right.id})
+            ).collect::<Vec<_>>()
+        });
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let config = json!({
+            "generation_profile":adjudication::POLICY_REVISION,"prompt_checksum":"test-prompt",
+            "pipeline_revision":adjudication::POLICY_REVISION,"model_provider":"test","model_id":"test",
+            "tokenizer_id":"test","policy_checksum":"test-policy",
+            "scope_id":latest.scope_id,"input_revision":latest.input_revision
+        });
+        let prepared = registry::prepare_dream_generation(
+            &db,
+            registry::PrepareGeneration {
+                tenant_id: &tenant,
+                source_id: source,
+                job_run_id: &job.id,
+                generation_step_key: "dream-test",
+                generation_kind: "dream_adjudication",
+                input_digest: &digest,
+                input_manifest: &manifest,
+                config_snapshot: &config,
+                project_partition_key: Some("project:one"),
+            },
+        )
+        .await
+        .unwrap();
+        let generation = registry::claim_generation(
+            &db,
+            &tenant,
+            source,
+            &prepared.generation_id,
+            "dream-test",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(adjudication::publish(&db, &claim, &generation, &decisions)
+            .await
+            .unwrap());
+        assert!(!adjudication::publish(&db, &claim, &generation, &decisions)
+            .await
+            .unwrap());
+        let recall = sqlx::query_scalar::<_, String>(
+            "SELECT fact_id FROM engine_memory_dream_recall_facts \
+             WHERE tenant_id=$1 AND source_id=$2 AND fact_key='deployment.status'",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(recall, ["e"]);
+        let history = |as_of| {
+            timeline(
+                &db,
+                TimelineScope {
+                    tenant: &tenant,
+                    source,
+                    id: latest.scope_id,
+                    fact_key: Some("deployment.status"),
+                    as_of,
+                    limit: 20,
+                },
+            )
+        };
+        let rows = history(None).await.unwrap();
+        assert_eq!(rows[0].replaces, ["d"]);
+        assert_eq!(rows[1].state, "superseded");
+        let yesterday = history(Some("2026-12-09T12:00:00Z".parse().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(yesterday.len(), 1);
+        assert_eq!(yesterday[0].fact_id, "d");
+        assert_eq!(yesterday[0].state, "active");
+        assert!(timeline(
+            &db,
+            TimelineScope {
+                tenant: "another-tenant",
+                source,
+                id: latest.scope_id,
+                fact_key: None,
+                as_of: None,
+                limit: 20,
+            }
+        )
+        .await
+        .unwrap()
+        .is_empty());
+
         crate::repositories::erasure::erase_thread(&db, &tenant, source, thread, "user_delete")
             .await
             .unwrap();
@@ -267,5 +431,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(surviving, 0);
+        assert!(
+            registry::get_generation(&db, &tenant, source, &generation.generation_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(history(None).await.unwrap().is_empty());
     }
 }

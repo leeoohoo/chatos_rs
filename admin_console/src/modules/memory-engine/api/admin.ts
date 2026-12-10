@@ -15,8 +15,10 @@ import type {
   DerivationLineage,
   ComposeDryRunRequest,
   ComposeDryRunResponse,
+  DreamObservation,
   DreamOperationRequest,
   DreamScope,
+  DreamTimelineQuery,
   DreamVersion,
   PartitionRebuildBacklogItem,
   RearmRebuildRequest,
@@ -72,6 +74,11 @@ export const adminApi = {
 
   async listDreamVersions(scopeId: number, params: ReliabilityScope): Promise<DreamVersion[]> {
     const { data } = await client.get(`/admin/reliability/dream/scopes/${scopeId}/versions`, { params });
+    return data ?? [];
+  },
+
+  async readDreamTimeline(scopeId: number, params: DreamTimelineQuery): Promise<DreamObservation[]> {
+    const { data } = await client.get(`/admin/reliability/dream/scopes/${scopeId}/timeline`, { params });
     return data ?? [];
   },
 

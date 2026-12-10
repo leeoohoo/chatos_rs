@@ -46,9 +46,66 @@ pub async fn prepare_generation(
     db: &Db,
     input: PrepareGeneration<'_>,
 ) -> Result<GenerationCommit, String> {
+    if input.generation_kind == "dream_adjudication" {
+        return Err("dream generation must lock its input evidence".to_owned());
+    }
+    let mut tx = db.begin().await.map_err(|error| error.to_string())?;
+    let generation = prepare_in_tx(&mut tx, input).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(generation)
+}
+
+pub(crate) async fn prepare_dream_generation(
+    db: &Db,
+    input: PrepareGeneration<'_>,
+) -> Result<GenerationCommit, String> {
+    if input.generation_kind != "dream_adjudication" {
+        return Err("generation is not a dream adjudication".to_owned());
+    }
+    let mut facts = input.input_manifest["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|pair| [pair["left"].as_str(), pair["right"].as_str()])
+        .collect::<Option<Vec<_>>>()
+        .ok_or("dream generation fact manifest is incomplete")?;
+    facts.sort_unstable();
+    facts.dedup();
+    if facts.len() < 2 {
+        return Err("dream generation requires two or more distinct facts".to_owned());
+    }
+    let mut tx = db.begin().await.map_err(|error| error.to_string())?;
+    let available = sqlx::query_scalar::<_, String>(
+        "SELECT fact_id FROM engine_memory_fact_projections \
+          WHERE tenant_id=$1 AND source_id=$2 AND fact_id=ANY($3) AND status='active' \
+          ORDER BY fact_id FOR SHARE",
+    )
+    .bind(input.tenant_id)
+    .bind(input.source_id)
+    .bind(&facts)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if available.len() != facts.len() {
+        return Err("dream generation evidence changed before preparation".to_owned());
+    }
+    let generation = prepare_in_tx(&mut tx, input).await?;
+    sqlx::query(
+        "INSERT INTO engine_memory_dream_generation_evidence(tenant_id,source_id,generation_id,fact_id) \
+         SELECT $1,$2,$3,fact FROM unnest($4::text[]) fact ON CONFLICT DO NOTHING",
+    )
+    .bind(&generation.tenant_id).bind(&generation.source_id).bind(&generation.generation_id).bind(&facts)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(generation)
+}
+
+async fn prepare_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    input: PrepareGeneration<'_>,
+) -> Result<GenerationCommit, String> {
     validate_prepare_input(&input)?;
     let generation_id = format!("mgen_{}", Uuid::new_v4());
-    let mut tx = db.begin().await.map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT INTO engine_generation_commits(tenant_id,source_id,generation_id,job_run_id, \
          generation_step_key,generation_kind,input_digest,input_manifest,config_snapshot, \
@@ -65,11 +122,11 @@ pub async fn prepare_generation(
     .bind(Json(input.input_manifest))
     .bind(Json(input.config_snapshot))
     .bind(input.project_partition_key)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
     let generation = fetch_by_job_step(
-        &mut tx,
+        tx,
         input.tenant_id,
         input.source_id,
         input.job_run_id,
@@ -85,7 +142,6 @@ pub async fn prepare_generation(
     {
         return Err("generation job step replay changed frozen input or configuration".to_string());
     }
-    tx.commit().await.map_err(|error| error.to_string())?;
     Ok(generation)
 }
 
@@ -155,7 +211,12 @@ pub async fn commit_generation(
     output_kind: &str,
     output_id: &str,
 ) -> Result<bool, String> {
-    if !matches!(output_kind, "thread_summary" | "subject_memory") {
+    if !matches!(
+        output_kind,
+        "thread_summary" | "subject_memory" | "dream_judgment"
+    ) || (generation.generation_kind == "dream_adjudication")
+        != (output_kind == "dream_judgment")
+    {
         return Err("generation output_kind is invalid".to_string());
     }
     if output_id.trim().is_empty() {
@@ -196,6 +257,24 @@ pub async fn get_generation(
     .fetch_optional(db)
     .await
     .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn abandon_dream_generation(
+    db: &Db,
+    generation: &GenerationCommit,
+    code: &str,
+) -> Result<(), String> {
+    let token = required_lease_token(generation)?;
+    sqlx::query(
+        "UPDATE engine_generation_commits SET status='abandoned',abandoned_at=now(),abandoned_reason=$5, \
+         lease_owner=NULL,lease_token=NULL,lease_acquired_at=NULL,lease_expires_at=NULL \
+         WHERE tenant_id=$1 AND source_id=$2 AND generation_id=$3 AND lease_token=$4 \
+           AND generation_kind='dream_adjudication' AND status='running'",
+    )
+    .bind(&generation.tenant_id).bind(&generation.source_id).bind(&generation.generation_id)
+    .bind(token).bind(code)
+    .execute(db).await.map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 pub async fn get_generation_by_job_step(
@@ -256,6 +335,7 @@ fn validate_prepare_input(input: &PrepareGeneration<'_>) -> Result<(), String> {
             | "project_memory"
             | "agent_memory"
             | "subject_memory_rollup"
+            | "dream_adjudication"
     ) {
         return Err("generation_kind is invalid".to_string());
     }

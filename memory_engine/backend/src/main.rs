@@ -106,6 +106,7 @@ async fn main() -> Result<(), String> {
         rollup_queue::start(state.clone());
         subject_memory_queue::start(state.clone());
         jobs::worker::start(state.clone());
+        services::memory_dream::start(state.clone());
     }
 
     if !config.api_enabled {
