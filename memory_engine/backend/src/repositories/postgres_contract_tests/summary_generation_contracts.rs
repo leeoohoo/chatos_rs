@@ -1630,6 +1630,34 @@ async fn agent_experience_requires_independent_eligible_observations() {
     assert_eq!(promoted.len(), 1);
     assert_eq!(promoted[0].fact_key, stable_key);
 
+    let search = async |agents: &[String]| {
+        memory_facts::search_relevant(
+            &pool,
+            &tenant,
+            source,
+            "thread-a",
+            PARTITION,
+            agents,
+            "reproducible check",
+            20,
+        )
+        .await
+        .unwrap()
+    };
+    let matching = search(&agent_keys).await;
+    assert_eq!(
+        matching
+            .iter()
+            .filter(|fact| fact.scope_kind == "agent")
+            .map(|fact| fact.fact_key.as_str())
+            .collect::<Vec<_>>(),
+        [stable_key],
+    );
+    assert!(search(&[])
+        .await
+        .iter()
+        .all(|fact| fact.scope_kind != "agent"));
+
     sqlx::query("UPDATE engine_records SET recall_eligible=false WHERE tenant_id=$1 AND source_id=$2 AND thread_id='thread-b'")
         .bind(&tenant).bind(source).execute(&pool).await.unwrap();
     assert!(frontier().await.unwrap().is_empty());

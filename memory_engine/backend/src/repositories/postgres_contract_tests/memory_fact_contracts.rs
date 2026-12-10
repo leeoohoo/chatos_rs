@@ -358,11 +358,11 @@ async fn lexical_retrieval_handles_chinese_and_enforces_thread_project_agent_sco
     )
     .await
     .expect("search Chinese memory facts");
-    assert_eq!(facts.len(), 3);
+    assert_eq!(facts.len(), 2);
     assert!(facts.iter().any(|fact| fact.scope_kind == "thread"));
     assert!(facts
         .iter()
         .any(|fact| fact.scope_kind == "project" && fact.scope_key == "project:alpha"));
-    assert!(facts.iter().any(|fact| fact.scope_kind == "agent"));
+    assert!(!facts.iter().any(|fact| fact.scope_kind == "agent"));
     assert!(!facts.iter().any(|fact| fact.scope_key == "project:beta"));
 }

@@ -20,6 +20,29 @@ pub async fn get_thread_by_id(
     get_thread(db, Some(tenant_id), Some(source_id), thread_id).await
 }
 
+pub(crate) async fn get_thread_with_recall_epoch(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+) -> Result<Option<(EngineThread, i64, bool)>, String> {
+    let row = sqlx::query_as::<_, (Json<serde_json::Value>, i64, bool)>(
+        "SELECT t.data,COALESCE(e.revision,0),EXISTS (SELECT 1 FROM engine_memory_user_controls c \
+           WHERE c.tenant_id=$1 AND c.source_id=$2 AND (c.pinned OR c.corrected_value IS NOT NULL)) \
+         FROM engine_threads t \
+         LEFT JOIN engine_memory_recall_epochs e USING (tenant_id,source_id) \
+         WHERE (t.tenant_id,t.source_id,t.id)=($1,$2,$3) AND t.recall_eligible",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    row.map(|(data, epoch, preferred)| decode(data).map(|thread| (thread, epoch, preferred)))
+        .transpose()
+}
+
 pub async fn get_thread(
     db: &Db,
     tenant_id: Option<&str>,

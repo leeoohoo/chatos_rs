@@ -301,27 +301,7 @@ pub(crate) async fn list_pending_records_for_partition_conversation_through_reco
     decode_records(rows)
 }
 
-pub async fn list_context_records(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    thread_id: &str,
-    excluded_turn_id: Option<&str>,
-    limit: i64,
-) -> Result<Vec<EngineRecord>, String> {
-    list_context_records_inner(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        None,
-        false,
-        excluded_turn_id,
-        limit,
-    )
-    .await
-}
-
+#[cfg(test)]
 pub async fn list_context_records_for_project(
     db: &Db,
     tenant_id: &str,
@@ -331,7 +311,7 @@ pub async fn list_context_records_for_project(
     excluded_turn_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
-    list_context_records_inner(
+    read_context_records(
         db,
         tenant_id,
         source_id,
@@ -342,9 +322,11 @@ pub async fn list_context_records_for_project(
         limit,
     )
     .await
+    .map(|(records, _)| records)
 }
 
-async fn list_context_records_inner(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_context_records(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
@@ -353,9 +335,9 @@ async fn list_context_records_inner(
     filter_project: bool,
     excluded_turn_id: Option<&str>,
     limit: i64,
-) -> Result<Vec<EngineRecord>, String> {
+) -> Result<(Vec<EngineRecord>, i64), String> {
     let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT data FROM engine_memory_input_records WHERE tenant_id=",
+        "WITH recent AS (SELECT data,created_at,id FROM engine_memory_input_records WHERE tenant_id=",
     );
     query
         .push_bind(tenant_id)
@@ -363,7 +345,6 @@ async fn list_context_records_inner(
         .push_bind(source_id)
         .push(" AND thread_id=")
         .push_bind(thread_id)
-        .push(" AND recall_eligible")
         .push(" AND summary_status IN ('pending','summarizing','')");
     if filter_project {
         append_context_project_filter(&mut query, project_subject_id);
@@ -375,10 +356,21 @@ async fn list_context_records_inner(
     }
     query
         .push(" ORDER BY created_at DESC,id DESC LIMIT ")
-        .push_bind(limit.max(1));
-    let mut records = fetch(db, query).await?;
-    records.reverse();
-    Ok(records)
+        .push_bind(limit.max(1))
+        .push(
+            ") SELECT COALESCE(jsonb_agg(data ORDER BY created_at,id),'[]'::jsonb), \
+               COALESCE((SELECT revision FROM engine_memory_recall_epochs WHERE tenant_id=",
+        )
+        .push_bind(tenant_id)
+        .push(" AND source_id=")
+        .push_bind(source_id)
+        .push("),0) FROM recent");
+    let (records, epoch) = query
+        .build_query_as::<(Json<Vec<EngineRecord>>, i64)>()
+        .fetch_one(db)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((records.0, epoch))
 }
 
 fn append_context_project_filter(

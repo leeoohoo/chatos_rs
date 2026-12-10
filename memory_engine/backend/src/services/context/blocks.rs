@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use crate::db::Db;
-use crate::models::{ComposeContextBlock, EngineSubjectMemory, EngineSummary, EngineThread};
+use crate::models::{
+    ComposeContextBlock, ComposeContextRequest, EngineSubjectMemory, EngineSummary, EngineThread,
+};
 use crate::repositories::{memory_facts, subject_memories, subject_memory_scopes, summaries};
 
 use super::facts::{AcceptedFacts, RecallBlock};
@@ -23,31 +25,32 @@ pub(crate) struct BuiltContextBlocks {
 
 pub(crate) async fn build_context_blocks(
     db: &Db,
-    tenant_id: &str,
-    source_id: &str,
+    request: &ComposeContextRequest,
     thread: &EngineThread,
     policy: &ResolvedComposeContextPolicy,
     subject_memory_subject_ids: &[String],
     context_project_subject_id: Option<&str>,
-    query_text: Option<&str>,
+    include_preferred: bool,
 ) -> Result<BuiltContextBlocks, String> {
-    let mut blocks = Vec::new();
-    let summary_blocks = load_thread_summary_blocks(
-        db,
-        tenant_id,
-        source_id,
-        thread.id.as_str(),
-        context_project_subject_id,
-    )
-    .await?;
-    let summary_count = summary_blocks.1;
-    blocks.extend(summary_blocks.0);
-
-    blocks.extend(
-        load_subject_memory_blocks(db, tenant_id, source_id, subject_memory_subject_ids).await?,
-    );
-    let (mut candidates, dream_frontier, relevant_candidates, mut preferred) = tokio::try_join!(
-        super::facts::render_recall_documents(db, tenant_id, source_id, blocks),
+    let tenant_id = request.tenant_id.as_str();
+    let source_id = request.source_id.as_str();
+    let ((mut candidates, summary_count), dream_frontier, relevant_candidates, mut preferred) = tokio::try_join!(
+        async {
+            let ((mut blocks, count), subject_blocks) = tokio::try_join!(
+                load_thread_summary_blocks(
+                    db,
+                    tenant_id,
+                    source_id,
+                    &thread.id,
+                    context_project_subject_id
+                ),
+                load_subject_memory_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
+            )?;
+            blocks.extend(subject_blocks);
+            super::facts::render_recall_documents(db, tenant_id, source_id, blocks)
+                .await
+                .map(|documents| (documents, count))
+        },
         load_dream_frontier_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
         load_relevant_history_blocks(
             db,
@@ -56,9 +59,22 @@ pub(crate) async fn build_context_blocks(
             thread,
             context_project_subject_id,
             subject_memory_subject_ids,
-            query_text,
+            request.query_text.as_deref(),
         ),
-        load_user_preferred_blocks(db, tenant_id, source_id, thread, context_project_subject_id),
+        async {
+            if include_preferred {
+                load_user_preferred_blocks(
+                    db,
+                    tenant_id,
+                    source_id,
+                    thread,
+                    context_project_subject_id,
+                )
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        },
     )?;
     let subject_start = candidates
         .iter()
@@ -535,26 +551,26 @@ async fn load_thread_summary_blocks(
     thread_id: &str,
     context_project_subject_id: Option<&str>,
 ) -> Result<(Vec<ComposeContextBlock>, usize), String> {
-    let level0_rows = summaries::list_latest_thread_summaries_at_level_for_project(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        "thread_incremental",
-        0,
-        context_project_subject_id,
-        RECENT_THREAD_LEVEL0_SUMMARY_LIMIT,
-    )
-    .await?;
-    let top_summary = summaries::get_highest_thread_summary_for_project(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        "thread_incremental",
-        context_project_subject_id,
-    )
-    .await?;
+    let (level0_rows, top_summary) = tokio::try_join!(
+        summaries::list_latest_thread_summaries_at_level_for_project(
+            db,
+            tenant_id,
+            source_id,
+            thread_id,
+            "thread_incremental",
+            0,
+            context_project_subject_id,
+            RECENT_THREAD_LEVEL0_SUMMARY_LIMIT,
+        ),
+        summaries::get_highest_thread_summary_for_project(
+            db,
+            tenant_id,
+            source_id,
+            thread_id,
+            "thread_incremental",
+            context_project_subject_id,
+        ),
+    )?;
 
     let (mut blocks, count) = build_thread_summary_blocks(level0_rows, top_summary);
     let partition = context_project_subject_id.unwrap_or("__none__");
@@ -570,134 +586,76 @@ async fn load_subject_memory_blocks(
     source_id: &str,
     subject_ids: &[String],
 ) -> Result<Vec<ComposeContextBlock>, String> {
+    let rows = subject_memories::context_frontier(
+        db,
+        tenant_id,
+        source_id,
+        subject_ids,
+        RECENT_PROJECT_MEMORY_LIMIT,
+    )
+    .await?;
+
     let mut blocks = Vec::new();
-
-    for subject_id in subject_ids {
-        if subject_id.starts_with("agent:") {
-            if let Some(memory) = subject_memories::list_subject_memories_for_context(
-                db,
-                tenant_id,
-                source_id,
-                subject_id,
-                "agent_memory",
-                None,
-                None,
-                None,
-                Some(subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE),
-                1,
-            )
-            .await?
-            .into_iter()
-            .next()
+    let mut rows = rows.into_iter().peekable();
+    while let Some((lane, memory)) = rows.next() {
+        let subject = memory.subject_id.clone();
+        let block_id = memory.id.clone();
+        let level = memory.level;
+        if lane == "recent" {
+            let mut refs = vec![block_id];
+            let mut texts = vec![format_subject_memory(memory)];
+            while rows
+                .peek()
+                .is_some_and(|(lane, memory)| lane == "recent" && memory.subject_id == subject)
             {
-                let block_id = memory.id.clone();
-                let level = memory.level;
-                blocks.push(context_block(
-                    block_id.clone(),
-                    if level > 0 {
-                        "agent_memory_rollup"
-                    } else {
-                        "agent_memory_recent"
-                    },
-                    "agent_stable_memory",
-                    Some(subject_id.clone()),
-                    "__none__".to_string(),
-                    Some(level),
-                    vec![block_id],
-                    format_subject_memory(memory),
-                    "highest_agent_memory",
-                ));
+                if let Some((_, memory)) = rows.next() {
+                    refs.push(memory.id.clone());
+                    texts.push(format_subject_memory(memory));
+                }
             }
-            continue;
-        }
-        if !subject_id.starts_with("project:") {
-            continue;
-        }
-
-        let rollup = subject_memories::list_subject_memories_for_context(
-            db,
-            tenant_id,
-            source_id,
-            subject_id,
-            "project_summary",
-            None,
-            None,
-            None,
-            None,
-            1,
-        )
-        .await?
-        .into_iter()
-        .find(|memory| memory.level > 0);
-        let has_rollup = rollup.is_some();
-        if let Some(memory) = rollup {
-            let block_id = memory.id.clone();
-            let subject = memory.subject_id.clone();
-            let level = memory.level;
             blocks.push(context_block(
-                block_id.clone(),
-                "project_summary_rollup",
+                format!("subject-memory-frontier:{}", refs.join(":")),
+                "project_summary_recent",
                 "project_state",
                 Some(subject.clone()),
                 subject,
                 Some(level),
-                vec![block_id],
-                format_subject_memory(memory),
-                "canonical_subject_frontier",
-            ));
-        }
-
-        let mut recent = subject_memories::list_subject_memories_for_context(
-            db,
-            tenant_id,
-            source_id,
-            subject_id,
-            "project_summary",
-            Some(0),
-            Some("pending"),
-            Some(subject_id),
-            None,
-            RECENT_PROJECT_MEMORY_LIMIT,
-        )
-        .await?;
-        if recent.is_empty() && !has_rollup {
-            recent = subject_memories::list_subject_memories_for_context(
-                db,
-                tenant_id,
-                source_id,
-                subject_id,
-                "project_summary",
-                Some(0),
-                None,
-                None,
-                None,
-                1,
-            )
-            .await?;
-        }
-        if !recent.is_empty() {
-            let source_refs = recent
-                .iter()
-                .map(|memory| memory.id.clone())
-                .collect::<Vec<_>>();
-            let level = recent.first().map(|memory| memory.level);
-            let block_id = format!("subject-memory-frontier:{}", source_refs.join(":"));
-            blocks.push(context_block(
-                block_id,
-                "project_summary_recent",
-                "project_state",
-                Some(subject_id.clone()),
-                subject_id.clone(),
-                level,
-                source_refs,
-                recent
-                    .into_iter()
-                    .map(format_subject_memory)
-                    .collect::<Vec<_>>()
-                    .join("\n\n---\n\n"),
+                refs,
+                texts.join("\n\n---\n\n"),
                 "recent_unrolled_subject_frontier",
             ));
+            continue;
         }
+        let (kind, pool, partition, reason) = if lane == "agent" {
+            (
+                if level > 0 {
+                    "agent_memory_rollup"
+                } else {
+                    "agent_memory_recent"
+                },
+                "agent_stable_memory",
+                "__none__".to_string(),
+                "highest_agent_memory",
+            )
+        } else {
+            (
+                "project_summary_rollup",
+                "project_state",
+                subject.clone(),
+                "canonical_subject_frontier",
+            )
+        };
+        blocks.push(context_block(
+            block_id.clone(),
+            kind,
+            pool,
+            Some(subject),
+            partition,
+            Some(level),
+            vec![block_id],
+            format_subject_memory(memory),
+            reason,
+        ));
     }
 
     Ok(blocks)

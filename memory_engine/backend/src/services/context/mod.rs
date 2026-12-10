@@ -5,6 +5,8 @@ mod blocks;
 mod facts;
 mod policy;
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -27,16 +29,20 @@ pub async fn compose_context(
     req: ComposeContextRequest,
 ) -> Result<ComposeContextResponse, String> {
     for _ in 0..2 {
-        let epoch =
-            crate::repositories::memory_user_controls::epoch(db, &req.tenant_id, &req.source_id)
-                .await
-                .map_err(|error| error.to_string())?;
-        let mut response = compose_context_snapshot(db, &req).await?;
-        if crate::repositories::memory_user_controls::epoch(db, &req.tenant_id, &req.source_id)
-            .await
-            .map_err(|error| error.to_string())?
-            == epoch
-        {
+        let (snapshot, ()) = tokio::try_join!(
+            threads::get_thread_with_recall_epoch(
+                db,
+                &req.tenant_id,
+                &req.source_id,
+                &req.thread_id
+            ),
+            memory_facts::verify_lexical_index_ready(db),
+        )?;
+        let (thread, epoch, include_preferred) =
+            snapshot.ok_or_else(|| "thread not found".to_string())?;
+        let (mut response, end_epoch) =
+            compose_context_snapshot(db, &req, thread, include_preferred).await?;
+        if end_epoch == epoch {
             response.meta.recall_epoch = Some(epoch);
             return Ok(response);
         }
@@ -47,23 +53,15 @@ pub async fn compose_context(
 async fn compose_context_snapshot(
     db: &Db,
     req: &ComposeContextRequest,
-) -> Result<ComposeContextResponse, String> {
-    let thread = threads::get_thread_by_id(
-        db,
-        req.tenant_id.as_str(),
-        req.source_id.as_str(),
-        req.thread_id.as_str(),
-    )
-    .await?
-    .ok_or_else(|| "thread not found".to_string())?;
-
+    thread: crate::models::EngineThread,
+    include_preferred: bool,
+) -> Result<(ComposeContextResponse, i64), String> {
     if req.model_capability_revision.trim().is_empty()
         || req.model_capability_revision.chars().any(char::is_control)
     {
         return Err("model_capability_revision is required".to_string());
     }
     let policy = ResolvedComposeContextPolicy::from_request(&req.policy)?;
-    memory_facts::verify_lexical_index_ready(db).await?;
     let bound_identity_subject_ids = thread_identity_subject_ids(&thread);
     if bound_identity_subject_ids.is_empty() {
         return Err("thread is not bound to a canonical agent identity".to_string());
@@ -87,13 +85,12 @@ async fn compose_context_snapshot(
     }
     let context_blocks = build_context_blocks(
         db,
-        req.tenant_id.as_str(),
-        req.source_id.as_str(),
+        req,
         &thread,
         &policy,
         subject_memory_subject_ids.as_slice(),
         context_project_subject_id,
-        req.query_text.as_deref(),
+        include_preferred,
     )
     .await?;
     let block_tokens = block_token_count(context_blocks.blocks.as_slice());
@@ -107,28 +104,17 @@ async fn compose_context_snapshot(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    let recent_records = if allow_dynamic_project {
-        records::list_context_records_for_project(
-            db,
-            req.tenant_id.as_str(),
-            req.source_id.as_str(),
-            thread.id.as_str(),
-            context_project_subject_id,
-            current_turn_id,
-            record_limit,
-        )
-        .await?
-    } else {
-        records::list_context_records(
-            db,
-            req.tenant_id.as_str(),
-            req.source_id.as_str(),
-            thread.id.as_str(),
-            current_turn_id,
-            record_limit,
-        )
-        .await?
-    };
+    let (recent_records, end_epoch) = records::read_context_records(
+        db,
+        &req.tenant_id,
+        &req.source_id,
+        &thread.id,
+        context_project_subject_id,
+        allow_dynamic_project,
+        current_turn_id,
+        record_limit,
+    )
+    .await?;
     let recent_candidate_count = recent_records.len();
     let oldest_pending_record_at = recent_records
         .first()
@@ -159,30 +145,33 @@ async fn compose_context_snapshot(
         retained_records.used_tokens,
     );
 
-    Ok(ComposeContextResponse {
-        thread_id: thread.id,
-        blocks: context_blocks.blocks,
-        recent_records: recent_records.clone(),
-        meta: ComposeContextMeta {
-            summary_count: context_blocks.summary_count,
-            recent_record_count: recent_records.len(),
-            policy_revision: CONTEXT_POLICY_REVISION.to_string(),
-            model_capability_revision: req.model_capability_revision.clone(),
-            budget_requested,
-            budget_effective,
-            budget_used,
-            estimator_id: memory_engine_sdk::CONSERVATIVE_TOKEN_ESTIMATOR_ID.to_string(),
-            tokenizer_id: None,
-            candidate_count_by_pool,
-            selected_count_by_pool,
-            dropped_count_by_reason,
-            deduplicated_count: context_blocks.deduplicated_count,
-            needs_compaction: retained_records.dropped > 0,
-            oldest_pending_record_at,
-            project_context_verified: true,
-            recall_epoch: None,
+    Ok((
+        ComposeContextResponse {
+            thread_id: thread.id,
+            blocks: context_blocks.blocks,
+            recent_records: recent_records.clone(),
+            meta: ComposeContextMeta {
+                summary_count: context_blocks.summary_count,
+                recent_record_count: recent_records.len(),
+                policy_revision: CONTEXT_POLICY_REVISION.to_string(),
+                model_capability_revision: req.model_capability_revision.clone(),
+                budget_requested,
+                budget_effective,
+                budget_used,
+                estimator_id: memory_engine_sdk::CONSERVATIVE_TOKEN_ESTIMATOR_ID.to_string(),
+                tokenizer_id: None,
+                candidate_count_by_pool,
+                selected_count_by_pool,
+                dropped_count_by_reason,
+                deduplicated_count: context_blocks.deduplicated_count,
+                needs_compaction: retained_records.dropped > 0,
+                oldest_pending_record_at,
+                project_context_verified: true,
+                recall_epoch: None,
+            },
         },
-    })
+        end_epoch,
+    ))
 }
 
 fn recent_record_query_limit(token_budget: usize) -> i64 {

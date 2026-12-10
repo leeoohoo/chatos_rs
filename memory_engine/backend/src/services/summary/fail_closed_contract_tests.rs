@@ -146,6 +146,14 @@ async fn oversized_thread_record_uses_splitter_without_pending_decrement_on_fail
     assert_ne!(state.1, "running");
 }
 
+async fn seed_rollup_partition(pool: &crate::db::Db, tenant: &str, source: &str, thread: &str) {
+    let mut tx = pool.begin().await.unwrap();
+    crate::repositories::thread_partitions::lock_or_create(&mut tx, tenant, source, thread, "__none__")
+        .await
+        .expect("create projectless rollup partition");
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 async fn oversized_thread_rollup_fails_without_marking_source_done() {
     let Some(pool) = pool().await else {
@@ -170,6 +178,7 @@ async fn oversized_thread_rollup_fails_without_marking_source_done() {
     )
     .await
     .expect("create oversized source summary");
+    seed_rollup_partition(&pool, &tenant, &source, &thread_id).await;
     let prepared = PreparedThreadRollup {
         thread_id: thread_id.clone(),
         project_partition_key: "__none__".to_string(),
@@ -231,6 +240,7 @@ async fn occupied_rollup_partition_does_not_create_a_duplicate_job_run() {
     )
     .await
     .expect("create rollup source summary");
+    seed_rollup_partition(&pool, &tenant, &source, &thread_id).await;
     let owner = crate::repositories::control_plane::create_job_run(
         &pool,
         crate::models::CreateEngineJobRunRequest {

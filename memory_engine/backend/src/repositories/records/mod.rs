@@ -55,14 +55,17 @@ impl<'a> ListRecordsQuery<'a> {
 
 pub(crate) use common::estimate_pending_record_tokens;
 pub(crate) use queries::list_records_by_ids;
+#[allow(unused_imports)]
+pub(crate) use queries::read_context_records;
+#[cfg(test)]
+pub(crate) use queries::list_context_records_for_project;
 pub(crate) use queries::{
     find_first_pending_terminal_record,
     list_pending_records_for_partition_conversation_through_record,
 };
 #[allow(unused_imports)]
 pub use queries::{
-    count_records, get_record_by_id, list_compact_turn_slices, list_context_records,
-    list_context_records_for_project, list_pending_records, list_pending_records_for_partition,
+    count_records, get_record_by_id, list_compact_turn_slices, list_pending_records, list_pending_records_for_partition,
     list_records_page, list_turn_process_records,
 };
 #[allow(unused_imports)]

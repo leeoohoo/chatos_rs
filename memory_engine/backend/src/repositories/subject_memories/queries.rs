@@ -34,42 +34,27 @@ pub async fn list_subject_memories(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn list_subject_memories_for_context(
+pub(crate) async fn context_frontier(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
-    subject_id: &str,
-    memory_type: &str,
-    level: Option<i64>,
-    rollup_status: Option<&str>,
-    relation_subject_id: Option<&str>,
-    required_generation_profile: Option<&str>,
-    limit: i64,
-) -> Result<Vec<EngineSubjectMemory>, String> {
-    let mut query =
-        build_subject_memory_query(tenant_id, source_id, subject_id, Some(memory_type), level);
-    if let Some(value) = normalized(rollup_status) {
-        query.push(" AND rollup_status=").push_bind(value);
-    }
-    if let Some(value) = normalized(relation_subject_id) {
-        query.push(" AND relation_subject_id=").push_bind(value);
-    }
-    if let Some(value) = normalized(required_generation_profile) {
-        query
-            .push(" AND BTRIM(COALESCE(data #>> '{metadata,generation_profile}',''))=")
-            .push_bind(value);
-    }
-    query
-        .push(" ORDER BY level DESC,updated_at DESC LIMIT ")
-        .push_bind(limit.clamp(1, 1000));
-    decode_many(
-        query
-            .build_query_scalar::<Json<serde_json::Value>>()
-            .fetch_all(db)
-            .await
-            .map_err(|error| error.to_string())?,
-    )
+    subjects: &[String],
+    recent_project_limit: i64,
+) -> Result<Vec<(String, EngineSubjectMemory)>, String> {
+    sqlx::query_as::<_, (String, Json<EngineSubjectMemory>)>(include_str!("context_frontier.sql"))
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(subjects)
+        .bind(crate::repositories::subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE)
+        .bind(recent_project_limit)
+        .fetch_all(db)
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(lane, data)| (lane, data.0))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]

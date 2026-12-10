@@ -308,9 +308,7 @@ pub(super) async fn render_recall_documents(
                          LEFT JOIN engine_memory_user_fact_controls c USING (tenant_id,source_id,fact_id) \
                          WHERE (prior.tenant_id,prior.source_id,prior.output_kind,prior.output_id)=($1,$2,d.kind,d.id) \
                            AND (c.corrected_value IS NOT NULL OR prior.status='superseded' \
-                             OR EXISTS (SELECT 1 FROM engine_memory_recall_relations r \
-                               WHERE (r.tenant_id,r.source_id,r.from_fact_id)=($1,$2,prior.fact_id) \
-                                 AND r.relation='state_change'))) THEN NULL \
+                             OR engine_memory_fact_has_successor(prior.tenant_id,prior.source_id,prior.fact_id))) THEN NULL \
                        ELSE d.structured_payload->>'current_goal' END AS current_goal,d.archived_text, \
                   COALESCE(f.facts,'[]'::jsonb) AS facts \
              FROM documents d \
@@ -329,9 +327,7 @@ pub(super) async fn render_recall_documents(
                   WHERE fact.tenant_id=$1 AND fact.source_id=$2 AND fact.output_kind=d.kind \
                     AND fact.output_id=d.id AND NOT COALESCE(control.deprioritized,false) \
                     AND (fact.scope_kind<>'agent' OR control.pinned OR control.corrected_value IS NOT NULL \
-                      OR EXISTS (SELECT 1 FROM engine_memory_agent_stable_experiences experience \
-                        WHERE (experience.tenant_id,experience.source_id,experience.fact_id)= \
-                              (fact.tenant_id,fact.source_id,fact.fact_id))) \
+                      OR engine_memory_agent_experience_ready(fact.tenant_id,fact.source_id,fact.fact_id)) \
              ) f ON d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL",
     )
     .bind(tenant_id)

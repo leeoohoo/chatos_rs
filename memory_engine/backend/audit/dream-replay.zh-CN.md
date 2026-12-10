@@ -1,0 +1,46 @@
+# Memory Engine 做梦验收
+
+回放在两个独立的本地 PostgreSQL 数据库中执行。基线为 `b7fe6fc28`。候选使用 `3.0.9.23` 的当前代码。两边使用同一份 `src/services/context/replay.rs`，从实际 compose 服务函数读取结果。候选数据库还会发布夹具中的事实版本，覆盖项目当前视图和会话历史同时召回的路径。
+
+每组有 40 个查询场景。两次独立验证都有相同的结果，项目摘要复述其中一次。另有一条独立的项目交接事实和一条其他项目的隔离标记。回放统计临界事实命中、重复事实 token、隔离标记命中以及首轮和热态延迟。首轮共 40 次。热态统计预热后 400 次。
+
+## 复现
+
+1. 为基线和候选分别准备空的本地数据库，数据库名以 `memory_dream_` 开头。分别用对应代码的迁移程序初始化。
+2. 将候选的 `memory_engine/backend/src/services/context/replay.rs` 复制到基线检出目录的相同路径。在基线的 `services/context/mod.rs` 添加 `#[cfg(test)] mod replay;`。
+3. 在两个检出目录各执行一次迁移和回放。把示例 URL 换成该检出对应的数据库。
+
+```sh
+export MEMORY_ENGINE_REPLAY_DATABASE_URL=postgresql://postgres@127.0.0.1:54396/memory_dream_replay
+MEMORY_ENGINE_MIGRATION_DATABASE_URL="$MEMORY_ENGINE_REPLAY_DATABASE_URL" \
+  cargo run --offline --manifest-path memory_engine/backend/Cargo.toml --bin migrate
+cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
+  --bin memory_engine dream_compose_replay -- --ignored --nocapture --test-threads=1
+```
+
+候选回放可以设置 `MEMORY_ENGINE_REPLAY_BASELINE_P95_MS`，以相同环境中的基线热态 P95 校验 10% 的预算。回放会写入虚构夹具，仅接受本地数据库地址。
+
+## 2026-12-10 本地结果
+
+| 指标 | 基线 | 做梦 |
+| --- | ---: | ---: |
+| 热态查询 | 400 | 400 |
+| 留下的同文验证观察 | 1,200 | 800 |
+| 重复事实估算 token | 5,200 | 0 |
+| 关键交接事实命中 | 400 | 400 |
+| 越权内容命中 | 0 | 0 |
+| 热态 compose P95 | 7.21 ms | 6.93 ms |
+| 首轮 compose P95 | 7.82 ms | 14.37 ms |
+
+语义误并率需要对真实候选逐对标注。线上只读抽样发现 152 条项目记忆与源摘要有重叠，并选出了 304 对高文本相似候选。需单独验证模型判定的准确率以及接近线上流量和数据分布时的延迟。
+
+## 其他回归
+
+在迁移过的隔离库设置 `MEMORY_ENGINE_DATABASE_URL`，从同一提交执行后端测试。两项历史重建测试各使用独立库，避免共享队列上的全局领取互相影响。
+
+```sh
+cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
+  --bin memory_engine -- --test-threads=1 --skip history_migration_contracts
+```
+
+另外分别运行 `history_repair_quarantines_untrusted_outputs_and_restores_partition_backlog` 和 `rebuild_rearm_preserves_attempt_history_and_resets_retry_budget`。关系复核、版本争抢、历史状态、原文保留、跨范围召回、独立证据和擦除回归均包含在后端测试中。

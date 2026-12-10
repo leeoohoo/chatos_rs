@@ -181,7 +181,6 @@ pub(crate) async fn search_relevant(
     query_text: &str,
     limit: i64,
 ) -> Result<Vec<RelevantMemoryFact>, String> {
-    verify_lexical_index_ready(db).await?;
     let normalized_query = normalize_query(query_text);
     if normalized_query.is_empty() {
         return Ok(Vec::new());
@@ -216,9 +215,7 @@ pub(crate) async fn search_relevant(
                  AND fact.project_partition_key=$4) \
              OR (fact.scope_kind='agent' AND fact.scope_key=ANY($5) \
                  AND fact.project_partition_key IS NULL AND (control.pinned OR control.corrected_value IS NOT NULL \
-                   OR EXISTS (SELECT 1 FROM engine_memory_agent_stable_experiences experience \
-                    WHERE (experience.tenant_id,experience.source_id,experience.fact_id)= \
-                          (fact.tenant_id,fact.source_id,fact.fact_id))))) \
+                   OR engine_memory_agent_experience_ready(fact.tenant_id,fact.source_id,fact.fact_id)))) \
            AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08 \
              OR control.corrected_value ILIKE ANY($6) OR similarity(control.corrected_value,$7)>=0.08) \
          ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8) \
@@ -277,10 +274,8 @@ pub(crate) async fn list_dream_frontier(
                AND ((s.scope_kind='project' AND m.memory_type='project_summary' \
                          AND m.project_partition_key=s.project_partition_key) \
                  OR (s.scope_kind='agent' AND m.memory_type='agent_memory' \
-                         AND m.generation_profile=$4 AND EXISTS ( \
-                          SELECT 1 FROM engine_memory_agent_stable_experiences experience \
-                           WHERE (experience.tenant_id,experience.source_id,experience.fact_id)= \
-                                 (f.tenant_id,f.source_id,f.fact_id)))) \
+                         AND m.generation_profile=$4 \
+                         AND engine_memory_agent_experience_ready(f.tenant_id,f.source_id,f.fact_id))) \
          ), ranked AS ( \
              SELECT *,row_number() OVER (PARTITION BY scope_kind,scope_key \
                  ORDER BY (status='active') DESC,priority,created_at DESC,fact_id) AS rank \
