@@ -114,15 +114,17 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 
 评测重放冻结答复，使用实际发布前的判定逻辑，并统计误并、漏并和转人工复核数量。自动归并精确率门槛为 99.5%，样本须包含应合并与应保留为独立事实的案例。报告同时列出两组参考案例的数量。
 
-开发环境可用 `dream_capture_frozen_answers` 从已脱敏的候选和参考判定生成回放文件。它调用后台相同的提示词、输出结构、令牌容量检查和响应校验，保存模型版本、请求及答复校验值。使用可用于评测的开发连接配置，配置文件含 `profile` 和已发布的 `capability`。输入批次含 `pairs` 和 `expected`。捕获器只创建新的私有输出文件。
+在已有的 Memory Engine 开发环境中，用 `dream_capture_frozen_answers` 从脱敏候选和参考判定生成回放文件。指定开发账号后，程序通过 User Service 读取该账号已选的 Memory Engine 摘要模型，与后台「做梦」任务使用同一入口。它也使用后台相同的提示词、输出结构、令牌容量检查和响应校验，并将模型版本、请求及答复校验值保存到新的私有文件。输入批次含 `pairs` 和 `expected`。
 
 ```sh
 MEMORY_ENGINE_DREAM_REFERENCE_REPLAY=/path/to/reference-replay.json \
-MEMORY_ENGINE_DREAM_DEV_PROFILE=/path/to/development-model.json \
+MEMORY_ENGINE_DREAM_DEV_OWNER_USER_ID=development-account-id \
 MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
   cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
   --bin memory_engine dream_capture_frozen_answers -- --ignored --nocapture
 ```
+
+已有独立开发模型配置文件时，可改设 `MEMORY_ENGINE_DREAM_DEV_PROFILE`。该文件含 `profile` 和已发布的 `capability`。
 
 使用冻结文件执行离线回放。
 

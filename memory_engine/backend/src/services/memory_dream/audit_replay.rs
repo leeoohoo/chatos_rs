@@ -110,21 +110,10 @@ pub(super) async fn capture_answers(
 }
 
 #[tokio::test]
-#[ignore = "requires de-identified reference batches and an approved development model"]
+#[ignore = "requires de-identified reference batches and a configured development account or profile"]
 async fn dream_capture_frozen_answers() {
-    use crate::config::{test_app_config, PublishedModelCapability};
-    use crate::models::EngineModelProfile;
-
-    #[derive(Deserialize)]
-    struct DevelopmentModel {
-        profile: EngineModelProfile,
-        capability: PublishedModelCapability,
-    }
-
     let source = std::env::var_os("MEMORY_ENGINE_DREAM_REFERENCE_REPLAY")
         .expect("path to de-identified evidence reference batches");
-    let profile_path = std::env::var_os("MEMORY_ENGINE_DREAM_DEV_PROFILE")
-        .expect("path to the approved development model profile and published capability");
     let output = std::env::var_os("MEMORY_ENGINE_DREAM_LABELED_REPLAY")
         .expect("path for a new frozen replay file");
     assert!(
@@ -134,24 +123,7 @@ async fn dream_capture_frozen_answers() {
     let batches =
         serde_json::from_reader(std::fs::File::open(source).expect("open reference batches"))
             .expect("decode reference batches");
-    let model: DevelopmentModel = serde_json::from_reader(
-        std::fs::File::open(profile_path).expect("open development model profile"),
-    )
-    .expect("decode development model profile");
-    assert!(
-        model.profile.enabled,
-        "development model profile is disabled"
-    );
-    let mut config = test_app_config("");
-    config.ai_request_timeout_secs = 60;
-    config.model_capabilities.clear();
-    config.model_capabilities.insert(
-        model.profile.model_capability_revision.clone(),
-        model.capability,
-    );
-    let ai = AiClient::new_with_profile(&config, Some(&model.profile))
-        .expect("development profile must match its published capability");
-    assert!(ai.is_enabled(), "development model credential is missing");
+    let ai = replay_model_client().await;
     let frozen = capture_answers(&ai, batches)
         .await
         .expect("capture complete model answers");
@@ -169,6 +141,61 @@ async fn dream_capture_frozen_answers() {
         .write_all(&bytes)
         .expect("save frozen replay");
     println!("{} development model batches captured", frozen.len());
+}
+
+async fn replay_model_client() -> AiClient {
+    use crate::config::{test_app_config, AppConfig, PublishedModelCapability};
+    use crate::models::EngineModelProfile;
+
+    #[derive(Deserialize)]
+    struct DevelopmentModel {
+        profile: EngineModelProfile,
+        capability: PublishedModelCapability,
+    }
+
+    let owner = std::env::var("MEMORY_ENGINE_DREAM_DEV_OWNER_USER_ID").ok();
+    let profile_path = std::env::var_os("MEMORY_ENGINE_DREAM_DEV_PROFILE");
+    let (config, profile) = match (owner, profile_path) {
+        (Some(owner), None) => {
+            assert!(!owner.trim().is_empty(), "development owner ID is empty");
+            chatos_service_runtime::load_service_dotenv(std::path::Path::new(env!(
+                "CARGO_MANIFEST_DIR"
+            )));
+            chatos_service_runtime::apply_config_center_env("memory-engine")
+                .await
+                .expect("load development Memory Engine managed configuration");
+            let config = AppConfig::from_env().expect("load development Memory Engine environment");
+            let profile = crate::services::control_plane::get_effective_model_profile_for_job(
+                &config,
+                "dream_adjudication",
+                &owner,
+            )
+            .await
+            .expect("resolve the development account's selected Memory Engine summary model");
+            (config, profile)
+        }
+        (None, Some(path)) => {
+            let model: DevelopmentModel =
+                serde_json::from_reader(std::fs::File::open(path).expect("open model profile"))
+                    .expect("decode development model profile");
+            let mut config = test_app_config("");
+            config.ai_request_timeout_secs = 60;
+            config.model_capabilities.clear();
+            config.model_capabilities.insert(
+                model.profile.model_capability_revision.clone(),
+                model.capability,
+            );
+            (config, model.profile)
+        }
+        _ => panic!(
+            "set one of MEMORY_ENGINE_DREAM_DEV_OWNER_USER_ID or MEMORY_ENGINE_DREAM_DEV_PROFILE"
+        ),
+    };
+    assert!(profile.enabled, "development model profile is disabled");
+    let ai = AiClient::new_with_profile(&config, Some(&profile))
+        .expect("development profile must match its published capability");
+    assert!(ai.is_enabled(), "development model credential is missing");
+    ai
 }
 
 #[test]
