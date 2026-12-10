@@ -9,5 +9,6 @@ ALTER TABLE engine_reliability_operator_actions
         'dream_pause','dream_resume','dream_requeue','dream_withdraw'
     )),
     ADD CHECK (object_kind IN (
-        'record','thread_summary','subject_memory','thread_partition','rebuild_backlog','dream_scope'
+        'record','thread_summary','subject_memory','thread_partition','rebuild_backlog',
+        'reliability_queue_item','dream_scope'
     ));

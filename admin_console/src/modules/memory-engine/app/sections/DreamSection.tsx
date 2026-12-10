@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-import { App, Button, Card, DatePicker, Input, Space, Table, Tag } from 'antd';
+import { App, Button, Card, DatePicker, Input, Select, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 
 import { api } from '../../api';
-import type { DreamObservation, DreamOperation, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
+import type { DreamObservation, DreamOperation, DreamReviewOperation, DreamReviewPair, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
 
 const operationLabels: Record<DreamOperation, string> = {
   pause: '暂停',
@@ -22,6 +22,42 @@ const adjudicationLabels: Record<DreamVersion['adjudication_status'], string> = 
   failed: '比较失败',
 };
 
+const reviewLabels: Record<DreamReviewOperation, string> = {
+  equivalent: '确认同一事实',
+  distinct: '保留为独立事实',
+  conflict: '保留为冲突',
+  left_superseded: '右侧更新左侧状态',
+  right_superseded: '左侧更新右侧状态',
+  rollback: '撤销本次人工判定',
+};
+
+const relationLabels: Record<DreamReviewPair['relation'], string> = {
+  equivalent: '同一事实',
+  distinct: '独立事实',
+  conflict: '有冲突',
+  state_change: '状态更新',
+  review: '待人工复核',
+};
+
+function renderValue(value: unknown) {
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+function reviewOptions(pair: DreamReviewPair) {
+  const operations: DreamReviewOperation[] = ['equivalent', 'distinct'];
+  if (pair.left_scope === pair.right_scope) {
+    operations.push('conflict');
+    if (pair.left_key === pair.right_key && pair.left_at && pair.right_at) {
+      const leftTime = Date.parse(pair.left_at);
+      const rightTime = Date.parse(pair.right_at);
+      if (leftTime < rightTime) operations.push('left_superseded');
+      if (leftTime > rightTime) operations.push('right_superseded');
+    }
+  }
+  if (pair.basis === 'operator') operations.push('rollback');
+  return operations.map((value) => ({ value, label: reviewLabels[value] }));
+}
+
 export function DreamSection({ resolveScope }: { resolveScope: () => Promise<ReliabilityScope> }) {
   const { message, modal } = App.useApp();
   const [loadedScope, setLoadedScope] = useState<ReliabilityScope | null>(null);
@@ -29,6 +65,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
   const [selected, setSelected] = useState<DreamScope | null>(null);
   const [versions, setVersions] = useState<DreamVersion[]>([]);
   const [observations, setObservations] = useState<DreamObservation[]>([]);
+  const [pairs, setPairs] = useState<DreamReviewPair[]>([]);
   const [factKey, setFactKey] = useState('');
   const [asOf, setAsOf] = useState<string>();
   const [reason, setReason] = useState('');
@@ -51,17 +88,55 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
     setSelected(null);
     setVersions([]);
     setObservations([]);
+    setPairs([]);
   });
-  const inspect = (row: DreamScope) => void execute(async () => {
-    if (!loadedScope) return;
-    const [nextVersions, nextObservations] = await Promise.all([
-      api.listDreamVersions(row.scope_id, loadedScope),
-      api.readDreamTimeline(row.scope_id, { ...loadedScope, fact_key: factKey.trim() || undefined, as_of: asOf }),
+  const readDetails = async (row: DreamScope, scope: ReliabilityScope) => {
+    const [nextVersions, nextObservations, nextPairs] = await Promise.all([
+      api.listDreamVersions(row.scope_id, scope),
+      api.readDreamTimeline(row.scope_id, { ...scope, fact_key: factKey.trim() || undefined, as_of: asOf }),
+      api.listDreamReviewPairs(row.scope_id, scope),
     ]);
     setVersions(nextVersions);
     setObservations(nextObservations);
+    setPairs(nextPairs);
     setSelected(row);
+  };
+  const inspect = (row: DreamScope) => void execute(async () => {
+    if (!loadedScope) return;
+    await readDetails(row, loadedScope);
   });
+  const review = (pair: DreamReviewPair, operation: DreamReviewOperation) => {
+    if (!loadedScope || !selected || selected.published_revision === null) return;
+    const scope = loadedScope;
+    const row = selected;
+    const revision = selected.published_revision;
+    const details = reason.trim();
+    if ([...details].length < 8) {
+      message.warning('请填写至少 8 个字符的操作原因');
+      return;
+    }
+    modal.confirm({
+      title: reviewLabels[operation],
+      content: <Space direction="vertical">
+        <div>{renderValue(pair.left_value)}</div>
+        <div>{renderValue(pair.right_value)}</div>
+      </Space>,
+      onOk: () => execute(async () => {
+        await api.reviewDreamPair(row.scope_id, {
+          ...scope,
+          expected_published_revision: revision,
+          left_fact_id: pair.left_fact_id,
+          right_fact_id: pair.right_fact_id,
+          expected_decision: pair.policy_revision,
+          operation,
+          reason: details,
+        });
+        await readDetails(row, scope);
+        setReason('');
+        message.success('已记录复核决定');
+      }),
+    });
+  };
   const operate = (row: DreamScope, operation: DreamOperation) => {
     if (!loadedScope) return;
     const scope = loadedScope;
@@ -88,6 +163,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
         if (selected?.scope_id === row.scope_id) {
           setSelected(null);
           setObservations([]);
+          setPairs([]);
         }
         setReason('');
         message.success(`已${operationLabels[operation]}`);
@@ -140,7 +216,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
       </Space>
       <Table rowKey="fact_id" dataSource={observations} scroll={{ x: 1200 }} columns={[
         { title: '事实键', dataIndex: 'fact_key' },
-        { title: '值', dataIndex: 'value', render: (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value) },
+        { title: '值', dataIndex: 'value', render: renderValue },
         { title: '观测时间', dataIndex: 'observed_at', render: (value) => value ?? '未记录' },
         { title: '状态', render: (_value, row) => {
           if (row.state === 'superseded') return <Tag>已更新</Tag>;
@@ -152,6 +228,29 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
         { title: '冲突', dataIndex: 'conflicts_with', render: (ids: string[]) => ids.join(', ') },
         { title: '证据', dataIndex: 'source_refs', render: (ids: string[]) => ids.join(', ') },
       ]} />
+      <Card title="事实关系复核" size="small">
+        <Table rowKey={(pair) => `${pair.left_fact_id}/${pair.right_fact_id}`} dataSource={pairs} scroll={{ x: 1050 }} columns={[
+          { title: '左侧证据', render: (_value, pair) => <Space direction="vertical" size={2}>
+            <span>{pair.left_key} · {renderValue(pair.left_value)}</span>
+            <span>{pair.left_at ?? '时间未知'} · {pair.left_confidence}</span>
+            <code>{pair.left_refs.join(', ')}</code>
+          </Space> },
+          { title: '右侧证据', render: (_value, pair) => <Space direction="vertical" size={2}>
+            <span>{pair.right_key} · {renderValue(pair.right_value)}</span>
+            <span>{pair.right_at ?? '时间未知'} · {pair.right_confidence}</span>
+            <code>{pair.right_refs.join(', ')}</code>
+          </Space> },
+          { title: '当前判定', render: (_value, pair) => <Space wrap>
+            <Tag>{relationLabels[pair.relation]}</Tag>
+            <Tag>{pair.basis === 'operator' ? '人工' : '模型'}</Tag>
+            {pair.from_fact_id && <span>{pair.from_fact_id === pair.left_fact_id ? '左 → 右' : '右 → 左'}</span>}
+          </Space> },
+          { title: '复核', render: (_value, pair) => <Select<DreamReviewOperation>
+            aria-label="复核事实关系" value={undefined} placeholder="选择判定"
+            disabled={loading} style={{ width: 200 }}
+            options={reviewOptions(pair)} onChange={(operation) => review(pair, operation)} /> },
+        ]} />
+      </Card>
     </Card>}
   </Space>;
 }

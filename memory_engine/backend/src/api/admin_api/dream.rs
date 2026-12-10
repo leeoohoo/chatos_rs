@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+mod review;
+
+pub use review::{list_dream_review_pairs, review_dream_pair};
+
 use std::sync::Arc;
 
 use axum::{

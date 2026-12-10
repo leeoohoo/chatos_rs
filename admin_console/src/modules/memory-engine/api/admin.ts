@@ -17,6 +17,8 @@ import type {
   ComposeDryRunResponse,
   DreamObservation,
   DreamOperationRequest,
+  DreamReviewPair,
+  DreamReviewRequest,
   DreamScope,
   DreamTimelineQuery,
   DreamVersion,
@@ -80,6 +82,15 @@ export const adminApi = {
   async readDreamTimeline(scopeId: number, params: DreamTimelineQuery): Promise<DreamObservation[]> {
     const { data } = await client.get(`/admin/reliability/dream/scopes/${scopeId}/timeline`, { params });
     return data ?? [];
+  },
+
+  async listDreamReviewPairs(scopeId: number, params: ReliabilityScope): Promise<DreamReviewPair[]> {
+    const { data } = await client.get(`/admin/reliability/dream/scopes/${scopeId}/review-pairs`, { params });
+    return data ?? [];
+  },
+
+  async reviewDreamPair(scopeId: number, payload: DreamReviewRequest): Promise<void> {
+    await client.post(`/admin/reliability/dream/scopes/${scopeId}/review-pairs`, payload);
   },
 
   async operateDreamScope(scopeId: number, payload: DreamOperationRequest): Promise<{ scope: DreamScope }> {

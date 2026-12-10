@@ -303,10 +303,16 @@ async fn withhold_fact_evidence(
 ) -> Result<(), sqlx::Error> {
     let origins = sqlx::query_scalar::<_, String>(
         "WITH RECURSIVE seed(id) AS ( \
-             SELECT $3::text UNION SELECT unnest(equivalent_ids) FROM engine_memory_recall_annotation($1,$2,$3) \
-             UNION SELECT peer.fact_id FROM engine_memory_dream_current_members target \
-               JOIN engine_memory_dream_current_members peer USING (tenant_id,source_id,canonical_id) \
-              WHERE target.tenant_id=$1 AND target.source_id=$2 AND target.fact_id=$3 \
+             SELECT $3::text UNION SELECT peer.id FROM seed target CROSS JOIN LATERAL ( \
+                 SELECT CASE WHEN r.left_fact_id=target.id THEN r.right_fact_id ELSE r.left_fact_id END AS id \
+                   FROM engine_memory_dream_effective_decisions r \
+                   JOIN engine_memory_dream_scopes s USING (tenant_id,source_id,scope_id) \
+                  WHERE r.tenant_id=$1 AND r.source_id=$2 AND r.relation='equivalent' \
+                    AND s.published_revision IS NOT NULL AND target.id IN (r.left_fact_id,r.right_fact_id) \
+                 UNION SELECT b.fact_id FROM engine_memory_dream_current_members a \
+                   JOIN engine_memory_dream_current_members b USING (tenant_id,source_id,canonical_id) \
+                  WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.fact_id=target.id \
+             ) peer \
          ), lineage(kind,id,refs) AS ( \
              SELECT f.output_kind,f.output_id,f.source_refs FROM engine_memory_fact_projections f JOIN seed \
                   ON f.fact_id=seed.id WHERE f.tenant_id=$1 AND f.source_id=$2 \

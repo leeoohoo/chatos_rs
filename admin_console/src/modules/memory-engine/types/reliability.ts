@@ -48,6 +48,37 @@ export type DreamTimelineQuery = ReliabilityScope & {
   as_of?: string;
 };
 
+export type DreamReviewOperation = 'equivalent' | 'distinct' | 'conflict' | 'left_superseded' | 'right_superseded' | 'rollback';
+export type DreamReviewPair = {
+  left_fact_id: string;
+  right_fact_id: string;
+  left_key: string;
+  right_key: string;
+  left_value: unknown;
+  right_value: unknown;
+  left_refs: string[];
+  right_refs: string[];
+  left_at: string | null;
+  right_at: string | null;
+  left_confidence: string;
+  right_confidence: string;
+  left_scope: DreamScope['scope_kind'];
+  right_scope: DreamScope['scope_kind'];
+  relation: 'equivalent' | 'distinct' | 'conflict' | 'state_change' | 'review';
+  basis: 'model' | 'operator';
+  from_fact_id: string | null;
+  policy_revision: string;
+};
+
+export type DreamReviewRequest = ReliabilityScope & {
+  expected_published_revision: number;
+  left_fact_id: string;
+  right_fact_id: string;
+  expected_decision: string;
+  operation: DreamReviewOperation;
+  reason: string;
+};
+
 export type DreamOperation = 'pause' | 'resume' | 'requeue' | 'withdraw';
 export type DreamOperationRequest = ReliabilityScope & {
   expected_input_revision: number;

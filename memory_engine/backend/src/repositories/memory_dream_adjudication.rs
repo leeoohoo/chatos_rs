@@ -284,6 +284,7 @@ pub(crate) async fn publish(
     .bind(&lease.tenant_id).bind(&lease.source_id).bind(&generation.generation_id)
     .bind(lease.scope_id).bind(lease.input_revision).bind(decisions.len() as i32)
     .execute(&mut *tx).await.map_err(db_error)?;
+    let decision_revision = format!("{POLICY_REVISION}:{}", lease.input_revision);
     for (pair, relation) in decisions {
         let (kind, from) = relation.stored(pair);
         sqlx::query(
@@ -292,7 +293,7 @@ pub(crate) async fn publish(
              VALUES($1,$2,$3,$4,$5,$6,$7,'model',$8,$9) ON CONFLICT DO NOTHING",
         )
         .bind(&lease.tenant_id).bind(&lease.source_id).bind(lease.scope_id).bind(&pair.left.id).bind(&pair.right.id)
-        .bind(kind).bind(POLICY_REVISION).bind(from).bind(&generation.generation_id)
+        .bind(kind).bind(&decision_revision).bind(from).bind(&generation.generation_id)
         .execute(&mut *tx).await.map_err(db_error)?;
     }
     if !generation_commits::commit_generation(
@@ -387,6 +388,18 @@ pub(crate) async fn fence_erased_evidence(
     if facts.is_empty() {
         return Ok(Vec::new());
     }
+    sqlx::query(
+        "UPDATE engine_reliability_operator_actions \
+            SET object_id='erased',reason='evidence erased', \
+                before_state='{\"evidence_erased\":true}'::jsonb,after_state='{}'::jsonb \
+          WHERE tenant_id=$1 AND source_id=$2 AND object_kind='dream_pair' \
+            AND ((before_state->>'left_fact_id')=ANY($3) OR (before_state->>'right_fact_id')=ANY($3))",
+    )
+    .bind(tenant)
+    .bind(source)
+    .bind(&facts)
+    .execute(&mut **tx)
+    .await?;
     let generations = sqlx::query_as::<_, (String, String)>(
         "SELECT generation_id,job_run_id FROM engine_generation_commits g \
           WHERE g.tenant_id=$1 AND g.source_id=$2 AND EXISTS ( \

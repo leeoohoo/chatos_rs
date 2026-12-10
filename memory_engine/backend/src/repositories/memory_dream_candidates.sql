@@ -80,7 +80,8 @@ SELECT jsonb_build_object('id',p.left_id,'output_id',p.left_output,'key',p.left_
        SELECT 1 FROM engine_memory_dream_relations known
         WHERE (known.tenant_id,known.source_id,known.scope_id,known.left_fact_id,known.right_fact_id)
               =($1,$2,$3,p.left_id,p.right_id)
-          AND (known.basis='operator' OR known.policy_revision=$5)
+          AND known.withdrawn_at IS NULL
+          AND (known.basis='operator' OR split_part(known.policy_revision,':',1)=$5)
  )
  ORDER BY p.score DESC,GREATEST(p.left_time,p.right_time) DESC NULLS LAST,p.left_id,p.right_id
  LIMIT 12;
