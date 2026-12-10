@@ -3,9 +3,10 @@
 
 WITH scoped AS (
     SELECT m.subject_id,m.level,m.data,m.updated_at,m.id
-      FROM engine_memory_input_subject_memories m
+      FROM engine_subject_memories m
      WHERE m.tenant_id=$1 AND m.source_id=$2 AND m.subject_id=ANY($3)
-       AND m.status='active' AND m.memory_type='agent_memory'
+       AND m.status='active' AND m.recall_eligible
+       AND engine_memory_recall_document_visible(m.tenant_id,m.source_id,'subject_memory',m.id) AND m.memory_type='agent_memory'
        AND m.subject_id LIKE 'agent:%'
        AND BTRIM(COALESCE(m.data #>> '{metadata,generation_profile}',''))=$4
 ), agent AS (
@@ -14,9 +15,10 @@ WITH scoped AS (
 ), project AS MATERIALIZED (
     SELECT m.subject_id,m.level,m.data,m.updated_at,m.id,
            m.level=0 AND m.rollup_status='pending' AND m.relation_subject_id=m.subject_id AS recent
-      FROM engine_memory_input_subject_memories m
+      FROM engine_subject_memories m
      WHERE m.tenant_id=$1 AND m.source_id=$2 AND m.subject_id=ANY($3)
-       AND m.status='active' AND m.memory_type='project_summary' AND m.subject_id LIKE 'project:%'
+       AND m.status='active' AND m.recall_eligible
+       AND engine_memory_recall_document_visible(m.tenant_id,m.source_id,'subject_memory',m.id) AND m.memory_type='project_summary' AND m.subject_id LIKE 'project:%'
 ), ranked AS (
     SELECT p.*,
            row_number() OVER w AS overall,

@@ -30,4 +30,4 @@ pub mod thread_snapshots;
 pub mod threads;
 
 #[cfg(test)]
-mod postgres_contract_tests;
+pub(crate) mod postgres_contract_tests;

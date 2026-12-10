@@ -3,6 +3,8 @@
 
 mod blocks;
 mod facts;
+#[cfg(test)]
+mod forgetting_tests;
 mod policy;
 #[cfg(test)]
 mod replay;

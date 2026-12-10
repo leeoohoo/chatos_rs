@@ -3,15 +3,17 @@
 
 WITH documents AS (
     SELECT id,'thread_summary' AS kind,false AS is_agent,payload_schema,structured_payload,
-           data->>'summary_text' AS archived_text
-      FROM engine_memory_input_summaries
-     WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='done'
+           data->>'summary_text' AS archived_text,
+           engine_memory_output_withheld(tenant_id,source_id,'thread_summary',id) AS withheld
+      FROM engine_summaries
+     WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='done' AND recall_eligible
     UNION ALL
     SELECT id,'subject_memory',memory_type='agent_memory',payload_schema,structured_payload,
            format('[subject_id=%s][memory_type=%s][level=%s][memory_key=%s]%s%s',
-                  subject_id,memory_type,level,memory_key,chr(10),data->>'text')
-      FROM engine_memory_input_subject_memories
-     WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='active'
+                  subject_id,memory_type,level,memory_key,chr(10),data->>'text'),
+           engine_memory_output_withheld(tenant_id,source_id,'subject_memory',id)
+      FROM engine_subject_memories
+     WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='active' AND recall_eligible
 ), projected AS (
     SELECT fact.output_kind,fact.output_id,
            jsonb_agg(jsonb_build_object(
@@ -32,7 +34,7 @@ WITH documents AS (
      GROUP BY fact.output_kind,fact.output_id
 )
 SELECT d.id,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS payload_schema,
-       CASE WHEN d.is_agent OR d.structured_payload->>'current_goal' IS NULL THEN NULL
+       CASE WHEN d.withheld OR d.is_agent OR d.structured_payload->>'current_goal' IS NULL THEN NULL
             WHEN EXISTS (
                 SELECT 1 FROM engine_memory_fact_projections prior
                 LEFT JOIN engine_memory_user_fact_controls c USING (tenant_id,source_id,fact_id)
@@ -42,7 +44,8 @@ SELECT d.id,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') A
             ) THEN NULL
             ELSE d.structured_payload->>'current_goal'
        END AS current_goal,
-       d.archived_text,COALESCE(p.facts,'[]'::jsonb) AS facts
+       CASE WHEN NOT d.withheld THEN d.archived_text END AS archived_text,COALESCE(p.facts,'[]'::jsonb) AS facts
   FROM documents d
   LEFT JOIN projected p ON (p.output_kind,p.output_id)=(d.kind,d.id)
-    AND (d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL);
+    AND (d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL)
+ WHERE NOT d.withheld OR (COALESCE(d.payload_schema,d.structured_payload->>'schema_version') IS NOT NULL AND p.facts IS NOT NULL);

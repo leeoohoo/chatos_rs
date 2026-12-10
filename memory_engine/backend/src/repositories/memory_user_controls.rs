@@ -314,17 +314,28 @@ async fn withhold_fact_evidence(
                  SELECT CASE WHEN r.left_fact_id=target.id THEN r.right_fact_id ELSE r.left_fact_id END AS id \
                    FROM engine_memory_dream_effective_decisions r \
                    JOIN engine_memory_dream_scopes s USING (tenant_id,source_id,scope_id) \
+                   JOIN engine_memory_fact_projections a ON (a.tenant_id,a.source_id,a.fact_id)= \
+                        (r.tenant_id,r.source_id,r.left_fact_id) \
+                   JOIN engine_memory_fact_projections b ON (b.tenant_id,b.source_id,b.fact_id)= \
+                        (r.tenant_id,r.source_id,r.right_fact_id) \
                   WHERE r.tenant_id=$1 AND r.source_id=$2 AND r.relation='equivalent' \
                     AND s.published_revision IS NOT NULL AND target.id IN (r.left_fact_id,r.right_fact_id) \
+                    AND (r.basis='operator' OR a.scope_kind=b.scope_kind \
+                         OR CASE WHEN a.scope_kind='thread' \
+                                 THEN engine_memory_source_occurrence_unique($1,$2,a.fact_id,b.observed_at) \
+                                 ELSE engine_memory_source_occurrence_unique($1,$2,b.fact_id,a.observed_at) END) \
                  UNION SELECT b.fact_id FROM engine_memory_dream_current_members a \
                    JOIN engine_memory_dream_current_members b USING (tenant_id,source_id,canonical_id) \
                   WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.fact_id=target.id \
              ) peer \
-         ), lineage(kind,id,refs) AS ( \
-             SELECT f.output_kind,f.output_id,f.source_refs FROM engine_memory_fact_projections f JOIN seed \
+         ), lineage(kind,id,fact_id,refs) AS ( \
+             SELECT f.output_kind,f.output_id,f.fact_id,f.source_refs FROM engine_memory_fact_projections f JOIN seed \
                   ON f.fact_id=seed.id WHERE f.tenant_id=$1 AND f.source_id=$2 \
-             UNION SELECT e.input_kind,e.input_id,NULL::jsonb FROM engine_memory_derivation_edges e \
+             UNION SELECT e.input_kind,e.input_id,input.fact_id,input.source_refs FROM engine_memory_derivation_edges e \
                   JOIN lineage l ON (e.output_kind,e.output_id)=(l.kind,l.id) \
+                  LEFT JOIN engine_memory_fact_projections input \
+                    ON (input.tenant_id,input.source_id,input.fact_id)=(e.tenant_id,e.source_id, \
+                      engine_memory_fact_input($1,$2,l.fact_id,e.input_kind,e.input_id)) \
                  WHERE e.tenant_id=$1 AND e.source_id=$2 AND (l.refs IS NULL OR l.refs ? e.input_id) \
          ) SELECT DISTINCT c.record_id FROM lineage l JOIN engine_summary_record_coverage c \
                 ON l.kind='thread_summary' AND c.summary_id=l.id \

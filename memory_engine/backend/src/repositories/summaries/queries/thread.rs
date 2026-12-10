@@ -102,9 +102,10 @@ pub(crate) async fn context_frontier(
 ) -> Result<(Vec<EngineSummary>, Option<EngineSummary>), String> {
     let rows = sqlx::query_as::<_, (bool, Json<EngineSummary>)>(
         "WITH eligible AS NOT MATERIALIZED ( \
-             SELECT data,level,created_at,id FROM engine_memory_input_summaries \
+             SELECT data,level,created_at,id FROM engine_summaries \
               WHERE (tenant_id,source_id,thread_id,project_partition_key)=($1,$2,$3,$4) \
-                AND summary_type='thread_incremental' AND status='done' \
+                AND summary_type='thread_incremental' AND status='done' AND recall_eligible \
+                AND engine_memory_recall_document_visible(tenant_id,source_id,'thread_summary',id) \
          ) (SELECT true,data FROM eligible WHERE level>0 ORDER BY level DESC,created_at DESC,id DESC LIMIT 1) \
          UNION ALL (SELECT false,data FROM eligible WHERE level=0 ORDER BY created_at DESC,id DESC LIMIT $5)",
     )

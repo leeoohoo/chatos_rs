@@ -51,6 +51,8 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 
 另外分别运行 `history_repair_quarantines_untrusted_outputs_and_restores_partition_backlog` 和 `rebuild_rearm_preserves_attempt_history_and_resets_retry_budget`。关系复核、版本争抢、历史状态、原文保留、跨范围召回、独立证据和擦除回归均包含在后端测试中。
 
+`forgetting_project_fact_preserves_provably_independent_evidence` 从生成提交写入会话摘要及项目派生事实，再从项目视角遗忘一条事实。它用无查询词的 compose 检查会话和项目的剩余事实，以及撤回前后召回版本的变化。它还检查生成输入是否已退出、原文是否仍能从授权历史读取，以及父摘要有两条匹配且其中一条引用缺失时是否停用相关输入。用含 71 条原始记录、31 条事实投影和 63 个召回版本的本地迁移 46 快照升级到 47，原始记录和投影数量一致，63 个版本均递增。
+
 ## 语义判定评测
 
 评测文件用 JSON 数组保存批次。每个批次包含 `pairs`、`model_response` 和 `expected`。候选与模型答复沿用后台判定协议，`expected` 为与候选顺序一致的人工标签。标签可用 `equivalent`、`left_superseded`、`right_superseded`、`conflict`、`distinct` 和 `review`。脱敏时对同一事实、输出和证据使用一致的替代 ID，保留决定时序、数量、否定和适用范围的文字。

@@ -5,9 +5,9 @@ use super::*;
 use crate::repositories::generation_commits::{GenerationCommit, PrepareGeneration};
 use crate::repositories::generation_output_commits::ThreadSummaryGenerationOutput;
 
-const PARTITION: &str = "project:alpha";
+pub(crate) const PARTITION: &str = "project:alpha";
 const PROFILE: &str = "thread_summary_v2";
-const PIPELINE: &str = "pipeline-v1";
+pub(crate) const PIPELINE: &str = "pipeline-v1";
 
 fn manifest(record_id: &str) -> serde_json::Value {
     json!({
@@ -36,7 +36,13 @@ fn config(profile: &str) -> serde_json::Value {
     })
 }
 
-async fn thread(pool: &crate::db::Db, tenant: &str, source: &str, id: &str, subject: &str) {
+pub(crate) async fn thread(
+    pool: &crate::db::Db,
+    tenant: &str,
+    source: &str,
+    id: &str,
+    subject: &str,
+) {
     crate::repositories::threads::upsert_thread(
         pool,
         id,
@@ -47,7 +53,11 @@ async fn thread(pool: &crate::db::Db, tenant: &str, source: &str, id: &str, subj
             thread_type: "client_agent".to_string(),
             external_thread_id: None,
             title: None,
-            labels: Some(vec!["memory-schema:v2".to_string(), subject.to_string()]),
+            labels: Some(vec![
+                "memory-schema:v2".to_string(),
+                "thread-kind:agent_conversation".to_string(),
+                subject.to_string(),
+            ]),
             metadata: None,
             status: None,
             created_at: None,
@@ -176,12 +186,18 @@ fn output<'a>(
     }
 }
 
-#[tokio::test]
-async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
-    use crate::repositories::{memory_facts, memory_user_controls as controls};
-    use memory_engine_sdk::MemoryReviewAction;
+pub(crate) struct MixedSummary {
+    pub(crate) tenant: String,
+    pub(crate) source: String,
+    pub(crate) thread_id: String,
+    pub(crate) subject: String,
+    pub(crate) record_id: String,
+    pub(crate) independent_record: String,
+    pub(crate) summary: crate::models::EngineSummary,
+    pub(crate) payload: serde_json::Value,
+}
 
-    let Some(pool) = pool().await else { return };
+pub(crate) async fn mixed_summary(pool: &crate::db::Db) -> MixedSummary {
     let suffix = Uuid::new_v4().to_string();
     let tenant = format!("tenant-{suffix}");
     let source = format!("source-{suffix}");
@@ -193,7 +209,7 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
         (&record_id, "Release is awaiting certification"),
         (&independent_record, "Deployment target is Frankfurt"),
     ];
-    thread(&pool, &tenant, &source, &thread_id, &subject).await;
+    thread(pool, &tenant, &source, &thread_id, &subject).await;
     let mut tx = pool.begin().await.unwrap();
     for (id, content) in observations {
         crate::repositories::records::upsert_record_row(
@@ -226,7 +242,7 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
     second["ordinal"] = json!(1);
     input["inputs"].as_array_mut().unwrap().push(second);
     let generation = claimed_generation(
-        &pool,
+        pool,
         &tenant,
         &source,
         &thread_id,
@@ -264,9 +280,10 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
         .unwrap()["open_items"][0]
             .clone()
     }));
+    payload["current_goal"] = json!("Archived thread goal");
     output.structured_payload = &payload;
     let summary = crate::repositories::generation_output_commits::commit_thread_summary_generation(
-        &pool,
+        pool,
         &generation,
         output,
     )
@@ -280,8 +297,36 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
         )
         .bind(format!("{suffix}-{ordinal}")).bind(&tenant).bind(&source).bind(&thread_id)
         .bind(PARTITION).bind(&summary.id).bind(id).bind(ordinal).bind(&generation.generation_id)
-        .execute(&pool).await.unwrap();
+        .execute(pool).await.unwrap();
     }
+    MixedSummary {
+        tenant,
+        source,
+        thread_id,
+        subject,
+        record_id,
+        independent_record,
+        summary,
+        payload,
+    }
+}
+
+#[tokio::test]
+async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
+    use crate::repositories::{memory_facts, memory_user_controls as controls};
+    use memory_engine_sdk::MemoryReviewAction;
+
+    let Some(pool) = pool().await else { return };
+    let MixedSummary {
+        tenant,
+        source,
+        thread_id,
+        subject,
+        record_id,
+        independent_record,
+        summary,
+        payload,
+    } = mixed_summary(&pool).await;
     let fact_id = payload["open_items"][0]["fact_id"]
         .as_str()
         .unwrap()

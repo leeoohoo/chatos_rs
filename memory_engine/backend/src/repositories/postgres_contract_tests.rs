@@ -13,7 +13,7 @@ use crate::config::test_app_config as test_config;
 use crate::models::{EngineRecord, EngineSummary, UpsertSubjectMemoryRequest, UpsertThreadRequest};
 use crate::repositories::postgres::{json, timestamp};
 
-async fn pool() -> Option<crate::db::Db> {
+pub(crate) async fn pool() -> Option<crate::db::Db> {
     let url = std::env::var("MEMORY_ENGINE_DATABASE_URL").ok()?;
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
@@ -39,7 +39,7 @@ mod partition_ingest_contracts;
 mod project_history_contracts;
 mod reliability_audit_contracts;
 mod repository_round_trip;
-mod subject_memory_generation_contracts;
+pub(crate) mod subject_memory_generation_contracts;
 mod summary_cursor_contracts;
-mod summary_generation_contracts;
+pub(crate) mod summary_generation_contracts;
 mod tenant_key_contracts;
