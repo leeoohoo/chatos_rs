@@ -51,15 +51,13 @@ WITH thread_eligible AS NOT MATERIALIZED (
 ), documents AS MATERIALIZED (
     SELECT d.id,$1::text AS tenant_id,$2::text AS source_id,'thread_summary' AS kind,
            false AS is_agent,d.lane,d.data,d.level,d.created_at AS document_at,
-           0 AS subject_rank,d.payload_schema,d.structured_payload,d.data->>'summary_text' AS archived_text,
+           0 AS subject_rank,d.payload_schema,d.structured_payload,
+           NULL::text AS subject_id,NULL::text AS memory_key,
            engine_memory_output_withheld($1,$2,'thread_summary',d.id) AS withheld
       FROM thread_frontier d
     UNION ALL
     SELECT d.id,$1,$2,'subject_memory',d.lane='agent',d.lane,d.data,d.level,d.updated_at,
-           array_position($6,d.subject_id),d.payload_schema,d.structured_payload,
-           format('[subject_id=%s][memory_type=%s][level=%s][memory_key=%s]%s%s',
-                  d.subject_id,CASE WHEN d.lane='agent' THEN 'agent_memory' ELSE 'project_summary' END,
-                  d.level,d.memory_key,chr(10),d.data->>'text'),
+           array_position($6,d.subject_id),d.payload_schema,d.structured_payload,d.subject_id,d.memory_key,
            engine_memory_output_withheld($1,$2,'subject_memory',d.id)
       FROM subject_frontier d
 ), eligible AS MATERIALIZED (
@@ -84,11 +82,17 @@ WITH thread_eligible AS NOT MATERIALIZED (
       LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id)
       CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation
      GROUP BY fact.output_kind,fact.output_id
+), classified_documents AS (
+    SELECT d.*,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS schema
+      FROM documents d
 )
-SELECT d.lane,d.data,d.id,
-       (NOT d.withheld OR (COALESCE(d.payload_schema,d.structured_payload->>'schema_version') IS NOT NULL
-                            AND p.facts IS NOT NULL)) AS visible,
-       COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS payload_schema,
+SELECT d.lane,
+       CASE WHEN d.schema IS NULL AND NOT d.withheld THEN d.data
+            ELSE (d.data - ARRAY['structured_payload','summary_text','text'])
+                 || jsonb_build_object(CASE WHEN d.kind='thread_summary' THEN 'summary_text' ELSE 'text' END,''::text)
+        END AS data,
+       d.id,(NOT d.withheld OR (d.schema IS NOT NULL AND p.facts IS NOT NULL)) AS visible,
+       d.schema AS payload_schema,
        CASE WHEN d.withheld OR d.is_agent OR d.structured_payload->>'current_goal' IS NULL THEN NULL
             WHEN EXISTS (
                 SELECT 1 FROM engine_memory_fact_projections prior
@@ -99,8 +103,14 @@ SELECT d.lane,d.data,d.id,
             ) THEN NULL
             ELSE d.structured_payload->>'current_goal'
        END AS current_goal,
-       CASE WHEN NOT d.withheld THEN d.archived_text END AS archived_text,COALESCE(p.facts,'[]'::jsonb) AS facts
-  FROM documents d
+       CASE WHEN d.withheld OR d.schema IS NOT NULL THEN NULL
+            WHEN d.kind='thread_summary' THEN d.data->>'summary_text'
+            ELSE format('[subject_id=%s][memory_type=%s][level=%s][memory_key=%s]%s%s',
+                        d.subject_id,CASE WHEN d.is_agent THEN 'agent_memory' ELSE 'project_summary' END,
+                        d.level,d.memory_key,chr(10),d.data->>'text')
+       END AS archived_text,
+       COALESCE(p.facts,'[]'::jsonb) AS facts
+  FROM classified_documents d
   LEFT JOIN projected p ON (p.output_kind,p.output_id)=(d.kind,d.id)
     AND (d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL)
  ORDER BY d.subject_rank,d.level DESC,d.document_at DESC,d.id DESC;

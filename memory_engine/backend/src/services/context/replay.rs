@@ -256,6 +256,15 @@ async fn dream_compose_replay() {
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     cold_samples.sort_by(f64::total_cmp);
     let cold_p95 = cold_samples[(cold_samples.len() * 95).div_ceil(100) - 1];
+    if let Some(path) = std::env::var_os("MEMORY_ENGINE_REPLAY_SAMPLE_PATH") {
+        let output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("create a new replay timing file");
+        serde_json::to_writer(output, &json!({"cold_ms":cold_samples,"hot_ms":samples}))
+            .expect("write replay timings");
+    }
     println!(
         "{}",
         json!({
