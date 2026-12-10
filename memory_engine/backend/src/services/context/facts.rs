@@ -31,6 +31,8 @@ struct RecallFact {
     corrected: bool,
     fact_value: Option<Value>,
     source_refs: Vec<String>,
+    #[serde(default)]
+    source_fact_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
     expires_at: Option<DateTime<Utc>>,
 }
@@ -59,6 +61,8 @@ struct RecallObservation {
     equivalent_ids: Vec<String>,
     key: RecallKey,
     source_refs: Vec<String>,
+    source_fact_refs: Vec<String>,
+    whole_document_reference_safe: bool,
     observed_at: Option<DateTime<Utc>>,
 }
 
@@ -148,8 +152,12 @@ impl RecallObservation {
         // A single input reference can suppress its derivative once the
         // original has been selected. A derivative cannot stand in for every
         // independent observation in a source document.
-        (!self.source_refs.is_empty() && self.source_refs == other.source_refs)
-            || self.source_refs.as_slice() == [other.output_id.as_str()]
+        (!self.source_refs.is_empty()
+            && self.source_refs == other.source_refs
+            && self.source_fact_refs == other.source_fact_refs)
+            || (self.source_refs.as_slice() == [other.output_id.as_str()]
+                && (self.source_fact_refs.as_slice() == [other.id.as_str()]
+                    || (self.source_fact_refs.is_empty() && other.whole_document_reference_safe)))
     }
 }
 
@@ -183,9 +191,11 @@ impl RecallBlock {
                 corrected: fact.corrected,
                 fact_value: Some(value.0.clone()),
                 source_refs: fact.source_refs.clone(),
+                source_fact_refs: fact.source_fact_refs.clone(),
                 observed_at: fact.observed_at,
                 expires_at: fact.expires_at,
             },
+            false,
         )?;
         block.estimated_tokens = super::estimate_tokens(&observation.text).saturating_add(12);
         block.text.clone_from(&observation.text);
@@ -208,6 +218,7 @@ impl RecallBlock {
         block: &ComposeContextBlock,
         output_id: &str,
         fact: RecallFact,
+        whole_document_reference_safe: bool,
     ) -> Result<RecallLine, String> {
         let value = fact.fact_value.ok_or("recall fact has no typed value")?;
         let mut text = render_fact(
@@ -223,8 +234,18 @@ impl RecallBlock {
                 at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
             ));
         }
+        if fact.collection == "completed" {
+            if let Some(at) = fact.observed_at {
+                text.push_str(&format!(
+                    " [observed at {}]",
+                    at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+                ));
+            }
+        }
         let mut source_refs = fact.source_refs;
         source_refs.sort_unstable();
+        let mut source_fact_refs = fact.source_fact_refs;
+        source_fact_refs.sort_unstable();
         Ok(RecallLine {
             text,
             fact: Some(RecallObservation {
@@ -241,6 +262,8 @@ impl RecallBlock {
                     expires_at: fact.expires_at,
                 },
                 source_refs,
+                source_fact_refs,
+                whole_document_reference_safe,
                 observed_at: fact.observed_at,
             }),
         })
@@ -367,9 +390,19 @@ fn render_block(
                     fact: None,
                 });
             }
+            let mut occurrences = HashMap::new();
+            for fact in &doc.facts {
+                *occurrences.entry(fact.fact_key.as_str()).or_insert(0) += 1;
+            }
             for fact in &doc.facts {
                 if fact.fact_value.is_some() {
-                    lines.push(RecallBlock::observation(&block, &doc.id, fact.clone())?);
+                    let unique = occurrences.get(fact.fact_key.as_str()) == Some(&1);
+                    lines.push(RecallBlock::observation(
+                        &block,
+                        &doc.id,
+                        fact.clone(),
+                        unique,
+                    )?);
                 }
             }
         }
@@ -432,6 +465,7 @@ mod tests {
                 .iter()
                 .map(|reference| (*reference).to_owned())
                 .collect(),
+            source_fact_refs: Vec::new(),
             observed_at: None,
             expires_at: None,
         }
@@ -649,7 +683,7 @@ mod tests {
                  output_id,scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash, \
                  searchable_text,status,confidence,observed_at,source_refs,fact_value) \
                  VALUES($1,$2,$3,'thread_summary',$4,'thread',$5,'project:one','verification.result', \
-                 $3,'completed verification.result placeholder',$6,'tool_evidence',now(),'[\"record-1\"]',$7)",
+                 $3,'completed verification.result placeholder',$6,'tool_evidence','2026-12-09T13:00:00Z','[\"record-1\"]',$7)",
             )
             .bind(&tenant)
             .bind(source)
@@ -679,7 +713,10 @@ mod tests {
             .unwrap()
             .render(&AcceptedFacts::default(), &mut []);
         let block = block.unwrap();
-        assert_eq!(block.text, "verification.result: NEW Case");
+        assert_eq!(
+            block.text,
+            "verification.result: NEW Case [observed at 2026-12-09T13:00:00Z]"
+        );
         assert!(block.source_refs.iter().any(|id| id == "current"));
         assert!(!block.source_refs.iter().any(|id| id == "obsolete"));
     }

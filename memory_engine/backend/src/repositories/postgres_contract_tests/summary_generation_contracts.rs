@@ -6,7 +6,7 @@ use crate::repositories::generation_commits::{GenerationCommit, PrepareGeneratio
 use crate::repositories::generation_output_commits::ThreadSummaryGenerationOutput;
 
 pub(crate) const PARTITION: &str = "project:alpha";
-const PROFILE: &str = "thread_summary_v2";
+pub(crate) const PROFILE: &str = "thread_summary_v2";
 pub(crate) const PIPELINE: &str = "pipeline-v1";
 
 fn manifest(record_id: &str) -> serde_json::Value {
@@ -69,7 +69,7 @@ pub(crate) async fn thread(
     .expect("create summary generation thread");
 }
 
-async fn claimed_generation(
+pub(crate) async fn claimed_generation(
     pool: &crate::db::Db,
     tenant: &str,
     source: &str,
@@ -130,7 +130,7 @@ async fn claimed_generation(
     .expect("summary generation claim")
 }
 
-fn output<'a>(
+pub(crate) fn output<'a>(
     generation: &'a GenerationCommit,
     thread_id: &'a str,
     subject: &'a str,

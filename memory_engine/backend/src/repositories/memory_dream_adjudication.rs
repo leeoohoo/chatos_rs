@@ -39,6 +39,8 @@ pub(crate) struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
     pub refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_fact_refs: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

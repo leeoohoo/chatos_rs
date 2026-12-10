@@ -391,7 +391,9 @@ impl Decision {
                 Relation::Equivalent
             }
             JudgedRelation::LeftSuperseded | JudgedRelation::RightSuperseded
-                if verified_state_pair(pair) && pair.left.text != pair.right.text =>
+                if verified_state_pair(pair)
+                    && !completed_occurrences(pair)
+                    && pair.left.text != pair.right.text =>
             {
                 match (self.relation, pair.left.at, pair.right.at) {
                     (JudgedRelation::LeftSuperseded, Some(a), Some(b)) if a < b => {
@@ -404,7 +406,12 @@ impl Decision {
                 }
             }
             JudgedRelation::Conflict
-                if verified_state_pair(pair) && pair.left.text != pair.right.text =>
+                if verified_state_pair(pair)
+                    && (!completed_occurrences(pair)
+                        || (self.same_occurrence
+                            && pair.left.at.is_some()
+                            && pair.left.at == pair.right.at))
+                    && pair.left.text != pair.right.text =>
             {
                 Relation::Conflict
             }
@@ -416,10 +423,20 @@ impl Decision {
 fn shared_evidence(pair: &Pair) -> bool {
     let left = &pair.left.refs;
     let right = &pair.right.refs;
-    (!left.is_empty() && left.iter().collect::<BTreeSet<_>>() == right.iter().collect())
+    let same_fact_refs = pair.left.source_fact_refs.iter().collect::<BTreeSet<_>>()
+        == pair.right.source_fact_refs.iter().collect();
+    let directly_references = |derived: &adjudication::Observation,
+                               original: &adjudication::Observation| {
+        derived.refs.as_slice() == [original.output_id.as_str()]
+            && (derived.source_fact_refs.is_empty()
+                || derived.source_fact_refs.as_slice() == [original.id.as_str()])
+    };
+    (!left.is_empty()
+        && same_fact_refs
+        && left.iter().collect::<BTreeSet<_>>() == right.iter().collect())
         || (pair.cross_layer
-            && (left.as_slice() == [pair.right.output_id.as_str()]
-                || right.as_slice() == [pair.left.output_id.as_str()]))
+            && (directly_references(&pair.left, &pair.right)
+                || directly_references(&pair.right, &pair.left)))
 }
 
 fn verified_state_pair(pair: &Pair) -> bool {
@@ -453,6 +470,10 @@ fn verified_state_pair(pair: &Pair) -> bool {
                         | "enabled"
                 )
             })
+}
+
+fn completed_occurrences(pair: &Pair) -> bool {
+    pair.left.collection == "completed" && pair.right.collection == "completed"
 }
 
 fn protected_tokens(text: &str) -> BTreeSet<String> {
@@ -510,6 +531,7 @@ mod tests {
             at: None,
             expires_at: None,
             refs: vec![evidence.into()],
+            source_fact_refs: Vec::new(),
         };
         Pair {
             left: observation("left", left, "r1"),
@@ -581,6 +603,9 @@ mod tests {
                 .decisions
                 .remove(0)
         };
+        assert_eq!(decision("left_superseded").resolve(&item), Relation::Review);
+        assert_eq!(decision("conflict").resolve(&item), Relation::Review);
+        item.left.collection = "open_items".into();
         assert_eq!(
             decision("left_superseded").resolve(&item),
             Relation::LeftSuperseded

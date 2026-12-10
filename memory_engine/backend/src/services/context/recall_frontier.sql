@@ -97,13 +97,14 @@ SELECT d.lane,
                'collection',split_part(fact.searchable_text,' ',1),'status',fact.status,
                'fact_value',COALESCE(to_jsonb(fact.corrected_value),fact.fact_value),
                'corrected',fact.corrected_value IS NOT NULL,'source_refs',fact.source_refs,
+               'source_fact_refs',fact.source_fact_refs,
                'observed_at',fact.observed_at,'expires_at',fact.expires_at,'canonical_id',dream.canonical_id,
                'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted
            ) ORDER BY fact.fact_key,fact.fact_id) AS facts
       FROM (
           -- Bind the eligible-fact lookup to the authorized document.
           SELECT f.tenant_id,f.source_id,f.fact_id,f.fact_key,f.searchable_text,
-                 f.status,f.fact_value,f.corrected_value,f.source_refs,f.observed_at,f.expires_at
+                 f.status,f.fact_value,f.corrected_value,f.source_refs,f.source_fact_refs,f.observed_at,f.expires_at
             FROM engine_memory_dream_recall_facts f
            WHERE (f.tenant_id,f.source_id,f.output_kind,f.output_id)=(d.tenant_id,d.source_id,d.kind,d.id)
              AND NOT f.user_deprioritized

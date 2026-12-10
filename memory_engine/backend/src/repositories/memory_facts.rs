@@ -9,7 +9,8 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 
 use crate::models::structured_payload::{
-    deterministic_fact_id, fact_expiration, validate_envelope_shape, MEMORY_PAYLOAD_SCHEMA,
+    deterministic_fact_id, fact_expiration, occurrence_fact_id, parse_fact_observation,
+    validate_envelope_shape, MEMORY_PAYLOAD_SCHEMA,
 };
 use crate::repositories::generation_commits::GenerationCommit;
 
@@ -45,6 +46,8 @@ pub(crate) struct RelevantMemoryFact {
     pub deprioritized: bool,
     #[sqlx(json)]
     pub source_refs: Vec<String>,
+    #[sqlx(json)]
+    pub source_fact_refs: Vec<String>,
     pub fact_value: Option<Json<serde_json::Value>>,
     pub observed_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -102,8 +105,8 @@ pub(crate) async fn project_payload(
         sqlx::query(
             "INSERT INTO engine_memory_fact_projections(tenant_id,source_id,fact_id,output_kind, \
              output_id,scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash, \
-             searchable_text,status,confidence,observed_at,source_refs,fact_value) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+             searchable_text,status,confidence,observed_at,source_refs,fact_value,source_fact_refs) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
         )
         .bind(&generation.tenant_id)
         .bind(&generation.source_id)
@@ -121,6 +124,7 @@ pub(crate) async fn project_payload(
         .bind(fact.observed_at)
         .bind(Json(&fact.source_refs))
         .bind(Json(&fact.value))
+        .bind(Json(&fact.source_fact_refs))
         .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
@@ -170,6 +174,9 @@ async fn record_expirations(
         "subject_memory_rollup" => Some("subject_memory"),
         _ => None,
     };
+    if input_kind.is_none() && facts.iter().any(|fact| !fact.source_fact_refs.is_empty()) {
+        return Err("raw memory facts cannot reference derived source facts".into());
+    }
     if input_kind.is_none() && facts.iter().all(|fact| fact.expires_at.is_none()) {
         return Ok(());
     }
@@ -187,15 +194,20 @@ async fn record_expirations(
         "WITH facts AS ( \
              SELECT * FROM jsonb_to_recordset($3) AS f(fact_id text,expires_at timestamptz, \
                 fact_key text,value_hash text,observed_at timestamptz,refs text[],fact_refs text[]) \
-         ), temporal_documents AS ( \
+         ), protected_documents AS ( \
              SELECT DISTINCT parent.output_id FROM engine_memory_fact_expirations expiry \
              JOIN engine_memory_fact_projections parent USING (tenant_id,source_id,fact_id) \
              WHERE (parent.tenant_id,parent.source_id,parent.output_kind)=($1,$2,$4) \
                AND parent.output_id IN (SELECT unnest(f.refs) FROM facts f) \
+             UNION \
+             SELECT parent.output_id FROM engine_memory_fact_projections parent \
+              WHERE (parent.tenant_id,parent.source_id,parent.output_kind)=($1,$2,$4) \
+                AND parent.output_id IN (SELECT unnest(f.refs) FROM facts f) AND parent.status<>'retired' \
+              GROUP BY parent.output_id,parent.fact_key,parent.normalized_value_hash HAVING count(*)>1 \
          ), evidence AS ( \
-             SELECT f.fact_id,parent.output_id,expiry.expires_at \
+             SELECT f.fact_id,parent.output_id,expiry.expires_at,parent.fact_id=ANY(f.fact_refs) AS explicitly_cited \
                FROM facts f CROSS JOIN LATERAL unnest(f.refs) AS ref(output_id) \
-               JOIN temporal_documents d ON d.output_id=ref.output_id \
+               JOIN protected_documents d ON d.output_id=ref.output_id \
                JOIN engine_memory_fact_projections parent \
                  ON (parent.tenant_id,parent.source_id,parent.output_kind,parent.output_id)=($1,$2,$4,d.output_id) \
                 AND (parent.fact_id=ANY(f.fact_refs) OR (parent.fact_key=f.fact_key \
@@ -203,13 +215,24 @@ async fn record_expirations(
                      AND (parent.observed_at IS NULL OR f.observed_at IS NULL OR parent.observed_at=f.observed_at))) \
                LEFT JOIN engine_memory_fact_expirations expiry \
                  ON (expiry.tenant_id,expiry.source_id,expiry.fact_id)=(parent.tenant_id,parent.source_id,parent.fact_id) \
+         ), source_proof AS ( \
+             SELECT e.fact_id,e.output_id, \
+                    CASE WHEN bool_or(e.explicitly_cited) THEN min(e.expires_at) FILTER (WHERE e.explicitly_cited) \
+                         ELSE min(e.expires_at) END AS expires_at \
+               FROM evidence e GROUP BY e.fact_id,e.output_id \
+             HAVING bool_or(e.explicitly_cited) OR count(*)=1 \
          ), ungrounded AS ( \
              SELECT f.fact_id FROM facts f CROSS JOIN LATERAL unnest(f.refs) AS ref(output_id) \
-               JOIN temporal_documents d ON d.output_id=ref.output_id \
-              WHERE NOT EXISTS(SELECT 1 FROM evidence e WHERE (e.fact_id,e.output_id)=(f.fact_id,d.output_id)) \
+               JOIN protected_documents d ON d.output_id=ref.output_id \
+              WHERE NOT EXISTS(SELECT 1 FROM source_proof e WHERE (e.fact_id,e.output_id)=(f.fact_id,d.output_id)) \
+             UNION \
+             SELECT f.fact_id FROM facts f CROSS JOIN LATERAL unnest(f.fact_refs) AS ref(fact_id) \
+              WHERE NOT EXISTS(SELECT 1 FROM engine_memory_fact_projections parent \
+                 WHERE (parent.tenant_id,parent.source_id,parent.output_kind,parent.fact_id)=($1,$2,$4,ref.fact_id) \
+                   AND parent.output_id=ANY(f.refs)) \
          ), resolved AS ( \
              SELECT f.fact_id,LEAST(f.expires_at,min(e.expires_at)) AS expires_at \
-               FROM facts f LEFT JOIN evidence e USING (fact_id) \
+               FROM facts f LEFT JOIN source_proof e USING (fact_id) \
               GROUP BY f.fact_id,f.expires_at \
          ), inserted AS ( \
              INSERT INTO engine_memory_fact_expirations(tenant_id,source_id,fact_id,expires_at) \
@@ -226,7 +249,7 @@ async fn record_expirations(
     .map_err(|error| error.to_string())?;
     if ungrounded.is_some() {
         return Err(
-            "derived memory requires fact evidence from each cited time-limited document".into(),
+            "derived memory requires fact evidence within its cited documents, including each time-limited source".into(),
         );
     }
     Ok(())
@@ -279,7 +302,7 @@ pub(crate) async fn search_relevant(
         "WITH shortlisted AS (SELECT fact.tenant_id,fact.source_id,fact.fact_id, \
          fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
          fact.project_partition_key,fact.fact_key, \
-         fact.searchable_text,fact.status,fact.source_refs, \
+         fact.searchable_text,fact.status,fact.source_refs,fact.source_fact_refs, \
          COALESCE(to_jsonb(fact.corrected_value),fact.fact_value) AS fact_value,fact.observed_at,fact.expires_at,fact.created_at, \
          fact.corrected_value IS NOT NULL AS corrected,fact.user_pinned AS pinned, \
          fact.user_deprioritized AS deprioritized, \
@@ -327,7 +350,7 @@ pub(crate) async fn list_dream_frontier(
     sqlx::query_as::<_, RelevantMemoryFact>(
         "WITH candidates AS ( \
             SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
-                   f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
+                   f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs,f.source_fact_refs, \
                    COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value, \
                    f.observed_at,f.expires_at,f.created_at,member.canonical_id,f.corrected_value IS NOT NULL AS corrected, \
                    f.user_pinned AS pinned,false AS deprioritized, \
@@ -385,7 +408,7 @@ pub(crate) async fn list_user_preferred(
     sqlx::query_as(
         "WITH shortlist AS ( \
            SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
-                  f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
+                  f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs,f.source_fact_refs, \
                   COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value,f.observed_at,f.expires_at,f.created_at, \
                   d.canonical_id,f.corrected_value IS NOT NULL AS corrected,f.user_pinned AS pinned,f.user_deprioritized AS deprioritized,f.user_changed_at AS changed_at, \
                   0.0::float8 AS lexical_score \
@@ -518,8 +541,8 @@ fn validate_facts(
                 .get("value")
                 .filter(|value| !value.is_null())
                 .ok_or_else(|| "memory fact value is missing".to_string())?;
-            let source_refs = required_string_array(object.get("source_refs"), "source_refs")?;
-            let source_fact_refs = object
+            let mut source_refs = required_string_array(object.get("source_refs"), "source_refs")?;
+            let mut source_fact_refs = object
                 .get("source_fact_refs")
                 .map(|refs| required_string_array(Some(refs), "source_fact_refs"))
                 .transpose()?
@@ -530,24 +553,41 @@ fn validate_facts(
                     "memory fact source_refs are outside the frozen input manifest".to_string(),
                 );
             }
-            let expected_id = deterministic_fact_id(
+            let observed_at = parse_fact_observation(object.get("observed_at"))?;
+            let legacy_id = deterministic_fact_id(
                 &generation.generation_id,
                 collection,
                 fact_key,
                 value,
                 &source_refs,
             )?;
-            if object.get("fact_id").and_then(serde_json::Value::as_str)
-                != Some(expected_id.as_str())
-            {
+            let occurrence_id = occurrence_fact_id(
+                &generation.generation_id,
+                collection,
+                fact_key,
+                value,
+                &source_refs,
+                &source_fact_refs,
+                observed_at,
+            )?;
+            let expected_id = required_text(object.get("fact_id"), "fact_id")?;
+            if expected_id != occurrence_id && expected_id != legacy_id {
                 return Err("memory fact_id is not the deterministic server id".to_string());
             }
-            if !seen_ids.insert(expected_id.clone()) {
+            if !seen_ids.insert(expected_id) {
                 return Err("memory payload contains a duplicate fact_id".to_string());
             }
             let normalized = normalize_value(value)?;
             let normalized_value_hash = versioned_hash(normalized.as_bytes());
-            if !seen_values.insert((fact_key.to_string(), normalized_value_hash.clone())) {
+            source_refs.sort_unstable();
+            source_fact_refs.sort_unstable();
+            if !seen_values.insert((
+                fact_key,
+                normalized_value_hash.clone(),
+                observed_at,
+                source_refs.clone(),
+                source_fact_refs.clone(),
+            )) {
                 return Err("memory payload contains an exact duplicate fact".to_string());
             }
             let searchable_text = format!("{collection} {fact_key} {normalized}");
@@ -568,19 +608,10 @@ fn validate_facts(
             }
             let supersedes = required_string_array(object.get("supersedes"), "supersedes")?;
             if supersedes.iter().any(|candidate| {
-                candidate == &expected_id || !supersession_candidates.contains(candidate)
+                candidate == expected_id || !supersession_candidates.contains(candidate)
             }) {
                 return Err("memory fact supersedes is outside the frozen candidates".to_string());
             }
-            let observed_at = match object.get("observed_at") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::String(value)) => Some(
-                    DateTime::parse_from_rfc3339(value)
-                        .map_err(|_| "memory fact observed_at is invalid".to_string())?
-                        .with_timezone(&Utc),
-                ),
-                _ => return Err("memory fact observed_at is invalid".to_string()),
-            };
             let expires_at = fact_expiration(
                 object.get("expires_at"),
                 object
@@ -590,7 +621,7 @@ fn validate_facts(
                 scope_kind,
             )?;
             result.push(ValidatedFact {
-                fact_id: expected_id,
+                fact_id: expected_id.to_owned(),
                 fact_key: fact_key.to_string(),
                 normalized_value_hash,
                 searchable_text,

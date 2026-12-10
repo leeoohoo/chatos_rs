@@ -98,6 +98,7 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
         "WITH scoped_facts AS ( \
             SELECT f.tenant_id,f.source_id,f.fact_id,f.fact_key,f.fact_value, \
                    f.observed_at,expiry.expires_at,f.status,split_part(f.searchable_text,' ',1) AS collection, \
+                   engine_memory_fact_refs_digest(f.source_fact_refs) AS fact_ref_digest, \
                    ARRAY(SELECT value FROM jsonb_array_elements_text(f.source_refs) ORDER BY value) refs \
               FROM engine_memory_dream_scopes scope \
               JOIN engine_memory_fact_projections f \
@@ -117,7 +118,7 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
                           AND m.status='active' AND m.recall_eligible))) \
          ), groups AS ( \
             SELECT tenant_id,source_id,fact_id, \
-                   min(fact_id) OVER (PARTITION BY collection,fact_key,fact_value,observed_at,expires_at,status,refs, \
+                   min(fact_id) OVER (PARTITION BY collection,fact_key,fact_value,observed_at,expires_at,status,refs,fact_ref_digest, \
                       CASE WHEN fact_value IS NULL OR cardinality(refs)=0 THEN fact_id END) AS anchor \
               FROM scoped_facts \
          ), version AS ( \

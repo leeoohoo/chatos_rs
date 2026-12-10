@@ -136,7 +136,8 @@ pub(crate) async fn change(
     let request_hash = hex::encode(Sha256::digest(digest.to_string().as_bytes()));
     let mut tx = db.begin().await?;
     let target = sqlx::query_as::<_, Target>(
-        "SELECT s.scope_id,f.fact_key,engine_memory_control_value_hash(f.fact_value) AS value_hash \
+        "SELECT s.scope_id,f.fact_key,engine_memory_control_occurrence_hash(f.fact_value, \
+                 split_part(f.searchable_text,' ',1),f.observed_at,f.source_refs,f.source_fact_refs) AS value_hash \
            FROM engine_memory_fact_projections f JOIN engine_memory_dream_scopes s \
              ON (s.tenant_id,s.source_id,s.scope_kind,s.scope_key,s.project_partition_key)= \
                 (f.tenant_id,f.source_id,f.scope_kind,f.scope_key,COALESCE(f.project_partition_key,'')) \
@@ -179,14 +180,12 @@ pub(crate) async fn change(
 
     let mut current = sqlx::query_as::<_, Control>(
         "SELECT revision,corrected_value,corrected_at,pinned,deprioritized,forgotten \
-           FROM engine_memory_user_controls \
-          WHERE (tenant_id,source_id,scope_id,fact_key,value_hash)=($1,$2,$3,$4,$5)",
+           FROM engine_memory_user_fact_controls \
+          WHERE (tenant_id,source_id,fact_id)=($1,$2,$3)",
     )
     .bind(tenant)
     .bind(source)
-    .bind(target.scope_id)
-    .bind(&target.fact_key)
-    .bind(&target.value_hash)
+    .bind(request.fact_id)
     .fetch_optional(&mut *tx)
     .await?
     .unwrap_or_default();
@@ -323,10 +322,9 @@ async fn withhold_fact_evidence(
                         (r.tenant_id,r.source_id,r.right_fact_id) \
                   WHERE r.tenant_id=$1 AND r.source_id=$2 AND r.relation='equivalent' \
                     AND s.published_revision IS NOT NULL AND target.id IN (r.left_fact_id,r.right_fact_id) \
-                    AND (r.basis='operator' OR a.scope_kind=b.scope_kind \
-                         OR CASE WHEN a.scope_kind='thread' \
-                                 THEN engine_memory_source_occurrence_unique($1,$2,a.fact_id,b.observed_at) \
-                                 ELSE engine_memory_source_occurrence_unique($1,$2,b.fact_id,a.observed_at) END) \
+                    AND (r.basis='operator' OR CASE WHEN a.scope_kind=b.scope_kind THEN a.source_fact_refs=b.source_fact_refs \
+                                 WHEN a.scope_kind='thread' THEN engine_memory_cross_layer_occurrence_link($1,$2,a.fact_id,b.fact_id) \
+                                 ELSE engine_memory_cross_layer_occurrence_link($1,$2,b.fact_id,a.fact_id) END) \
                  UNION SELECT b.fact_id FROM engine_memory_dream_current_members a \
                    JOIN engine_memory_dream_current_members b USING (tenant_id,source_id,canonical_id) \
                   WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.fact_id=target.id \

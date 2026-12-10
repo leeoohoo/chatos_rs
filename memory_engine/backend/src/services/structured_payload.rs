@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -42,12 +43,18 @@ pub(crate) fn build_generated_payload(
         return Err("generated memory payload source refs are incomplete".to_string());
     }
     let fact_key = format!("memory.{}.context", scope.kind);
-    let fact_id = deterministic_fact_id(
+    let observed = observed_at
+        .map(|at| DateTime::parse_from_rfc3339(at).map(|value| value.to_utc()))
+        .transpose()
+        .map_err(|_| "memory fact observed_at must be RFC3339".to_owned())?;
+    let fact_id = occurrence_fact_id(
         generation_id,
         "open_items",
         fact_key.as_str(),
         &serde_json::Value::String(text.to_string()),
         source_refs,
+        &[],
+        observed,
     )?;
     Ok(serde_json::json!({
         "schema_version": MEMORY_PAYLOAD_SCHEMA,
@@ -247,7 +254,7 @@ impl MemoryPayloadContract {
             " The payload must contain at least one durable fact."
         };
         Ok(format!(
-            "Return exactly one {schema} JSON object matching the enforced response schema. Classify each durable statement into the narrowest fact collection. Every fact must cite only source_refs visible in the supplied source items. Use supersedes only when a newer fact directly replaces a frozen candidate fact_id visible in the supplied source items. fact_id is a required model-local identifier and will be replaced by the server's deterministic identifier. Use expires_at only for a temporary open item, blocker, constraint, or uncertainty with an explicitly evidenced end of applicability. Use the RFC3339 end time with its time zone. An unresolved item's deadline does not end its applicability. Preserve an existing expires_at when rephrasing that observation. Cite the supporting original fact_id values in source_fact_refs when using a structured summary containing time-limited facts. Carry those references through intermediate summaries. Use an empty list for raw records. For agent facts or facts without such an end, use null for expires_at. Never turn a temporary rule into a durable preference or put it in current_goal. Do not include credentials, authorization grants, or facts unsupported by the sources.{empty_instruction}",
+            "Return exactly one {schema} JSON object matching the enforced response schema. Classify each durable statement into the narrowest fact collection. Every fact must cite only source_refs visible in the supplied source items. Keep separate occurrences of the same result as separate facts. Cite the evidence for each occurrence and preserve its observed_at when known. Use supersedes only when a newer fact directly replaces a frozen candidate fact_id visible in the supplied source items. fact_id is a required model-local identifier and will be replaced by the server's deterministic identifier. Use expires_at only for a temporary open item, blocker, constraint, or uncertainty with an explicitly evidenced end of applicability. Use the RFC3339 end time with its time zone. An unresolved item's deadline does not end its applicability. Preserve an existing expires_at when rephrasing that observation. Cite the supporting original fact_id values in source_fact_refs when a cited structured summary contains multiple occurrences or time-limited facts. Carry those references through intermediate summaries. Use an empty list for raw records. For agent facts or facts without such an end, use null for expires_at. Never turn a temporary rule into a durable preference or put it in current_goal. Do not include credentials, authorization grants, or facts unsupported by the sources.{empty_instruction}",
             schema = MEMORY_PAYLOAD_SCHEMA,
         ))
     }
@@ -357,20 +364,10 @@ impl MemoryPayloadContract {
                         "model memory fact supersedes is outside the frozen candidates".to_string(),
                     );
                 }
-                match object.get("observed_at") {
-                    Some(value) if value.is_null() => {}
-                    Some(value) => {
-                        let observed_at = value.as_str().ok_or_else(|| {
-                            "model memory fact observed_at must be a timestamp or null".to_string()
-                        })?;
-                        chrono::DateTime::parse_from_rfc3339(observed_at).map_err(|_| {
-                            "model memory fact observed_at must be RFC3339".to_string()
-                        })?;
-                    }
-                    None => {
-                        return Err("model memory fact observed_at is missing".to_string());
-                    }
-                }
+                let observed = object
+                    .get("observed_at")
+                    .ok_or_else(|| "model memory fact observed_at is missing".to_owned())?;
+                let observed_at = parse_fact_observation(Some(observed))?;
                 let confidence = required_model_text(object.get("confidence"), "confidence")?;
                 if !matches!(
                     confidence,
@@ -386,12 +383,19 @@ impl MemoryPayloadContract {
                     collection,
                     &self.scope_kind,
                 )?;
-                let fact_id = deterministic_fact_id(
+                let fact_refs = source_fact_refs
+                    .as_ref()
+                    .map(|refs| model_string_array(Some(refs), "source_fact_refs"))
+                    .transpose()?
+                    .unwrap_or_default();
+                let fact_id = occurrence_fact_id(
                     self.generation_id.as_str(),
                     collection,
                     fact_key,
                     value,
                     &source_refs,
+                    &fact_refs,
+                    observed_at,
                 )?;
                 if !deterministic_ids.insert(fact_id.clone()) {
                     return Err("model memory payload contains duplicate durable facts".to_string());
@@ -400,10 +404,8 @@ impl MemoryPayloadContract {
                     contains_expiring_facts = true;
                     object.insert("expires_at".into(), serde_json::json!(expiry_at));
                 }
-                if let Some(refs) = source_fact_refs {
-                    if !model_string_array(Some(&refs), "source_fact_refs")?.is_empty() {
-                        object.insert("source_fact_refs".into(), refs);
-                    }
+                if !fact_refs.is_empty() {
+                    object.insert("source_fact_refs".into(), serde_json::json!(fact_refs));
                 }
                 object.insert("fact_id".to_string(), serde_json::Value::String(fact_id));
                 fact_count = fact_count.saturating_add(1);
@@ -649,6 +651,53 @@ pub(crate) fn deterministic_fact_id(
         hasher.update(source_ref.as_bytes());
     }
     Ok(format!("fact-{}", hex::encode(hasher.finalize())))
+}
+
+pub(crate) fn parse_fact_observation(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<DateTime<Utc>>, String> {
+    value
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .and_then(|value| DateTime::from_timestamp_micros(value.timestamp_micros()))
+                .ok_or_else(|| {
+                    "memory fact observed_at must be an RFC3339 timestamp or null".to_owned()
+                })
+        })
+        .transpose()
+}
+
+pub(crate) fn occurrence_fact_id(
+    generation_id: &str,
+    collection: &str,
+    fact_key: &str,
+    value: &serde_json::Value,
+    source_refs: &[String],
+    source_fact_refs: &[String],
+    observed_at: Option<DateTime<Utc>>,
+) -> Result<String, String> {
+    let mut refs = source_refs.to_vec();
+    refs.sort_unstable();
+    let base = deterministic_fact_id(generation_id, collection, fact_key, value, &refs)?;
+    if observed_at.is_none() && source_fact_refs.is_empty() {
+        return Ok(base);
+    }
+    let mut facts = source_fact_refs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    facts.sort_unstable();
+    let identity = serde_json::json!([
+        "memory_fact_occurrence_v2",
+        base,
+        observed_at.map(|at| at.timestamp_micros()),
+        facts
+    ]);
+    let bytes = serde_json::to_vec(&identity).map_err(|error| error.to_string())?;
+    Ok(format!("fact-{}", hex::encode(Sha256::digest(bytes))))
 }
 
 pub(crate) fn render_value(value: &serde_json::Value) -> Result<String, String> {

@@ -56,17 +56,21 @@ pub(crate) async fn timeline(
              AND f.project_partition_key IS NOT DISTINCT FROM NULLIF(s.project_partition_key,'') \
              LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
              LEFT JOIN engine_memory_fact_expirations expiry USING (tenant_id,source_id,fact_id) \
+             CROSS JOIN LATERAL (SELECT engine_memory_control_occurrence_hash(f.fact_value, \
+                split_part(f.searchable_text,' ',1),f.observed_at,f.source_refs,f.source_fact_refs) AS key) occurrence \
              LEFT JOIN LATERAL ( \
                 SELECT a.correction_value FROM engine_memory_user_actions a \
                  WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
-                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action IN ('correct','clear_correction') \
-                   AND a.created_at<=$5 ORDER BY a.revision DESC LIMIT 1 \
+                   AND a.value_hash IN (occurrence.key,engine_memory_control_value_hash(f.fact_value)) \
+                   AND a.action IN ('correct','clear_correction') AND a.created_at<=$5 \
+                 ORDER BY (a.value_hash=occurrence.key) DESC,a.revision DESC LIMIT 1 \
              ) history ON $5::timestamptz IS NOT NULL \
              LEFT JOIN LATERAL ( \
                 SELECT a.action FROM engine_memory_user_actions a \
                  WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
-                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action IN ('pin','unpin') \
-                   AND a.created_at<=$5 ORDER BY a.revision DESC LIMIT 1 \
+                   AND a.value_hash IN (occurrence.key,engine_memory_control_value_hash(f.fact_value)) \
+                   AND a.action IN ('pin','unpin') AND a.created_at<=$5 \
+                 ORDER BY (a.value_hash=occurrence.key) DESC,a.revision DESC LIMIT 1 \
              ) history_pin ON $5::timestamptz IS NOT NULL \
              WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.status IN ('active','uncertain','superseded') \
                AND ($4::text IS NULL OR f.fact_key=$4) AND f.fact_value IS NOT NULL \
