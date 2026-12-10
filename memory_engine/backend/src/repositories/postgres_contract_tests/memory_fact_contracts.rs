@@ -366,3 +366,120 @@ async fn lexical_retrieval_handles_chinese_and_enforces_thread_project_agent_sco
     assert!(!facts.iter().any(|fact| fact.scope_kind == "agent"));
     assert!(!facts.iter().any(|fact| fact.scope_key == "project:beta"));
 }
+
+#[tokio::test]
+async fn project_derivative_requires_an_unambiguous_source_occurrence() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let tenant = format!("tenant-{}", Uuid::new_v4());
+    let source = "source";
+    let thread_id = "thread";
+    let parent = create_summary_output(&pool, &tenant, source, thread_id, "agent:review").await;
+    for (id, evidence, value, observed_at) in [
+        (
+            "earlier",
+            "record-1",
+            "Passed 91 regression checks",
+            "2026-11-09T10:00:00Z",
+        ),
+        (
+            "later",
+            "record-2",
+            "Passed 92 regression checks",
+            "2026-11-10T10:00:00Z",
+        ),
+    ] {
+        insert_fact(
+            &pool,
+            &tenant,
+            source,
+            &parent.id,
+            id,
+            "thread",
+            thread_id,
+            Some("project:alpha"),
+            id,
+            value,
+            "2026-11-10T10:00:00Z",
+        )
+        .await;
+        sqlx::query(
+            "UPDATE engine_memory_fact_projections SET fact_value=to_jsonb($4::text), \
+                    source_refs=jsonb_build_array($5::text),observed_at=$6::timestamptz \
+              WHERE (tenant_id,source_id,fact_id)=($1,$2,$3)",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .bind(id)
+        .bind(value)
+        .bind(evidence)
+        .bind(observed_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let proven = |at: Option<&str>| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT engine_memory_source_occurrence_unique($1,$2,'earlier',$3::timestamptz)",
+        )
+        .bind(&tenant)
+        .bind(source)
+        .bind(at.map(str::to_owned))
+        .fetch_one(&pool)
+    };
+    assert!(!proven(None).await.unwrap());
+    assert!(proven(Some("2026-11-09T10:00:00Z")).await.unwrap());
+    assert!(!proven(Some("2026-11-10T10:00:00Z")).await.unwrap());
+    let before = crate::repositories::memory_user_controls::epoch(&pool, &tenant, source)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE engine_memory_fact_projections SET status='superseded' \
+          WHERE (tenant_id,source_id,fact_id)=($1,$2,'later')",
+    )
+    .bind(&tenant)
+    .bind(source)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after = crate::repositories::memory_user_controls::epoch(&pool, &tenant, source)
+        .await
+        .unwrap();
+    assert!(
+        after > before,
+        "a supersession revokes composed caches before the dream publishes"
+    );
+    assert!(proven(None).await.unwrap());
+    sqlx::query(
+        "UPDATE engine_memory_fact_projections SET status=status \
+          WHERE (tenant_id,source_id,fact_id)=($1,$2,'later')",
+    )
+    .bind(&tenant)
+    .bind(source)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::repositories::memory_user_controls::epoch(&pool, &tenant, source)
+            .await
+            .unwrap(),
+        after
+    );
+    sqlx::query(
+        "UPDATE engine_threads SET data=jsonb_set(data,'{labels}','[\"thread-kind:agent_conversation\"]') \
+          WHERE (tenant_id,source_id,id)=($1,$2,$3)",
+    )
+    .bind(&tenant)
+    .bind(source)
+    .bind(thread_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        crate::repositories::memory_user_controls::epoch(&pool, &tenant, source)
+            .await
+            .unwrap()
+            > after
+    );
+}

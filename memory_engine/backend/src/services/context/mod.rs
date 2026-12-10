@@ -16,7 +16,7 @@ use crate::models::{
     ComposeContextMeta, ComposeContextPolicy, ComposeContextRequest, ComposeContextResponse,
     ComposeTokenBudget,
 };
-use crate::repositories::{memory_facts, records, threads};
+use crate::repositories::{records, threads};
 
 use self::blocks::{
     block_token_count, build_context_blocks, count_blocks_by_pool,
@@ -29,15 +29,14 @@ pub async fn compose_context(
     req: ComposeContextRequest,
 ) -> Result<ComposeContextResponse, String> {
     for _ in 0..2 {
-        let (snapshot, ()) = tokio::try_join!(
-            threads::get_thread_with_recall_epoch(
-                db,
-                &req.tenant_id,
-                &req.source_id,
-                &req.thread_id
-            ),
-            memory_facts::verify_lexical_index_ready(db),
-        )?;
+        // Startup validates the lexical index and migrations before serving compose.
+        let snapshot = threads::get_thread_with_recall_epoch(
+            db,
+            &req.tenant_id,
+            &req.source_id,
+            &req.thread_id,
+        )
+        .await?;
         let (thread, epoch, include_preferred) =
             snapshot.ok_or_else(|| "thread not found".to_string())?;
         let (mut response, end_epoch) =

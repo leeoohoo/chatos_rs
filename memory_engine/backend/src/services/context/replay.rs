@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use futures_util::{stream, StreamExt};
 use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
@@ -91,23 +92,22 @@ async fn dream_compose_replay() {
             )
             .await
             .unwrap();
-            if typed {
-                store_fact(
-                    &db,
-                    ReplayFact {
-                        tenant: &tenant,
-                        source,
-                        scope: ("thread", &thread),
-                        output: ("thread_summary", &summary.id),
-                        project: &project,
-                        key: "verification.result",
-                        value: &needle,
-                        evidence: &format!("record-{case}-{event}"),
-                        id: &format!("thread-fact-{case}-{event}"),
-                    },
-                )
-                .await;
-            }
+            store_fact(
+                &db,
+                typed,
+                ReplayFact {
+                    tenant: &tenant,
+                    source,
+                    scope: ("thread", &thread),
+                    output: ("thread_summary", &summary.id),
+                    project: &project,
+                    key: "verification.result",
+                    value: &needle,
+                    evidence: &format!("record-{case}-{event}"),
+                    id: &format!("thread-fact-{case}-{event}"),
+                },
+            )
+            .await;
             refs.push(summary.id);
         }
         let memory = subject_memories::insert_test_subject_memory(
@@ -137,27 +137,26 @@ async fn dream_compose_replay() {
         .unwrap();
         sqlx::query("UPDATE engine_subject_memories SET project_partition_key=$4 WHERE tenant_id=$1 AND source_id=$2 AND id=$3")
             .bind(&tenant).bind(source).bind(&memory.id).bind(&project).execute(&db).await.unwrap();
-        if typed {
-            for (key, value) in [
-                ("verification.result", needle.as_str()),
-                ("deployment.handoff", handoff.as_str()),
-            ] {
-                store_fact(
-                    &db,
-                    ReplayFact {
-                        tenant: &tenant,
-                        source,
-                        scope: ("project", &project),
-                        output: ("subject_memory", &memory.id),
-                        project: &project,
-                        key,
-                        value,
-                        evidence: &refs[0],
-                        id: &format!("project-fact-{case}-{key}"),
-                    },
-                )
-                .await;
-            }
+        for (key, value) in [
+            ("verification.result", needle.as_str()),
+            ("deployment.handoff", handoff.as_str()),
+        ] {
+            store_fact(
+                &db,
+                typed,
+                ReplayFact {
+                    tenant: &tenant,
+                    source,
+                    scope: ("project", &project),
+                    output: ("subject_memory", &memory.id),
+                    project: &project,
+                    key,
+                    value,
+                    evidence: &refs[0],
+                    id: &format!("project-fact-{case}-{key}"),
+                },
+            )
+            .await;
         }
         summaries::insert_test_thread_summary(
             &db,
@@ -202,38 +201,53 @@ async fn dream_compose_replay() {
         publish_fixture(&db, &tenant, source).await;
     }
     sqlx::query("ANALYZE").execute(&db).await.unwrap();
+    let concurrency = std::env::var("MEMORY_ENGINE_REPLAY_CONCURRENCY")
+        .ok()
+        .map(|value| value.parse::<usize>().expect("valid replay concurrency"))
+        .unwrap_or(1);
+    assert!((1..=CASES).contains(&concurrency));
     let mut samples = Vec::with_capacity(CASES * RUNS);
     let mut counts = [0usize; 3];
     let mut cold_samples = Vec::with_capacity(CASES);
     for round in 0..WARMUP_RUNS + RUNS {
-        for (request, repeated, distinct, foreign) in &requests {
-            let start = Instant::now();
-            let result = compose_context(&db, request.clone()).await.unwrap();
-            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-            let text = result
-                .blocks
-                .iter()
-                .map(|block| block.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let count = text.matches(repeated).count();
-            assert!(text.contains(distinct), "missing independent project fact");
-            assert!(
-                !text.contains(foreign),
-                "unrelated project content reached compose"
-            );
-            if typed {
-                assert_eq!(count, 2, "one copy per independent event");
-            } else {
-                assert!(count >= 3, "baseline did not reproduce duplicate recall");
-            }
+        let db = &db;
+        let mut responses = stream::iter(&requests)
+            .map(|(request, repeated, distinct, foreign)| async move {
+                let start = Instant::now();
+                let result = compose_context(db, request.clone()).await.unwrap();
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                let text = result
+                    .blocks
+                    .iter()
+                    .map(|block| block.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let count = text.matches(repeated).count();
+                assert!(text.contains(distinct), "missing independent project fact");
+                assert!(
+                    !text.contains(foreign),
+                    "unrelated project content reached compose"
+                );
+                if typed {
+                    assert_eq!(count, 2, "one copy per independent event");
+                } else {
+                    assert!(count >= 3, "baseline did not reproduce duplicate recall");
+                }
+                (
+                    elapsed,
+                    count,
+                    count.saturating_sub(2) * estimate_tokens(repeated),
+                )
+            })
+            .buffer_unordered(concurrency);
+        while let Some((elapsed, count, duplicate_tokens)) = responses.next().await {
             if round == 0 {
                 cold_samples.push(elapsed);
             }
             if round >= WARMUP_RUNS {
                 counts[0] += count;
                 counts[1] += 1;
-                counts[2] += count.saturating_sub(2) * estimate_tokens(repeated);
+                counts[2] += duplicate_tokens;
                 samples.push(elapsed);
             }
         }
@@ -246,7 +260,7 @@ async fn dream_compose_replay() {
         "{}",
         json!({
             "implementation": if typed { "dream" } else { "baseline" },
-            "cases": CASES, "samples": samples.len(), "p95_ms": p95, "cold_p95_ms": cold_p95,
+            "cases": CASES, "concurrency":concurrency, "samples": samples.len(), "p95_ms": p95, "cold_p95_ms": cold_p95,
         "p50_ms": samples[(samples.len() * 50).div_ceil(100) - 1],
             "verified_observations": counts[0], "critical_fact_hits": counts[1], "duplicate_fact_tokens": counts[2],
             "unauthorized_content_hits": 0,
@@ -272,7 +286,7 @@ struct ReplayFact<'a> {
     id: &'a str,
 }
 
-async fn store_fact(db: &Db, fact: ReplayFact<'_>) {
+async fn store_fact(db: &Db, typed: bool, fact: ReplayFact<'_>) {
     let mark_structured = match fact.output.0 {
         "thread_summary" => "UPDATE engine_summaries SET payload_schema='memory_payload_v1',structured_payload='{}' \
                             WHERE tenant_id=$1 AND source_id=$2 AND id=$3",
@@ -286,16 +300,34 @@ async fn store_fact(db: &Db, fact: ReplayFact<'_>) {
         .execute(db)
         .await
         .unwrap();
-    sqlx::query(
+    let insert = if typed {
         "INSERT INTO engine_memory_fact_projections(tenant_id,source_id,fact_id,output_kind,output_id, \
             scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash,searchable_text, \
             status,confidence,source_refs,fact_value,observed_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,'completed '||$10::text,'active','tool_evidence', \
-                jsonb_build_array($11::text),to_jsonb($10::text),'2026-12-10 01:00:00+00')",
-    )
-    .bind(fact.tenant).bind(fact.source).bind(fact.id).bind(fact.output.0).bind(fact.output.1)
-    .bind(fact.scope.0).bind(fact.scope.1).bind(fact.project).bind(fact.key).bind(fact.value).bind(fact.evidence)
-    .execute(db).await.unwrap();
+                jsonb_build_array($11::text),to_jsonb($10::text),'2026-12-10 01:00:00+00')"
+    } else {
+        "INSERT INTO engine_memory_fact_projections(tenant_id,source_id,fact_id,output_kind,output_id, \
+            scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash,searchable_text, \
+            status,confidence,source_refs,observed_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,'completed '||$10::text,'active','tool_evidence', \
+                jsonb_build_array($11::text),'2026-12-10 01:00:00+00')"
+    };
+    sqlx::query(insert)
+        .bind(fact.tenant)
+        .bind(fact.source)
+        .bind(fact.id)
+        .bind(fact.output.0)
+        .bind(fact.output.1)
+        .bind(fact.scope.0)
+        .bind(fact.scope.1)
+        .bind(fact.project)
+        .bind(fact.key)
+        .bind(fact.value)
+        .bind(fact.evidence)
+        .execute(db)
+        .await
+        .unwrap();
 }
 
 async fn publish_fixture(db: &Db, tenant: &str, source: &str) {

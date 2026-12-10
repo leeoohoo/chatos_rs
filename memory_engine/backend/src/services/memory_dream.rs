@@ -204,7 +204,8 @@ fn pair_input(index: usize, pair: &Pair) -> Value {
         })
     };
     json!({"index":index,"left":observation(&pair.left),"right":observation(&pair.right),
-               "shared_evidence":shared_evidence(pair),"cross_layer":pair.cross_layer})
+               "shared_evidence":shared_evidence(pair),"cross_layer":pair.cross_layer,
+               "source_occurrence_unique":pair.source_occurrence_unique})
 }
 
 fn response_format() -> Value {
@@ -333,6 +334,7 @@ impl Decision {
         match self.relation {
             JudgedRelation::Equivalent
                 if self.same_occurrence
+                    && (!pair.cross_layer || pair.source_occurrence_unique == Some(true))
                     && shared_evidence(pair)
                     && pair.left.collection == pair.right.collection
                     && (!matches!((pair.left.at, pair.right.at), (Some(a), Some(b)) if a!=b))
@@ -464,6 +466,7 @@ mod tests {
             left: observation("left", left, "r1"),
             right: observation("right", right, if shared { "r1" } else { "r2" }),
             cross_layer: false,
+            source_occurrence_unique: None,
         }
     }
 
@@ -497,6 +500,24 @@ mod tests {
             ),
         ] {
             assert_eq!(resolve(&result, vec![item]).unwrap()[0].1, expected);
+        }
+    }
+
+    #[test]
+    fn ambiguous_project_derivatives_require_review_even_if_the_model_agrees() {
+        let mut item = pair("PASSED 91", "91 checks passed", false);
+        item.cross_layer = true;
+        item.right.refs = vec![item.left.output_id.clone()];
+        let result = response("equivalent");
+        for (proof, expected) in [
+            (None, Relation::Review),
+            (Some(false), Relation::Review),
+            (Some(true), Relation::Equivalent),
+        ] {
+            item.source_occurrence_unique = proof;
+            let (returned, relation) = resolve(&result, vec![item]).unwrap().remove(0);
+            assert_eq!(relation, expected);
+            item = returned;
         }
     }
 

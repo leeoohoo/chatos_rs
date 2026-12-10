@@ -65,6 +65,7 @@ pub async fn list_latest_thread_summary_frontier(
     decode_summaries(rows)
 }
 
+#[cfg(test)]
 pub async fn list_latest_thread_summaries_at_level_for_project(
     db: &Db,
     tenant_id: &str,
@@ -91,27 +92,40 @@ pub async fn list_latest_thread_summaries_at_level_for_project(
     fetch(db, q).await
 }
 
-pub async fn get_highest_thread_summary_for_project(
+pub(crate) async fn context_frontier(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
     thread_id: &str,
-    summary_type: &str,
-    project_subject_id: Option<&str>,
-) -> Result<Option<EngineSummary>, String> {
-    let mut q = build_summary_query(
-        "SELECT data FROM engine_memory_input_summaries",
-        thread_id,
-        Some(tenant_id),
-        Some(source_id),
-        Some(summary_type),
-        Some("done"),
-        None,
-    );
-    q.push(" AND project_partition_key=")
-        .push_bind(project_subject_id.unwrap_or("__none__"));
-    q.push(" ORDER BY level DESC,created_at DESC LIMIT 1");
-    Ok(fetch(db, q).await?.into_iter().next())
+    partition: &str,
+    recent_limit: i64,
+) -> Result<(Vec<EngineSummary>, Option<EngineSummary>), String> {
+    let rows = sqlx::query_as::<_, (bool, Json<EngineSummary>)>(
+        "WITH eligible AS NOT MATERIALIZED ( \
+             SELECT data,level,created_at,id FROM engine_memory_input_summaries \
+              WHERE (tenant_id,source_id,thread_id,project_partition_key)=($1,$2,$3,$4) \
+                AND summary_type='thread_incremental' AND status='done' \
+         ) (SELECT true,data FROM eligible WHERE level>0 ORDER BY level DESC,created_at DESC,id DESC LIMIT 1) \
+         UNION ALL (SELECT false,data FROM eligible WHERE level=0 ORDER BY created_at DESC,id DESC LIMIT $5)",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(partition)
+    .bind(recent_limit)
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut recent = Vec::new();
+    let mut rollup = None;
+    for (is_rollup, Json(summary)) in rows {
+        if is_rollup {
+            rollup = Some(summary);
+        } else {
+            recent.push(summary);
+        }
+    }
+    Ok((recent, rollup))
 }
 
 pub async fn list_thread_summaries(

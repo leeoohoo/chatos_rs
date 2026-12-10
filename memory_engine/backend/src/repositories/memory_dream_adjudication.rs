@@ -12,7 +12,7 @@ use crate::models::FinishEngineJobRunRequest;
 use crate::repositories::derived_events::DerivedEventOutbox;
 use crate::repositories::generation_commits::{self, GenerationCommit};
 
-pub(crate) const POLICY_REVISION: &str = "dream-relations-v1";
+pub(crate) const POLICY_REVISION: &str = "dream-relations-v2";
 
 #[derive(FromRow)]
 pub(crate) struct AdjudicationLease {
@@ -45,6 +45,7 @@ pub(crate) struct Pair {
     pub left: Observation,
     pub right: Observation,
     pub cross_layer: bool,
+    pub source_occurrence_unique: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,9 +199,9 @@ pub(crate) async fn candidates(
     sqlx::query("SET LOCAL statement_timeout='8s'")
         .execute(&mut *tx)
         .await?;
-    let rows = sqlx::query_as::<_, (Json<Observation>, Json<Observation>, bool)>(include_str!(
-        "memory_dream_candidates.sql"
-    ))
+    let rows = sqlx::query_as::<_, (Json<Observation>, Json<Observation>, bool, Option<bool>)>(
+        include_str!("memory_dream_candidates.sql"),
+    )
     .bind(&lease.tenant_id)
     .bind(&lease.source_id)
     .bind(lease.scope_id)
@@ -211,11 +212,14 @@ pub(crate) async fn candidates(
     tx.commit().await?;
     Ok(rows
         .into_iter()
-        .map(|(left, right, cross_layer)| Pair {
-            left: left.0,
-            right: right.0,
-            cross_layer,
-        })
+        .map(
+            |(left, right, cross_layer, source_occurrence_unique)| Pair {
+                left: left.0,
+                right: right.0,
+                cross_layer,
+                source_occurrence_unique,
+            },
+        )
         .collect())
 }
 

@@ -83,9 +83,7 @@ pub use subject_dispatch::{
 pub use queries::list_latest_thread_summary_frontier;
 #[allow(unused_imports)]
 pub use queries::{
-    get_highest_thread_summary_for_project, get_summary_by_id,
-    list_latest_thread_summaries_at_level_for_project,
-    list_pending_summaries_by_level_and_partition, list_pending_summary_levels,
+    get_summary_by_id, list_pending_summaries_by_level_and_partition, list_pending_summary_levels,
     list_pending_summary_partition_keys_by_level, list_summaries_by_ids,
     list_summaries_by_ids_in_source, list_summaries_by_thread_label,
     list_summaries_by_thread_label_for_subject_memory_scope, list_thread_summaries,
@@ -99,6 +97,11 @@ pub use status::{mark_summaries_rolled_up, mark_summaries_subject_memory_summari
 pub(crate) use test_support::{insert_test_summary, insert_test_thread_summary};
 #[allow(unused_imports)]
 pub use writes::{delete_thread_summary, delete_thread_summary_in_tx};
+
+#[allow(unused_imports)]
+pub(crate) use queries::context_frontier;
+#[cfg(test)]
+pub use queries::list_latest_thread_summaries_at_level_for_project;
 
 #[cfg(test)]
 mod tests {

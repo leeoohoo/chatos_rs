@@ -95,7 +95,7 @@ impl AcceptedFacts {
                 .is_some_and(|observations| {
                     observations
                         .iter()
-                        .any(|previous| previous.same_fact(candidate))
+                        .any(|previous| candidate.covered_by(previous))
                 })
     }
 
@@ -123,7 +123,7 @@ impl PendingFacts {
 }
 
 impl RecallObservation {
-    fn same_fact(&self, other: &Self) -> bool {
+    fn covered_by(&self, other: &Self) -> bool {
         if self.id == other.id {
             return true;
         }
@@ -138,11 +138,11 @@ impl RecallObservation {
         {
             return false;
         }
-        // Repeated executions can report identical values. Require shared
-        // evidence or a direct, single-input derivation before collapsing them.
+        // A single input reference can suppress its derivative once the
+        // original has been selected. A derivative cannot stand in for every
+        // independent observation in a source document.
         (!self.source_refs.is_empty() && self.source_refs == other.source_refs)
             || self.source_refs.as_slice() == [other.output_id.as_str()]
-            || other.source_refs.as_slice() == [self.output_id.as_str()]
     }
 }
 
@@ -248,7 +248,7 @@ impl RecallBlock {
             for line in section.lines {
                 if let Some(fact) = line.fact {
                     if accepted.contains(&fact)
-                        || pending.0.iter().any(|prior| prior.same_fact(&fact))
+                        || pending.0.iter().any(|prior| fact.covered_by(prior))
                     {
                         dropped += 1;
                         continue;
@@ -289,53 +289,13 @@ pub(super) async fn render_recall_documents(
     if ids.is_empty() {
         return Ok(blocks.into_iter().map(RecallBlock::unchanged).collect());
     }
-    let documents = sqlx::query_as::<_, RecallDocument>(
-        "WITH documents AS ( \
-             SELECT id,'thread_summary' AS kind,payload_schema,structured_payload, \
-                    data->>'summary_text' AS archived_text \
-             FROM engine_memory_input_summaries \
-             WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='done' AND recall_eligible \
-             UNION ALL \
-             SELECT id,'subject_memory',payload_schema,structured_payload, \
-                    format('[subject_id=%s][memory_type=%s][level=%s][memory_key=%s]%s%s', \
-                           subject_id,memory_type,level,memory_key,chr(10),data->>'text') \
-             FROM engine_memory_input_subject_memories \
-             WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='active' AND recall_eligible \
-         ) SELECT d.id,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS payload_schema, \
-                  CASE WHEN d.kind='subject_memory' AND EXISTS (SELECT 1 FROM engine_subject_memories m \
-                          WHERE (m.tenant_id,m.source_id,m.id)=($1,$2,d.id) AND m.memory_type='agent_memory') THEN NULL \
-                       WHEN EXISTS (SELECT 1 FROM engine_memory_fact_projections prior \
-                         LEFT JOIN engine_memory_user_fact_controls c USING (tenant_id,source_id,fact_id) \
-                         WHERE (prior.tenant_id,prior.source_id,prior.output_kind,prior.output_id)=($1,$2,d.kind,d.id) \
-                           AND (c.corrected_value IS NOT NULL OR prior.status='superseded' \
-                             OR engine_memory_fact_has_successor(prior.tenant_id,prior.source_id,prior.fact_id))) THEN NULL \
-                       ELSE d.structured_payload->>'current_goal' END AS current_goal,d.archived_text, \
-                  COALESCE(f.facts,'[]'::jsonb) AS facts \
-             FROM documents d \
-             LEFT JOIN LATERAL ( \
-                 SELECT jsonb_agg(jsonb_build_object('fact_id',fact.fact_id,'fact_key',fact.fact_key, \
-                            'collection',split_part(fact.searchable_text,' ',1),'status',fact.status, \
-                            'fact_value',COALESCE(to_jsonb(control.corrected_value),fact.fact_value), \
-                            'corrected',control.corrected_value IS NOT NULL,'source_refs',fact.source_refs, \
-                            'observed_at',fact.observed_at,'canonical_id',dream.canonical_id, \
-                            'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted) \
-                            ORDER BY fact.fact_key,fact.fact_id) AS facts \
-                  FROM engine_memory_dream_recall_facts fact \
-                  LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
-                  LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
-                  CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation \
-                  WHERE fact.tenant_id=$1 AND fact.source_id=$2 AND fact.output_kind=d.kind \
-                    AND fact.output_id=d.id AND NOT COALESCE(control.deprioritized,false) \
-                    AND (fact.scope_kind<>'agent' OR control.pinned OR control.corrected_value IS NOT NULL \
-                      OR engine_memory_agent_experience_ready(fact.tenant_id,fact.source_id,fact.fact_id)) \
-             ) f ON d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL",
-    )
-    .bind(tenant_id)
-    .bind(source_id)
-    .bind(ids)
-    .fetch_all(db)
-    .await
-    .map_err(|error| error.to_string())?;
+    let documents = sqlx::query_as::<_, RecallDocument>(include_str!("recall_documents.sql"))
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(ids)
+        .fetch_all(db)
+        .await
+        .map_err(|error| error.to_string())?;
     let by_id: HashMap<&str, &RecallDocument> =
         documents.iter().map(|doc| (doc.id.as_str(), doc)).collect();
     blocks
@@ -505,6 +465,32 @@ mod tests {
             derived.source_refs,
             ["independent", "case-sensitive", "memory"]
         );
+    }
+
+    #[test]
+    fn a_derivative_selected_first_cannot_mask_independent_source_observations() {
+        let mut accepted = AcceptedFacts::default();
+        let (_, pending, _) = candidate(
+            "memory",
+            "project:one",
+            vec![fact("derived", &["summary"], json!("PASSED 91"))],
+        )
+        .render(&accepted);
+        accepted.extend(pending);
+
+        let (source, _, dropped) = candidate(
+            "summary",
+            "project:one",
+            vec![
+                fact("first-run", &["record-1"], json!("PASSED 91")),
+                fact("second-run", &["record-2"], json!("PASSED 91")),
+            ],
+        )
+        .render(&accepted);
+        assert_eq!(dropped, 0);
+        let source = source.unwrap();
+        assert_eq!(source.source_refs, ["first-run", "second-run", "summary"]);
+        assert_eq!(source.text.matches("PASSED 91").count(), 2);
     }
 
     #[test]

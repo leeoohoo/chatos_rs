@@ -24,7 +24,8 @@ WITH scope AS (
            a.output_id AS left_output,b.output_id AS right_output,
            a.fact_key AS left_key,b.fact_key AS right_key,a.collection AS left_collection,b.collection AS right_collection,
            a.value AS left_value,b.value AS right_value,a.confidence AS left_confidence,b.confidence AS right_confidence,
-           a.observed_at AS left_time,b.observed_at AS right_time,a.source_refs AS left_refs,b.source_refs AS right_refs
+           a.observed_at AS left_time,b.observed_at AS right_time,a.source_refs AS left_refs,b.source_refs AS right_refs,
+           NULL::text AS source_fact,NULL::timestamptz AS derived_at
       FROM members a JOIN members b ON a.fact_id<b.fact_id AND a.output_id<>b.output_id
         AND a.canonical_id<>b.canonical_id
         AND (
@@ -50,7 +51,8 @@ WITH scope AS (
            CASE WHEN a.fact_id<b.fact_id THEN a.observed_at ELSE b.observed_at END,
            CASE WHEN a.fact_id<b.fact_id THEN b.observed_at ELSE a.observed_at END,
            CASE WHEN a.fact_id<b.fact_id THEN a.source_refs ELSE b.source_refs END,
-           CASE WHEN a.fact_id<b.fact_id THEN b.source_refs ELSE a.source_refs END
+           CASE WHEN a.fact_id<b.fact_id THEN b.source_refs ELSE a.source_refs END,
+           b.fact_id,a.observed_at
       FROM scope s CROSS JOIN members a
       JOIN engine_memory_derivation_edges e ON e.tenant_id=$1 AND e.source_id=$2
         AND e.output_id=a.output_id AND e.status='active' AND e.derivation_kind='project_memory'
@@ -74,7 +76,8 @@ SELECT jsonb_build_object('id',p.left_id,'output_id',p.left_output,'key',p.left_
                           'collection',p.right_collection,'text',p.right_value,'confidence',p.right_confidence,
                           'at',p.right_time,'refs',p.right_refs,
                           'origin_refs',engine_memory_dream_evidence_origins($1,$2,p.right_id)),
-       p.cross_layer
+       p.cross_layer,
+       CASE WHEN p.cross_layer THEN engine_memory_source_occurrence_unique($1,$2,p.source_fact,p.derived_at) END
   FROM proposal_pairs p
  WHERE NOT EXISTS (
        SELECT 1 FROM engine_memory_dream_relations known

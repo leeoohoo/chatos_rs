@@ -551,29 +551,17 @@ async fn load_thread_summary_blocks(
     thread_id: &str,
     context_project_subject_id: Option<&str>,
 ) -> Result<(Vec<ComposeContextBlock>, usize), String> {
-    let (level0_rows, top_summary) = tokio::try_join!(
-        summaries::list_latest_thread_summaries_at_level_for_project(
-            db,
-            tenant_id,
-            source_id,
-            thread_id,
-            "thread_incremental",
-            0,
-            context_project_subject_id,
-            RECENT_THREAD_LEVEL0_SUMMARY_LIMIT,
-        ),
-        summaries::get_highest_thread_summary_for_project(
-            db,
-            tenant_id,
-            source_id,
-            thread_id,
-            "thread_incremental",
-            context_project_subject_id,
-        ),
-    )?;
-
-    let (mut blocks, count) = build_thread_summary_blocks(level0_rows, top_summary);
     let partition = context_project_subject_id.unwrap_or("__none__");
+    let (level0_rows, top_summary) = summaries::context_frontier(
+        db,
+        tenant_id,
+        source_id,
+        thread_id,
+        partition,
+        RECENT_THREAD_LEVEL0_SUMMARY_LIMIT,
+    )
+    .await?;
+    let (mut blocks, count) = build_thread_summary_blocks(level0_rows, top_summary);
     for block in &mut blocks {
         block.project_partition_key = partition.to_string();
     }
