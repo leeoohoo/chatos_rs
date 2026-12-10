@@ -7,6 +7,7 @@ use crate::db::Db;
 use crate::models::{ComposeContextBlock, EngineSubjectMemory, EngineSummary, EngineThread};
 use crate::repositories::{memory_facts, subject_memories, subject_memory_scopes, summaries};
 
+use super::facts::{AcceptedFacts, RecallBlock};
 use super::policy::ResolvedComposeContextPolicy;
 
 const RECENT_THREAD_LEVEL0_SUMMARY_LIMIT: i64 = 2;
@@ -45,32 +46,42 @@ pub(crate) async fn build_context_blocks(
     blocks.extend(
         load_subject_memory_blocks(db, tenant_id, source_id, subject_memory_subject_ids).await?,
     );
-    let mut relevant_candidates = load_relevant_history_blocks(
-        db,
-        tenant_id,
-        source_id,
-        thread,
-        context_project_subject_id,
-        subject_memory_subject_ids,
-        query_text,
-    )
-    .await?;
-    blocks.append(&mut relevant_candidates);
-
-    let candidate_count_by_pool = count_blocks_by_pool(blocks.as_slice());
-    let candidate_count = blocks.len();
-    let (deduplicated, deduplicated_count) = deduplicate_blocks(blocks);
-    blocks = deduplicated;
-    blocks = retain_blocks_within_budgets(blocks, policy);
-    let mut dropped_count_by_reason = BTreeMap::new();
-    if deduplicated_count > 0 {
-        dropped_count_by_reason.insert("exact_duplicate".to_string(), deduplicated_count);
+    let (mut candidates, dream_frontier, relevant_candidates) = tokio::try_join!(
+        super::facts::render_recall_documents(db, tenant_id, source_id, blocks),
+        load_dream_frontier_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
+        load_relevant_history_blocks(
+            db,
+            tenant_id,
+            source_id,
+            thread,
+            context_project_subject_id,
+            subject_memory_subject_ids,
+            query_text,
+        ),
+    )?;
+    let subject_start = candidates
+        .iter()
+        .take_while(|candidate| candidate.block.pool == "thread_continuity")
+        .count();
+    candidates.splice(subject_start..subject_start, dream_frontier);
+    candidates.extend(relevant_candidates);
+    let mut candidate_count_by_pool = BTreeMap::new();
+    for candidate in &candidates {
+        *candidate_count_by_pool
+            .entry(candidate.block.pool.clone())
+            .or_insert(0) += 1;
     }
-    let dropped = candidate_count
-        .saturating_sub(deduplicated_count)
-        .saturating_sub(blocks.len());
-    if dropped > 0 {
-        dropped_count_by_reason.insert("pool_or_total_budget".to_string(), dropped);
+    let (blocks, duplicates, budget_drops, duplicate_facts) =
+        select_recall_blocks(candidates, policy);
+    let mut dropped_count_by_reason = BTreeMap::new();
+    if duplicates > 0 {
+        dropped_count_by_reason.insert("exact_duplicate".to_string(), duplicates);
+    }
+    if duplicate_facts > 0 {
+        dropped_count_by_reason.insert("repeated_fact".to_string(), duplicate_facts);
+    }
+    if budget_drops > 0 {
+        dropped_count_by_reason.insert("pool_or_total_budget".to_string(), budget_drops);
     }
 
     Ok(BuiltContextBlocks {
@@ -78,7 +89,7 @@ pub(crate) async fn build_context_blocks(
         summary_count,
         candidate_count_by_pool,
         dropped_count_by_reason,
-        deduplicated_count,
+        deduplicated_count: duplicates,
     })
 }
 
@@ -94,45 +105,118 @@ pub(crate) fn block_token_count(blocks: &[ComposeContextBlock]) -> usize {
     blocks.iter().map(|block| block.estimated_tokens).sum()
 }
 
-fn retain_blocks_within_budgets(
-    blocks: Vec<ComposeContextBlock>,
+fn select_recall_blocks(
+    candidates: Vec<RecallBlock>,
     policy: &ResolvedComposeContextPolicy,
-) -> Vec<ComposeContextBlock> {
+) -> (Vec<ComposeContextBlock>, usize, usize, usize) {
     let mut total = 0usize;
     let mut thread = 0usize;
     let mut project = 0usize;
     let mut agent = 0usize;
     let mut relevant = 0usize;
-    blocks
+    let mut accepted_facts = AcceptedFacts::default();
+    let mut selected = Vec::new();
+    let mut duplicates = 0;
+    let mut budget_drops = 0;
+    let mut duplicate_facts = 0;
+    let mut seen_block_ids = std::collections::BTreeSet::new();
+    let mut seen_source_frontiers = std::collections::BTreeSet::new();
+    let mut seen_content = std::collections::BTreeSet::new();
+    for candidate in candidates {
+        let (rendered, pending, removed) = candidate.render(&accepted_facts);
+        let Some(block) = rendered else {
+            duplicates += 1;
+            duplicate_facts += removed;
+            continue;
+        };
+        let mut refs = block.source_refs.clone();
+        refs.sort_unstable();
+        let typed = !pending.is_empty();
+        let normalized_content = block
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        if seen_block_ids.contains(&block.block_id)
+            || (!typed
+                && ((!refs.is_empty() && seen_source_frontiers.contains(&refs))
+                    || seen_content.contains(&normalized_content)))
+        {
+            duplicates += 1;
+            continue;
+        }
+        let tokens = block.estimated_tokens;
+        let pool = if block.pool == "thread_continuity" {
+            &mut thread
+        } else if block.pool == "project_state" {
+            &mut project
+        } else if block.pool == "agent_stable_memory" {
+            &mut agent
+        } else {
+            &mut relevant
+        };
+        let pool_limit = if block.pool == "thread_continuity" {
+            policy.max_thread_summary_tokens
+        } else if block.pool == "project_state" {
+            policy.max_project_memory_tokens
+        } else if block.pool == "agent_stable_memory" {
+            policy.max_agent_memory_tokens
+        } else {
+            policy.max_relevant_history_tokens
+        };
+        if total.saturating_add(tokens) > policy.max_memory_tokens
+            || pool.saturating_add(tokens) > pool_limit
+        {
+            budget_drops += 1;
+            continue;
+        }
+        total = total.saturating_add(tokens);
+        *pool = pool.saturating_add(tokens);
+        if !typed {
+            seen_source_frontiers.insert(refs);
+            seen_content.insert(normalized_content);
+        }
+        seen_block_ids.insert(block.block_id.clone());
+        accepted_facts.extend(pending);
+        duplicate_facts += removed;
+        selected.push(block);
+    }
+    (selected, duplicates, budget_drops, duplicate_facts)
+}
+
+async fn load_dream_frontier_blocks(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    subject_ids: &[String],
+) -> Result<Vec<RecallBlock>, String> {
+    if subject_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    memory_facts::list_dream_frontier(db, tenant_id, source_id, subject_ids)
+        .await?
         .into_iter()
-        .filter(|block| {
-            let tokens = block.estimated_tokens;
-            let pool = if block.pool == "thread_continuity" {
-                &mut thread
-            } else if block.pool == "project_state" {
-                &mut project
-            } else if block.pool == "agent_stable_memory" {
-                &mut agent
+        .map(|fact| {
+            let (pool, block_type) = if fact.scope_kind == "project" {
+                ("project_state", "project_memory_fact")
             } else {
-                &mut relevant
+                ("agent_stable_memory", "agent_memory_fact")
             };
-            let pool_limit = if block.pool == "thread_continuity" {
-                policy.max_thread_summary_tokens
-            } else if block.pool == "project_state" {
-                policy.max_project_memory_tokens
-            } else if block.pool == "agent_stable_memory" {
-                policy.max_agent_memory_tokens
-            } else {
-                policy.max_relevant_history_tokens
-            };
-            if total.saturating_add(tokens) > policy.max_memory_tokens
-                || pool.saturating_add(tokens) > pool_limit
-            {
-                return false;
-            }
-            total = total.saturating_add(tokens);
-            *pool = pool.saturating_add(tokens);
-            true
+            let block = context_block(
+                format!("memory-fact:{}", fact.fact_id),
+                block_type,
+                pool,
+                Some(fact.scope_key.clone()),
+                fact.project_partition_key
+                    .clone()
+                    .unwrap_or_else(|| "__none__".to_owned()),
+                None,
+                vec![fact.output_id.clone(), fact.fact_id.clone()],
+                fact.searchable_text.clone(),
+                "published_memory_fact",
+            );
+            RecallBlock::from_fact(block, &fact)
         })
         .collect()
 }
@@ -145,7 +229,7 @@ async fn load_relevant_history_blocks(
     context_project_subject_id: Option<&str>,
     subject_memory_subject_ids: &[String],
     query_text: Option<&str>,
-) -> Result<Vec<ComposeContextBlock>, String> {
+) -> Result<Vec<RecallBlock>, String> {
     let Some(query_text) = query_text.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -194,70 +278,45 @@ async fn load_relevant_history_blocks(
             score_components.insert("open_item".to_string(), open_item_score);
             score_components.insert("uncertainty_penalty".to_string(), -uncertainty_penalty);
             score_components.insert("total".to_string(), total_score);
-            let mut source_refs = fact.source_refs;
+            let mut source_refs = fact.source_refs.clone();
             source_refs.push(fact.output_id.clone());
             source_refs.push(fact.fact_id.clone());
             source_refs.sort();
             source_refs.dedup();
             let project_partition_key = fact
                 .project_partition_key
+                .clone()
                 .unwrap_or_else(|| "__none__".to_string());
-            let text = fact.searchable_text;
-            ComposeContextBlock {
-                block_id: format!(
-                    "memory-fact:{}:{}",
-                    fact.fact_key, fact.normalized_value_hash
-                ),
-                block_type: format!("relevant_{}_fact", fact.output_kind),
-                pool: "relevant_history".to_string(),
-                subject_id: (fact.scope_kind != "thread").then_some(fact.scope_key),
-                project_partition_key,
-                level: None,
-                source_refs,
-                estimated_tokens: super::estimate_tokens(text.as_str()).saturating_add(12),
-                score_components,
-                selection_reason: format!("hybrid_fact_key:{}", fact.fact_key),
-                truncated: false,
-                text,
-            }
+            let text = fact.searchable_text.clone();
+            RecallBlock::from_fact(
+                ComposeContextBlock {
+                    block_id: format!("memory-fact:{}", fact.fact_id),
+                    block_type: format!("relevant_{}_fact", fact.output_kind),
+                    pool: "relevant_history".to_string(),
+                    subject_id: (fact.scope_kind != "thread").then(|| fact.scope_key.clone()),
+                    project_partition_key,
+                    level: None,
+                    source_refs,
+                    estimated_tokens: super::estimate_tokens(text.as_str()).saturating_add(12),
+                    score_components,
+                    selection_reason: format!("hybrid_fact_key:{}", fact.fact_key),
+                    truncated: false,
+                    text,
+                },
+                &fact,
+            )
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, String>>()?;
     blocks.sort_by(|left, right| {
         right
+            .block
             .score_components
             .get("total")
-            .partial_cmp(&left.score_components.get("total"))
+            .partial_cmp(&left.block.score_components.get("total"))
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| left.block_id.cmp(&right.block_id))
+            .then_with(|| left.block.block_id.cmp(&right.block.block_id))
     });
     Ok(blocks)
-}
-
-fn deduplicate_blocks(blocks: Vec<ComposeContextBlock>) -> (Vec<ComposeContextBlock>, usize) {
-    let mut seen_block_ids = std::collections::BTreeSet::new();
-    let mut seen_source_frontiers = std::collections::BTreeSet::new();
-    let mut seen_content = std::collections::BTreeSet::new();
-    let mut selected = Vec::new();
-    let mut dropped = 0usize;
-    for block in blocks {
-        let mut refs = block.source_refs.clone();
-        refs.sort();
-        let normalized_content = block
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        let duplicate = !seen_block_ids.insert(block.block_id.clone())
-            || (!refs.is_empty() && !seen_source_frontiers.insert(refs))
-            || !seen_content.insert(normalized_content);
-        if duplicate {
-            dropped += 1;
-        } else {
-            selected.push(block);
-        }
-    }
-    (selected, dropped)
 }
 
 pub(crate) fn thread_agent_subject_id(thread: &EngineThread) -> Option<String> {

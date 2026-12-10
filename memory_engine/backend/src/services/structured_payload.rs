@@ -573,7 +573,7 @@ pub(crate) fn deterministic_fact_id(
     Ok(format!("fact-{}", hex::encode(hasher.finalize())))
 }
 
-fn render_value(value: &serde_json::Value) -> Result<String, String> {
+pub(crate) fn render_value(value: &serde_json::Value) -> Result<String, String> {
     match value {
         serde_json::Value::String(value) => Ok(value.trim().to_string()),
         serde_json::Value::Null => Err("memory payload fact value cannot be null".to_string()),

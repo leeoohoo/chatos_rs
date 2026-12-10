@@ -26,7 +26,7 @@ const FACT_COLLECTIONS: [&str; 8] = [
 const MAX_SEARCHABLE_TEXT_BYTES: usize = 16_384;
 const LEXICAL_INDEX_REVISION: i64 = 22;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct RelevantMemoryFact {
     pub fact_id: String,
     pub output_kind: String,
@@ -35,10 +35,13 @@ pub(crate) struct RelevantMemoryFact {
     pub scope_key: String,
     pub project_partition_key: Option<String>,
     pub fact_key: String,
-    pub normalized_value_hash: String,
     pub searchable_text: String,
     pub status: String,
+    pub canonical_id: Option<String>,
+    #[sqlx(json)]
     pub source_refs: Vec<String>,
+    pub fact_value: Option<Json<serde_json::Value>>,
+    pub observed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub lexical_score: f64,
 }
@@ -57,6 +60,7 @@ struct ValidatedFact {
     fact_key: String,
     normalized_value_hash: String,
     searchable_text: String,
+    value: serde_json::Value,
     status: String,
     confidence: String,
     observed_at: Option<DateTime<Utc>>,
@@ -84,8 +88,8 @@ pub(crate) async fn project_payload(
         sqlx::query(
             "INSERT INTO engine_memory_fact_projections(tenant_id,source_id,fact_id,output_kind, \
              output_id,scope_kind,scope_key,project_partition_key,fact_key,normalized_value_hash, \
-             searchable_text,status,confidence,observed_at,source_refs) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+             searchable_text,status,confidence,observed_at,source_refs,fact_value) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
         )
         .bind(&generation.tenant_id)
         .bind(&generation.source_id)
@@ -102,6 +106,7 @@ pub(crate) async fn project_payload(
         .bind(&fact.confidence)
         .bind(fact.observed_at)
         .bind(Json(&fact.source_refs))
+        .bind(Json(&fact.value))
         .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
@@ -183,30 +188,15 @@ pub(crate) async fn search_relevant(
     if patterns.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query_as::<
-        _,
-        (
-            String,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            String,
-            String,
-            String,
-            String,
-            Json<Vec<String>>,
-            DateTime<Utc>,
-            f64,
-        ),
-    >(
+    sqlx::query_as::<_, RelevantMemoryFact>(
         "SELECT fact.fact_id,fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
-         fact.project_partition_key,fact.fact_key,fact.normalized_value_hash, \
-         fact.searchable_text,fact.status,fact.source_refs,fact.created_at, \
+         fact.project_partition_key,fact.fact_key, \
+         fact.searchable_text,fact.status,fact.source_refs,fact.fact_value,fact.observed_at,fact.created_at, \
+         dream.canonical_id, \
          GREATEST(similarity(fact.searchable_text,$7), \
            CASE WHEN fact.searchable_text ILIKE ANY($6) THEN 0.65 ELSE 0.0 END)::float8 AS lexical_score \
          FROM engine_memory_fact_projections fact \
+         LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
          WHERE fact.tenant_id=$1 AND fact.source_id=$2 \
            AND fact.status IN ('active','uncertain') \
            AND ((fact.scope_kind='thread' AND fact.scope_key=$3 \
@@ -236,41 +226,57 @@ pub(crate) async fn search_relevant(
     .bind(limit.clamp(1, 200))
     .fetch_all(db)
     .await
-    .map_err(|error| error.to_string())?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                fact_id,
-                output_kind,
-                output_id,
-                scope_kind,
-                scope_key,
-                project_partition_key,
-                fact_key,
-                normalized_value_hash,
-                searchable_text,
-                status,
-                source_refs,
-                created_at,
-                lexical_score,
-            )| RelevantMemoryFact {
-                fact_id,
-                output_kind,
-                output_id,
-                scope_kind,
-                scope_key,
-                project_partition_key,
-                fact_key,
-                normalized_value_hash,
-                searchable_text,
-                status,
-                source_refs: source_refs.0,
-                created_at,
-                lexical_score,
-            },
-        )
-        .collect())
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn list_dream_frontier(
+    db: &crate::db::Db,
+    tenant_id: &str,
+    source_id: &str,
+    subject_ids: &[String],
+) -> Result<Vec<RelevantMemoryFact>, String> {
+    sqlx::query_as::<_, RelevantMemoryFact>(
+        "WITH candidates AS ( \
+            SELECT f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
+                   f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
+                   f.fact_value,f.observed_at,f.created_at,member.canonical_id, \
+                   row_number() OVER (PARTITION BY s.scope_id,member.canonical_id \
+                       ORDER BY f.created_at DESC,f.fact_id) AS evidence_order, \
+                   CASE split_part(f.searchable_text,' ',1) \
+                       WHEN 'open_items' THEN 1 WHEN 'blockers' THEN 1 \
+                       WHEN 'constraints' THEN 2 WHEN 'stable_preferences' THEN 2 \
+                       WHEN 'decisions' THEN 3 WHEN 'completed' THEN 4 ELSE 5 END AS priority \
+              FROM engine_memory_dream_scopes s \
+              JOIN engine_memory_dream_members member \
+                ON (member.tenant_id,member.source_id,member.scope_id,member.input_revision)= \
+                   (s.tenant_id,s.source_id,s.scope_id,s.published_revision) \
+              JOIN engine_memory_fact_projections f ON (f.tenant_id,f.source_id,f.fact_id)= \
+                                                        (member.tenant_id,member.source_id,member.fact_id) \
+              JOIN engine_subject_memories m ON (m.tenant_id,m.source_id,m.id)= \
+                                                (f.tenant_id,f.source_id,f.output_id) \
+             WHERE s.tenant_id=$1 AND s.source_id=$2 AND s.scope_key=ANY($3) \
+               AND s.scope_kind IN ('project','agent') AND s.published_revision=s.input_revision \
+               AND f.output_kind='subject_memory' AND f.fact_value IS NOT NULL \
+               AND f.status IN ('active','uncertain') AND m.status='active' AND m.recall_eligible \
+               AND m.subject_id=s.scope_key \
+               AND ((s.scope_kind='project' AND m.memory_type='project_summary' \
+                         AND m.project_partition_key=s.project_partition_key) \
+                 OR (s.scope_kind='agent' AND m.memory_type='agent_memory' \
+                         AND m.generation_profile=$4)) \
+         ), ranked AS ( \
+             SELECT *,row_number() OVER (PARTITION BY scope_kind,scope_key \
+                 ORDER BY (status='active') DESC,priority,created_at DESC,fact_id) AS rank \
+             FROM candidates WHERE evidence_order=1 \
+         ) SELECT *,0.0::float8 AS lexical_score FROM ranked WHERE rank<=24 \
+           ORDER BY scope_kind DESC,rank,scope_key",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(subject_ids)
+    .bind(crate::repositories::subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE)
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) async fn verify_lexical_index_ready(db: &crate::db::Db) -> Result<(), String> {
@@ -448,6 +454,7 @@ fn validate_facts(
                 fact_key: fact_key.to_string(),
                 normalized_value_hash,
                 searchable_text,
+                value: value.clone(),
                 status: status.to_string(),
                 confidence: confidence.to_string(),
                 observed_at,

@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::repositories::control_plane;
+use crate::repositories::{control_plane, memory_dream};
 use crate::state::AppState;
 
 pub fn start(state: Arc<AppState>) {
@@ -26,6 +26,17 @@ pub fn start(state: Arc<AppState>) {
 
             if let Err(err) = control_plane::fail_stale_running_job_runs(&state.pool, 300).await {
                 warn!("[MEMORY-ENGINE-WORKER] stale job cleanup failed: {}", err);
+            }
+            if state.pressure.snapshot().level == crate::pressure::PlatformPressureLevel::Normal {
+                match memory_dream::reconcile(&state.pool).await {
+                    Ok(count) if count > 0 => {
+                        info!(count, "Published Memory Engine dream versions")
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warn!(error = %error, "Memory Engine dream reconciliation failed")
+                    }
+                }
             }
 
             state

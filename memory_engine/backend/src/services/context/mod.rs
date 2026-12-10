@@ -2,6 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 mod blocks;
+mod facts;
 mod policy;
 #[cfg(test)]
 mod tests;
