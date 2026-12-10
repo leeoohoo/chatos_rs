@@ -18,7 +18,7 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
   --bin memory_engine dream_compose_replay -- --ignored --nocapture --test-threads=1
 ```
 
-候选回放可以设置 `MEMORY_ENGINE_REPLAY_BASELINE_P95_MS`，以相同环境中的基线热态 P95 校验 10% 的预算。回放会写入虚构夹具，仅接受本地数据库地址。
+候选回放可分别设置 `MEMORY_ENGINE_REPLAY_BASELINE_P95_MS` 和 `MEMORY_ENGINE_REPLAY_BASELINE_COLD_P95_MS`，用相同环境中的基线 P95 校验热态及首轮的 10% 延迟预算。回放会写入虚构夹具，仅接受本地数据库地址。
 
 ## 2026-12-10 本地结果
 
@@ -39,6 +39,19 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 并发回放可设 `MEMORY_ENGINE_REPLAY_CONCURRENCY=8`。复测给基线和候选写入相同的词法投影，候选额外保存结构化事实值。在两个干净数据库、每侧 400 次热态查询的复测中，重复事实估算 token 从 7,800 降到 0，关键事实命中两侧均为 400，隔离标记命中两侧均为 0。热态 P95 从 14.15 ms 变为 13.63 ms，首轮 P95 从 27.10 ms 变为 32.44 ms。
 
 `dream-production-overlap.sql` 在只读事务里抽取最近 40 条有效项目派生关系，输出聚合数。最后一次运行比较了 462 条字符串事实，找到 42 对有引用的高相似候选，其中 3 对满足相同事实键、值、类别、相容时间和单来源引用。生产数据库迁移仍为 29，真实语义判定需用已标注候选和冻结模型答复复放。
+
+## 事实文档查询剖析
+
+限定召回文档 ID 后再查事实与归并标注。在本地 PostgreSQL 18 的相同虚构夹具上启用 `pg_stat_statements.track_planning`，每组回放有 560 次事实文档查询。规划从 572 次、累计 1,513 ms 降至 72 次、累计 233 ms，执行时间从 179 ms 变为 212 ms。
+
+关闭规划采样，各用干净数据库交替回放三组，每组首轮 40 次、热态 400 次，查询并发为 8。
+
+| P95 | 基线三组 | 候选三组 |
+| --- | --- | --- |
+| 热态 | 34.23 / 34.26 / 31.50 ms | 30.27 / 25.67 / 22.91 ms |
+| 首轮 | 41.73 / 41.54 / 41.49 ms | 82.46 / 86.47 / 54.75 ms |
+
+在另一套本地实例上停用规划采样后复跑三组，热态 P95 的三组中位数从 13.85 ms 降至 11.35 ms，首轮从 23.47 ms 升至 31.43 ms。各候选组关键事实命中 400 次、重复事实估算 token 为 0、隔离标记命中为 0。首轮延迟高于 10% 的预算，仍需验证。
 
 ## 其他回归
 

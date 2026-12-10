@@ -272,6 +272,12 @@ async fn dream_compose_replay() {
             "compose p95 increased by more than 10%"
         );
     }
+    if let Ok(ms) = std::env::var("MEMORY_ENGINE_REPLAY_BASELINE_COLD_P95_MS") {
+        assert!(
+            cold_p95 <= ms.parse::<f64>().unwrap() * 1.10,
+            "first-round compose p95 increased by more than 10%"
+        );
+    }
 }
 
 struct ReplayFact<'a> {
