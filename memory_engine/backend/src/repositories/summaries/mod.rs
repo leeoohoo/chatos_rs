@@ -98,8 +98,6 @@ pub(crate) use test_support::{insert_test_summary, insert_test_thread_summary};
 #[allow(unused_imports)]
 pub use writes::{delete_thread_summary, delete_thread_summary_in_tx};
 
-#[allow(unused_imports)]
-pub(crate) use queries::context_frontier;
 #[cfg(test)]
 pub use queries::list_latest_thread_summaries_at_level_for_project;
 

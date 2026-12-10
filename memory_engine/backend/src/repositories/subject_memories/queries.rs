@@ -34,29 +34,6 @@ pub async fn list_subject_memories(
     )
 }
 
-pub(crate) async fn context_frontier(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    subjects: &[String],
-    recent_project_limit: i64,
-) -> Result<Vec<(String, EngineSubjectMemory)>, String> {
-    sqlx::query_as::<_, (String, Json<EngineSubjectMemory>)>(include_str!("context_frontier.sql"))
-        .bind(tenant_id)
-        .bind(source_id)
-        .bind(subjects)
-        .bind(crate::repositories::subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE)
-        .bind(recent_project_limit)
-        .fetch_all(db)
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|(lane, data)| (lane, data.0))
-                .collect()
-        })
-        .map_err(|error| error.to_string())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn query_subject_memories(
     db: &Db,

@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 
+use sqlx::types::Json;
+
 use crate::db::Db;
 use crate::models::{
     ComposeContextBlock, ComposeContextRequest, EngineSubjectMemory, EngineSummary, EngineThread,
 };
-use crate::repositories::{memory_facts, subject_memories, subject_memory_scopes, summaries};
+use crate::repositories::{memory_facts, subject_memory_scopes};
 
-use super::facts::{AcceptedFacts, RecallBlock};
+use super::facts::{render_recall_documents, AcceptedFacts, RecallBlock, RecallDocument};
 use super::policy::ResolvedComposeContextPolicy;
 
 const RECENT_THREAD_LEVEL0_SUMMARY_LIMIT: i64 = 2;
@@ -35,22 +37,14 @@ pub(crate) async fn build_context_blocks(
     let tenant_id = request.tenant_id.as_str();
     let source_id = request.source_id.as_str();
     let ((mut candidates, summary_count), dream_frontier, relevant_candidates, mut preferred) = tokio::try_join!(
-        async {
-            let ((mut blocks, count), subject_blocks) = tokio::try_join!(
-                load_thread_summary_blocks(
-                    db,
-                    tenant_id,
-                    source_id,
-                    &thread.id,
-                    context_project_subject_id
-                ),
-                load_subject_memory_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
-            )?;
-            blocks.extend(subject_blocks);
-            super::facts::render_recall_documents(db, tenant_id, source_id, blocks)
-                .await
-                .map(|documents| (documents, count))
-        },
+        load_frontier_blocks(
+            db,
+            tenant_id,
+            source_id,
+            &thread.id,
+            context_project_subject_id,
+            subject_memory_subject_ids
+        ),
         load_dream_frontier_blocks(db, tenant_id, source_id, subject_memory_subject_ids),
         load_relevant_history_blocks(
             db,
@@ -544,45 +538,80 @@ pub(crate) fn format_subject_memory(item: EngineSubjectMemory) -> String {
     )
 }
 
-async fn load_thread_summary_blocks(
+#[derive(sqlx::FromRow)]
+struct FrontierDocument {
+    lane: String,
+    data: Json<serde_json::Value>,
+    visible: bool,
+    #[sqlx(flatten)]
+    recall: RecallDocument,
+}
+
+pub(super) async fn load_frontier_blocks(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
     thread_id: &str,
     context_project_subject_id: Option<&str>,
-) -> Result<(Vec<ComposeContextBlock>, usize), String> {
+    subject_ids: &[String],
+) -> Result<(Vec<RecallBlock>, usize), String> {
     let partition = context_project_subject_id.unwrap_or("__none__");
-    let (level0_rows, top_summary) = summaries::context_frontier(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        partition,
-        RECENT_THREAD_LEVEL0_SUMMARY_LIMIT,
-    )
-    .await?;
+    let rows = sqlx::query_as::<_, FrontierDocument>(include_str!("recall_frontier.sql"))
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(thread_id)
+        .bind(partition)
+        .bind(RECENT_THREAD_LEVEL0_SUMMARY_LIMIT)
+        .bind(subject_ids)
+        .bind(subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE)
+        .bind(RECENT_PROJECT_MEMORY_LIMIT)
+        .fetch_all(db)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let mut level0_rows = Vec::new();
+    let mut top_summary = None;
+    let mut thread_documents = Vec::new();
+    let mut subject_rows = Vec::new();
+    let mut subject_documents = Vec::new();
+    for row in rows {
+        match row.lane.as_str() {
+            "thread_recent" | "thread_rollup" => {
+                let summary = crate::repositories::postgres::decode(row.data)?;
+                if row.lane == "thread_recent" {
+                    level0_rows.push(summary);
+                } else {
+                    top_summary = Some(summary);
+                }
+                if row.visible {
+                    thread_documents.push(row.recall);
+                }
+            }
+            "agent" | "recent" | "rollup" => {
+                let memory = crate::repositories::postgres::decode(row.data)?;
+                subject_rows.push((row.lane, memory));
+                if row.visible {
+                    subject_documents.push(row.recall);
+                }
+            }
+            _ => return Err("invalid memory frontier lane".to_owned()),
+        }
+    }
     let (mut blocks, count) = build_thread_summary_blocks(level0_rows, top_summary);
     for block in &mut blocks {
         block.project_partition_key = partition.to_string();
     }
-    Ok((blocks, count))
+    let mut frontier = render_recall_documents(blocks, &thread_documents)?;
+    frontier.extend(render_recall_documents(
+        build_subject_memory_blocks(subject_rows),
+        &subject_documents,
+    )?);
+    Ok((frontier, count))
 }
 
-async fn load_subject_memory_blocks(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    subject_ids: &[String],
-) -> Result<Vec<ComposeContextBlock>, String> {
-    let rows = subject_memories::context_frontier(
-        db,
-        tenant_id,
-        source_id,
-        subject_ids,
-        RECENT_PROJECT_MEMORY_LIMIT,
-    )
-    .await?;
-
+fn build_subject_memory_blocks(
+    rows: Vec<(String, EngineSubjectMemory)>,
+) -> Vec<ComposeContextBlock> {
     let mut blocks = Vec::new();
     let mut rows = rows.into_iter().peekable();
     while let Some((lane, memory)) = rows.next() {
@@ -646,5 +675,5 @@ async fn load_subject_memory_blocks(
         ));
     }
 
-    Ok(blocks)
+    blocks
 }

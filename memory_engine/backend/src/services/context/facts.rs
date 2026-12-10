@@ -7,11 +7,10 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::db::Db;
 use crate::models::{structured_payload, ComposeContextBlock};
 
 #[derive(sqlx::FromRow)]
-struct RecallDocument {
+pub(super) struct RecallDocument {
     id: String,
     payload_schema: Option<String>,
     current_goal: Option<String>,
@@ -276,26 +275,10 @@ impl RecallBlock {
 
 /// Render previously selected documents using current fact eligibility. Legacy
 /// documents have no individual fact lifecycle and retain their stored text.
-pub(super) async fn render_recall_documents(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
+pub(super) fn render_recall_documents(
     blocks: Vec<ComposeContextBlock>,
+    documents: &[RecallDocument],
 ) -> Result<Vec<RecallBlock>, String> {
-    let ids: Vec<&str> = blocks
-        .iter()
-        .flat_map(|block| block.source_refs.iter().map(String::as_str))
-        .collect();
-    if ids.is_empty() {
-        return Ok(blocks.into_iter().map(RecallBlock::unchanged).collect());
-    }
-    let documents = sqlx::query_as::<_, RecallDocument>(include_str!("recall_documents.sql"))
-        .bind(tenant_id)
-        .bind(source_id)
-        .bind(ids)
-        .fetch_all(db)
-        .await
-        .map_err(|error| error.to_string())?;
     let by_id: HashMap<&str, &RecallDocument> =
         documents.iter().map(|doc| (doc.id.as_str(), doc)).collect();
     blocks
@@ -575,6 +558,23 @@ mod tests {
         )
         .await
         .unwrap();
+        let foreign = crate::repositories::subject_memories::insert_test_subject_memory(
+            &pool,
+            "project:foreign",
+            "same-id",
+            serde_json::from_value(json!({
+                "id": output.id,
+                "tenant_id": tenant,
+                "source_id": source,
+                "memory_type": "project_summary",
+                "text": "FOREIGN PROJECT",
+                "level": 0,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign.id, output.id);
         sqlx::query(
             "UPDATE engine_summaries SET payload_schema=$4,structured_payload=$5 \
              WHERE tenant_id=$1 AND source_id=$2 AND id=$3",
@@ -611,19 +611,17 @@ mod tests {
             .await
             .unwrap();
         }
-        let blocks = render_recall_documents(
+        let (blocks, count) = super::super::blocks::load_frontier_blocks(
             &pool,
             &tenant,
             source,
-            vec![ComposeContextBlock {
-                source_refs: vec![output.id],
-                project_partition_key: "project:one".to_owned(),
-                text: "OLD CASE".to_owned(),
-                ..Default::default()
-            }],
+            thread,
+            Some("project:one"),
+            &["project:one".to_owned()],
         )
         .await
         .unwrap();
+        assert_eq!(count, 1);
         let (block, ..) = blocks
             .into_iter()
             .next()

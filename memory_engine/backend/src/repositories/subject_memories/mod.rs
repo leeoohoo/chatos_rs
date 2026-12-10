@@ -3,7 +3,6 @@
 
 pub(crate) mod common;
 #[allow(unused_imports)]
-pub(crate) use queries::context_frontier;
 mod queries;
 mod status;
 #[cfg(test)]

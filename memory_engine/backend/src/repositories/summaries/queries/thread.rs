@@ -92,43 +92,6 @@ pub async fn list_latest_thread_summaries_at_level_for_project(
     fetch(db, q).await
 }
 
-pub(crate) async fn context_frontier(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    thread_id: &str,
-    partition: &str,
-    recent_limit: i64,
-) -> Result<(Vec<EngineSummary>, Option<EngineSummary>), String> {
-    let rows = sqlx::query_as::<_, (bool, Json<EngineSummary>)>(
-        "WITH eligible AS NOT MATERIALIZED ( \
-             SELECT data,level,created_at,id FROM engine_summaries \
-              WHERE (tenant_id,source_id,thread_id,project_partition_key)=($1,$2,$3,$4) \
-                AND summary_type='thread_incremental' AND status='done' AND recall_eligible \
-                AND engine_memory_recall_document_visible(tenant_id,source_id,'thread_summary',id) \
-         ) (SELECT true,data FROM eligible WHERE level>0 ORDER BY level DESC,created_at DESC,id DESC LIMIT 1) \
-         UNION ALL (SELECT false,data FROM eligible WHERE level=0 ORDER BY created_at DESC,id DESC LIMIT $5)",
-    )
-    .bind(tenant_id)
-    .bind(source_id)
-    .bind(thread_id)
-    .bind(partition)
-    .bind(recent_limit)
-    .fetch_all(db)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut recent = Vec::new();
-    let mut rollup = None;
-    for (is_rollup, Json(summary)) in rows {
-        if is_rollup {
-            rollup = Some(summary);
-        } else {
-            recent.push(summary);
-        }
-    }
-    Ok((recent, rollup))
-}
-
 pub async fn list_thread_summaries(
     db: &Db,
     values: ListSummariesQuery<'_>,

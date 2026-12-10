@@ -17,7 +17,5 @@ pub use rollups::{
 pub use thread::list_latest_thread_summary_frontier;
 pub use thread::{get_summary_by_id, list_thread_summaries};
 
-#[allow(unused_imports)]
-pub(crate) use thread::context_frontier;
 #[cfg(test)]
 pub use thread::list_latest_thread_summaries_at_level_for_project;
