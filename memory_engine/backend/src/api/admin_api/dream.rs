@@ -40,6 +40,7 @@ pub struct DreamScopeRow {
     paused: bool,
     consecutive_failures: i32,
     ready_at: DateTime<Utc>,
+    pending_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -48,6 +49,7 @@ pub struct DreamVersionRow {
     policy_revision: String,
     input_count: i32,
     merged_count: i32,
+    pending_since: Option<DateTime<Utc>>,
     published_at: DateTime<Utc>,
     adjudication_status: String,
     adjudication_attempt: i32,
@@ -61,9 +63,9 @@ pub async fn list_dream_scopes(
     require_scope(&auth, &query.tenant_id, &query.source_id)?;
     sqlx::query_as(
         "SELECT scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
-                published_revision,paused,consecutive_failures,ready_at \
+                published_revision,paused,consecutive_failures,ready_at,pending_since \
            FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 \
-          ORDER BY (published_revision IS DISTINCT FROM input_revision) DESC,scope_id LIMIT $3",
+          ORDER BY (published_revision IS DISTINCT FROM input_revision) DESC,pending_since NULLS LAST,scope_id LIMIT $3",
     )
     .bind(query.tenant_id.trim())
     .bind(query.source_id.trim())
@@ -82,7 +84,7 @@ pub async fn list_dream_versions(
 ) -> Result<Json<Vec<DreamVersionRow>>, (StatusCode, String)> {
     require_scope(&auth, &query.tenant_id, &query.source_id)?;
     sqlx::query_as(
-        "SELECT input_revision,policy_revision,input_count,merged_count,published_at,adjudication_status,adjudication_attempt \
+        "SELECT input_revision,policy_revision,input_count,merged_count,pending_since,published_at,adjudication_status,adjudication_attempt \
            FROM engine_memory_dream_versions WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
           ORDER BY input_revision DESC LIMIT $4",
     )
@@ -176,7 +178,7 @@ async fn operate(
     let mut tx = db.begin().await.map_err(internal_error)?;
     let before = sqlx::query_as::<_, DreamScopeRow>(
         "SELECT scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
-                published_revision,paused,consecutive_failures,ready_at \
+                published_revision,paused,consecutive_failures,ready_at,pending_since \
            FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
             FOR UPDATE",
     )
@@ -214,7 +216,7 @@ async fn operate(
                 lease_token=NULL,lease_expires_at=NULL,ready_at=now(),consecutive_failures=0 \
           WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
           RETURNING scope_id,scope_kind,scope_key,project_partition_key,input_revision, \
-                    published_revision,paused,consecutive_failures,ready_at",
+                    published_revision,paused,consecutive_failures,ready_at,pending_since",
     )
     .bind(tenant)
     .bind(source)

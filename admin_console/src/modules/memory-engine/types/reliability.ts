@@ -17,6 +17,7 @@ export type DreamScope = {
   paused: boolean;
   consecutive_failures: number;
   ready_at: string;
+  pending_since: string | null;
 };
 
 export type DreamVersion = {
@@ -24,6 +25,7 @@ export type DreamVersion = {
   policy_revision: string;
   input_count: number;
   merged_count: number;
+  pending_since: string | null;
   published_at: string;
   adjudication_status: 'pending' | 'ready' | 'running' | 'done' | 'failed';
   adjudication_attempt: number;

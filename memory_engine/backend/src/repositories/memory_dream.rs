@@ -100,9 +100,10 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
               FROM scoped_facts \
          ), version AS ( \
             INSERT INTO engine_memory_dream_versions(tenant_id,source_id,scope_id,input_revision, \
-                                                    policy_revision,input_count,merged_count) \
+                                                    policy_revision,input_count,merged_count,pending_since) \
             SELECT scope.tenant_id,scope.source_id,$1,$2,$3, \
-                   (SELECT count(*) FROM groups),(SELECT count(*) FROM groups WHERE anchor<>fact_id) \
+                   (SELECT count(*) FROM groups),(SELECT count(*) FROM groups WHERE anchor<>fact_id), \
+                   scope.pending_since \
               FROM engine_memory_dream_scopes scope WHERE scope.scope_id=$1 \
             RETURNING tenant_id,source_id,scope_id,input_revision \
          ) INSERT INTO engine_memory_dream_members(tenant_id,source_id,scope_id,input_revision,fact_id,canonical_id) \
@@ -176,6 +177,62 @@ pub(crate) mod tests {
         .fetch_one(db)
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn queue_age_tracks_unpublished_work_across_retries_and_new_input() {
+        let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
+            return;
+        };
+        let db = Db::connect(&url).await.unwrap();
+        let tenant = format!("dream-age-{}", Uuid::new_v4());
+        let enqueue = || {
+            sqlx::query(
+                "SELECT engine_memory_dream_enqueue('thread',$1,'test','thread','__none__')",
+            )
+            .bind(&tenant)
+            .execute(&db)
+        };
+        let read_queue = || {
+            sqlx::query_as::<
+                _,
+                (
+                    Option<chrono::DateTime<chrono::Utc>>,
+                    chrono::DateTime<chrono::Utc>,
+                ),
+            >(
+                "SELECT pending_since,ready_at FROM engine_memory_dream_scopes WHERE tenant_id=$1"
+            )
+            .bind(&tenant)
+            .fetch_one(&db)
+        };
+
+        enqueue().await.unwrap();
+        let (original, ready_at) = read_queue().await.unwrap();
+        assert!(original.is_some());
+        let first = lease(&db, &tenant).await;
+        release(&db, &first, true).await.unwrap();
+        let (during_retry, next_retry) = read_queue().await.unwrap();
+        assert_eq!(during_retry, original);
+        assert!(next_retry > ready_at);
+        enqueue().await.unwrap();
+        assert_eq!(read_queue().await.unwrap().0, original);
+
+        let second = lease(&db, &tenant).await;
+        assert!(publish(&db, &second).await.unwrap());
+        assert_eq!(read_queue().await.unwrap().0, None);
+        let published = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT pending_since FROM engine_memory_dream_versions WHERE scope_id=$1 AND input_revision=$2",
+        )
+        .bind(second.scope_id)
+        .bind(second.input_revision)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(published, original);
+
+        enqueue().await.unwrap();
+        assert!(read_queue().await.unwrap().0 > original);
     }
 
     pub(crate) async fn published_dream_fixture(db: &Db) -> (ComposeContextRequest, i64, String) {

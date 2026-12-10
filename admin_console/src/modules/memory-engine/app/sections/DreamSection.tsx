@@ -43,6 +43,15 @@ function renderValue(value: unknown) {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
+function renderQueueAge(start: string | null, end = Date.now()) {
+  if (!start) return '—';
+  const seconds = Math.max(0, Math.floor((end - Date.parse(start)) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+}
+
 function reviewOptions(pair: DreamReviewPair) {
   const operations: DreamReviewOperation[] = ['equivalent', 'distinct'];
   if (pair.left_scope === pair.right_scope) {
@@ -183,6 +192,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
       { title: '项目', dataIndex: 'project_partition_key' },
       { title: '输入版本', dataIndex: 'input_revision', width: 100 },
       { title: '发布版本', dataIndex: 'published_revision', width: 100, render: (value) => value ?? '未发布' },
+      { title: '已等待', width: 125, render: (_value, row) => renderQueueAge(row.pending_since) },
       { title: '状态', width: 110, render: (_value, row) => row.paused
         ? <Tag>已暂停</Tag>
         : row.published_revision === row.input_revision
@@ -205,6 +215,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
         { title: '事实数', dataIndex: 'input_count' },
         { title: '归并数', dataIndex: 'merged_count' },
         { title: '语义比较', dataIndex: 'adjudication_status', render: (value: DreamVersion['adjudication_status']) => adjudicationLabels[value] },
+        { title: '整理等待时间', render: (_value, row) => renderQueueAge(row.pending_since, Date.parse(row.published_at)) },
         { title: '发布时间', dataIndex: 'published_at' },
       ]} />
       <Space wrap>

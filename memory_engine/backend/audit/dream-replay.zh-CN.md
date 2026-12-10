@@ -108,6 +108,8 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 
 另外分别运行 `history_repair_quarantines_untrusted_outputs_and_restores_partition_backlog` 和 `rebuild_rearm_preserves_attempt_history_and_resets_retry_budget`。关系复核、版本争抢、历史状态、原文保留、跨范围召回、独立证据和擦除回归均包含在后端测试中。
 
+后台整理列表显示从范围首次进入待整理状态开始的等待时间，发布版本保留这次开始时间。`queue_age_tracks_unpublished_work_across_retries_and_new_input` 验证等待时间能跨失败重试和后续事实写入保留，发布后清空，范围下一次进入待整理时重新计时。迁移前的排队开始时间显示为空，因为原表只有下次可尝试的时间。
+
 `compose_reads_published_dream_states_and_conflicts_until_erasure` 通过生产使用的 compose 函数检查整理结果。三个派生事实对应两次有效观察，召回保留两次观察和三条来源引用。发布状态变更后，默认召回只带当前状态，按时间查阅仍能读取旧状态。冲突双方同时出现并标明尚未裁决。擦除后该会话的召回被拒绝。
 
 `forgetting_project_fact_preserves_provably_independent_evidence` 从生成提交写入会话摘要及项目派生事实，再从项目视角遗忘一条事实。它用无查询词的 compose 检查会话和项目的剩余事实，以及撤回前后召回版本的变化。它还检查生成输入是否已退出、原文是否仍能从授权历史读取，以及父摘要有两条匹配且其中一条引用缺失时是否停用相关输入。用含 71 条原始记录、31 条事实投影和 63 个召回版本的本地迁移 46 快照升级到 47，原始记录和投影数量一致，63 个版本均递增。
