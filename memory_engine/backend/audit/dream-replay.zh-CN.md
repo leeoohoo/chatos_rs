@@ -96,7 +96,11 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 
 ## 语义判定评测
 
-评测文件用 JSON 数组保存批次。每个批次包含 `pairs`、`model_response` 和 `expected`。候选与模型答复沿用后台判定协议，`expected` 为与候选顺序一致的人工标签。标签可用 `equivalent`、`left_superseded`、`right_superseded`、`conflict`、`distinct` 和 `review`。脱敏时对同一事实、输出和证据使用一致的替代 ID，保留决定时序、数量、否定和适用范围的文字。
+`dream-production-reference-labels.sql` 从生产历史的派生关系和原始记录覆盖生成可核实的参考判定。单一、完整覆盖的来源观察被逐字派生时判为等价。相同完成结果能分别追溯到不同工具调用及观测时间时判为独立事件。来源有歧义或覆盖缺失的候选保持待核实。脚本在有时限的只读事务中运行，输出匿名案例编号和证据类型。
+
+迁移 29 的生产库抽查 100 条有效派生关系得到 818 对候选，其中 5 对可核实为等价，813 对依据现有规则待核实。这是参考判定覆盖率。模型表现需要把候选与开发环境生成的冻结答复对照后计算。隔离数据库中的同事件复述及不同工具调用夹具各生成 1 条对应参考判定。撤掉派生事实对应的原始引用后，两个参考判定都退出结果。
+
+评测文件用 JSON 数组保存批次。每个批次包含 `pairs`、`model_response` 和 `expected`。`expected` 是与候选顺序一致的证据参考判定。标签可用 `equivalent`、`left_superseded`、`right_superseded`、`conflict`、`distinct` 和 `review`。脱敏时对同一事实、输出和证据使用一致的替代 ID，保留决定时序、数量、否定和适用范围的文字。
 
 评测重放冻结答复，使用实际发布前的判定逻辑，并统计误并、漏并和转人工复核数量。脚本读取本地文件，评测期间无模型调用。
 
