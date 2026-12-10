@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Required Notice: Copyright (c) 2025 AI Chat Team
 
-"""Prepare and verify frozen answers for the synthetic compose replay."""
+"""Prepare and verify frozen answers for compose replays."""
 
 import argparse
 from datetime import datetime, timezone
@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 SUITE = "dream-answer-replay-v1"
+REFERENCE_SUITE = "dream-reference-answer-replay-v1"
 INSTRUCTIONS = (
     "Answer the final user message as their Agent, using only the supplied Memory Engine context. "
     "For a historical question use the requested time. Separate independent events from repeated reports. "
@@ -64,26 +65,43 @@ def write_private(path, data):
 
 def load_arm(path, arm):
     data = json.loads(read(path))
-    cases = {case["id"]: case["input"] for case in data["cases"]}
-    if data["suite"] != SUITE or data["implementation"] != arm or len(data["cases"]) != len(EXPECTED) or cases.keys() != EXPECTED.keys():
+    cases = {case["id"]: case for case in data["cases"]}
+    suite = data["suite"]
+    if data["implementation"] != arm or not cases or len(data["cases"]) != len(cases):
         raise ValueError(f"unexpected replay input for {arm}")
-    if any(not items or items[-1]["role"] != "user" for items in cases.values()):
+    if suite == SUITE and cases.keys() != EXPECTED.keys():
+        raise ValueError(f"unexpected synthetic cases for {arm}")
+    if suite == REFERENCE_SUITE:
+        for case in cases.values():
+            if not case["id"].startswith("independent-") or len(utc_times(case["expected_times"])) != 2:
+                raise ValueError(f"invalid independent invocation reference for {arm}")
+    elif suite != SUITE:
+        raise ValueError(f"unexpected replay suite {suite}")
+    if any(not case["input"] or case["input"][-1]["role"] != "user" for case in cases.values()):
         raise ValueError(f"a {arm} case does not end with the user message")
-    return cases
+    return suite, cases
 
 
 def prepare(baseline_path, dream_path):
-    baseline = load_arm(baseline_path, "baseline")
-    dream = load_arm(dream_path, "dream")
+    suite, baseline = load_arm(baseline_path, "baseline")
+    dream_suite, dream = load_arm(dream_path, "dream")
+    if suite != dream_suite or baseline.keys() != dream.keys():
+        raise ValueError("replay arms must use the same suite and cases")
     requests = []
-    for ordinal, case in enumerate(EXPECTED):
-        if baseline[case][-1] != dream[case][-1]:
+    reference_times = {}
+    for ordinal, case in enumerate(EXPECTED if suite == SUITE else baseline):
+        if baseline[case]["input"][-1] != dream[case]["input"][-1]:
             raise ValueError(f"user question differs between arms: {case}")
+        if suite == REFERENCE_SUITE:
+            if baseline[case]["expected_times"] != dream[case]["expected_times"]:
+                raise ValueError(f"reference evidence differs between arms: {case}")
+            reference_times[case] = baseline[case]["expected_times"]
         for arm in (("baseline", "dream") if ordinal % 2 == 0 else ("dream", "baseline")):
-            items = (baseline if arm == "baseline" else dream)[case]
+            items = (baseline if arm == "baseline" else dream)[case]["input"]
             request_digest = digest({"instructions": INSTRUCTIONS, "format": FORMAT, "input": items})
             requests.append({"arm": arm, "id": case, "input": items, "request_digest": request_digest})
-    return {"suite": SUITE, "instructions": INSTRUCTIONS, "format": FORMAT, "requests": requests,
+    return {"suite": suite, "instructions": INSTRUCTIONS, "format": FORMAT, "requests": requests,
+            "reference_times": reference_times,
             "capture_contract": {
                 "fields": ["arm", "id", "provider", "model", "capability_revision", "request_digest",
                            "response_digest", "response"],
@@ -93,7 +111,14 @@ def prepare(baseline_path, dream_path):
             }}
 
 
-def score(case, answer):
+def utc_times(values):
+    times = [datetime.fromisoformat(at.replace("Z", "+00:00")) for at in values]
+    if any(at.tzinfo is None for at in times):
+        raise ValueError("observation times must include offsets")
+    return {at.astimezone(timezone.utc).replace(microsecond=0) for at in times}
+
+
+def score(case, answer, reference_times):
     if set(answer) != set(FORMAT["schema"]["required"]):
         raise ValueError(f"unexpected answer shape for {case}")
     if not isinstance(answer["answer"], str) or not answer["answer"].strip():
@@ -103,19 +128,17 @@ def score(case, answer):
             or any(not isinstance(answer[key], list) or any(not isinstance(item, str) for item in answer[key])
                    for key in ("times_utc", "evidence"))):
         raise ValueError(f"invalid structured Agent answer for {case}")
-    if answer["result"] != EXPECTED[case]:
+    if answer["result"] != EXPECTED.get(case, "reported_runs"):
         return False
     text = answer["answer"].lower()
-    if case == "same-result-runs":
-        expected_times = {"2026-12-10T01:00:00+00:00", "2026-12-10T02:00:00+00:00"}
+    if case == "same-result-runs" or case in reference_times:
+        expected_times = reference_times.get(case, ["2026-12-10T01:00:00Z", "2026-12-10T02:00:00Z"])
         try:
-            reported = [datetime.fromisoformat(at.replace("Z", "+00:00")) for at in answer["times_utc"]]
+            matches = utc_times(answer["times_utc"]) == utc_times(expected_times)
         except ValueError:
             return False
-        return (answer["run_count"] == 2 and len(reported) == 2
-                and all(at.tzinfo is not None for at in reported)
-                and {at.astimezone(timezone.utc).isoformat() for at in reported} == expected_times
-                and ("two" in text or "2" in text))
+        return (answer["run_count"] == 2 and len(answer["times_utc"]) == 2 and matches
+                and any(count in text for count in ("two", "2 次", "2次", "两次", "二次", "2 independent")))
     if case == "critical-handoff":
         return "certification" in text
     if case == "current-release":
@@ -141,7 +164,7 @@ def verify(packet, captures):
                 or frozen["response_digest"] != digest(frozen["response"])):
             raise ValueError(f"frozen request or response digest mismatch for {arm}/{case}")
         models.add((frozen["provider"], frozen["model"], frozen["capability_revision"]))
-        evaluations[arm][case] = score(case, frozen["response"])
+        evaluations[arm][case] = score(case, frozen["response"], packet["reference_times"])
     if len(models) != 1 or not all(next(iter(models))):
         raise ValueError("both arms must use the same configured model and capability version")
     provider, model, capability = next(iter(models))
@@ -166,7 +189,7 @@ def main():
         return
     result = verify(packet, json.loads(read(args.captures)))
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if result["passed"]["dream"] != len(EXPECTED):
+    if result["passed"]["dream"] != len(packet["requests"]) // 2:
         raise SystemExit(1)
 
 
