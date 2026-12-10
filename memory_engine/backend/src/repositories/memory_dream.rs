@@ -115,6 +115,12 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
     .bind(POLICY_REVISION)
     .execute(&mut *tx)
     .await?;
+    sqlx::query(include_str!("memory_dream_agent_support.sql"))
+        .bind(lease.scope_id)
+        .bind(lease.input_revision)
+        .bind(super::subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "UPDATE engine_memory_dream_scopes SET published_revision=$2,lease_token=NULL, \
                 lease_expires_at=NULL,consecutive_failures=0 WHERE scope_id=$1",

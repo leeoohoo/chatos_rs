@@ -161,7 +161,7 @@ async fn claimed_generation(
     .expect("subject memory generation claim")
 }
 
-async fn claimed_final_generation(
+pub(super) async fn claimed_final_generation(
     pool: &crate::db::Db,
     tenant: &str,
     source: &str,
@@ -245,7 +245,7 @@ async fn claimed_final_generation(
     .expect("finalization generation claim")
 }
 
-fn successful_job_result(input_count: usize) -> crate::models::FinishEngineJobRunRequest {
+pub(super) fn successful_job_result(input_count: usize) -> crate::models::FinishEngineJobRunRequest {
     crate::models::FinishEngineJobRunRequest {
         status: "done".to_string(),
         input_count: input_count as i64,

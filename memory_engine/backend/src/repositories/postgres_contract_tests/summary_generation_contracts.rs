@@ -67,7 +67,7 @@ async fn claimed_generation(
     subject: &str,
     suffix: &str,
     (kind, profile): (&str, &str),
-    input_manifest: Option<serde_json::Value>,
+    inputs: Option<(&str, serde_json::Value)>,
 ) -> GenerationCommit {
     let job_id = format!("summary-generation-job-{suffix}");
     sqlx::query(
@@ -83,7 +83,8 @@ async fn claimed_generation(
     .execute(pool)
     .await
     .expect("create summary generation job");
-    let input_manifest = input_manifest.unwrap_or_else(|| manifest(&format!("record-{suffix}")));
+    let (partition, input_manifest) =
+        inputs.unwrap_or_else(|| (PARTITION, manifest(&format!("record-{suffix}"))));
     let config_snapshot = config(profile);
     let input_digest = format!("sha256:{}", "a".repeat(64));
     let prepared = crate::repositories::generation_commits::prepare_generation(
@@ -101,7 +102,7 @@ async fn claimed_generation(
             input_digest: &input_digest,
             input_manifest: &input_manifest,
             config_snapshot: &config_snapshot,
-            project_partition_key: Some(PARTITION),
+            project_partition_key: Some(partition),
         },
     )
     .await
@@ -232,7 +233,7 @@ async fn explicit_memory_controls_survive_retry_and_withdraw_derived_recall() {
         &subject,
         &suffix,
         ("thread_summary", PROFILE),
-        Some(input),
+        Some((PARTITION, input)),
     )
     .await;
     let mut output = output(
@@ -1456,4 +1457,180 @@ async fn thread_rollup_final_commit_atomically_marks_sources_releases_claim_and_
     assert!(!frontier
         .iter()
         .any(|summary| summary.id == source_summary.id));
+}
+
+#[tokio::test]
+async fn agent_experience_requires_independent_eligible_observations() {
+    use super::subject_memory_generation_contracts::{
+        claimed_final_generation, successful_job_result,
+    };
+    use crate::models::structured_payload::{self, GeneratedPayloadScope};
+    use crate::repositories::generation_output_commits::{
+        commit_subject_memory_generation_final, commit_thread_summary_generation,
+        SubjectMemoryGenerationFinalization, SubjectMemoryGenerationOutput,
+        SubjectMemoryGenerationSources,
+    };
+    use crate::repositories::{memory_dream, memory_facts, subject_memory_scopes};
+
+    let Some(pool) = pool().await else { return };
+    let suffix = Uuid::new_v4().to_string();
+    let tenant = format!("experience-{suffix}");
+    let source = "contract";
+    let agent = format!("agent:{suffix}");
+    let preference = "Publish the reproducible check before reporting a fix";
+    let mut summary_ids = Vec::new();
+    let observations = [
+        ("thread-a", PARTITION, "event-a"),
+        ("thread-replay", PARTITION, "event-a"),
+        ("thread-b", "project:beta", "event-b"),
+    ];
+    for (ordinal, (thread_id, partition, event)) in observations.into_iter().enumerate() {
+        let label = format!("{suffix}-{ordinal}");
+        let record = format!("record-{label}");
+        thread(&pool, &tenant, source, thread_id, &agent).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO engine_records(tenant_id,source_id,id,thread_id,role,record_type,summary_status, \
+                created_at,data,project_partition_key) VALUES($1,$2,$3,$4,'user','message','pending',now(),$5,$6)",
+        )
+        .bind(&tenant).bind(source).bind(&record).bind(thread_id)
+        .bind(sqlx::types::Json(json!({"content":preference,"metadata":{"conversation_turn_id":event}})))
+        .bind(partition).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut input = manifest(&record);
+        input["inputs"][0]["project_partition_key"] = json!(partition);
+        let generation = claimed_generation(
+            &pool,
+            &tenant,
+            source,
+            thread_id,
+            &agent,
+            &label,
+            ("thread_summary", PROFILE),
+            Some((partition, input)),
+        )
+        .await;
+        let mut payload = structured_payload::build_generated_payload(
+            &generation.generation_id,
+            GeneratedPayloadScope {
+                kind: "thread",
+                subject_id: &agent,
+                project_partition_key: Some(partition),
+            },
+            preference,
+            std::slice::from_ref(&record),
+            None,
+        )
+        .unwrap();
+        payload["open_items"][0]["confidence"] = json!("explicit_user");
+        let mut summary_output = output(&generation, thread_id, &agent, 0, PROFILE, preference);
+        summary_output.project_partition_key = partition;
+        summary_output.structured_payload = &payload;
+        let summary = commit_thread_summary_generation(&pool, &generation, summary_output)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO engine_summary_record_coverage(id,tenant_id,source_id,thread_id,project_partition_key, \
+                summary_id,record_id,ordinal,source_ref,coverage_kind,status,generation_id) \
+             VALUES($1,$2,$3,$4,$5,$6,$1,0,$1,'full','active',$7)",
+        )
+        .bind(&record).bind(&tenant).bind(source).bind(thread_id).bind(partition)
+        .bind(&summary.id).bind(&generation.generation_id).execute(&pool).await.unwrap();
+        summary_ids.push(summary.id);
+    }
+
+    let profile = subject_memory_scopes::AGENT_STABLE_MEMORY_PROFILE;
+    let generation = claimed_final_generation(
+        &pool,
+        &tenant,
+        source,
+        &agent,
+        "agent_memory",
+        profile,
+        "summary",
+        &summary_ids,
+        None,
+        &suffix,
+    )
+    .await;
+    let mut agent_payload = structured_payload::build_generated_payload(
+        &generation.generation_id,
+        GeneratedPayloadScope {
+            kind: "agent",
+            subject_id: &agent,
+            project_partition_key: None,
+        },
+        preference,
+        &summary_ids,
+        None,
+    )
+    .unwrap();
+    agent_payload["open_items"] = json!([]);
+    let stable_key = "collaboration.verified_reporting";
+    let stable_value = json!(preference);
+    for (key, refs) in [
+        (stable_key, summary_ids.as_slice()),
+        ("collaboration.replay_only", &summary_ids[..2]),
+    ] {
+        let id = structured_payload::deterministic_fact_id(
+            &generation.generation_id,
+            "stable_preferences",
+            key,
+            &stable_value,
+            refs,
+        )
+        .unwrap();
+        agent_payload["stable_preferences"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "fact_id":id,"fact_key":key,"value":stable_value,"source_refs":refs,
+                "confidence":"explicit_user","status":"active","supersedes":[],"observed_at":null
+            }));
+    }
+    let subject_memory: UpsertSubjectMemoryRequest = serde_json::from_value(json!({
+        "tenant_id":tenant,"source_id":source,"memory_type":"agent_memory","text":preference,
+        "level":0,"metadata":{"relation_subject_id":agent,"generation_profile":profile}
+    }))
+    .unwrap();
+    commit_subject_memory_generation_final(
+        &pool,
+        &generation,
+        SubjectMemoryGenerationOutput {
+            subject_id: &agent,
+            memory_key: "experience",
+            request: subject_memory,
+            source_digest: None,
+            rollup_status: "pending",
+            generation_profile: profile,
+            project_partition_key: None,
+            payload_schema: structured_payload::MEMORY_PAYLOAD_SCHEMA,
+            structured_payload: &agent_payload,
+            pipeline_revision: PIPELINE,
+        },
+        SubjectMemoryGenerationFinalization {
+            sources: SubjectMemoryGenerationSources::Summaries {
+                summary_ids: &summary_ids,
+                scope_key: None,
+            },
+            scope_claim: None,
+            job_result: successful_job_result(summary_ids.len()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let agent_keys = vec![agent.clone()];
+    let frontier = || memory_facts::list_dream_frontier(&pool, &tenant, source, &agent_keys);
+    assert!(frontier().await.unwrap().is_empty());
+    sqlx::query("UPDATE engine_memory_dream_scopes SET ready_at='-infinity' WHERE tenant_id=$1 AND scope_kind='agent'")
+        .bind(&tenant).execute(&pool).await.unwrap();
+    memory_dream::reconcile(&pool).await.unwrap();
+    let promoted = frontier().await.unwrap();
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].fact_key, stable_key);
+
+    sqlx::query("UPDATE engine_records SET recall_eligible=false WHERE tenant_id=$1 AND source_id=$2 AND thread_id='thread-b'")
+        .bind(&tenant).bind(source).execute(&pool).await.unwrap();
+    assert!(frontier().await.unwrap().is_empty());
 }

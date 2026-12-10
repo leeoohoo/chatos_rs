@@ -302,7 +302,16 @@ pub(super) async fn render_recall_documents(
              FROM engine_memory_input_subject_memories \
              WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) AND status='active' AND recall_eligible \
          ) SELECT d.id,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS payload_schema, \
-                  d.structured_payload->>'current_goal' AS current_goal,d.archived_text, \
+                  CASE WHEN d.kind='subject_memory' AND EXISTS (SELECT 1 FROM engine_subject_memories m \
+                          WHERE (m.tenant_id,m.source_id,m.id)=($1,$2,d.id) AND m.memory_type='agent_memory') THEN NULL \
+                       WHEN EXISTS (SELECT 1 FROM engine_memory_fact_projections prior \
+                         LEFT JOIN engine_memory_user_fact_controls c USING (tenant_id,source_id,fact_id) \
+                         WHERE (prior.tenant_id,prior.source_id,prior.output_kind,prior.output_id)=($1,$2,d.kind,d.id) \
+                           AND (c.corrected_value IS NOT NULL OR prior.status='superseded' \
+                             OR EXISTS (SELECT 1 FROM engine_memory_recall_relations r \
+                               WHERE (r.tenant_id,r.source_id,r.from_fact_id)=($1,$2,prior.fact_id) \
+                                 AND r.relation='state_change'))) THEN NULL \
+                       ELSE d.structured_payload->>'current_goal' END AS current_goal,d.archived_text, \
                   COALESCE(f.facts,'[]'::jsonb) AS facts \
              FROM documents d \
              LEFT JOIN LATERAL ( \
@@ -319,6 +328,10 @@ pub(super) async fn render_recall_documents(
                   CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation \
                   WHERE fact.tenant_id=$1 AND fact.source_id=$2 AND fact.output_kind=d.kind \
                     AND fact.output_id=d.id AND NOT COALESCE(control.deprioritized,false) \
+                    AND (fact.scope_kind<>'agent' OR control.pinned OR control.corrected_value IS NOT NULL \
+                      OR EXISTS (SELECT 1 FROM engine_memory_agent_stable_experiences experience \
+                        WHERE (experience.tenant_id,experience.source_id,experience.fact_id)= \
+                              (fact.tenant_id,fact.source_id,fact.fact_id))) \
              ) f ON d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL",
     )
     .bind(tenant_id)
@@ -635,10 +648,7 @@ mod tests {
             .unwrap()
             .render(&AcceptedFacts::default());
         let block = block.unwrap();
-        assert_eq!(
-            block.text,
-            "current_goal: verify the build\nverification.result: NEW Case"
-        );
+        assert_eq!(block.text, "verification.result: NEW Case");
         assert!(block.source_refs.iter().any(|id| id == "current"));
         assert!(!block.source_refs.iter().any(|id| id == "obsolete"));
     }
