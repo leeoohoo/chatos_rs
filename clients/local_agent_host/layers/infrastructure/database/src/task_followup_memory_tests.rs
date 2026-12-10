@@ -3,6 +3,8 @@
 
 use super::*;
 use chatos_local_agent_ports::{LocalMemoryOutboxStore, LocalMemoryRunClaim};
+use sqlx::{sqlite::SqliteConnectOptions, Connection};
+use std::time::Duration;
 
 async fn stage(
     storage: &SqliteClientStorage,
@@ -40,6 +42,59 @@ async fn staged_count(storage: &SqliteClientStorage) -> i64 {
         .fetch_one(&storage.pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn model_reply_is_saved_after_a_competing_writer_releases_the_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("client.sqlite");
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .foreign_keys(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .busy_timeout(Duration::ZERO);
+    let storage = SqliteClientStorage::connect_with_options(
+        options.clone(),
+        Some((&path, false)),
+        path.with_extension("artifacts"),
+        path.with_extension("artifact-staging"),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let claim = fixture(&storage).await;
+    let mut competing_writer = SqliteConnection::connect_with(&options).await.unwrap();
+    let transaction = competing_writer
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+
+    let save_reply = stage(&storage, &claim, "model reply", 7_000);
+    tokio::pin!(save_reply);
+    tokio::select! {
+        biased;
+        result = &mut save_reply => panic!("reply completed while the writer held the lock: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+    }
+    transaction.rollback().await.unwrap();
+    save_reply.await.unwrap();
+
+    assert_eq!(staged_count(&storage).await, 1);
+    let done = transition(&claim, LocalAgentRunStatus::Succeeded, "reply-after-busy");
+    let run = storage
+        .apply_transition(&idempotency("reply-after-busy"), &done)
+        .await
+        .unwrap();
+    assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+    let record = storage
+        .claim_next_memory_record("user-1", "sync", 21_000, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.payload["content"], "model reply");
+    assert_not_syncable(&storage, 21_001).await;
 }
 
 #[tokio::test]

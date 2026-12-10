@@ -9,8 +9,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::Duration,
 };
 use tokio::sync::watch;
+
+const SQLITE_BUSY: i32 = 5;
+const SQLITE_PRIMARY_RESULT_CODE_MASK: i32 = 0xff;
+const WRITE_LOCK_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(50), Duration::from_millis(200)];
 
 /// Owns the pool permit throughout BEGIN, the business body and completion.
 /// Raw SQL transactions are not tracked by SQLx's Transaction RAII machinery.
@@ -130,13 +136,36 @@ impl SqliteClientStorage {
     pub(crate) async fn begin_immediate(
         connection: &mut WriteConnection,
     ) -> Result<(), ClientStorageError> {
-        // Arm BEFORE dispatch: cancellation can outlive this await on SQLite's
-        // worker thread, including while BEGIN is waiting for a writer lock.
-        connection.needs_rollback = true;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut **connection)
-            .await
-            .db()?;
+        let mut retry_delays = WRITE_LOCK_RETRY_DELAYS.into_iter();
+        loop {
+            // Arm before dispatch: the SQLite worker can finish BEGIN after
+            // the awaiting task has been cancelled.
+            connection.needs_rollback = true;
+            let Err(error) = sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut **connection)
+                .await
+            else {
+                break;
+            };
+            let is_busy = error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .and_then(|code| code.parse::<i32>().ok())
+                .is_some_and(|code| code & SQLITE_PRIMARY_RESULT_CODE_MASK == SQLITE_BUSY);
+            if !is_busy {
+                return Err(ClientStorageError::database(error));
+            }
+
+            // A busy BEGIN did not start a transaction. Retrying here cannot
+            // repeat a write, and cancellation during the delay needs no rollback.
+            connection.needs_rollback = false;
+            let Some(delay) = retry_delays.next() else {
+                return Err(ClientStorageError::database(format_args!(
+                    "BEGIN IMMEDIATE failed: {error}"
+                )));
+            };
+            tokio::time::sleep(delay).await;
+        }
         connection.memory_outbox_revision_before = if connection
             .memory_outbox_revision_tracking
             .load(Ordering::Acquire)

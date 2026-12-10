@@ -19,7 +19,7 @@ sha2 = "0.10"
 sqlx = { workspace = true, features = ["sqlite"] }
 thiserror = "2"
 tempfile = "3"
-tokio = { version = "1", features = ["fs", "rt"] }
+tokio = { version = "1", features = ["fs", "rt", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
