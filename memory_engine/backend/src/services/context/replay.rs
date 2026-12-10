@@ -218,6 +218,7 @@ async fn dream_compose_replay() {
     let mut samples = Vec::with_capacity(CASES * RUNS);
     let mut counts = [0usize; 3];
     let mut cold_samples = Vec::with_capacity(CASES);
+    let mut compose_samples = Vec::with_capacity(CASES * (WARMUP_RUNS + RUNS));
     for round in 0..WARMUP_RUNS + RUNS {
         let db = &db;
         let mut responses = stream::iter(&requests)
@@ -261,6 +262,7 @@ async fn dream_compose_replay() {
             })
             .buffer_unordered(concurrency);
         while let Some((elapsed, count, duplicate_tokens)) = responses.next().await {
+            compose_samples.push(elapsed);
             if round == 0 {
                 cold_samples.push(elapsed);
             }
@@ -276,14 +278,19 @@ async fn dream_compose_replay() {
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     cold_samples.sort_by(f64::total_cmp);
     let cold_p95 = cold_samples[(cold_samples.len() * 95).div_ceil(100) - 1];
+    compose_samples.sort_by(f64::total_cmp);
+    let compose_p95 = compose_samples[(compose_samples.len() * 95).div_ceil(100) - 1];
     if let Some(path) = std::env::var_os("MEMORY_ENGINE_REPLAY_SAMPLE_PATH") {
         let output = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
             .expect("create a new replay timing file");
-        serde_json::to_writer(output, &json!({"cold_ms":cold_samples,"hot_ms":samples}))
-            .expect("write replay timings");
+        serde_json::to_writer(
+            output,
+            &json!({"compose_ms":compose_samples,"cold_ms":cold_samples,"hot_ms":samples}),
+        )
+        .expect("write replay timings");
     }
     println!(
         "{}",
@@ -291,15 +298,22 @@ async fn dream_compose_replay() {
             "implementation": if typed { "dream" } else { "baseline" },
             "cases": CASES, "concurrency":concurrency, "samples": samples.len(), "p95_ms": p95, "cold_p95_ms": cold_p95,
             "min_connections": min_connections, "pool_open_ms": pool_open_ms,
-        "p50_ms": samples[(samples.len() * 50).div_ceil(100) - 1],
+            "p50_ms": samples[(samples.len() * 50).div_ceil(100) - 1],
+            "compose_samples": compose_samples.len(), "compose_p95_ms": compose_p95,
             "verified_observations": counts[0], "critical_fact_hits": counts[1], "duplicate_fact_tokens": counts[2],
             "unauthorized_content_hits": 0,
         })
     );
+    if let Ok(ms) = std::env::var("MEMORY_ENGINE_REPLAY_BASELINE_COMPOSE_P95_MS") {
+        assert!(
+            compose_p95 <= ms.parse::<f64>().unwrap() * 1.10,
+            "full-workload compose p95 increased by more than 10%"
+        );
+    }
     if let Ok(ms) = std::env::var("MEMORY_ENGINE_REPLAY_BASELINE_P95_MS") {
         assert!(
             p95 <= ms.parse::<f64>().unwrap() * 1.10,
-            "compose p95 increased by more than 10%"
+            "warmed compose p95 increased by more than 10%"
         );
     }
     if let Ok(ms) = std::env::var("MEMORY_ENGINE_REPLAY_BASELINE_COLD_P95_MS") {

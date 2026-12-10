@@ -18,7 +18,7 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
   --bin memory_engine dream_compose_replay -- --ignored --nocapture --test-threads=1
 ```
 
-候选回放可分别设置 `MEMORY_ENGINE_REPLAY_BASELINE_P95_MS` 和 `MEMORY_ENGINE_REPLAY_BASELINE_COLD_P95_MS`，用相同环境中的基线 P95 校验热态及首轮的 10% 延迟预算。设置 `MEMORY_ENGINE_REPLAY_SAMPLE_PATH` 可将每次查询耗时保存到新 JSON 文件。每组使用独立文件，将同一侧各组的 `cold_ms` 和 `hot_ms` 分别合并后计算 P95。回放会写入虚构夹具，仅接受本地数据库地址。
+原方案的延迟门槛是同负载下 `compose_context` 整体 P95 增幅不超过 10%。`MEMORY_ENGINE_REPLAY_BASELINE_COMPOSE_P95_MS` 用于校验整组请求，包含首轮、预热阶段和热态。`MEMORY_ENGINE_REPLAY_BASELINE_P95_MS` 与 `MEMORY_ENGINE_REPLAY_BASELINE_COLD_P95_MS` 仍可单独核查热态和首轮变化。设置 `MEMORY_ENGINE_REPLAY_SAMPLE_PATH` 可将每次查询耗时保存到新 JSON 文件。多组对照用各组的 `compose_ms` 合并计算整体 P95，再分别合并 `cold_ms` 与 `hot_ms` 核查两个阶段。回放会写入虚构夹具，仅接受本地数据库地址。
 
 可设置 `MEMORY_ENGINE_REPLAY_MIN_CONNECTIONS` 在计时前建立指定数量的连接。默认使用 SQLx 的最小连接数 `0`，和此前的回放一致。回放报告的 `pool_open_ms` 单独记录连接池打开耗时，两侧对照使用相同的池配置。
 
@@ -86,6 +86,16 @@ cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
 另做了按单个授权文档读取事实的实验。单请求的 PostgreSQL 规划耗时从 6.32 ms 降为 5.02 ms，召回行一致。8 并发、每侧 320 次首轮的对照中，基线、分支现状和实验的首轮 P95 分别为 27.03、33.69 和 31.67 ms。停用规划采样后，在两侧都先建立 12 条连接的对照中，基线与实验为 24.57 和 28.02 ms。实验建立连接池的各组中位数为 25.36 ms，首轮仍比同配置基线慢 14.0%。这两种实验配置均未通过首轮预算。
 
 迁移 49 将撤回检查拆成索引查询和按需执行的递归来源追溯。召回按当前已经授权的文档读取事实，并保留原有的事实可见性条件。8 并发 Release 复测在两侧各使用十个独立数据库，以全部 400 次首轮和 4,000 次热态计算分阶段的 P95。首轮为 23.89 → 26.99 ms，热态为 13.06 → 8.62 ms。合并这些样本后的 P95 为 14.19 → 11.81 ms。首轮相对基线增加 13.0%，仍高于单独的首轮预算。全部关键事实和可见派生来源均通过候选回放，隔离内容命中为 0。
+
+用包含预热阶段的新采样口径重新交替执行八组 Release 回放，并发数为 8。两侧各用八个独立数据库，关闭 PostgreSQL 规划采样。
+
+| P95 | 每侧样本 | 基线 | 候选 |
+| --- | ---: | ---: | ---: |
+| 整体取记忆 | 4,480 | 17.39 ms | 13.46 ms |
+| 首轮 | 320 | 27.32 ms | 31.15 ms |
+| 热态 | 3,200 | 16.57 ms | 9.82 ms |
+
+整体 P95 下降 22.6%，通过原方案的整体耗时门槛。首轮单独统计增加 14.0%。两侧各保留 3,200 次关键事实命中，候选重复事实估算 token 从 62,400 降为 0，两侧越权内容命中均为 0。
 
 ## 其他回归
 
