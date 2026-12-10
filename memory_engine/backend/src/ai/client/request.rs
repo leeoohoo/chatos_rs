@@ -15,7 +15,7 @@ use super::super::parsing::{
     extract_responses_stream_text, extract_stream_error_message, trim_or_truncate_for_log,
 };
 use super::super::protocol::{build_responses_endpoint, build_responses_input};
-use super::AiClient;
+use super::{AiClient, GeneratedMemoryPayload};
 
 pub(super) async fn send_text_request(
     client: &AiClient,
@@ -25,7 +25,7 @@ pub(super) async fn send_text_request(
     requested_max_tokens: Option<i64>,
     effective_temperature: f64,
     response_format: Option<&Value>,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     request_responses(
         client,
         api_key,
@@ -46,7 +46,7 @@ async fn request_responses(
     requested_max_tokens: Option<i64>,
     effective_temperature: f64,
     response_format: Option<&Value>,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     let endpoint = build_responses_endpoint(client.base_url.as_str());
     let body = build_responses_body(
         client.model.as_str(),
@@ -147,7 +147,7 @@ async fn send_stream_request(
     api_key: &str,
     endpoint: &str,
     body: &Value,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     let response = time::timeout(
         Duration::from_secs(client.timeout_secs),
         client
@@ -197,9 +197,12 @@ async fn send_stream_request(
 async fn read_streamed_text_response(
     client: &AiClient,
     response: Response,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     let mut stream = response.bytes_stream();
-    let mut output = String::new();
+    let mut output = GeneratedMemoryPayload {
+        text: String::new(),
+        usage: None,
+    };
     let mut saw_stream_text = false;
     let mut buffer = Vec::new();
 
@@ -270,7 +273,7 @@ mod tests;
 
 fn process_sse_event(
     raw_event: &str,
-    output: &mut String,
+    output: &mut GeneratedMemoryPayload,
     saw_stream_text: &mut bool,
 ) -> Result<bool, String> {
     let mut payload_lines = Vec::new();
@@ -304,14 +307,26 @@ fn process_sse_event(
     let text = extract_responses_stream_text(&value, *saw_stream_text);
     if let Some(text) = text {
         *saw_stream_text = true;
-        output.push_str(text.as_str());
+        output.text.push_str(text.as_str());
+    }
+
+    if let Some(usage) = value.pointer("/response/usage") {
+        let usage = chatos_ai_runtime::extract_usage_snapshot(usage);
+        if usage.input_tokens >= 0
+            && usage.output_tokens >= 0
+            && (0..=usage.input_tokens).contains(&usage.cached_tokens)
+        {
+            output.usage = Some(usage);
+        }
     }
 
     Ok(is_terminal_stream_event(&value))
 }
 
-fn finalize_stream_output(output: String) -> Result<String, String> {
-    if output.trim().is_empty() {
+fn finalize_stream_output(
+    output: GeneratedMemoryPayload,
+) -> Result<GeneratedMemoryPayload, String> {
+    if output.text.trim().is_empty() {
         Err("ai empty content".to_string())
     } else {
         Ok(output)

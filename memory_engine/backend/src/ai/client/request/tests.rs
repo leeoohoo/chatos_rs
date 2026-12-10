@@ -86,13 +86,16 @@ fn byte_buffer_preserves_multibyte_text_split_across_chunks() {
     let raw_event = decode_sse_event_bytes(buffer[..index].to_vec()).expect("valid utf-8");
     buffer.drain(..index + delimiter_len);
 
-    let mut output = String::new();
+    let mut output = GeneratedMemoryPayload {
+        text: String::new(),
+        usage: None,
+    };
     let mut saw_stream_text = false;
     let terminal = process_sse_event(raw_event.as_str(), &mut output, &mut saw_stream_text)
         .expect("valid sse event");
 
     assert!(!terminal);
-    assert_eq!(output, "你好世界");
+    assert_eq!(output.text, "你好世界");
     assert!(buffer.is_empty());
 }
 
@@ -103,11 +106,38 @@ fn byte_buffer_accepts_crlf_event_delimiter() {
         find_sse_event_delimiter(event.as_slice()).expect("crlf delimiter");
     let raw_event = decode_sse_event_bytes(event[..index].to_vec()).expect("valid utf-8");
 
-    let mut output = String::new();
+    let mut output = GeneratedMemoryPayload {
+        text: String::new(),
+        usage: None,
+    };
     let mut saw_stream_text = false;
     process_sse_event(raw_event.as_str(), &mut output, &mut saw_stream_text)
         .expect("valid sse event");
 
     assert_eq!(delimiter_len, 4);
-    assert_eq!(output, "hello");
+    assert_eq!(output.text, "hello");
+}
+
+#[test]
+fn completed_event_preserves_reported_usage_and_missing_usage_stays_unknown() {
+    let mut output = GeneratedMemoryPayload {
+        text: "answer".into(),
+        usage: None,
+    };
+    let mut saw_stream_text = true;
+    let no_usage = r#"data: {"type":"response.completed","response":{"usage":null}}"#;
+    assert!(process_sse_event(no_usage, &mut output, &mut saw_stream_text).unwrap());
+    assert!(output.usage.is_none());
+
+    let completed = r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":400,"input_tokens_details":{"cached_tokens":120},"output_tokens":40}}}"#;
+    assert!(process_sse_event(completed, &mut output, &mut saw_stream_text).unwrap());
+    assert_eq!(output.text, "answer");
+    assert_eq!(
+        output.usage,
+        Some(chatos_ai_runtime::UsageSnapshot {
+            input_tokens: 400,
+            cached_tokens: 120,
+            output_tokens: 40,
+        })
+    );
 }

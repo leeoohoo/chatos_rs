@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tokio::time::{self, MissedTickBehavior};
 use tracing::warn;
 
-use crate::ai::AiClient;
+use crate::ai::{AiClient, GeneratedMemoryPayload};
 use crate::models::{CreateEngineJobRunRequest, FinishEngineJobRunRequest};
 use crate::repositories::memory_dream_adjudication::{
     self as adjudication, AdjudicationLease, Pair, Relation,
@@ -184,7 +184,7 @@ async fn adjudicate(
     .ok_or("claim_generation_lost")?;
 
     let result = match adjudication::still_current(&state.pool, lease).await {
-        Ok(true) => judge(ai, pairs).await,
+        Ok(true) => judge(state, job_id, ai, pairs).await,
         Ok(false) => Err("superseded_adjudication"),
         Err(_) => Err("adjudication_scope_check_failed"),
     };
@@ -253,9 +253,26 @@ fn fit_model_budget(ai: &AiClient, pairs: Vec<Pair>) -> Result<Vec<Pair>, &'stat
     Ok(fitting)
 }
 
-async fn judge(ai: &AiClient, pairs: Vec<Pair>) -> Result<Vec<(Pair, Relation)>, &'static str> {
+async fn judge(
+    state: &AppState,
+    job_id: &str,
+    ai: &AiClient,
+    pairs: Vec<Pair>,
+) -> Result<Vec<(Pair, Relation)>, &'static str> {
+    let budget = ai.budget();
+    adjudication::record_inference_request(&state.pool, job_id, &budget.provider, &budget.model)
+        .await
+        .map_err(|_| "record_inference_request_failed")?;
     let result = request_judgment(ai, &pairs).await?;
-    resolve(&result, pairs)
+    if let Some(usage) = result.usage {
+        if adjudication::record_inference_usage(&state.pool, job_id, usage)
+            .await
+            .is_err()
+        {
+            warn!("Memory Engine dream inference usage could not be recorded");
+        }
+    }
+    resolve(&result.text, pairs)
 }
 
 fn judgment_payload(pairs: &[Pair]) -> Value {
@@ -267,12 +284,15 @@ fn judgment_payload(pairs: &[Pair]) -> Value {
     Value::Array(payload)
 }
 
-async fn request_judgment(ai: &AiClient, pairs: &[Pair]) -> Result<String, &'static str> {
+async fn request_judgment(
+    ai: &AiClient,
+    pairs: &[Pair],
+) -> Result<GeneratedMemoryPayload, &'static str> {
     let input = judgment_payload(pairs).to_string();
     let schema = response_format();
     time::timeout(
         Duration::from_secs(60),
-        ai.generate_memory_payload_once(
+        ai.generate_memory_payload_with_usage(
             PROMPT,
             &input,
             Some(ai.budget().output_reserve_tokens.min(2_000)),
@@ -597,12 +617,9 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let ai = AiClient::for_test(format!("http://{addr}/v1"), 0);
-        let result = judge(
-            &ai,
-            vec![pair("通过91项回归测试", "91项回归用例全部通过", true)],
-        )
-        .await
-        .unwrap();
+        let pairs = vec![pair("通过91项回归测试", "91项回归用例全部通过", true)];
+        let answer = request_judgment(&ai, &pairs).await.unwrap();
+        let result = resolve(&answer.text, pairs).unwrap();
         assert_eq!(result[0].1, Relation::Equivalent);
         let frozen = super::audit_replay::capture_answers(
             &ai,

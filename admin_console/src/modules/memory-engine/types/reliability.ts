@@ -31,6 +31,17 @@ export type DreamVersion = {
   adjudication_attempt: number;
 };
 
+export type DreamInference = {
+  provider: string;
+  model_id: string;
+  requests: number;
+  usage_reported: number;
+  new_facts: number;
+  uncached_tokens_per_1000: number | null;
+  cached_tokens_per_1000: number | null;
+  output_tokens_per_1000: number | null;
+};
+
 export type DreamObservation = {
   fact_id: string;
   fact_key: string;

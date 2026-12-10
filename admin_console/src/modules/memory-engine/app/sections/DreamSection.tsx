@@ -5,7 +5,7 @@ import { App, Button, Card, DatePicker, Input, Select, Space, Table, Tag } from 
 import { useState } from 'react';
 
 import { api } from '../../api';
-import type { DreamObservation, DreamOperation, DreamReviewOperation, DreamReviewPair, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
+import type { DreamInference, DreamObservation, DreamOperation, DreamReviewOperation, DreamReviewPair, DreamScope, DreamVersion, ReliabilityScope } from '../../types';
 
 const operationLabels: Record<DreamOperation, string> = {
   pause: '暂停',
@@ -52,6 +52,10 @@ function renderQueueAge(start: string | null, end = Date.now()) {
   return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
 }
 
+function renderTokenRate(rate: number | null) {
+  return rate?.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) ?? '—';
+}
+
 function reviewOptions(pair: DreamReviewPair) {
   const operations: DreamReviewOperation[] = ['equivalent', 'distinct'];
   if (pair.left_scope === pair.right_scope) {
@@ -71,6 +75,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
   const { message, modal } = App.useApp();
   const [loadedScope, setLoadedScope] = useState<ReliabilityScope | null>(null);
   const [scopes, setScopes] = useState<DreamScope[]>([]);
+  const [inference, setInference] = useState<DreamInference[] | null>(null);
   const [selected, setSelected] = useState<DreamScope | null>(null);
   const [versions, setVersions] = useState<DreamVersion[]>([]);
   const [observations, setObservations] = useState<DreamObservation[]>([]);
@@ -94,6 +99,7 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
     const scope = await resolveScope();
     setScopes(await api.listDreamScopes(scope));
     setLoadedScope(scope);
+    setInference(null);
     setSelected(null);
     setVersions([]);
     setObservations([]);
@@ -183,9 +189,23 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
   return <Space direction="vertical" size={16} style={{ width: '100%' }}>
     <Space wrap>
       <Button type="primary" loading={loading} onClick={load}>加载做梦范围</Button>
+      <Button loading={loading} disabled={!loadedScope} onClick={() => {
+        if (loadedScope) void execute(async () => setInference(await api.readDreamInference(loadedScope)));
+      }}>查看推理用量</Button>
       <Input aria-label="做梦操作原因" placeholder="操作原因" value={reason} maxLength={512}
         onChange={(event) => setReason(event.target.value)} style={{ width: 340 }} />
     </Space>
+    {inference && <Card title="近 24 小时推理用量 · 每千条新增事实" size="small">
+      <Table rowKey={(row) => `${row.provider}/${row.model_id}`} dataSource={inference}
+        pagination={false} size="small" columns={[
+          { title: '模型', render: (_value, row) => `${row.provider} / ${row.model_id}` },
+          { title: '返回用量 / 请求', render: (_value, row) => `${row.usage_reported} / ${row.requests}` },
+          { title: '新增事实', dataIndex: 'new_facts' },
+          { title: '未缓存输入 token', dataIndex: 'uncached_tokens_per_1000', render: renderTokenRate },
+          { title: '缓存输入 token', dataIndex: 'cached_tokens_per_1000', render: renderTokenRate },
+          { title: '输出 token', dataIndex: 'output_tokens_per_1000', render: renderTokenRate },
+        ]} />
+    </Card>}
     <Table rowKey="scope_id" dataSource={scopes} loading={loading} scroll={{ x: 1100 }} columns={[
       { title: '范围', dataIndex: 'scope_key' },
       { title: '类型', dataIndex: 'scope_kind', width: 110 },

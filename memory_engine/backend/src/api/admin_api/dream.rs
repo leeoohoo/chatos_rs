@@ -55,6 +55,60 @@ pub struct DreamVersionRow {
     adjudication_attempt: i32,
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+pub struct DreamInferenceRow {
+    provider: String,
+    model_id: String,
+    requests: i64,
+    usage_reported: i64,
+    new_facts: i64,
+    uncached_tokens_per_1000: Option<f64>,
+    cached_tokens_per_1000: Option<f64>,
+    output_tokens_per_1000: Option<f64>,
+}
+
+pub async fn read_dream_inference(
+    State(state): State<Arc<AppState>>,
+    auth: MemoryAuthContext,
+    Query(query): Query<DreamScopeQuery>,
+) -> Result<Json<Vec<DreamInferenceRow>>, (StatusCode, String)> {
+    require_scope(&auth, &query.tenant_id, &query.source_id)?;
+    inference_usage(&state.pool, query.tenant_id.trim(), query.source_id.trim())
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn inference_usage(
+    db: &crate::db::Db,
+    tenant: &str,
+    source: &str,
+) -> Result<Vec<DreamInferenceRow>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH additions AS ( \
+             SELECT count(*) AS new_facts FROM engine_memory_fact_projections \
+              WHERE tenant_id=$1 AND source_id=$2 AND created_at>=now()-interval '24 hours' \
+         ), usage AS ( \
+             SELECT provider,model_id,count(*) AS requests,count(input_tokens) AS usage_reported, \
+                    sum(input_tokens-cached_tokens) AS uncached_tokens, \
+                    sum(cached_tokens) AS cached_tokens,sum(output_tokens) AS output_tokens \
+               FROM engine_memory_dream_inference calls JOIN engine_job_runs jobs ON jobs.id=calls.job_run_id \
+              WHERE jobs.tenant_id=$1 AND jobs.source_id=$2 AND jobs.job_type='dream_adjudication' \
+                AND jobs.started_at>=now()-interval '24 hours' \
+                AND calls.requested_at>=now()-interval '24 hours' \
+              GROUP BY provider,model_id \
+         ) SELECT provider,model_id,requests,usage_reported,new_facts, \
+                  (1000*uncached_tokens/NULLIF(new_facts,0))::float8 AS uncached_tokens_per_1000, \
+                  (1000*cached_tokens/NULLIF(new_facts,0))::float8 AS cached_tokens_per_1000, \
+                  (1000*output_tokens/NULLIF(new_facts,0))::float8 AS output_tokens_per_1000 \
+             FROM usage CROSS JOIN additions ORDER BY provider,model_id",
+    )
+    .bind(tenant)
+    .bind(source)
+    .fetch_all(db)
+    .await
+}
+
 pub async fn list_dream_scopes(
     State(state): State<Arc<AppState>>,
     auth: MemoryAuthContext,
@@ -275,6 +329,96 @@ fn require_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn inference_usage_is_scoped_and_reports_incomplete_provider_usage() {
+        let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
+            return;
+        };
+        let db = sqlx::PgPool::connect(&url).await.unwrap();
+        let (scope, _, _) =
+            crate::repositories::memory_dream::tests::published_dream_fixture(&db).await;
+        let fact_count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM engine_memory_fact_projections WHERE tenant_id=$1 AND source_id=$2",
+        )
+        .bind(&scope.tenant_id)
+        .bind(&scope.source_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(fact_count > 0);
+
+        let other_source = "isolated-source";
+        let create_job = |source: &str| {
+            crate::repositories::control_plane::create_job_run(
+                &db,
+                crate::models::CreateEngineJobRunRequest {
+                    job_type: "dream_adjudication".to_owned(),
+                    trigger_type: "scheduler".to_owned(),
+                    tenant_id: Some(scope.tenant_id.clone()),
+                    source_id: Some(source.to_owned()),
+                    thread_id: Some(scope.thread_id.clone()),
+                    subject_id: None,
+                    thread_label: None,
+                    metadata: None,
+                },
+            )
+        };
+        let reported = create_job(&scope.source_id).await.unwrap();
+        let unknown = create_job(&scope.source_id).await.unwrap();
+        let isolated = create_job(other_source).await.unwrap();
+        use crate::repositories::memory_dream_adjudication::{
+            record_inference_request, record_inference_usage,
+        };
+        for job in [&reported, &unknown, &isolated] {
+            record_inference_request(&db, &job.id, "fixture-provider", "fixture-model")
+                .await
+                .unwrap();
+        }
+        record_inference_usage(
+            &db,
+            &reported.id,
+            chatos_ai_runtime::UsageSnapshot {
+                input_tokens: 120,
+                cached_tokens: 20,
+                output_tokens: 50,
+            },
+        )
+        .await
+        .unwrap();
+
+        let usage = inference_usage(&db, &scope.tenant_id, &scope.source_id)
+            .await
+            .unwrap();
+        assert_eq!(usage.len(), 1);
+        let row = &usage[0];
+        assert_eq!(
+            (row.requests, row.usage_reported, row.new_facts),
+            (2, 1, fact_count)
+        );
+        assert_eq!(
+            row.uncached_tokens_per_1000,
+            Some(100_000.0 / fact_count as f64)
+        );
+        assert_eq!(
+            row.cached_tokens_per_1000,
+            Some(20_000.0 / fact_count as f64)
+        );
+        assert_eq!(
+            row.output_tokens_per_1000,
+            Some(50_000.0 / fact_count as f64)
+        );
+
+        let no_facts = inference_usage(&db, &scope.tenant_id, other_source)
+            .await
+            .unwrap();
+        assert_eq!((no_facts[0].requests, no_facts[0].usage_reported), (1, 0));
+        assert_eq!(no_facts[0].output_tokens_per_1000, None);
+        assert!(inference_usage(&db, "other-tenant", &scope.source_id)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn timeline_query_accepts_a_typed_history_time_and_limit() {

@@ -15,6 +15,7 @@ import type {
   DerivationLineage,
   ComposeDryRunRequest,
   ComposeDryRunResponse,
+  DreamInference,
   DreamObservation,
   DreamOperationRequest,
   DreamReviewPair,
@@ -71,6 +72,11 @@ function normalizeJobPolicy(data: Partial<EngineJobPolicy>): EngineJobPolicy {
 export const adminApi = {
   async listDreamScopes(params: ReliabilityScope): Promise<DreamScope[]> {
     const { data } = await client.get('/admin/reliability/dream/scopes', { params });
+    return data ?? [];
+  },
+
+  async readDreamInference(params: ReliabilityScope): Promise<DreamInference[]> {
+    const { data } = await client.get('/admin/reliability/dream/inference', { params });
     return data ?? [];
   },
 

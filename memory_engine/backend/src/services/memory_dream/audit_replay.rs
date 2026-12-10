@@ -88,7 +88,7 @@ pub(super) async fn capture_answers(
     }
     let mut frozen = Vec::with_capacity(batches.len());
     for reference in batches {
-        let answer = request_judgment(ai, &reference.pairs).await?;
+        let answer = request_judgment(ai, &reference.pairs).await?.text;
         checked_decisions(&answer, reference.pairs.len())?;
         let model_response: Value =
             serde_json::from_str(&answer).map_err(|_| "invalid judgment JSON")?;

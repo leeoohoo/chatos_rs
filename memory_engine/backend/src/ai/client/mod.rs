@@ -20,6 +20,11 @@ use super::protocol::effective_request_temperature;
 
 pub(crate) const SUMMARY_SYSTEM_PROMPT: &str = "You summarize conversation increments for a memory engine. Produce a concise, high-signal summary with concrete user intent, assistant response, and notable constraints. Do not use markdown bullets unless useful.";
 
+pub(crate) struct GeneratedMemoryPayload {
+    pub text: String,
+    pub usage: Option<chatos_ai_runtime::UsageSnapshot>,
+}
+
 #[derive(Clone)]
 pub struct AiClient {
     http: Client,
@@ -120,26 +125,25 @@ impl AiClient {
         input_chars: Option<usize>,
         response_format: &serde_json::Value,
     ) -> Result<String, AiGenerateTextError> {
-        self.generate_once(
+        self.generate_memory_payload_with_usage(
             system_prompt,
             user_prompt,
             max_tokens,
             input_chars,
-            true,
-            Some(response_format),
+            response_format,
         )
         .await
+        .map(|payload| payload.text)
     }
 
-    async fn generate_once(
+    pub(crate) async fn generate_memory_payload_with_usage(
         &self,
         system_prompt: &str,
         user_prompt: &str,
         max_tokens: Option<i64>,
         input_chars: Option<usize>,
-        title_present: bool,
-        response_format: Option<&serde_json::Value>,
-    ) -> Result<String, AiGenerateTextError> {
+        response_format: &serde_json::Value,
+    ) -> Result<GeneratedMemoryPayload, AiGenerateTextError> {
         let api_key = self
             .api_key
             .as_deref()
@@ -163,27 +167,26 @@ impl AiClient {
         );
         let request_kind = request_kind(self.supports_responses);
         info!(
-            "[MEMORY-ENGINE-AI] request-start model={} base_url={} request_kind={} timeout_secs={} max_tokens={} input_chars={} title_present={} requested_temperature={} effective_temperature={} disable_thinking={}",
+            "[MEMORY-ENGINE-AI] request-start model={} base_url={} request_kind={} timeout_secs={} max_tokens={} input_chars={} title_present=true requested_temperature={} effective_temperature={} disable_thinking={}",
             self.model,
             self.base_url,
             request_kind,
             self.timeout_secs,
             requested_max_tokens_label,
             input_chars,
-            title_present,
             self.temperature,
             effective_temperature,
             self.disable_thinking
         );
 
-        let text = send_text_request(
+        let response = send_text_request(
             self,
             api_key,
             system_prompt,
             user_prompt,
             requested_max_tokens,
             effective_temperature,
-            response_format,
+            Some(response_format),
         )
         .await
         .map_err(|err| {
@@ -205,8 +208,12 @@ impl AiClient {
             );
             classify_generate_text_error(err, self.max_transient_retries)
         })?;
-        validate_summary_text(self, request_kind, started_at, text)
-            .map_err(|error| classify_generate_text_error(error, self.max_transient_retries))
+        let text = validate_summary_text(self, request_kind, started_at, response.text)
+            .map_err(|error| classify_generate_text_error(error, self.max_transient_retries))?;
+        Ok(GeneratedMemoryPayload {
+            text,
+            usage: response.usage,
+        })
     }
 }
 

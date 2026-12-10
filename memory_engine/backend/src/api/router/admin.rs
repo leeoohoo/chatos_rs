@@ -74,6 +74,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(admin_api::list_dream_scopes),
         )
         .route(
+            "/api/memory-engine/v1/admin/reliability/dream/inference",
+            get(admin_api::read_dream_inference),
+        )
+        .route(
             "/api/memory-engine/v1/admin/reliability/dream/scopes/{scope_id}/versions",
             get(admin_api::list_dream_versions),
         )

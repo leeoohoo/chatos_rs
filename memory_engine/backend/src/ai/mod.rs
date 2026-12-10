@@ -5,7 +5,9 @@ mod client;
 mod parsing;
 mod protocol;
 
-pub(crate) use client::{AiClient, AiGenerateTextError, SUMMARY_SYSTEM_PROMPT};
+pub(crate) use client::{
+    AiClient, AiGenerateTextError, GeneratedMemoryPayload, SUMMARY_SYSTEM_PROMPT,
+};
 
 #[cfg(test)]
 mod tests;

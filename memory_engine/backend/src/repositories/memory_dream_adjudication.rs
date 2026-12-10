@@ -58,6 +58,38 @@ pub(crate) enum Relation {
     Review,
 }
 
+pub(crate) async fn record_inference_request(
+    db: &Db,
+    job_id: &str,
+    provider: &str,
+    model: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO engine_memory_dream_inference(job_run_id,provider,model_id) VALUES($1,$2,$3)",
+    )
+    .bind(job_id)
+    .bind(provider)
+    .bind(model)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn record_inference_usage(
+    db: &Db,
+    job_id: &str,
+    usage: chatos_ai_runtime::UsageSnapshot,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE engine_memory_dream_inference SET input_tokens=$2,cached_tokens=$3,output_tokens=$4 WHERE job_run_id=$1")
+        .bind(job_id)
+        .bind(usage.input_tokens)
+        .bind(usage.cached_tokens)
+        .bind(usage.output_tokens)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 impl Relation {
     fn stored(self, pair: &Pair) -> (&'static str, Option<&str>) {
         match self {
