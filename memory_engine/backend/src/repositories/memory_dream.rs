@@ -155,9 +155,11 @@ async fn release(db: &Db, lease: &ScopeLease, failed: bool) -> Result<(), sqlx::
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::models::{CreateEngineJobRunRequest, UpsertThreadRequest};
+    use crate::models::{
+        ComposeContextPolicy, ComposeContextRequest, CreateEngineJobRunRequest, UpsertThreadRequest,
+    };
     use crate::repositories::memory_dream_adjudication::{self as adjudication, Relation};
     use crate::repositories::memory_dream_history::{timeline, TimelineScope};
     use crate::repositories::{control_plane, derived_events, generation_commits as registry};
@@ -176,18 +178,13 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn stale_dream_cannot_publish_and_erasure_invalidates_a_published_version() {
-        let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
-            return;
-        };
-        let db = sqlx::PgPool::connect(&url).await.unwrap();
+    pub(crate) async fn published_dream_fixture(db: &Db) -> (ComposeContextRequest, i64, String) {
         let tenant = format!("dream-{}", Uuid::new_v4());
         let source = "test";
         let thread = "same-thread";
         let subject = "agent:dream";
         threads::upsert_thread(
-            &db,
+            db,
             thread,
             UpsertThreadRequest {
                 tenant_id: tenant.clone(),
@@ -196,7 +193,11 @@ mod tests {
                 thread_type: "client_agent".to_owned(),
                 external_thread_id: None,
                 title: None,
-                labels: None,
+                labels: Some(vec![
+                    "memory-schema:v2".to_owned(),
+                    subject.to_owned(),
+                    "thread-kind:agent_conversation".to_owned(),
+                ]),
                 metadata: None,
                 status: None,
                 created_at: None,
@@ -207,8 +208,26 @@ mod tests {
         .await
         .unwrap();
 
+        let request = ComposeContextRequest {
+            tenant_id: tenant.clone(),
+            source_id: source.to_owned(),
+            subject_id: Some(subject.to_owned()),
+            context_project_subject_id: Some("project:one".to_owned()),
+            thread_id: thread.to_owned(),
+            query_text: Some("verification 91 deployment handoff".to_owned()),
+            current_turn_id: None,
+            model_capability_revision: "dream-contract".to_owned(),
+            runtime_context_assertion: "dream-contract".to_owned(),
+            policy: ComposeContextPolicy {
+                max_memory_tokens: 24_576,
+                max_recent_record_tokens: 8_192,
+                max_thread_summary_tokens: 8_192,
+                max_project_memory_tokens: 8_192,
+                max_agent_memory_tokens: 4_096,
+            },
+        };
+
         let insert = |id: &'static str, evidence: &'static str| {
-            let db = &db;
             let tenant = tenant.as_str();
             async move {
                 let summary = summaries::insert_test_thread_summary(
@@ -223,6 +242,16 @@ mod tests {
                     1,
                     Some("project:one"),
                 )
+                .await
+                .unwrap();
+                sqlx::query(
+                    "UPDATE engine_summaries SET payload_schema='memory_payload_v1',structured_payload='{}' \
+                     WHERE tenant_id=$1 AND source_id=$2 AND id=$3",
+                )
+                .bind(tenant)
+                .bind(source)
+                .bind(&summary.id)
+                .execute(db)
                 .await
                 .unwrap();
                 sqlx::query(
@@ -245,28 +274,27 @@ mod tests {
             }
         };
         insert("a", "record-1").await;
-        let first = lease(&db, &tenant).await;
+        let first = lease(db, &tenant).await;
         insert("b", "record-1").await;
         insert("c", "record-2").await;
-        assert!(!publish(&db, &first).await.unwrap());
-        release(&db, &first, false).await.unwrap();
+        assert!(!publish(db, &first).await.unwrap());
+        release(db, &first, false).await.unwrap();
 
-        let second = lease(&db, &tenant).await;
-        assert!(publish(&db, &second).await.unwrap());
-        assert!(!publish(&db, &second).await.unwrap());
+        let second = lease(db, &tenant).await;
+        assert!(publish(db, &second).await.unwrap());
+        assert!(!publish(db, &second).await.unwrap());
         let members = sqlx::query_as::<_, (String, String)>(
             "SELECT fact_id,canonical_id FROM engine_memory_dream_current_members \
              WHERE tenant_id=$1 AND source_id=$2 ORDER BY fact_id",
         )
         .bind(&tenant)
         .bind(source)
-        .fetch_all(&db)
+        .fetch_all(db)
         .await
         .unwrap();
         assert_eq!(members.len(), 3);
         assert_eq!(members[0].1, members[1].1);
         assert_ne!(members[0].1, members[2].1);
-
         insert("d", "record-3").await;
         insert("e", "record-4").await;
         sqlx::query(
@@ -276,11 +304,20 @@ mod tests {
                                      ELSE '2026-12-10T10:00:00Z'::timestamptz END \
              WHERE tenant_id=$1 AND source_id=$2 AND fact_id IN ('d','e')",
         )
-        .bind(&tenant).bind(source).execute(&db).await.unwrap();
-        let latest = lease(&db, &tenant).await;
-        assert!(publish(&db, &latest).await.unwrap());
+        .bind(&tenant).bind(source).execute(db).await.unwrap();
+        insert("f", "record-5").await;
+        insert("g", "record-6").await;
+        sqlx::query(
+            "UPDATE engine_memory_fact_projections SET fact_key='deployment.handoff', \
+                    fact_value=to_jsonb(CASE WHEN fact_id='f' THEN 'handoff approved' ELSE 'handoff blocked' END), \
+                    observed_at='2026-12-10T10:00:00Z'::timestamptz \
+             WHERE tenant_id=$1 AND source_id=$2 AND fact_id IN ('f','g')",
+        )
+        .bind(&tenant).bind(source).execute(db).await.unwrap();
+        let latest = lease(db, &tenant).await;
+        assert!(publish(db, &latest).await.unwrap());
         let events = derived_events::claim_publish_batch_for_scope(
-            &db,
+            db,
             "dream-test",
             30,
             30,
@@ -293,21 +330,21 @@ mod tests {
             == "memory_dream_adjudication_requested"
             && event.dispatch_version == latest.input_revision));
         for event in events {
-            assert!(derived_events::mark_published(&db, &event).await.unwrap());
+            assert!(derived_events::mark_published(db, &event).await.unwrap());
         }
-        let claim = adjudication::claim_in_scope(&db, Some(latest.scope_id))
+        let claim = adjudication::claim_in_scope(db, Some(latest.scope_id))
             .await
             .unwrap()
             .unwrap();
-        let decisions: Vec<_> = adjudication::candidates(&db, &claim)
+        let decisions: Vec<_> = adjudication::candidates(db, &claim)
             .await
             .unwrap()
             .into_iter()
             .map(|pair| {
-                let relation = if pair.left.id == "d" && pair.right.id == "e" {
-                    Relation::LeftSuperseded
-                } else {
-                    Relation::Distinct
+                let relation = match (pair.left.id.as_str(), pair.right.id.as_str()) {
+                    ("d", "e") => Relation::LeftSuperseded,
+                    ("f", "g") => Relation::Conflict,
+                    _ => Relation::Distinct,
                 };
                 (pair, relation)
             })
@@ -315,8 +352,11 @@ mod tests {
         assert!(decisions
             .iter()
             .any(|(_, decision)| *decision == Relation::LeftSuperseded));
+        assert!(decisions
+            .iter()
+            .any(|(_, decision)| *decision == Relation::Conflict));
         let job = control_plane::create_job_run(
-            &db,
+            db,
             CreateEngineJobRunRequest {
                 job_type: "dream_adjudication".into(),
                 trigger_type: "scheduler".into(),
@@ -346,7 +386,7 @@ mod tests {
             "scope_id":latest.scope_id,"input_revision":latest.input_revision
         });
         let prepared = registry::prepare_dream_generation(
-            &db,
+            db,
             registry::PrepareGeneration {
                 tenant_id: &tenant,
                 source_id: source,
@@ -362,7 +402,7 @@ mod tests {
         .await
         .unwrap();
         let generation = registry::claim_generation(
-            &db,
+            db,
             &tenant,
             source,
             &prepared.generation_id,
@@ -372,10 +412,10 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(adjudication::publish(&db, &claim, &generation, &decisions)
+        assert!(adjudication::publish(db, &claim, &generation, &decisions)
             .await
             .unwrap());
-        assert!(!adjudication::publish(&db, &claim, &generation, &decisions)
+        assert!(!adjudication::publish(db, &claim, &generation, &decisions)
             .await
             .unwrap());
         let recall = sqlx::query_scalar::<_, String>(
@@ -384,13 +424,13 @@ mod tests {
         )
         .bind(&tenant)
         .bind(source)
-        .fetch_all(&db)
+        .fetch_all(db)
         .await
         .unwrap();
         assert_eq!(recall, ["e"]);
         let history = |as_of| {
             timeline(
-                &db,
+                db,
                 TimelineScope {
                     tenant: &tenant,
                     source,
@@ -411,7 +451,7 @@ mod tests {
         assert_eq!(yesterday[0].fact_id, "d");
         assert_eq!(yesterday[0].state, "active");
         assert!(timeline(
-            &db,
+            db,
             TimelineScope {
                 tenant: "another-tenant",
                 source,
@@ -425,24 +465,50 @@ mod tests {
         .unwrap()
         .is_empty());
 
-        crate::repositories::erasure::erase_thread(&db, &tenant, source, thread, "user_delete")
+        (request, latest.scope_id, generation.generation_id)
+    }
+
+    #[tokio::test]
+    async fn stale_dream_cannot_publish_and_erasure_invalidates_a_published_version() {
+        let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
+            return;
+        };
+        let db = sqlx::PgPool::connect(&url).await.unwrap();
+        let (request, scope_id, generation_id) = published_dream_fixture(&db).await;
+        let tenant = request.tenant_id.as_str();
+        let source = request.source_id.as_str();
+        let thread = request.thread_id.as_str();
+        crate::repositories::erasure::erase_thread(&db, tenant, source, thread, "user_delete")
             .await
             .unwrap();
         let surviving = sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM engine_memory_dream_members WHERE tenant_id=$1 AND source_id=$2",
         )
-        .bind(&tenant)
+        .bind(tenant)
         .bind(source)
         .fetch_one(&db)
         .await
         .unwrap();
         assert_eq!(surviving, 0);
         assert!(
-            registry::get_generation(&db, &tenant, source, &generation.generation_id)
+            registry::get_generation(&db, tenant, source, &generation_id)
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(history(None).await.unwrap().is_empty());
+        assert!(timeline(
+            &db,
+            TimelineScope {
+                tenant,
+                source,
+                id: scope_id,
+                fact_key: None,
+                as_of: None,
+                limit: 20,
+            }
+        )
+        .await
+        .unwrap()
+        .is_empty());
     }
 }

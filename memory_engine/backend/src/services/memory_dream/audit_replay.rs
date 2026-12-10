@@ -167,6 +167,8 @@ fn dream_semantic_precision_replay() {
     let mut expected_merges = 0;
     let mut automatic_merges = 0;
     let mut correct_merges = 0;
+    let mut verified_captures = 0;
+    let mut high_risk_false_merges = 0;
     let mut outcomes = std::collections::BTreeMap::new();
     for batch in batches {
         batch.reference.validate();
@@ -177,6 +179,7 @@ fn dream_semantic_precision_replay() {
                 request_digest(&batch.reference.pairs)
             );
             assert_eq!(capture.response_digest, digest(&batch.model_response));
+            verified_captures += batch.reference.pairs.len();
         }
         let resolved = resolve(&batch.model_response.to_string(), batch.reference.pairs)
             .expect("validate and replay frozen model output");
@@ -194,6 +197,13 @@ fn dream_semantic_precision_replay() {
             automatic_merges += usize::from(actual == "equivalent");
             expected_merges += usize::from(expected == "equivalent");
             correct_merges += usize::from(actual == "equivalent" && actual == expected);
+            high_risk_false_merges += usize::from(
+                actual == "equivalent"
+                    && matches!(
+                        expected.as_str(),
+                        "distinct" | "conflict" | "left_superseded" | "right_superseded"
+                    ),
+            );
             *outcomes
                 .entry(format!("{expected}/{actual}"))
                 .or_insert(0usize) += 1;
@@ -203,14 +213,25 @@ fn dream_semantic_precision_replay() {
         automatic_merges > 0 && expected_merges > 0,
         "merge precision needs positive examples"
     );
-    let precision = correct_merges as f64 / automatic_merges as f64;
+    let trials = automatic_merges as f64;
+    let precision = correct_merges as f64 / trials;
+    // Wilson score interval for the fraction of automatic merges that were correct.
+    let z = 1.959_963_984_540_054;
+    let adjustment = z * z / trials;
+    let center = (precision + adjustment / 2.0) / (1.0 + adjustment);
+    let margin = z * ((precision * (1.0 - precision) + adjustment / 4.0) / trials).sqrt()
+        / (1.0 + adjustment);
+    let precision_interval = [(center - margin).max(0.0), (center + margin).min(1.0)];
     println!(
         "{}",
         json!({
             "labeled_pairs":decisions, "sent_to_review":reviewed,
             "reference_merges":expected_merges,"reference_nonmerges":decisions-expected_merges,
+            "capture_verified_pairs":verified_captures,
             "automatic_merges":automatic_merges,"correct_merges":correct_merges,
             "false_merges":automatic_merges-correct_merges,
+            "high_risk_false_merges":high_risk_false_merges,
+            "merge_precision_wilson_95":precision_interval,
             "merge_precision":precision,"merge_recall":correct_merges as f64 / expected_merges as f64,
             "expected_vs_actual":outcomes,
         })
@@ -222,5 +243,9 @@ fn dream_semantic_precision_replay() {
     assert!(
         precision >= 0.995,
         "automatic merge precision is below 99.5%"
+    );
+    assert_eq!(
+        high_risk_false_merges, 0,
+        "automatically merged independent events, conflicting evidence, or different state revisions"
     );
 }

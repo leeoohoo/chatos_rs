@@ -17,6 +17,48 @@ fn compose_estimator_does_not_undercount_cjk() {
     assert_eq!(super::estimate_tokens("你好世界"), 4);
 }
 
+#[tokio::test]
+async fn compose_reads_published_dream_states_and_conflicts_until_erasure() {
+    let Ok(url) = std::env::var("MEMORY_ENGINE_DATABASE_URL") else {
+        return;
+    };
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let (request, _, _) =
+        crate::repositories::memory_dream::tests::published_dream_fixture(&db).await;
+    let composed = super::compose_context(&db, request.clone()).await.unwrap();
+    let text = composed
+        .blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("PASSED 91").count(), 2);
+    for id in ["a", "b", "c"] {
+        assert!(composed
+            .blocks
+            .iter()
+            .any(|block| block.source_refs.iter().any(|reference| reference == id)));
+    }
+    assert!(text.contains("deployment.status: validated and released"));
+    assert!(!text.contains("awaiting validation"));
+    assert!(text.contains("deployment.handoff [unresolved conflict]: handoff approved"));
+    assert!(text.contains("deployment.handoff [unresolved conflict]: handoff blocked"));
+
+    crate::repositories::erasure::erase_thread(
+        &db,
+        &request.tenant_id,
+        &request.source_id,
+        &request.thread_id,
+        "user_delete",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        super::compose_context(&db, request).await.unwrap_err(),
+        "thread not found"
+    );
+}
+
 fn summary(id: &str, level: i64, created_at: &str, text: &str) -> EngineSummary {
     EngineSummary {
         id: id.to_string(),
