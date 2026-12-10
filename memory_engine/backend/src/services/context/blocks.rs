@@ -193,19 +193,22 @@ fn select_recall_blocks(
             duplicate_facts += removed;
             continue;
         };
-        let mut refs = block.source_refs.clone();
-        refs.sort_unstable();
-        let typed = !pending.is_empty();
-        let normalized_content = block
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
+        let legacy_key = pending.is_empty().then(|| {
+            let mut refs = block.source_refs.clone();
+            refs.sort_unstable();
+            let text = block
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            (refs, text)
+        });
         if seen_block_ids.contains(&block.block_id)
-            || (!typed
-                && ((!refs.is_empty() && seen_source_frontiers.contains(&refs))
-                    || seen_content.contains(&normalized_content)))
+            || legacy_key.as_ref().is_some_and(|(refs, text)| {
+                (!refs.is_empty() && seen_source_frontiers.contains(refs))
+                    || seen_content.contains(text)
+            })
         {
             duplicates += 1;
             continue;
@@ -237,7 +240,7 @@ fn select_recall_blocks(
         }
         total = total.saturating_add(tokens);
         *pool = pool.saturating_add(tokens);
-        if !typed {
+        if let Some((refs, normalized_content)) = legacy_key {
             seen_source_frontiers.insert(refs);
             seen_content.insert(normalized_content);
         }

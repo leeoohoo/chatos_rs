@@ -60,28 +60,6 @@ WITH thread_eligible AS NOT MATERIALIZED (
            array_position($6,d.subject_id),d.payload_schema,d.structured_payload,d.subject_id,d.memory_key,
            engine_memory_output_withheld($1,$2,'subject_memory',d.id)
       FROM subject_frontier d
-), eligible AS MATERIALIZED (
-    SELECT f.tenant_id,f.source_id,f.output_kind,f.output_id,f.fact_id,f.fact_key,f.searchable_text,
-           f.status,f.fact_value,f.corrected_value,f.source_refs,f.observed_at
-      FROM documents d JOIN engine_memory_dream_recall_facts f
-      ON (f.tenant_id,f.source_id,f.output_kind,f.output_id)=(d.tenant_id,d.source_id,d.kind,d.id)
-     WHERE NOT f.user_deprioritized
-       AND (f.scope_kind<>'agent' OR f.user_pinned OR f.corrected_value IS NOT NULL
-            OR engine_memory_agent_experience_ready(f.tenant_id,f.source_id,f.fact_id))
-), projected AS (
-    SELECT fact.output_kind,fact.output_id,
-           jsonb_agg(jsonb_build_object(
-               'fact_id',fact.fact_id,'fact_key',fact.fact_key,
-               'collection',split_part(fact.searchable_text,' ',1),'status',fact.status,
-               'fact_value',COALESCE(to_jsonb(fact.corrected_value),fact.fact_value),
-               'corrected',fact.corrected_value IS NOT NULL,'source_refs',fact.source_refs,
-               'observed_at',fact.observed_at,'canonical_id',dream.canonical_id,
-               'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted
-           ) ORDER BY fact.fact_key,fact.fact_id) AS facts
-      FROM eligible fact
-      LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id)
-      CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation
-     GROUP BY fact.output_kind,fact.output_id
 ), classified_documents AS (
     SELECT d.*,COALESCE(d.payload_schema,d.structured_payload->>'schema_version') AS schema
       FROM documents d
@@ -111,6 +89,29 @@ SELECT d.lane,
        END AS archived_text,
        COALESCE(p.facts,'[]'::jsonb) AS facts
   FROM classified_documents d
-  LEFT JOIN projected p ON (p.output_kind,p.output_id)=(d.kind,d.id)
-    AND (d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL)
+  LEFT JOIN LATERAL (
+    SELECT
+           jsonb_agg(jsonb_build_object(
+               'fact_id',fact.fact_id,'fact_key',fact.fact_key,
+               'collection',split_part(fact.searchable_text,' ',1),'status',fact.status,
+               'fact_value',COALESCE(to_jsonb(fact.corrected_value),fact.fact_value),
+               'corrected',fact.corrected_value IS NOT NULL,'source_refs',fact.source_refs,
+               'observed_at',fact.observed_at,'canonical_id',dream.canonical_id,
+               'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted
+           ) ORDER BY fact.fact_key,fact.fact_id) AS facts
+      FROM (
+          -- Bind the eligible-fact lookup to the authorized document.
+          SELECT f.tenant_id,f.source_id,f.fact_id,f.fact_key,f.searchable_text,
+                 f.status,f.fact_value,f.corrected_value,f.source_refs,f.observed_at
+            FROM engine_memory_dream_recall_facts f
+           WHERE (f.tenant_id,f.source_id,f.output_kind,f.output_id)=(d.tenant_id,d.source_id,d.kind,d.id)
+             AND NOT f.user_deprioritized
+             AND (f.scope_kind<>'agent' OR f.user_pinned OR f.corrected_value IS NOT NULL
+                  OR engine_memory_agent_experience_ready(f.tenant_id,f.source_id,f.fact_id))
+             AND (d.payload_schema IS NOT NULL OR d.structured_payload IS NOT NULL)
+           OFFSET 0
+      ) fact
+      LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id)
+      CROSS JOIN LATERAL engine_memory_recall_annotation(fact.tenant_id,fact.source_id,fact.fact_id) annotation
+  ) p ON true
  ORDER BY d.subject_rank,d.level DESC,d.document_at DESC,d.id DESC;
