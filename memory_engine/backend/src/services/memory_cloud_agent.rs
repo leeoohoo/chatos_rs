@@ -215,10 +215,11 @@ async fn prepare_generation_from_terminal_context(
             .map(str::to_string)
             .ok_or_else(|| format!("Memory generation payload_scope.{name} is required"))
     };
-    let source_refs = input_manifest
+    let inputs = input_manifest
         .get("inputs")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Memory generation input_manifest.inputs is required".to_string())?
+        .ok_or_else(|| "Memory generation input_manifest.inputs is required".to_string())?;
+    let source_refs = inputs
         .iter()
         .map(|input| {
             input
@@ -253,6 +254,10 @@ async fn prepare_generation_from_terminal_context(
         supersession_candidates,
         allow_empty_facts: generation_kind == "thread_summary"
             && generation_step_key.starts_with("thread-l0:"),
+        omit_current_goal: inputs
+            .iter()
+            .filter_map(|input| input.get("structured_payload"))
+            .any(crate::models::structured_payload::has_expiring_facts),
     };
     contract.validate()?;
     Ok(contract)

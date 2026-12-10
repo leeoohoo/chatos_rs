@@ -39,6 +39,8 @@ pub struct MemoryReviewFact {
     pub fact_key: String,
     pub value: serde_json::Value,
     pub observed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     pub recorded_at: String,
     pub confidence: String,
     pub state: String,

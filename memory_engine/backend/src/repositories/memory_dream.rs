@@ -9,6 +9,26 @@ use crate::db::Db;
 const POLICY_REVISION: &str = "evidence-v1";
 const MAX_SCOPES_PER_TICK: usize = 8;
 
+pub(crate) async fn fence_expired_cache_entries(db: &Db) -> Result<(), sqlx::Error> {
+    // Compose filters on expires_at immediately. Keep cached content fenced
+    // until the durable source epoch advances for each batch of due facts.
+    sqlx::query(
+        "WITH due AS ( \
+            SELECT tenant_id,source_id,fact_id FROM engine_memory_fact_expirations \
+             WHERE fenced_at IS NULL AND expires_at<=now() \
+             ORDER BY expires_at,tenant_id,source_id,fact_id LIMIT 256 FOR UPDATE SKIP LOCKED \
+         ), fenced AS ( \
+            UPDATE engine_memory_fact_expirations e SET fenced_at=now() FROM due \
+            WHERE (e.tenant_id,e.source_id,e.fact_id)=(due.tenant_id,due.source_id,due.fact_id) \
+            RETURNING e.tenant_id,e.source_id \
+         ) SELECT engine_memory_bump_recall_epoch(source.tenant_id,source.source_id) \
+             FROM (SELECT DISTINCT tenant_id,source_id FROM fenced ORDER BY tenant_id,source_id) source",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[derive(FromRow)]
 struct ScopeLease {
     scope_id: i64,
@@ -77,13 +97,15 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "WITH scoped_facts AS ( \
             SELECT f.tenant_id,f.source_id,f.fact_id,f.fact_key,f.fact_value, \
-                   f.observed_at,f.status,split_part(f.searchable_text,' ',1) AS collection, \
+                   f.observed_at,expiry.expires_at,f.status,split_part(f.searchable_text,' ',1) AS collection, \
                    ARRAY(SELECT value FROM jsonb_array_elements_text(f.source_refs) ORDER BY value) refs \
               FROM engine_memory_dream_scopes scope \
               JOIN engine_memory_fact_projections f \
                 ON (f.tenant_id,f.source_id,f.scope_kind,f.scope_key)= \
                    (scope.tenant_id,scope.source_id,scope.scope_kind,scope.scope_key) \
                AND f.project_partition_key IS NOT DISTINCT FROM NULLIF(scope.project_partition_key,'') \
+              LEFT JOIN engine_memory_fact_expirations expiry \
+                ON (expiry.tenant_id,expiry.source_id,expiry.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
              WHERE scope.scope_id=$1 AND f.status IN ('active','uncertain') \
                AND ((f.output_kind='thread_summary' AND EXISTS ( \
                        SELECT 1 FROM engine_summaries s \
@@ -95,7 +117,7 @@ async fn publish(db: &Db, lease: &ScopeLease) -> Result<bool, sqlx::Error> {
                           AND m.status='active' AND m.recall_eligible))) \
          ), groups AS ( \
             SELECT tenant_id,source_id,fact_id, \
-                   min(fact_id) OVER (PARTITION BY collection,fact_key,fact_value,observed_at,status,refs, \
+                   min(fact_id) OVER (PARTITION BY collection,fact_key,fact_value,observed_at,expires_at,status,refs, \
                       CASE WHEN fact_value IS NULL OR cardinality(refs)=0 THEN fact_id END) AS anchor \
               FROM scoped_facts \
          ), version AS ( \

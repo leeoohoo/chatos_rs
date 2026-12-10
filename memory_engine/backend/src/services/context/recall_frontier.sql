@@ -75,8 +75,9 @@ SELECT d.lane,
             WHEN EXISTS (
                 SELECT 1 FROM engine_memory_fact_projections prior
                 LEFT JOIN engine_memory_user_fact_controls c USING (tenant_id,source_id,fact_id)
+                LEFT JOIN engine_memory_fact_expirations expiry USING (tenant_id,source_id,fact_id)
                 WHERE (prior.tenant_id,prior.source_id,prior.output_kind,prior.output_id)=(d.tenant_id,d.source_id,d.kind,d.id)
-                  AND (c.corrected_value IS NOT NULL OR prior.status='superseded'
+                  AND (c.corrected_value IS NOT NULL OR prior.status='superseded' OR expiry.expires_at<=now()
                        OR engine_memory_fact_has_successor(prior.tenant_id,prior.source_id,prior.fact_id))
             ) THEN NULL
             ELSE d.structured_payload->>'current_goal'
@@ -96,13 +97,13 @@ SELECT d.lane,
                'collection',split_part(fact.searchable_text,' ',1),'status',fact.status,
                'fact_value',COALESCE(to_jsonb(fact.corrected_value),fact.fact_value),
                'corrected',fact.corrected_value IS NOT NULL,'source_refs',fact.source_refs,
-               'observed_at',fact.observed_at,'canonical_id',dream.canonical_id,
+               'observed_at',fact.observed_at,'expires_at',fact.expires_at,'canonical_id',dream.canonical_id,
                'equivalent_ids',annotation.equivalent_ids,'conflicted',annotation.conflicted
            ) ORDER BY fact.fact_key,fact.fact_id) AS facts
       FROM (
           -- Bind the eligible-fact lookup to the authorized document.
           SELECT f.tenant_id,f.source_id,f.fact_id,f.fact_key,f.searchable_text,
-                 f.status,f.fact_value,f.corrected_value,f.source_refs,f.observed_at
+                 f.status,f.fact_value,f.corrected_value,f.source_refs,f.observed_at,f.expires_at
             FROM engine_memory_dream_recall_facts f
            WHERE (f.tenant_id,f.source_id,f.output_kind,f.output_id)=(d.tenant_id,d.source_id,d.kind,d.id)
              AND NOT f.user_deprioritized

@@ -5,15 +5,17 @@ WITH scope AS (
     SELECT scope_kind,scope_key,project_partition_key
       FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3
 ), members AS MATERIALIZED (
-    SELECT f.fact_id,f.output_id,f.fact_key,f.source_refs,f.observed_at,f.confidence,
+    SELECT f.fact_id,f.output_id,f.fact_key,f.source_refs,f.observed_at,f.confidence,expiry.expires_at,
            split_part(f.searchable_text,' ',1) AS collection,
            f.fact_value#>>'{}' AS value,member.canonical_id,
            row_number() OVER (PARTITION BY f.fact_key
               ORDER BY f.observed_at NULLS LAST,f.created_at,f.fact_id) AS key_position
       FROM engine_memory_dream_members member
       JOIN engine_memory_eligible_facts f USING(tenant_id,source_id,fact_id)
+      LEFT JOIN engine_memory_fact_expirations expiry USING(tenant_id,source_id,fact_id)
      WHERE member.tenant_id=$1 AND member.source_id=$2 AND member.scope_id=$3 AND member.input_revision=$4
-       AND f.status='active' AND jsonb_typeof(f.fact_value)='string'
+       AND f.status='active' AND (expiry.expires_at IS NULL OR expiry.expires_at>now())
+       AND jsonb_typeof(f.fact_value)='string'
        AND char_length(f.fact_value#>>'{}') BETWEEN 4 AND 1200
        AND NOT EXISTS (SELECT 1 FROM engine_memory_user_fact_controls c
                         WHERE (c.tenant_id,c.source_id,c.fact_id)=(f.tenant_id,f.source_id,f.fact_id)
@@ -25,6 +27,7 @@ WITH scope AS (
            a.fact_key AS left_key,b.fact_key AS right_key,a.collection AS left_collection,b.collection AS right_collection,
            a.value AS left_value,b.value AS right_value,a.confidence AS left_confidence,b.confidence AS right_confidence,
            a.observed_at AS left_time,b.observed_at AS right_time,a.source_refs AS left_refs,b.source_refs AS right_refs,
+           a.expires_at AS left_expiry,b.expires_at AS right_expiry,
            NULL::text AS source_fact,NULL::timestamptz AS derived_at
       FROM members a JOIN members b ON a.fact_id<b.fact_id AND a.output_id<>b.output_id
         AND a.canonical_id<>b.canonical_id
@@ -52,6 +55,8 @@ WITH scope AS (
            CASE WHEN a.fact_id<b.fact_id THEN b.observed_at ELSE a.observed_at END,
            CASE WHEN a.fact_id<b.fact_id THEN a.source_refs ELSE b.source_refs END,
            CASE WHEN a.fact_id<b.fact_id THEN b.source_refs ELSE a.source_refs END,
+           CASE WHEN a.fact_id<b.fact_id THEN a.expires_at ELSE expiry.expires_at END,
+           CASE WHEN a.fact_id<b.fact_id THEN expiry.expires_at ELSE a.expires_at END,
            b.fact_id,a.observed_at
       FROM scope s CROSS JOIN members a
       JOIN engine_memory_derivation_edges e ON e.tenant_id=$1 AND e.source_id=$2
@@ -61,7 +66,10 @@ WITH scope AS (
         AND b.output_id=e.input_id AND b.output_kind='thread_summary' AND b.status='active'
         AND b.scope_kind='thread' AND b.project_partition_key=s.project_partition_key
         AND jsonb_typeof(b.fact_value)='string' AND char_length(b.fact_value#>>'{}') BETWEEN 4 AND 1200
+      LEFT JOIN engine_memory_fact_expirations expiry
+        ON (expiry.tenant_id,expiry.source_id,expiry.fact_id)=(b.tenant_id,b.source_id,b.fact_id)
      WHERE s.scope_kind='project' AND a.fact_id<>b.fact_id
+       AND (expiry.expires_at IS NULL OR expiry.expires_at>now())
        AND NOT EXISTS (SELECT 1 FROM engine_memory_user_fact_controls c
                         WHERE (c.tenant_id,c.source_id,c.fact_id)=(b.tenant_id,b.source_id,b.fact_id)
                           AND (c.forgotten OR c.corrected_value IS NOT NULL))
@@ -70,11 +78,11 @@ WITH scope AS (
 )
 SELECT jsonb_build_object('id',p.left_id,'output_id',p.left_output,'key',p.left_key,
                           'collection',p.left_collection,'text',p.left_value,'confidence',p.left_confidence,
-                          'at',p.left_time,'refs',p.left_refs,
+                          'at',p.left_time,'refs',p.left_refs,'expires_at',p.left_expiry,
                           'origin_refs',engine_memory_dream_evidence_origins($1,$2,p.left_id)),
        jsonb_build_object('id',p.right_id,'output_id',p.right_output,'key',p.right_key,
                           'collection',p.right_collection,'text',p.right_value,'confidence',p.right_confidence,
-                          'at',p.right_time,'refs',p.right_refs,
+                          'at',p.right_time,'refs',p.right_refs,'expires_at',p.right_expiry,
                           'origin_refs',engine_memory_dream_evidence_origins($1,$2,p.right_id)),
        p.cross_layer,
        CASE WHEN p.cross_layer THEN engine_memory_source_occurrence_unique($1,$2,p.source_fact,p.derived_at) END

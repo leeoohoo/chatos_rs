@@ -2,6 +2,8 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 mod blocks;
+#[cfg(test)]
+mod expiry_tests;
 mod facts;
 #[cfg(test)]
 mod forgetting_tests;

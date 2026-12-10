@@ -38,7 +38,8 @@ pub async fn list_pending_summaries_by_level_and_partition(
     level: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT engine_memory_generation_document(tenant_id,source_id,'thread_summary',id,data,structured_payload) \
+         FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND project_partition_key=$4 AND summary_type='thread_incremental' AND level=$5 \
          AND status='done' AND rollup_status='pending' AND recall_eligible ORDER BY created_at,id",
     )
@@ -64,7 +65,8 @@ pub async fn list_summaries_by_ids(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+        "SELECT engine_memory_generation_document(tenant_id,source_id,'thread_summary',id,data,structured_payload) \
+         FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
          AND id=ANY($4) AND recall_eligible",
     )
     .bind(tenant_id)
@@ -99,7 +101,8 @@ pub async fn list_summaries_by_ids_in_source(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) \
+        "SELECT engine_memory_generation_document(tenant_id,source_id,'thread_summary',id,data,structured_payload) \
+         FROM engine_memory_input_summaries WHERE tenant_id=$1 AND source_id=$2 AND id=ANY($3) \
          AND recall_eligible",
     )
     .bind(tenant_id)

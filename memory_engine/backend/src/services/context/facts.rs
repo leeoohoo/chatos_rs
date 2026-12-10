@@ -32,6 +32,7 @@ struct RecallFact {
     fact_value: Option<Value>,
     source_refs: Vec<String>,
     observed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 pub(super) struct RecallBlock {
@@ -68,6 +69,7 @@ struct RecallKey {
     key: String,
     value: String,
     status: String,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -182,6 +184,7 @@ impl RecallBlock {
                 fact_value: Some(value.0.clone()),
                 source_refs: fact.source_refs.clone(),
                 observed_at: fact.observed_at,
+                expires_at: fact.expires_at,
             },
         )?;
         block.estimated_tokens = super::estimate_tokens(&observation.text).saturating_add(12);
@@ -207,13 +210,19 @@ impl RecallBlock {
         fact: RecallFact,
     ) -> Result<RecallLine, String> {
         let value = fact.fact_value.ok_or("recall fact has no typed value")?;
-        let text = render_fact(
+        let mut text = render_fact(
             &fact.fact_key,
             &fact.status,
             fact.conflicted,
             fact.corrected,
             &value,
         )?;
+        if let Some(at) = fact.expires_at.filter(|_| !fact.corrected) {
+            text.push_str(&format!(
+                " [expires at {}]",
+                at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+            ));
+        }
         let mut source_refs = fact.source_refs;
         source_refs.sort_unstable();
         Ok(RecallLine {
@@ -229,6 +238,7 @@ impl RecallBlock {
                     key: fact.fact_key,
                     value: serde_json::to_string(&value).map_err(|error| error.to_string())?,
                     status: fact.status,
+                    expires_at: fact.expires_at,
                 },
                 source_refs,
                 observed_at: fact.observed_at,
@@ -423,6 +433,7 @@ mod tests {
                 .map(|reference| (*reference).to_owned())
                 .collect(),
             observed_at: None,
+            expires_at: None,
         }
     }
 

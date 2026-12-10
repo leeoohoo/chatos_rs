@@ -59,8 +59,11 @@ struct Control {
 
 pub(crate) async fn epoch(db: &Db, tenant: &str, source: &str) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT COALESCE((SELECT revision FROM engine_memory_recall_epochs \
-                           WHERE tenant_id=$1 AND source_id=$2),0)",
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM engine_memory_fact_expirations \
+                    WHERE tenant_id=$1 AND source_id=$2 AND fenced_at IS NULL AND expires_at<=now()) \
+                   THEN -1 \
+                   ELSE COALESCE((SELECT revision FROM engine_memory_recall_epochs \
+                                   WHERE tenant_id=$1 AND source_id=$2),0) END",
     )
     .bind(tenant)
     .bind(source)

@@ -208,10 +208,14 @@ async fn adjudicate(
 
 fn pair_input(index: usize, pair: &Pair) -> Value {
     let observation = |item: &adjudication::Observation| {
-        json!({
+        let mut input = json!({
             "key":item.key,"category":item.collection,"text":item.text,"observed_at":item.at,
             "confidence":item.confidence, "verified_origin":!item.origin_refs.is_empty(),
-        })
+        });
+        if let Some(expiry) = item.expires_at {
+            input["expires_at"] = json!(expiry);
+        }
+        input
     };
     json!({"index":index,"left":observation(&pair.left),"right":observation(&pair.right),
                "shared_evidence":shared_evidence(pair),"cross_layer":pair.cross_layer,
@@ -380,6 +384,7 @@ impl Decision {
                     && (!pair.cross_layer || pair.source_occurrence_unique == Some(true))
                     && shared_evidence(pair)
                     && pair.left.collection == pair.right.collection
+                    && pair.left.expires_at == pair.right.expires_at
                     && (!matches!((pair.left.at, pair.right.at), (Some(a), Some(b)) if a!=b))
                     && protected_tokens(&pair.left.text) == protected_tokens(&pair.right.text) =>
             {
@@ -503,6 +508,7 @@ mod tests {
             confidence: "tool_evidence".into(),
             origin_refs: vec![evidence.into()],
             at: None,
+            expires_at: None,
             refs: vec![evidence.into()],
         };
         Pair {

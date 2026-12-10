@@ -89,7 +89,8 @@ pub async fn list_pending_subject_memories_by_level(
     level: i64,
 ) -> Result<Vec<EngineSubjectMemory>, String> {
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_memory_input_subject_memories WHERE tenant_id=$1 AND source_id=$2 \
+        "SELECT engine_memory_generation_document(tenant_id,source_id,'subject_memory',id,data,structured_payload) \
+         FROM engine_memory_input_subject_memories WHERE tenant_id=$1 AND source_id=$2 \
          AND subject_id=$3 AND memory_type=$4 AND level=$5 AND status='active' \
          AND recall_eligible AND rollup_status='pending' AND relation_subject_id=$6 \
          ORDER BY updated_at ASC",
@@ -117,7 +118,8 @@ pub async fn list_subject_memories_by_ids(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_memory_input_subject_memories WHERE tenant_id=$1 AND source_id=$2 \
+        "SELECT engine_memory_generation_document(tenant_id,source_id,'subject_memory',id,data,structured_payload) \
+         FROM engine_memory_input_subject_memories WHERE tenant_id=$1 AND source_id=$2 \
          AND subject_id=$3 AND id=ANY($4) AND recall_eligible",
     )
     .bind(tenant_id)

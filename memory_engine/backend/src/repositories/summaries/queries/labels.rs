@@ -30,18 +30,19 @@ pub async fn list_summaries_by_thread_label(
         level,
         subject_memory_summarized,
         None,
+        false,
         limit,
         offset,
     )
     .await
 }
-pub async fn list_summaries_by_thread_label_for_subject_memory_scope(
+pub async fn list_summaries_by_thread_label_for_subject_memory(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
     thread_label: &str,
     summary_type: &str,
-    scope_key: &str,
+    scope_key: Option<&str>,
     limit: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     list_internal(
@@ -52,8 +53,9 @@ pub async fn list_summaries_by_thread_label_for_subject_memory_scope(
         Some(summary_type),
         Some("done"),
         None,
-        None,
-        Some(scope_key),
+        scope_key.is_none().then_some(0),
+        scope_key,
+        true,
         limit,
         0,
     )
@@ -70,6 +72,7 @@ async fn list_internal(
     level: Option<i64>,
     subject_memory_summarized: Option<i64>,
     scope_key: Option<&str>,
+    generation_input: bool,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<EngineSummary>, String> {
@@ -77,7 +80,13 @@ async fn list_internal(
     if label.is_empty() {
         return Ok(Vec::new());
     }
-    let mut q=QueryBuilder::<Postgres>::new("SELECT s.data FROM engine_memory_input_summaries s JOIN engine_threads t ON t.tenant_id=s.tenant_id AND t.source_id=s.source_id AND t.id=s.thread_id WHERE s.tenant_id=");
+    let mut q = QueryBuilder::<Postgres>::new("SELECT ");
+    q.push(if generation_input {
+        "engine_memory_generation_document(s.tenant_id,s.source_id,'thread_summary',s.id,s.data,s.structured_payload)"
+    } else {
+        "s.data"
+    });
+    q.push(" FROM engine_memory_input_summaries s JOIN engine_threads t ON t.tenant_id=s.tenant_id AND t.source_id=s.source_id AND t.id=s.thread_id WHERE s.tenant_id=");
     q.push_bind(tenant_id)
         .push(" AND s.source_id=")
         .push_bind(source_id)

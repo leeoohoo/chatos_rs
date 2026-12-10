@@ -27,6 +27,9 @@ pub fn start(state: Arc<AppState>) {
             if let Err(err) = control_plane::fail_stale_running_job_runs(&state.pool, 300).await {
                 warn!("[MEMORY-ENGINE-WORKER] stale job cleanup failed: {}", err);
             }
+            if let Err(error) = memory_dream::fence_expired_cache_entries(&state.pool).await {
+                warn!(error = %error, "Memory Engine could not advance expired recall epochs");
+            }
             if state.pressure.snapshot().level == crate::pressure::PlatformPressureLevel::Normal {
                 match memory_dream::reconcile(&state.pool).await {
                     Ok(count) if count > 0 => {

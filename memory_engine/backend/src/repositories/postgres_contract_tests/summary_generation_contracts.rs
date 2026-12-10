@@ -198,6 +198,13 @@ pub(crate) struct MixedSummary {
 }
 
 pub(crate) async fn mixed_summary(pool: &crate::db::Db) -> MixedSummary {
+    mixed_summary_with_expiry(pool, None).await
+}
+
+pub(crate) async fn mixed_summary_with_expiry(
+    pool: &crate::db::Db,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> MixedSummary {
     let suffix = Uuid::new_v4().to_string();
     let tenant = format!("tenant-{suffix}");
     let source = format!("source-{suffix}");
@@ -281,6 +288,9 @@ pub(crate) async fn mixed_summary(pool: &crate::db::Db) -> MixedSummary {
             .clone()
     }));
     payload["current_goal"] = json!("Archived thread goal");
+    if let Some(expires_at) = expires_at {
+        payload["open_items"][0]["expires_at"] = json!(expires_at);
+    }
     output.structured_payload = &payload;
     let summary = crate::repositories::generation_output_commits::commit_thread_summary_generation(
         pool,

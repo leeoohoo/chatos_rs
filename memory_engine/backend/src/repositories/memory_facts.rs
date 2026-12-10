@@ -9,7 +9,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 
 use crate::models::structured_payload::{
-    deterministic_fact_id, validate_envelope_shape, MEMORY_PAYLOAD_SCHEMA,
+    deterministic_fact_id, fact_expiration, validate_envelope_shape, MEMORY_PAYLOAD_SCHEMA,
 };
 use crate::repositories::generation_commits::GenerationCommit;
 
@@ -47,6 +47,7 @@ pub(crate) struct RelevantMemoryFact {
     pub source_refs: Vec<String>,
     pub fact_value: Option<Json<serde_json::Value>>,
     pub observed_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub lexical_score: f64,
 }
@@ -69,7 +70,9 @@ struct ValidatedFact {
     status: String,
     confidence: String,
     observed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
     source_refs: Vec<String>,
+    source_fact_refs: Vec<String>,
     supersedes: Vec<String>,
 }
 
@@ -87,7 +90,13 @@ pub(crate) async fn project_payload(
     validate_scope(payload, &scope)?;
     let input_ids = frozen_input_ids(generation)?;
     let supersession_candidates = frozen_fact_ids(&generation.input_manifest);
-    let facts = validate_facts(generation, payload, &input_ids, &supersession_candidates)?;
+    let facts = validate_facts(
+        generation,
+        payload,
+        scope.scope_kind,
+        &input_ids,
+        &supersession_candidates,
+    )?;
 
     for fact in &facts {
         sqlx::query(
@@ -117,6 +126,8 @@ pub(crate) async fn project_payload(
         .map_err(|error| error.to_string())?;
     }
 
+    record_expirations(tx, generation, &facts).await?;
+
     for fact in &facts {
         for superseded_fact_id in &fact.supersedes {
             sqlx::query(
@@ -145,6 +156,78 @@ pub(crate) async fn project_payload(
                 return Err("superseded memory fact is not active".to_string());
             }
         }
+    }
+    Ok(())
+}
+
+async fn record_expirations(
+    tx: &mut Transaction<'_, Postgres>,
+    generation: &GenerationCommit,
+    facts: &[ValidatedFact],
+) -> Result<(), String> {
+    let input_kind = match generation.generation_kind.as_str() {
+        "thread_rollup" | "project_memory" | "agent_memory" => Some("thread_summary"),
+        "subject_memory_rollup" => Some("subject_memory"),
+        _ => None,
+    };
+    if input_kind.is_none() && facts.iter().all(|fact| fact.expires_at.is_none()) {
+        return Ok(());
+    }
+    let inputs = facts
+        .iter()
+        .map(|fact| {
+            serde_json::json!({
+                "fact_id":fact.fact_id,"expires_at":fact.expires_at,"fact_key":fact.fact_key,
+                "value_hash":fact.normalized_value_hash,"observed_at":fact.observed_at,
+                "refs":fact.source_refs,"fact_refs":fact.source_fact_refs,
+            })
+        })
+        .collect::<Vec<_>>();
+    let ungrounded = sqlx::query_scalar::<_, String>(
+        "WITH facts AS ( \
+             SELECT * FROM jsonb_to_recordset($3) AS f(fact_id text,expires_at timestamptz, \
+                fact_key text,value_hash text,observed_at timestamptz,refs text[],fact_refs text[]) \
+         ), temporal_documents AS ( \
+             SELECT DISTINCT parent.output_id FROM engine_memory_fact_expirations expiry \
+             JOIN engine_memory_fact_projections parent USING (tenant_id,source_id,fact_id) \
+             WHERE (parent.tenant_id,parent.source_id,parent.output_kind)=($1,$2,$4) \
+               AND parent.output_id IN (SELECT unnest(f.refs) FROM facts f) \
+         ), evidence AS ( \
+             SELECT f.fact_id,parent.output_id,expiry.expires_at \
+               FROM facts f CROSS JOIN LATERAL unnest(f.refs) AS ref(output_id) \
+               JOIN temporal_documents d ON d.output_id=ref.output_id \
+               JOIN engine_memory_fact_projections parent \
+                 ON (parent.tenant_id,parent.source_id,parent.output_kind,parent.output_id)=($1,$2,$4,d.output_id) \
+                AND (parent.fact_id=ANY(f.fact_refs) OR (parent.fact_key=f.fact_key \
+                     AND (parent.normalized_value_hash=f.value_hash OR parent.observed_at=f.observed_at) \
+                     AND (parent.observed_at IS NULL OR f.observed_at IS NULL OR parent.observed_at=f.observed_at))) \
+               LEFT JOIN engine_memory_fact_expirations expiry \
+                 ON (expiry.tenant_id,expiry.source_id,expiry.fact_id)=(parent.tenant_id,parent.source_id,parent.fact_id) \
+         ), ungrounded AS ( \
+             SELECT f.fact_id FROM facts f CROSS JOIN LATERAL unnest(f.refs) AS ref(output_id) \
+               JOIN temporal_documents d ON d.output_id=ref.output_id \
+              WHERE NOT EXISTS(SELECT 1 FROM evidence e WHERE (e.fact_id,e.output_id)=(f.fact_id,d.output_id)) \
+         ), resolved AS ( \
+             SELECT f.fact_id,LEAST(f.expires_at,min(e.expires_at)) AS expires_at \
+               FROM facts f LEFT JOIN evidence e USING (fact_id) \
+              GROUP BY f.fact_id,f.expires_at \
+         ), inserted AS ( \
+             INSERT INTO engine_memory_fact_expirations(tenant_id,source_id,fact_id,expires_at) \
+             SELECT $1,$2,fact_id,expires_at FROM resolved WHERE expires_at IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM ungrounded) \
+         ) SELECT fact_id FROM ungrounded ORDER BY fact_id LIMIT 1",
+    )
+    .bind(&generation.tenant_id)
+    .bind(&generation.source_id)
+    .bind(Json(inputs))
+    .bind(input_kind)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if ungrounded.is_some() {
+        return Err(
+            "derived memory requires fact evidence from each cited time-limited document".into(),
+        );
     }
     Ok(())
 }
@@ -197,7 +280,7 @@ pub(crate) async fn search_relevant(
          fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
          fact.project_partition_key,fact.fact_key, \
          fact.searchable_text,fact.status,fact.source_refs, \
-         COALESCE(to_jsonb(fact.corrected_value),fact.fact_value) AS fact_value,fact.observed_at,fact.created_at, \
+         COALESCE(to_jsonb(fact.corrected_value),fact.fact_value) AS fact_value,fact.observed_at,fact.expires_at,fact.created_at, \
          fact.corrected_value IS NOT NULL AS corrected,fact.user_pinned AS pinned, \
          fact.user_deprioritized AS deprioritized, \
          dream.canonical_id, \
@@ -246,7 +329,7 @@ pub(crate) async fn list_dream_frontier(
             SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
                    f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
                    COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value, \
-                   f.observed_at,f.created_at,member.canonical_id,f.corrected_value IS NOT NULL AS corrected, \
+                   f.observed_at,f.expires_at,f.created_at,member.canonical_id,f.corrected_value IS NOT NULL AS corrected, \
                    f.user_pinned AS pinned,false AS deprioritized, \
                    row_number() OVER (PARTITION BY s.scope_id,member.canonical_id \
                        ORDER BY f.created_at DESC,f.fact_id) AS evidence_order, \
@@ -303,7 +386,7 @@ pub(crate) async fn list_user_preferred(
         "WITH shortlist AS ( \
            SELECT f.tenant_id,f.source_id,f.fact_id,f.output_kind,f.output_id,f.scope_kind,f.scope_key, \
                   f.project_partition_key,f.fact_key,f.searchable_text,f.status,f.source_refs, \
-                  COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value,f.observed_at,f.created_at, \
+                  COALESCE(to_jsonb(f.corrected_value),f.fact_value) AS fact_value,f.observed_at,f.expires_at,f.created_at, \
                   d.canonical_id,f.corrected_value IS NOT NULL AS corrected,f.user_pinned AS pinned,f.user_deprioritized AS deprioritized,f.user_changed_at AS changed_at, \
                   0.0::float8 AS lexical_score \
              FROM engine_memory_dream_recall_facts f \
@@ -411,6 +494,7 @@ fn validate_scope(
 fn validate_facts(
     generation: &GenerationCommit,
     payload: &serde_json::Value,
+    scope_kind: &str,
     input_ids: &HashSet<String>,
     supersession_candidates: &HashSet<String>,
 ) -> Result<Vec<ValidatedFact>, String> {
@@ -435,6 +519,11 @@ fn validate_facts(
                 .filter(|value| !value.is_null())
                 .ok_or_else(|| "memory fact value is missing".to_string())?;
             let source_refs = required_string_array(object.get("source_refs"), "source_refs")?;
+            let source_fact_refs = object
+                .get("source_fact_refs")
+                .map(|refs| required_string_array(Some(refs), "source_fact_refs"))
+                .transpose()?
+                .unwrap_or_default();
             if source_refs.is_empty() || source_refs.iter().any(|value| !input_ids.contains(value))
             {
                 return Err(
@@ -492,6 +581,14 @@ fn validate_facts(
                 ),
                 _ => return Err("memory fact observed_at is invalid".to_string()),
             };
+            let expires_at = fact_expiration(
+                object.get("expires_at"),
+                object
+                    .get("observed_at")
+                    .and_then(serde_json::Value::as_str),
+                collection,
+                scope_kind,
+            )?;
             result.push(ValidatedFact {
                 fact_id: expected_id,
                 fact_key: fact_key.to_string(),
@@ -501,7 +598,9 @@ fn validate_facts(
                 status: status.to_string(),
                 confidence: confidence.to_string(),
                 observed_at,
+                expires_at,
                 source_refs,
+                source_fact_refs,
                 supersedes,
             });
         }

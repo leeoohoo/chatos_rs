@@ -180,17 +180,18 @@ async fn thread_summary_dispatches_rollup_and_both_identity_memories() {
             project_subject_id.as_str(),
         ),
     ] {
-        let candidates = crate::repositories::summaries::list_summaries_by_thread_label_for_subject_memory_scope(
-            &pool,
-            &tenant,
-            &source,
-            label,
-            "thread_incremental",
-            scope_key.as_str(),
-            10,
-        )
-        .await
-        .expect("list identity-scoped summary candidates");
+        let candidates =
+            crate::repositories::summaries::list_summaries_by_thread_label_for_subject_memory(
+                &pool,
+                &tenant,
+                &source,
+                label,
+                "thread_incremental",
+                Some(scope_key.as_str()),
+                10,
+            )
+            .await
+            .expect("list identity-scoped summary candidates");
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].id, summary.id);
     }
@@ -255,13 +256,13 @@ async fn stable_agent_thread_routes_each_summary_to_its_dynamic_project() {
     .expect("create project-scoped Agent summary");
 
     let candidates =
-        crate::repositories::summaries::list_summaries_by_thread_label_for_subject_memory_scope(
+        crate::repositories::summaries::list_summaries_by_thread_label_for_subject_memory(
             &pool,
             &tenant,
             &source,
             &project_subject_id,
             "thread_incremental",
-            format!("identity:{project_subject_id}").as_str(),
+            Some(format!("identity:{project_subject_id}").as_str()),
             10,
         )
         .await

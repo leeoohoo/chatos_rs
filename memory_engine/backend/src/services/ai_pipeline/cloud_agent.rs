@@ -631,6 +631,7 @@ mod tests {
             source_refs: vec!["source-1".to_string()],
             supersession_candidates: Vec::new(),
             allow_empty_facts: false,
+            omit_current_goal: false,
         }
     }
 

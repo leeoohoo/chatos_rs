@@ -6,7 +6,7 @@ mod rollups;
 mod thread;
 
 pub use labels::{
-    list_summaries_by_thread_label, list_summaries_by_thread_label_for_subject_memory_scope,
+    list_summaries_by_thread_label, list_summaries_by_thread_label_for_subject_memory,
 };
 pub use rollups::{
     list_pending_summaries_by_level_and_partition, list_pending_summary_levels,

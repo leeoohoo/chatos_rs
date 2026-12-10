@@ -47,9 +47,10 @@ export type DreamObservation = {
   fact_key: string;
   value: unknown;
   observed_at: string | null;
+  expires_at: string | null;
   recorded_at: string;
   confidence: string;
-  state: 'active' | 'uncertain' | 'superseded';
+  state: 'active' | 'uncertain' | 'superseded' | 'expired';
   replaces: string[];
   conflicts_with: string[];
   equivalent_to: string[];

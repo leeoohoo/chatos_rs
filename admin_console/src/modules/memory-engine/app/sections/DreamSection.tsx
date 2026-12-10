@@ -249,8 +249,10 @@ export function DreamSection({ resolveScope }: { resolveScope: () => Promise<Rel
         { title: '事实键', dataIndex: 'fact_key' },
         { title: '值', dataIndex: 'value', render: renderValue },
         { title: '观测时间', dataIndex: 'observed_at', render: (value) => value ?? '未记录' },
+        { title: '到期时间', dataIndex: 'expires_at', render: (value) => value ?? '—' },
         { title: '状态', render: (_value, row) => {
           if (row.state === 'superseded') return <Tag>已更新</Tag>;
+          if (row.state === 'expired') return <Tag>已到期</Tag>;
           if (row.conflicts_with.length) return <Tag color="warning">有冲突</Tag>;
           if (row.state === 'uncertain') return <Tag color="warning">待确认</Tag>;
           return <Tag color="success">有效</Tag>;

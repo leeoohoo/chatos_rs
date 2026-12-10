@@ -14,6 +14,7 @@ pub(crate) struct TimelineObservation {
     pub fact_key: String,
     pub value: Json<Value>,
     pub observed_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
     pub recorded_at: DateTime<Utc>,
     pub confidence: String,
     pub state: String,
@@ -45,19 +46,28 @@ pub(crate) async fn timeline(
             SELECT scope_kind,scope_key,project_partition_key \
               FROM engine_memory_dream_scopes WHERE tenant_id=$1 AND source_id=$2 AND scope_id=$3 \
          ), facts AS MATERIALIZED ( \
-            SELECT f.*,COALESCE(control.revision,0) AS revision, \
-                   COALESCE(control.pinned,false) AS pinned,COALESCE(control.deprioritized,false) AS deprioritized, \
+            SELECT f.*,expiry.expires_at,COALESCE(control.revision,0) AS revision, \
+                   CASE WHEN $5::timestamptz IS NULL THEN COALESCE(control.pinned,false) \
+                        ELSE COALESCE(history_pin.action='pin',false) END AS pinned, \
+                   COALESCE(control.deprioritized,false) AS deprioritized, \
                    CASE WHEN $5::timestamptz IS NULL THEN control.corrected_value ELSE history.correction_value END AS correction \
               FROM requested s JOIN engine_memory_eligible_facts f \
               ON f.scope_kind=s.scope_kind AND f.scope_key=s.scope_key \
              AND f.project_partition_key IS NOT DISTINCT FROM NULLIF(s.project_partition_key,'') \
              LEFT JOIN engine_memory_user_fact_controls control USING (tenant_id,source_id,fact_id) \
+             LEFT JOIN engine_memory_fact_expirations expiry USING (tenant_id,source_id,fact_id) \
              LEFT JOIN LATERAL ( \
                 SELECT a.correction_value FROM engine_memory_user_actions a \
                  WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
                    AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action IN ('correct','clear_correction') \
                    AND a.created_at<=$5 ORDER BY a.revision DESC LIMIT 1 \
              ) history ON $5::timestamptz IS NOT NULL \
+             LEFT JOIN LATERAL ( \
+                SELECT a.action FROM engine_memory_user_actions a \
+                 WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.scope_id=$3 AND a.fact_key=f.fact_key \
+                   AND a.value_hash=engine_memory_control_value_hash(f.fact_value) AND a.action IN ('pin','unpin') \
+                   AND a.created_at<=$5 ORDER BY a.revision DESC LIMIT 1 \
+             ) history_pin ON $5::timestamptz IS NOT NULL \
              WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.status IN ('active','uncertain','superseded') \
                AND ($4::text IS NULL OR f.fact_key=$4) AND f.fact_value IS NOT NULL \
                AND NOT COALESCE(control.forgotten,false) \
@@ -71,13 +81,14 @@ pub(crate) async fn timeline(
             SELECT s.superseded_fact_id,s.newer_fact_id FROM engine_memory_fact_supersessions s \
              WHERE s.tenant_id=$1 AND s.source_id=$2 \
          ) SELECT f.fact_id,f.fact_key,COALESCE(to_jsonb(f.correction),f.fact_value) AS value, \
-                  f.observed_at,f.created_at AS recorded_at, f.revision, f.pinned,f.deprioritized, \
+                  f.observed_at,f.expires_at,f.created_at AS recorded_at, f.revision, f.pinned,f.deprioritized, \
                   f.correction IS NOT NULL AS corrected, \
                   CASE WHEN f.correction IS NOT NULL THEN 'explicit_user' ELSE f.confidence END AS confidence, \
                   CASE WHEN f.correction IS NOT NULL THEN 'active' \
                        WHEN EXISTS (SELECT 1 FROM events e JOIN facts successor ON successor.fact_id=e.next \
                                     WHERE e.previous=f.fact_id) THEN 'superseded' \
                        WHEN f.status='superseded' AND $5::timestamptz IS NULL THEN 'superseded' \
+                       WHEN f.expires_at<=COALESCE($5,now()) AND NOT f.pinned THEN 'expired' \
                        WHEN f.status='uncertain' THEN 'uncertain' ELSE 'active' END AS state, \
                   ARRAY(SELECT e.previous FROM events e JOIN facts prior ON prior.fact_id=e.previous \
                         WHERE e.next=f.fact_id ORDER BY e.previous) AS replaces, \

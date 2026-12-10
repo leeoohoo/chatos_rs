@@ -36,6 +36,8 @@ pub(crate) struct Observation {
     pub confidence: String,
     pub origin_refs: Vec<String>,
     pub at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
     pub refs: Vec<String>,
 }
 
@@ -289,7 +291,9 @@ pub(crate) async fn publish(
     }
     let eligible=sqlx::query_scalar::<_,i64>(
         "SELECT count(*) FROM engine_memory_eligible_facts f WHERE f.tenant_id=$1 AND f.source_id=$2 \
-          AND f.fact_id=ANY($3) AND NOT EXISTS(SELECT 1 FROM engine_memory_user_fact_controls c \
+          AND f.fact_id=ANY($3) AND NOT EXISTS(SELECT 1 FROM engine_memory_fact_expirations expiry \
+            WHERE (expiry.tenant_id,expiry.source_id,expiry.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
+              AND expiry.expires_at<=now()) AND NOT EXISTS(SELECT 1 FROM engine_memory_user_fact_controls c \
             WHERE (c.tenant_id,c.source_id,c.fact_id)=(f.tenant_id,f.source_id,f.fact_id) \
               AND (c.forgotten OR c.corrected_value IS NOT NULL))",
     ).bind(&lease.tenant_id).bind(&lease.source_id)

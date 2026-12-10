@@ -87,6 +87,8 @@ pub(crate) struct MemoryPayloadContract {
     pub supersession_candidates: Vec<String>,
     #[serde(default)]
     pub allow_empty_facts: bool,
+    #[serde(default)]
+    pub omit_current_goal: bool,
 }
 
 impl MemoryPayloadContract {
@@ -158,7 +160,7 @@ impl MemoryPayloadContract {
             "additionalProperties": false,
             "required": [
                 "fact_id", "fact_key", "value", "status", "supersedes", "source_refs",
-                "observed_at", "confidence"
+                "observed_at", "confidence", "expires_at", "source_fact_refs"
             ],
             "properties": {
                 // Responses Structured Outputs accepts a deliberately small JSON Schema subset.
@@ -177,6 +179,8 @@ impl MemoryPayloadContract {
                     "items": {"type":"string", "enum":self.source_refs}
                 },
                 "observed_at": {"type":["string", "null"]},
+                "expires_at": {"type":["string", "null"]},
+                "source_fact_refs": {"type":"array", "items":{"type":"string"}},
                 "confidence": {
                     "type":"string",
                     "enum":["explicit_user", "tool_evidence", "model_inference", "uncertain"]
@@ -206,7 +210,11 @@ impl MemoryPayloadContract {
         );
         properties.insert(
             "current_goal".to_string(),
-            serde_json::json!({"type":["string", "null"]}),
+            if self.omit_current_goal {
+                serde_json::json!({"type":"null"})
+            } else {
+                serde_json::json!({"type":["string", "null"]})
+            },
         );
         for collection in FACT_COLLECTIONS {
             properties.insert(
@@ -239,7 +247,7 @@ impl MemoryPayloadContract {
             " The payload must contain at least one durable fact."
         };
         Ok(format!(
-            "Return exactly one {schema} JSON object matching the enforced response schema. Classify each durable statement into the narrowest fact collection. Every fact must cite only source_refs visible in the supplied source items. Use supersedes only when a newer fact directly replaces a frozen candidate fact_id visible in the supplied source items. fact_id is a required model-local identifier and will be replaced by the server's deterministic identifier. Do not include credentials, authorization grants, or facts unsupported by the sources.{empty_instruction}",
+            "Return exactly one {schema} JSON object matching the enforced response schema. Classify each durable statement into the narrowest fact collection. Every fact must cite only source_refs visible in the supplied source items. Use supersedes only when a newer fact directly replaces a frozen candidate fact_id visible in the supplied source items. fact_id is a required model-local identifier and will be replaced by the server's deterministic identifier. Use expires_at only for a temporary open item, blocker, constraint, or uncertainty with an explicitly evidenced end of applicability. Use the RFC3339 end time with its time zone. An unresolved item's deadline does not end its applicability. Preserve an existing expires_at when rephrasing that observation. Cite the supporting original fact_id values in source_fact_refs when using a structured summary containing time-limited facts. Carry those references through intermediate summaries. Use an empty list for raw records. For agent facts or facts without such an end, use null for expires_at. Never turn a temporary rule into a durable preference or put it in current_goal. Do not include credentials, authorization grants, or facts unsupported by the sources.{empty_instruction}",
             schema = MEMORY_PAYLOAD_SCHEMA,
         ))
     }
@@ -275,6 +283,7 @@ impl MemoryPayloadContract {
         let allowed_refs = self.source_refs.iter().collect::<HashSet<_>>();
         let allowed_supersedes = self.supersession_candidates.iter().collect::<HashSet<_>>();
         let mut fact_count = 0usize;
+        let mut contains_expiring_facts = false;
         let mut deterministic_ids = HashSet::new();
         for collection in FACT_COLLECTIONS {
             let facts = payload
@@ -285,6 +294,9 @@ impl MemoryPayloadContract {
                 let object = fact
                     .as_object_mut()
                     .ok_or_else(|| format!("memory payload {collection} fact must be an object"))?;
+                // Older frozen model replies do not have this optional field.
+                let expiry = object.remove("expires_at");
+                let source_fact_refs = object.remove("source_fact_refs");
                 validate_exact_keys(
                     object,
                     &[
@@ -366,6 +378,14 @@ impl MemoryPayloadContract {
                 ) {
                     return Err("model memory fact confidence is invalid".to_string());
                 }
+                let expiry_at = fact_expiration(
+                    expiry.as_ref(),
+                    object
+                        .get("observed_at")
+                        .and_then(serde_json::Value::as_str),
+                    collection,
+                    &self.scope_kind,
+                )?;
                 let fact_id = deterministic_fact_id(
                     self.generation_id.as_str(),
                     collection,
@@ -376,6 +396,15 @@ impl MemoryPayloadContract {
                 if !deterministic_ids.insert(fact_id.clone()) {
                     return Err("model memory payload contains duplicate durable facts".to_string());
                 }
+                if let Some(expiry_at) = expiry_at {
+                    contains_expiring_facts = true;
+                    object.insert("expires_at".into(), serde_json::json!(expiry_at));
+                }
+                if let Some(refs) = source_fact_refs {
+                    if !model_string_array(Some(&refs), "source_fact_refs")?.is_empty() {
+                        object.insert("source_fact_refs".into(), refs);
+                    }
+                }
                 object.insert("fact_id".to_string(), serde_json::Value::String(fact_id));
                 fact_count = fact_count.saturating_add(1);
             }
@@ -383,8 +412,57 @@ impl MemoryPayloadContract {
         if fact_count == 0 && !self.allow_empty_facts {
             return Err("model memory payload must contain at least one fact".to_string());
         }
+        if self.omit_current_goal || contains_expiring_facts {
+            payload["current_goal"] = serde_json::Value::Null;
+        }
         Ok(payload)
     }
+}
+
+pub(crate) fn has_expiring_facts(payload: &serde_json::Value) -> bool {
+    FACT_COLLECTIONS.iter().any(|collection| {
+        payload
+            .get(collection)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|facts| {
+                facts.iter().any(|fact| {
+                    fact.get("expires_at")
+                        .is_some_and(serde_json::Value::is_string)
+                })
+            })
+    })
+}
+
+pub(crate) fn fact_expiration(
+    expiry: Option<&serde_json::Value>,
+    observed_at: Option<&str>,
+    collection: &str,
+    scope: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    let Some(expiry) = expiry.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    if scope == "agent"
+        || !matches!(
+            collection,
+            "open_items" | "blockers" | "constraints" | "uncertainties"
+        )
+    {
+        return Err(
+            "memory fact expiry is only valid for temporary project or thread facts".into(),
+        );
+    }
+    let at = expiry
+        .as_str()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .ok_or_else(|| "memory fact expires_at must be an RFC3339 timestamp".to_owned())?;
+    if observed_at
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .is_some_and(|observed_at| at <= observed_at)
+    {
+        return Err("memory fact expires_at must follow observed_at".into());
+    }
+    Ok(Some(at.to_utc()))
 }
 
 pub(crate) fn durable_fact_count(payload: &serde_json::Value) -> Result<usize, String> {
@@ -596,6 +674,7 @@ mod tests {
             source_refs: vec!["record-1".to_string()],
             supersession_candidates: vec!["fact-old".to_string()],
             allow_empty_facts: false,
+            omit_current_goal: false,
         }
     }
 
@@ -658,6 +737,31 @@ mod tests {
             .is_some_and(|value| value.starts_with("fact-") && value != "model-local"));
         assert_eq!(fact["source_refs"], json!(["record-1"]));
         assert_eq!(fact["supersedes"], json!(["fact-old"]));
+    }
+
+    #[test]
+    fn expiration_requires_a_temporary_collection_and_valid_time() {
+        let mut payload = valid_payload();
+        let mut fact = payload["decisions"].as_array_mut().unwrap().remove(0);
+        fact["expires_at"] = json!("2026-11-10T08:00:00+08:00");
+        payload["open_items"] = json!([fact.clone()]);
+        let finalized = contract()
+            .finalize_model_output(&payload.to_string())
+            .unwrap();
+        assert_eq!(
+            finalized["open_items"][0]["expires_at"],
+            "2026-11-10T00:00:00Z"
+        );
+
+        payload["open_items"][0]["expires_at"] = json!("2026-11-08T00:00:00Z");
+        assert!(contract()
+            .finalize_model_output(&payload.to_string())
+            .is_err());
+        payload["open_items"] = json!([]);
+        payload["decisions"] = json!([fact]);
+        assert!(contract()
+            .finalize_model_output(&payload.to_string())
+            .is_err());
     }
 
     #[test]
