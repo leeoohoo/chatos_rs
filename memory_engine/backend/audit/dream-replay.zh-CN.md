@@ -133,3 +133,14 @@ MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
   cargo test --offline --manifest-path memory_engine/backend/Cargo.toml \
   --bin memory_engine dream_semantic_precision_replay -- --ignored --nocapture
 ```
+
+### 已配置模型的真实答复
+
+经授权对 28 对脱敏样本执行了 6 次现有模型请求。评测选用启用摘要模型的账号中记忆会话最多的账号。模型由现有 User Service 配置解析得到，为 `gpt-6.1-sol`，已发布能力版本为 `vendor-common-2026-11-12-v1`。样本和冻结答复保存在本地私有评测目录。28 对的请求与答复校验值均通过离线回放。
+
+| 参考判定 | 样本 | 模型判定 | 发布规则结果 |
+| --- | ---: | --- | --- |
+| 同一事件 | 23 | 23 对等价 | 19 对自动归并，4 对保留原样 |
+| 独立事件 | 5 | 4 对独立，1 对不确定 | 5 对保留原样 |
+
+本样本的自动归并精确率是 19/19，误并为 0，等价事实归并率为 19/23。精确率的 95% Wilson 区间为 83.2%–100%。四对等价复述因限定条件校验仍保留原样。样本量和取样范围限制了结果可推及的范围。
