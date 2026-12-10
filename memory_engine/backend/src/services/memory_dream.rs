@@ -69,18 +69,7 @@ async fn run(state: &AppState, lease: &AdjudicationLease) -> Result<bool, &'stat
     if pairs.is_empty() {
         return Ok(true);
     }
-    let profile = control_plane::get_effective_model_profile_for_job(
-        &state.config,
-        "dream_adjudication",
-        &lease.tenant_id,
-    )
-    .await
-    .map_err(|_| "model_unavailable")?;
-    let ai = AiClient::new_with_profile(&state.config, Some(&profile))
-        .map_err(|_| "model_unavailable")?;
-    if !ai.is_enabled() {
-        return Err("model_unavailable");
-    }
+    let ai = configured_dream_model(&state.config, &lease.tenant_id).await?;
     let pairs = fit_model_budget(&ai, pairs)?;
     let job = jobs::create_job_run(
         &state.pool,
@@ -120,6 +109,24 @@ async fn run(state: &AppState, lease: &AdjudicationLease) -> Result<bool, &'stat
     .await
     .map_err(|_| "finish_job_failed")?;
     Err(reason)
+}
+
+async fn configured_dream_model(
+    config: &crate::config::AppConfig,
+    owner_user_id: &str,
+) -> Result<AiClient, &'static str> {
+    let profile = control_plane::get_effective_model_profile_for_job(
+        config,
+        "dream_adjudication",
+        owner_user_id,
+    )
+    .await
+    .map_err(|_| "model_unavailable")?;
+    let ai = AiClient::new_with_profile(config, Some(&profile)).map_err(|_| "model_unavailable")?;
+    if !ai.is_enabled() {
+        return Err("model_unavailable");
+    }
+    Ok(ai)
 }
 
 async fn adjudicate(

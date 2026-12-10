@@ -124,8 +124,6 @@ MEMORY_ENGINE_DREAM_LABELED_REPLAY=/path/to/labeled-replay.json \
   --bin memory_engine dream_capture_frozen_answers -- --ignored --nocapture
 ```
 
-已有独立开发模型配置文件时，可改设 `MEMORY_ENGINE_DREAM_DEV_PROFILE`。该文件含 `profile` 和已发布的 `capability`。
-
 使用冻结文件执行离线回放。
 
 ```sh
