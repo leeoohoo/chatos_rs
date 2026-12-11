@@ -442,9 +442,9 @@ body,
 
 .engine-thread-reading-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  max-width: 920px;
-  margin: 0 auto;
+  margin: 0;
   padding: 20px;
   list-style: none;
 }
