@@ -345,23 +345,46 @@ class BaselineTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertIn(b"arm64", result.stderr)
 
-    def test_distribution_entry_rejects_missing_developer_id_before_building(self):
+    def test_distribution_entry_rejects_missing_team_and_incorrect_identity(self):
         scripts = Path(__file__).resolve().parents[1]
         environment = dict(os.environ)
-        environment.pop("CHATOS_CODESIGN_IDENTITY", None)
-        environment.pop("CHATOS_NOTARYTOOL_PROFILE", None)
-        result = subprocess.run(["/bin/zsh", str(scripts / "package-release-dmg.sh")],
-                                env=environment, capture_output=True, timeout=10)
+        for key in ("CHATOS_RELEASE_TEAM_ID", "CHATOS_CODESIGN_IDENTITY",
+                    "CHATOS_NOTARYTOOL_PROFILE"):
+            environment.pop(key, None)
+        command = ["/bin/zsh", str(scripts / "package-release-dmg.sh")]
+
+        result = subprocess.run(command, env=environment, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"CHATOS_RELEASE_TEAM_ID", result.stderr)
+
+        environment["CHATOS_RELEASE_TEAM_ID"] = "TESTTEAM42"
+        result = subprocess.run(command, env=environment, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"CHATOS_CODESIGN_IDENTITY", result.stderr)
 
-        environment["CHATOS_CODESIGN_IDENTITY"] = \
+        environment["CHATOS_CODESIGN_IDENTITY"] = (
             "Developer ID Application: Wrong Team (ZZZZZZZZZZ)"
+        )
         environment["CHATOS_NOTARYTOOL_PROFILE"] = "unused"
-        result = subprocess.run(["/bin/zsh", str(scripts / "package-release-dmg.sh")],
-                                env=environment, capture_output=True, timeout=10)
+        result = subprocess.run(command, env=environment, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 2)
-        self.assertIn(b"WJG7NKDM37", result.stderr)
+        self.assertIn(b"TESTTEAM42", result.stderr)
+
+    def test_distribution_verifier_requires_a_trusted_team_before_opening_artifacts(self):
+        scripts = Path(__file__).resolve().parents[1]
+        environment = dict(os.environ)
+        environment.pop("CHATOS_RELEASE_TEAM_ID", None)
+        with tempfile.TemporaryDirectory() as directory:
+            dmg = Path(directory) / "test.dmg"
+            manifest = Path(directory) / "test.distribution.json"
+            dmg.touch()
+            manifest.touch()
+            result = subprocess.run(
+                ["/bin/zsh", str(scripts / "verify-release-dmg.sh"), str(dmg), str(manifest)],
+                env=environment, capture_output=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"CHATOS_RELEASE_TEAM_ID", result.stderr)
 
     def test_percentiles_use_all_raw_samples(self):
         rounds = [self.valid_result(), self.valid_result(), self.valid_result()]
