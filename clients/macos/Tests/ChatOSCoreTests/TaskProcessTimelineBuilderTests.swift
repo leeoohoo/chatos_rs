@@ -34,6 +34,26 @@ final class TaskProcessTimelineBuilderTests: XCTestCase {
         XCTAssertNotNil(item?.occurredAtDate)
     }
 
+    func testKeepsScreenshotLinksInProcessDetail() {
+        let links = """
+        [编辑器截图](chatos-plugin-artifacts/agent-example/pa_editor/screenshot.png)
+        [2026-09-14T07:30:00Z](chatos-plugin-artifacts/agent-example/pa_drafts/screenshot.png)
+        """
+        let items = TaskProcessTimelineBuilder.build(
+            processLog: """
+            [2026-09-14 07:30] 浏览器实测
+            验收通过。
+            \(links)
+            [事件] 执行结束
+            """,
+            taskStatus: "blocked"
+        )
+
+        XCTAssertEqual(items.map(\.title), ["浏览器实测", "执行结束"])
+        XCTAssertEqual(items.first?.detail, "验收通过。\n\(links)")
+        XCTAssertEqual(items.last?.status, "blocked")
+    }
+
     func testReturnsEmptyTimelineWithoutProcessLog() {
         XCTAssertTrue(
             TaskProcessTimelineBuilder.build(processLog: nil, taskStatus: "running").isEmpty

@@ -9,9 +9,13 @@ public struct TaskProcessTimelineItem: Identifiable, Sendable, Equatable {
 
     public var occurredAtDate: Date? {
         guard let occurredAt else { return nil }
+        return Self.date(from: occurredAt)
+    }
+
+    fileprivate static func date(from timestamp: String) -> Date? {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: occurredAt) ?? ISO8601DateFormatter().date(from: occurredAt)
+        return fractional.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
     }
 
     public init(
@@ -102,11 +106,14 @@ public enum TaskProcessTimelineBuilder {
 
     private static func parseHeader(_ line: String) -> (occurredAt: String, title: String)? {
         guard line.first == "[", let closing = line.firstIndex(of: "]") else { return nil }
+        let suffix = line[line.index(after: closing)...]
+        guard suffix.isEmpty || suffix.first?.isWhitespace == true else { return nil }
         let timestamp = line[line.index(after: line.startIndex)..<closing]
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !timestamp.isEmpty else { return nil }
-        let title = line[line.index(after: closing)...]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard timestamp == "事件"
+            || timestamp.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?::[0-9]{2})?/) != nil
+            || TaskProcessTimelineItem.date(from: timestamp) != nil else { return nil }
+        let title = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
         return (timestamp, title.isEmpty ? "过程记录" : title)
     }
 
