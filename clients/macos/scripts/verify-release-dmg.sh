@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR=${0:A:h}
 DMG_PATH=${1:-}
 DISTRIBUTION_MANIFEST=${2:-}
-EXPECTED_TEAM_ID=WJG7NKDM37
+EXPECTED_TEAM_ID=${CHATOS_RELEASE_TEAM_ID:-}
 EXPECTED_BUNDLE_IDENTIFIER=com.chatos.swift-client
 
 if [[ "$(uname -m)" != "arm64" ]]; then
@@ -13,6 +13,10 @@ if [[ "$(uname -m)" != "arm64" ]]; then
 fi
 if [[ -z "$DMG_PATH" || -z "$DISTRIBUTION_MANIFEST" || ! -f "$DMG_PATH" || ! -f "$DISTRIBUTION_MANIFEST" ]]; then
   echo "Usage: verify-release-dmg.sh DMG_PATH DISTRIBUTION_MANIFEST" >&2
+  exit 2
+fi
+if ! [[ "$EXPECTED_TEAM_ID" =~ '^[A-Z0-9]{10}$' ]]; then
+  echo "CHATOS_RELEASE_TEAM_ID must specify the 10-character Apple Team ID authorized to release ChatOS." >&2
   exit 2
 fi
 DMG_PATH=${DMG_PATH:A}

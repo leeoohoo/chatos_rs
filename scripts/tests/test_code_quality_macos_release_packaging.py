@@ -82,8 +82,9 @@ class MacOSReleasePackagingPolicyTests(unittest.TestCase):
         package = self.read(MACOS_SCRIPTS / "package-release-dmg.sh")
         verify = self.read(MACOS_SCRIPTS / "verify-release-dmg.sh")
 
-        self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", package)
-        self.assertIn("EXPECTED_TEAM_ID=WJG7NKDM37", verify)
+        self.assertIn("EXPECTED_TEAM_ID=${CHATOS_RELEASE_TEAM_ID:-}", package)
+        self.assertIn("EXPECTED_TEAM_ID=${CHATOS_RELEASE_TEAM_ID:-}", verify)
+        self.assertIn('--expected-team-id "$EXPECTED_TEAM_ID"', verify)
         self.assertIn("security verify-cert -p codeSign -R ocsp", package)
         self.assertLess(package.index("if ! verify_release_certificate"),
                         package.index('"$SCRIPT_DIR/package-release-app.sh"'))

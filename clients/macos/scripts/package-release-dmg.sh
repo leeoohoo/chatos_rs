@@ -7,10 +7,14 @@ INFO_PLIST="$PROJECT_DIR/Support/ChatOSSwift-Info.plist"
 ARCH=$(uname -m)
 SIGNING_IDENTITY=${CHATOS_CODESIGN_IDENTITY:-}
 NOTARY_PROFILE=${CHATOS_NOTARYTOOL_PROFILE:-}
-EXPECTED_TEAM_ID=WJG7NKDM37
+EXPECTED_TEAM_ID=${CHATOS_RELEASE_TEAM_ID:-}
 
 if [[ "$ARCH" != "arm64" ]]; then
   echo "The bundled ripgrep tool requires native arm64 Apple Silicon; refusing to label an $ARCH build as distributable." >&2
+  exit 2
+fi
+if ! [[ "$EXPECTED_TEAM_ID" =~ '^[A-Z0-9]{10}$' ]]; then
+  echo "CHATOS_RELEASE_TEAM_ID must specify the 10-character Apple Team ID authorized to release ChatOS." >&2
   exit 2
 fi
 if [[ "$SIGNING_IDENTITY" != "Developer ID Application:"* ]]; then
@@ -18,7 +22,7 @@ if [[ "$SIGNING_IDENTITY" != "Developer ID Application:"* ]]; then
   exit 2
 fi
 if [[ "$SIGNING_IDENTITY" != *"($EXPECTED_TEAM_ID)" ]]; then
-  echo "CHATOS_CODESIGN_IDENTITY must belong to the official ChatOS Team ID: $EXPECTED_TEAM_ID" >&2
+  echo "CHATOS_CODESIGN_IDENTITY must match the configured ChatOS release Team ID: $EXPECTED_TEAM_ID" >&2
   exit 2
 fi
 if [[ -z "$NOTARY_PROFILE" ]]; then
