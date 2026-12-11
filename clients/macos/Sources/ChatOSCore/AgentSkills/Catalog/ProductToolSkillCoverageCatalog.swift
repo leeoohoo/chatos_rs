@@ -27,6 +27,7 @@ public enum ProductToolSkillBindingID {
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
     public static let taskOrchestration = "main-chat.task-orchestration"
+    public static let directProjectTask = "agent-chat.direct-project-task"
     public static let requirementDiscovery = "project.requirement-discovery"
     public static let projectTeamCatalog = "project-team.catalog"
     public static let projectTeamProposal = "project-team.proposal"
@@ -90,12 +91,20 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.taskOrchestration,
                     providerID: ProductToolProviderID.mainChatTask,
                     toolNames: [
-                        "list_tasks", "get_task", "create_task", "agent_project_start_task",
+                        "list_tasks", "get_task", "create_task",
                         "create_tasks_with_prerequisites", "cancel_task",
                         "retry_task",
                         "wait_for_task_completion", "get_task_dependency_graph",
                         "resolve_task_followup",
                     ],
+                    routerSkillName: "chatos-async-task-orchestration",
+                    specialistSkillName: "chatos-async-task-orchestration",
+                    activationPolicy: .onDemand
+                ),
+                .init(
+                    id: ProductToolSkillBindingID.directProjectTask,
+                    providerID: ProductToolProviderID.localAgentChat,
+                    toolNames: ["agent_project_start_task"],
                     routerSkillName: "chatos-async-task-orchestration",
                     specialistSkillName: "chatos-async-task-orchestration",
                     activationPolicy: .onDemand

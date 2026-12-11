@@ -47,15 +47,15 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
             )
         }
         if startTask != nil {
-            try await productSkills.register(providerID: ProductToolProviderID.mainChatTask,
-                                             skillBindingID: ProductToolSkillBindingID.taskOrchestration)
+            try await productSkills.register(providerID: ProductToolProviderID.localAgentChat,
+                                             skillBindingID: ProductToolSkillBindingID.directProjectTask)
             tools.append(.init(
                 name: Self.startTaskName,
                 description: "按用户本轮委托发起当前私聊所选项目的一个后台任务。多选时按项目编号选择唯一目标；工具自行关联来源消息。仅要求解释或查看时先用只读工具。",
                 schema: Data(#"{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"objective":{"type":"string","minLength":1,"maxLength":8000},"project_slot":{"type":"integer","minimum":1,"maximum":32},"capabilities":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","enum":["project_read","project_write","terminal"]}}},"required":["title","objective","capabilities"],"additionalProperties":false}"#.utf8),
                 effect: .write,
-                providerID: ProductToolProviderID.mainChatTask,
-                skillBindingID: ProductToolSkillBindingID.taskOrchestration
+                providerID: ProductToolProviderID.localAgentChat,
+                skillBindingID: ProductToolSkillBindingID.directProjectTask
             ))
         }
         return tools

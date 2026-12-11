@@ -244,6 +244,10 @@ extension LocalAgentDirectProjectCommunicationTests {
             startTask: { try await taskService.start(context: $0, project: $1, call: $2) }
         )
         let registry = try await AgentToolProviderRegistry(providers: [tools])
+        let privateTask = try XCTUnwrap(registry.definitions.first { $0.name == LocalAgentDirectProjectTools.startTaskName })
+        XCTAssertEqual(privateTask.skillBindingID, ProductToolSkillBindingID.directProjectTask)
+        let main = try NativeLocalConnectorService.mainChatTaskSkillSnapshot()
+        XCTAssertFalse(main.bundle.toolSkillBindings.flatMap(\.toolNames).contains(privateTask.name))
         let read = try await registry.execute(.init(id: "read", name: "read_file_range",
             arguments: #"{"project_slot":2,"path":"test.txt","start_line":1,"end_line":1}"#))
         XCTAssertTrue(read.content.contains("Beta"))
