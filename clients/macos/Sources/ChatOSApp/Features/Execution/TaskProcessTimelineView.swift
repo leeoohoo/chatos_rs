@@ -181,7 +181,7 @@ private struct ExpandableProcessDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(text)
+            Text(MarkdownRenderCache.shared.attributedInline(for: text))
                 .appFont(.callout)
                 .foregroundStyle(.primary.opacity(0.78))
                 .lineLimit(isExpanded ? nil : 4)

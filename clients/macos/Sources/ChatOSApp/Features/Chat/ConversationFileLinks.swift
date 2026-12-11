@@ -79,7 +79,7 @@ enum ConversationFileLinkReader {
 
 private struct ConversationFileLinks: ViewModifier {
     @EnvironmentObject private var model: AppModel
-    let conversationID: String
+    let conversationID: String?
     let projectRootPath: String?
     @State private var errorMessage: String?
 
@@ -88,7 +88,8 @@ private struct ConversationFileLinks: ViewModifier {
             if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                 return .systemAction
             }
-            Task { await preview(url) }
+            guard let conversationID else { return .discarded }
+            Task { await preview(url, conversationID: conversationID) }
             return .handled
         })
         .alert("无法预览文件", isPresented: Binding(
@@ -100,7 +101,7 @@ private struct ConversationFileLinks: ViewModifier {
         }
     }
 
-    private func preview(_ url: URL) async {
+    private func preview(_ url: URL, conversationID: String) async {
         guard let owner = model.authenticatedUserID else { return }
         let projectID = model.projects.first { $0.conversationID == conversationID }?.id
         let logicalRoot = projectRootPath ?? projectID.flatMap { model.workspaceProject(id: $0)?.rootPath }
@@ -137,7 +138,7 @@ private struct ConversationFileLinks: ViewModifier {
 }
 
 extension View {
-    func conversationFileLinks(conversationID: String, projectRootPath: String? = nil) -> some View {
+    func conversationFileLinks(conversationID: String?, projectRootPath: String? = nil) -> some View {
         modifier(ConversationFileLinks(conversationID: conversationID, projectRootPath: projectRootPath))
     }
 }

@@ -61,6 +61,7 @@ struct PetTaskProcessInlineView: View {
                                 liveActivity: task.lastRun?.activity,
                                 taskStatus: task.status
                             )
+                            .conversationFileLinks(conversationID: activity.route.conversationID ?? task.sourceSessionID)
                         }
 
                         stalledToolNotice(task)
