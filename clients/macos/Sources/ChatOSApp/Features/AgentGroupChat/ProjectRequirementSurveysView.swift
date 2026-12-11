@@ -5,18 +5,22 @@ struct ProjectRequirementSurveysView: View {
     @Environment(\.dismiss) private var dismiss
     let surveys: [LocalAgentHostRequirementSurvey]
     let submittingSurveyIDs: Set<String>
+    let removingSurveyIDs: Set<String>
     var showsNavigationBackButton = false
     var heading = "需求调研"
     var explanation = "主聊天或任务需要补充信息时会暂停并创建调研单。"
     var requestedSurveyID: String? = nil
+    var openedSurvey: LocalAgentHostRequirementSurvey? = nil
     var followUpClient: NativeLocalAgentRequirementSurveyClient? = nil
     var eventHub: NativeLocalAgentEventHub? = nil
     let onSubmit: (
         LocalAgentHostRequirementSurvey,
         [String: LocalAgentJSONValue]
     ) async -> Bool
+    let onRemove: (LocalAgentHostRequirementSurvey) async -> Void
 
     @State private var selectedSurveyID: String?
+    @State private var surveyToRemove: LocalAgentHostRequirementSurvey?
     @State private var page = 0
     @State private var pageSize = 20
 
@@ -24,9 +28,15 @@ struct ProjectRequirementSurveysView: View {
         surveys.agentPage(index: page, size: pageSize)
     }
 
+    private var selectedSurvey: LocalAgentHostRequirementSurvey? {
+        guard let selectedSurveyID else { return nil }
+        return surveys.first { $0.id == selectedSurveyID }
+            ?? (openedSurvey?.id == selectedSurveyID ? openedSurvey : nil)
+    }
+
     var body: some View {
         Group {
-            if let survey = surveys.first(where: { $0.id == selectedSurveyID }) {
+            if let survey = selectedSurvey {
                 RequirementSurveyDetailView(
                     survey: survey,
                     isSubmitting: submittingSurveyIDs.contains(survey.id),
@@ -60,8 +70,6 @@ struct ProjectRequirementSurveysView: View {
                     if surveys.isEmpty {
                         ContentUnavailableView {
                             Label("暂无需求调研", systemImage: "list.clipboard")
-                        } description: {
-                            Text("本项目的主聊天或任务还没有发起调研。")
                         }
                         .frame(maxWidth: .infinity, minHeight: 320)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -88,6 +96,19 @@ struct ProjectRequirementSurveysView: View {
                 .frame(maxWidth: 1380, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+        }
+        .alert(
+            "从需求调研列表删除？",
+            isPresented: Binding(
+                get: { surveyToRemove != nil },
+                set: { if !$0 { surveyToRemove = nil } }
+            ),
+            presenting: surveyToRemove
+        ) { survey in
+            Button("删除", role: .destructive) { Task { await onRemove(survey) } }
+            Button("取消", role: .cancel) {}
+        } message: { survey in
+            Text("「\(survey.title)」将从需求调研列表移除。调研内容、方案和关联任务会保留。")
         }
     }
 
@@ -171,10 +192,12 @@ struct ProjectRequirementSurveysView: View {
             spacing: 14
         ) {
             ForEach(items) { survey in
-                Button { selectedSurveyID = survey.id } label: {
-                    RequirementSurveyRow(survey: survey)
-                }
-                .buttonStyle(.plain)
+                RequirementSurveyRow(
+                    survey: survey,
+                    isRemoving: removingSurveyIDs.contains(survey.id),
+                    onOpen: { selectedSurveyID = survey.id },
+                    onRemove: { surveyToRemove = survey }
+                )
             }
         }
     }

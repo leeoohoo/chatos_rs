@@ -988,3 +988,6 @@ pub(super) const SCHEMA_V55: &[&str] = &["CREATE TABLE local_project_history_bac
         owner_user_id TEXT NOT NULL, source_id TEXT NOT NULL,\
         PRIMARY KEY(owner_user_id, source_id)\
      )"];
+
+pub(super) const SCHEMA_V56: &[&str] =
+    &["ALTER TABLE local_requirement_surveys ADD COLUMN removed_at_unix_ms INTEGER"];

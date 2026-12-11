@@ -8,6 +8,7 @@ enum RequirementSurveyMonitoringPolicy {
         "user_input_requested",
         "requirement_survey_waiting",
         "requirement_survey_resolved",
+        "requirement_survey_removed",
         "requirement_plan_saved", "requirement_plan_waiting", "requirement_plan_confirmed",
         "run_cancelled",
         "run_succeeded", "run_failed", "run_needs_review", "run_paused",
@@ -42,13 +43,13 @@ enum RequirementSurveyNavigationPolicy {
     }
 }
 
-enum RequirementSurveyScopeKind: Equatable {
+enum RequirementSurveyScopeKind: Hashable {
     case project
     case conversation
     case unavailable
 }
 
-struct RequirementSurveyScopeDescriptor: Identifiable, Equatable {
+struct RequirementSurveyScopeDescriptor: Identifiable, Hashable {
     let id: String
     let title: String
     let kind: RequirementSurveyScopeKind
@@ -90,6 +91,8 @@ enum RequirementSurveyScopePolicy {
 @MainActor
 private final class RequirementSurveyCenterViewModel: ObservableObject {
     @Published var surveys: [LocalAgentHostRequirementSurvey] = []
+    @Published private(set) var openedSurvey: LocalAgentHostRequirementSurvey?
+    @Published private(set) var removingSurveyIDs: Set<String> = []
     @Published var submittingSurveyIDs: Set<String> = []
     @Published var isLoading = false
     @Published var errorMessage: String?
@@ -103,10 +106,11 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
     private var isRefreshInFlight = false
     private var needsRefresh = false
     private var openedSurveyID: String?
+    private var removedSurveyIDs: Set<String> = []
 
     func includeOpenedSurvey(_ survey: LocalAgentHostRequirementSurvey) {
         openedSurveyID = survey.id
-        if !surveys.contains(where: { $0.id == survey.id }) { surveys.append(survey) }
+        openedSurvey = survey
     }
 
     init(
@@ -196,21 +200,41 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
         repeat {
             needsRefresh = false
             do {
-                var loaded = try await client.list(ownerUserID: ownerUserID)
-                // Deep links can target forms outside the bounded recent list. Fetch
-                // that exact form rather than keeping a stale, possibly cancelled copy.
-                if let openedSurveyID, !loaded.contains(where: { $0.id == openedSurveyID }),
-                   let opened = try? await client.get(ownerUserID: ownerUserID, surveyID: openedSurveyID) {
-                    loaded.append(opened)
+                let loaded = try await client.list(ownerUserID: ownerUserID)
+                if let openedSurveyID {
+                    let previous = openedSurvey
+                    if let visible = loaded.first(where: { $0.id == openedSurveyID }) {
+                        openedSurvey = visible
+                    } else {
+                        // Keep directly opened records out of the grid, including removed cards.
+                        let opened = try? await client.get(ownerUserID: ownerUserID, surveyID: openedSurveyID)
+                        if self.openedSurveyID == openedSurveyID, openedSurvey == previous {
+                            openedSurvey = opened
+                        }
+                    }
                 }
-                surveys = loaded.sorted {
+                // A list request started before removal may still contain the removed card.
+                surveys = loaded.filter { !removedSurveyIDs.contains($0.id) }.sorted {
                     ($0.createdAtUnixMs, $0.id) > ($1.createdAtUnixMs, $1.id)
                 }
-                errorMessage = nil
+                if showsProgress { errorMessage = nil }
             } catch {
                 errorMessage = error.localizedDescription
             }
         } while needsRefresh && !Task.isCancelled
+    }
+
+    func remove(_ survey: LocalAgentHostRequirementSurvey) async {
+        guard removingSurveyIDs.insert(survey.id).inserted else { return }
+        defer { removingSurveyIDs.remove(survey.id) }
+        do {
+            try await client.remove(ownerUserID: ownerUserID, surveyID: survey.id)
+            removedSurveyIDs.insert(survey.id)
+            surveys.removeAll { $0.id == survey.id }
+            await load(showsProgress: false)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func submit(
@@ -229,6 +253,7 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
             if let index = surveys.firstIndex(where: { $0.id == survey.id }) {
                 surveys[index] = resolution.survey
             }
+            if openedSurveyID == survey.id { openedSurvey = resolution.survey }
             errorMessage = nil
             return true
         } catch {
@@ -246,7 +271,7 @@ struct RequirementSurveyCenterView: View {
     let projects: [ResourceItem]
     let contacts: [ResourceItem]
     @Binding private var navigationTarget: RequirementSurveyNavigationTarget?
-    @State private var projectPath: [String] = []
+    @State private var projectPath: [RequirementSurveyScopeDescriptor] = []
     @State private var focusedSurveyID: String?
     @State private var navigationError: String?
     @StateObject private var viewModel: RequirementSurveyCenterViewModel
@@ -328,29 +353,23 @@ struct RequirementSurveyCenterView: View {
                     .frame(maxWidth: 1480)
                     .frame(maxWidth: .infinity)
                 }
-                .navigationDestination(for: String.self) { projectID in
-                    let surveys = viewModel.surveys(projectID: projectID)
-                    let fallbackTitle = surveys.first(where: { $0.id == focusedSurveyID })?.title
-                        ?? surveys.first?.title
-                    if let heading = RequirementSurveyNavigationPolicy.destinationHeading(
-                        projectResourceID: projectID,
-                        fallbackSurveyTitle: fallbackTitle,
-                        projects: projects,
-                        contacts: contacts
-                    ) {
-                        ProjectRequirementSurveysView(
-                            surveys: surveys,
-                            submittingSurveyIDs: viewModel.submittingSurveyIDs,
-                            showsNavigationBackButton: true,
-                            heading: heading,
-                            explanation: "填写调研，帮助 AI 理解你的目标、偏好和限制。提交后，AI 会根据你的回答整理需求与后续方案。",
-                            requestedSurveyID: focusedSurveyID,
-                            followUpClient: client,
-                            eventHub: eventHub,
-                            onSubmit: viewModel.submit
-                        )
-                        .navigationTitle(heading)
-                    }
+                .navigationDestination(for: RequirementSurveyScopeDescriptor.self) { scope in
+                    let opened = viewModel.openedSurvey.flatMap { $0.projectResourceID == scope.id ? $0 : nil }
+                    ProjectRequirementSurveysView(
+                        surveys: viewModel.surveys(projectID: scope.id),
+                        submittingSurveyIDs: viewModel.submittingSurveyIDs,
+                        removingSurveyIDs: viewModel.removingSurveyIDs,
+                        showsNavigationBackButton: true,
+                        heading: scope.title,
+                        explanation: "填写调研，帮助 AI 理解你的目标、偏好和限制。提交后，AI 会根据你的回答整理需求与后续方案。",
+                        requestedSurveyID: focusedSurveyID,
+                        openedSurvey: opened,
+                        followUpClient: client,
+                        eventHub: eventHub,
+                        onSubmit: viewModel.submit,
+                        onRemove: viewModel.remove
+                    )
+                    .navigationTitle(scope.title)
                 }
             }
             .navigationTitle("需求调研")
@@ -360,6 +379,9 @@ struct RequirementSurveyCenterView: View {
                 }
                 .disabled(viewModel.isLoading)
             }
+        }
+        .onChange(of: projectPath.isEmpty) { _, isEmpty in
+            if isEmpty { focusedSurveyID = nil }
         }
         .task { await viewModel.activate() }
         .task(id: navigationTarget?.id) { await openRequestedSurvey() }
@@ -444,7 +466,7 @@ struct RequirementSurveyCenterView: View {
                 spacing: 16
             ) {
                 ForEach(scopes.agentPage(index: page.wrappedValue, size: pageSize.wrappedValue)) { scope in
-                    NavigationLink(value: scope.id) { scopeCard(scope) }
+                    NavigationLink(value: scope) { scopeCard(scope) }
                         .buttonStyle(.plain)
                 }
             }
@@ -519,7 +541,19 @@ struct RequirementSurveyCenterView: View {
             guard !Task.isCancelled, navigationTarget == target else { return }
             viewModel.includeOpenedSurvey(survey)
             focusedSurveyID = survey.id
-            projectPath = [survey.projectResourceID]
+            let heading = RequirementSurveyNavigationPolicy.destinationHeading(
+                projectResourceID: survey.projectResourceID,
+                fallbackSurveyTitle: survey.title,
+                projects: projects,
+                contacts: contacts
+            ) ?? survey.title
+            let scope = surveyScopes.first { $0.id == survey.projectResourceID }
+                ?? RequirementSurveyScopeDescriptor(
+                    id: survey.projectResourceID,
+                    title: heading,
+                    kind: survey.projectResourceID.hasPrefix("conversation:") ? .conversation : .unavailable
+                )
+            projectPath = [scope]
             navigationTarget = nil
         } catch {
             guard !Task.isCancelled, navigationTarget == target else { return }

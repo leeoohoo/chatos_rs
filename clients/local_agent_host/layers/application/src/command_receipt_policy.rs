@@ -119,6 +119,7 @@ impl CommandReceiptPolicy {
             | HostCommand::DeleteArtifact(_)
             | HostCommand::CreateRequirementSurvey(_)
             | HostCommand::ResolveRequirementSurvey(_)
+            | HostCommand::RemoveRequirementSurvey(_)
             | HostCommand::SaveRequirementPlan(_)
             | HostCommand::ConfirmRequirementPlan(_) => Self::ReplayableWrite,
         }

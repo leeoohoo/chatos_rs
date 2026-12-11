@@ -736,6 +736,7 @@ impl LocalAgentRuntime {
             command @ (HostCommand::CreateRequirementSurvey(_)
             | HostCommand::ListRequirementSurveys(_)
             | HostCommand::GetRequirementSurvey(_)
+            | HostCommand::RemoveRequirementSurvey(_)
             | HostCommand::ResolveRequirementSurvey(_)
             | HostCommand::GetRequirementPlan(_)
             | HostCommand::SaveRequirementPlan(_)

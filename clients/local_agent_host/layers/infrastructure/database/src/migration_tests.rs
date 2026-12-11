@@ -55,6 +55,12 @@ async fn version_fifty_four_backfills_one_cas_workflow_head_per_scope() {
     assert_eq!(row.get::<String, _>("state"), "confirmed_ready");
     assert_eq!(row.get::<i64, _>("version"), 1);
     assert_eq!(row.get::<String, _>("markdown_sha256").len(), 64);
+    let removed_at: Option<i64> =
+        sqlx::query_scalar("SELECT removed_at_unix_ms FROM local_requirement_surveys WHERE survey_id = 'survey-v54'")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(removed_at, None);
 }
 
 #[tokio::test]
@@ -1200,6 +1206,7 @@ async fn rewind_v53(connection: &mut SqliteConnection) {
 async fn rewind_v54(connection: &mut SqliteConnection) {
     for statement in [
         "DELETE FROM client_schema_migrations WHERE version >= 54",
+        "ALTER TABLE local_requirement_surveys DROP COLUMN removed_at_unix_ms",
         "DROP TABLE local_project_history_backfill",
         "DROP INDEX local_requirement_workflow_heads_state",
         "DROP TABLE local_requirement_workflow_heads",

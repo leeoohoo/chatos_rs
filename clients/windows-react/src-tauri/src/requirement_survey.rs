@@ -129,6 +129,7 @@ pub(crate) async fn list_project_requirement_surveys(
                 owner_user_id: owner_user_id.clone(),
                 project_resource_id: Some(project_id.clone()),
                 status: None,
+                include_removed: false,
                 limit: SURVEY_LIMIT,
             },
         ))

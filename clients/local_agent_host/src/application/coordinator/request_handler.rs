@@ -313,6 +313,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::CreateRequirementSurvey(_)
         | HostCommand::ListRequirementSurveys(_)
         | HostCommand::GetRequirementSurvey(_)
+        | HostCommand::RemoveRequirementSurvey(_)
         | HostCommand::GetRequirementPlan(_)
         | HostCommand::SaveRequirementPlan(_)
         | HostCommand::ConfirmRequirementPlan(_) => false,

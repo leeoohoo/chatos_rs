@@ -154,14 +154,16 @@ public struct NativeLocalAgentRequirementSurveyClient: Sendable {
         ownerUserID: String,
         projectResourceID: String? = nil,
         status: LocalAgentHostRequirementSurveyStatus? = nil,
-        limit: UInt32 = 200
+        limit: UInt32 = 200,
+        includeRemoved: Bool = false
     ) async throws -> [LocalAgentHostRequirementSurvey] {
         let result: SurveysResult = try await host.request(ListCommand(
             type: "list_requirement_surveys",
             ownerUserID: ownerUserID,
             projectResourceID: projectResourceID,
             status: status,
-            limit: limit
+            limit: limit,
+            includeRemoved: includeRemoved ? true : nil
         ))
         guard result.type == "requirement_surveys" else {
             throw NativeLocalAgentHostError.invalidResponse
@@ -183,6 +185,17 @@ public struct NativeLocalAgentRequirementSurveyClient: Sendable {
             throw NativeLocalAgentHostError.invalidResponse
         }
         return result.survey
+    }
+
+    public func remove(ownerUserID: String, surveyID: String) async throws {
+        let result: RemovalResult = try await host.request(IdentityCommand(
+            type: "remove_requirement_survey",
+            ownerUserID: ownerUserID,
+            surveyID: surveyID
+        ))
+        guard result.type == "requirement_survey_removed", result.surveyID == surveyID else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
     }
 
     public func resolve(
@@ -242,9 +255,11 @@ private struct ListCommand: Encodable, Sendable {
     let projectResourceID: String?
     let status: LocalAgentHostRequirementSurveyStatus?
     let limit: UInt32
+    let includeRemoved: Bool?
 
     enum CodingKeys: String, CodingKey {
         case type, status, limit
+        case includeRemoved = "include_removed"
         case ownerUserID = "owner_user_id"
         case projectResourceID = "project_resource_id"
     }
@@ -285,6 +300,16 @@ private struct SurveysResult: Decodable, Sendable {
 private struct SurveyResult: Decodable, Sendable {
     let type: String
     let survey: LocalAgentHostRequirementSurvey
+}
+
+private struct RemovalResult: Decodable, Sendable {
+    let type: String
+    let surveyID: String
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case surveyID = "survey_id"
+    }
 }
 
 private struct ResolutionResult: Decodable, Sendable {

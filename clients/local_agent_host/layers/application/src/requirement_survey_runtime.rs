@@ -73,6 +73,7 @@ impl LocalAgentRuntime {
                         &command.owner_user_id,
                         command.project_resource_id.as_deref(),
                         command.status,
+                        command.include_removed,
                         command.limit,
                     )
                     .await?;
@@ -85,6 +86,20 @@ impl LocalAgentRuntime {
                     .await?
                     .ok_or_else(|| ClientStorageError::NotFound(command.survey_id.clone()))?;
                 Ok(HostResult::RequirementSurvey { survey })
+            }
+            HostCommand::RemoveRequirementSurvey(command) => {
+                self.store
+                    .remove_requirement_survey(
+                        idempotency,
+                        &command.owner_user_id,
+                        &command.survey_id,
+                        self.now()?,
+                        &new_event_id(),
+                    )
+                    .await?;
+                Ok(HostResult::RequirementSurveyRemoved {
+                    survey_id: command.survey_id,
+                })
             }
             HostCommand::ResolveRequirementSurvey(command) => {
                 let current = self

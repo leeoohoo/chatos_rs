@@ -53,7 +53,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         let pages = try await (active, terminal)
         let waitingRunIDs = Set(pages.0.runs.filter { $0.status == "waiting_user" }.map(\.runID))
         let surveys = waitingRunIDs.isEmpty ? [] : try await surveyClient.list(
-            ownerUserID: ownerUserID
+            ownerUserID: ownerUserID, includeRemoved: true
         )
         var actionableSurveys: [LocalAgentHostRequirementSurvey] = []
         for survey in surveys

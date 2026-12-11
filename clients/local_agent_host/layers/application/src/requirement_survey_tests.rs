@@ -5,11 +5,12 @@ use super::*;
 use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, CommitStepCommand, CreateConversationCommand,
-    CreateRequirementSurveyCommand, CreateRunCommand, HostCommand, HostRequestEnvelope, HostResult,
-    ListRequirementSurveysCommand, LocalAgentRunStatus, LocalAgentStepOutcome, LocalAgentToolCall,
-    LocalConversationResourceBinding, LocalConversationResourceKind,
-    LocalRequirementSurveyQuestion, LocalRequirementSurveyResponseKind,
-    LocalRequirementSurveyStatus, ResolveRequirementSurveyCommand, ResumeRunCommand,
+    CreateRequirementSurveyCommand, CreateRunCommand, GetRequirementSurveyCommand, HostCommand,
+    HostRequestEnvelope, HostResult, ListRequirementSurveysCommand, LocalAgentRunStatus,
+    LocalAgentStepOutcome, LocalAgentToolCall, LocalConversationResourceBinding,
+    LocalConversationResourceKind, LocalRequirementSurveyQuestion,
+    LocalRequirementSurveyResponseKind, LocalRequirementSurveyStatus,
+    RemoveRequirementSurveyCommand, ResolveRequirementSurveyCommand, ResumeRunCommand,
     LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use serde_json::json;
@@ -232,6 +233,7 @@ async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
                 owner_user_id: "user-1".to_string(),
                 project_resource_id: Some("project-1".to_string()),
                 status: Some(LocalRequirementSurveyStatus::Open),
+                include_removed: false,
                 limit: 20,
             }),
         ))
@@ -240,6 +242,61 @@ async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
     assert!(matches!(
         listed,
         HostResult::RequirementSurveys { surveys } if surveys.len() == 1
+    ));
+    let removal = |owner_user_id: &str| {
+        HostCommand::RemoveRequirementSurvey(RemoveRequirementSurveyCommand {
+            owner_user_id: owner_user_id.into(),
+            survey_id: "survey-1".into(),
+        })
+    };
+    assert!(matches!(
+        runtime
+            .try_handle(request("remove-wrong-owner", removal("user-2")))
+            .await,
+        Err(LocalAgentRuntimeError::Storage(
+            ClientStorageError::NotFound(_)
+        ))
+    ));
+    for command_id in ["remove-survey", "remove-survey", "remove-survey-again"] {
+        assert!(matches!(
+            runtime.try_handle(request(command_id, removal("user-1"))).await.unwrap(),
+            HostResult::RequirementSurveyRemoved { survey_id } if survey_id == "survey-1"
+        ));
+    }
+    for include_removed in [false, true] {
+        let result = runtime
+            .try_handle(request(
+                "list-after-removal",
+                HostCommand::ListRequirementSurveys(ListRequirementSurveysCommand {
+                    owner_user_id: "user-1".into(),
+                    project_resource_id: Some("project-1".into()),
+                    status: Some(LocalRequirementSurveyStatus::Open),
+                    include_removed,
+                    limit: 1,
+                }),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            HostResult::RequirementSurveys { surveys }
+                if surveys.len() == usize::from(include_removed)
+        ));
+    }
+    let opened = runtime
+        .try_handle(request(
+            "open-removed-survey",
+            HostCommand::GetRequirementSurvey(GetRequirementSurveyCommand {
+                owner_user_id: "user-1".into(),
+                survey_id: "survey-1".into(),
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        opened,
+        HostResult::RequirementSurvey { survey }
+            if survey.status == LocalRequirementSurveyStatus::Open && survey.version == 1
     ));
     let answers = BTreeMap::from([("deployment".to_string(), json!("local"))]);
     let resolved = runtime
@@ -394,6 +451,7 @@ async fn cancelling_a_run_removes_its_unanswerable_open_survey() {
                 owner_user_id: "user-1".to_string(),
                 project_resource_id: Some("project-1".to_string()),
                 status: None,
+                include_removed: false,
                 limit: 20,
             }),
         ))

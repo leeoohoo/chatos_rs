@@ -238,6 +238,9 @@ pub enum HostResult {
     RequirementSurveys {
         surveys: Vec<LocalRequirementSurvey>,
     },
+    RequirementSurveyRemoved {
+        survey_id: String,
+    },
     RequirementSurveyResolved {
         resolution: Box<LocalRequirementSurveyResolution>,
     },

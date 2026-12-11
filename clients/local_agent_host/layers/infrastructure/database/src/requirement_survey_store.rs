@@ -168,10 +168,12 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         owner_user_id: &str,
         project_resource_id: Option<&str>,
         status: Option<LocalRequirementSurveyStatus>,
+        include_removed: bool,
         limit: u32,
     ) -> Result<Vec<LocalRequirementSurvey>, ClientStorageError> {
         let query = format!(
             "{SURVEY_SELECT} WHERE owner_user_id = ? \
+             AND (? OR removed_at_unix_ms IS NULL) \
              AND (? IS NULL OR project_resource_id = ?) \
              AND (? IS NULL OR status = ?) \
              ORDER BY updated_at_unix_ms DESC, survey_id DESC LIMIT ?"
@@ -179,6 +181,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         let status = status.map(LocalRequirementSurveyStatus::as_str);
         sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(owner_user_id)
+            .bind(include_removed)
             .bind(project_resource_id)
             .bind(project_resource_id)
             .bind(status)
@@ -207,6 +210,62 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             .as_ref()
             .map(decode_survey)
             .transpose()
+    }
+
+    async fn remove_requirement_survey(
+        &self,
+        command: &IdempotentCommand,
+        owner_user_id: &str,
+        survey_id: &str,
+        now_unix_ms: i64,
+        event_id: &str,
+    ) -> Result<(), ClientStorageError> {
+        let mut database = self.acquire_write().await.db()?;
+        Self::begin_immediate(&mut database).await?;
+        let result = async {
+            if let Some(()) = Self::replay(&mut database, command).await? {
+                return Ok(());
+            }
+            let run_id: Option<String> = sqlx::query_scalar(
+                "UPDATE local_requirement_surveys SET removed_at_unix_ms = ? \
+                 WHERE owner_user_id = ? AND survey_id = ? AND removed_at_unix_ms IS NULL \
+                 RETURNING source_run_id",
+            )
+            .bind(now_unix_ms)
+            .bind(owner_user_id)
+            .bind(survey_id)
+            .fetch_optional(&mut *database)
+            .await
+            .db()?;
+            if let Some(run_id) = run_id {
+                Self::insert_event(
+                    &mut database,
+                    event_id,
+                    &run_id,
+                    "requirement_survey_removed",
+                    &serde_json::json!({ "survey_id": survey_id }),
+                    now_unix_ms,
+                )
+                .await?;
+            } else {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM local_requirement_surveys \
+                     WHERE owner_user_id = ? AND survey_id = ?)",
+                )
+                .bind(owner_user_id)
+                .bind(survey_id)
+                .fetch_one(&mut *database)
+                .await
+                .db()?;
+                if !exists {
+                    return Err(ClientStorageError::NotFound(survey_id.to_string()));
+                }
+            }
+            Self::record_receipt(&mut database, command, &(), now_unix_ms).await?;
+            Ok(())
+        }
+        .await;
+        Self::finish_write(&mut database, result).await
     }
 
     async fn resolve_requirement_survey(

@@ -161,6 +161,53 @@ fn confirmation(revision: u64) -> ConfirmRequirementPlanCommand {
 }
 
 #[tokio::test]
+async fn removing_a_plan_review_keeps_its_plan_and_frees_a_slot_in_the_list() {
+    let (storage, plan) = fixture().await;
+    sqlx::query(
+        "INSERT INTO local_requirement_surveys(\
+         owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,\
+         title,questions_json,answers_json,status,version,created_at_unix_ms,updated_at_unix_ms) \
+         SELECT owner_user_id,'older-survey',project_resource_id,source_conversation_id,source_run_id,\
+         'Older review','[]','{}','resolved',1,1000,1000 FROM local_requirement_surveys \
+         WHERE owner_user_id = 'user-1' AND survey_id = 'survey-1'",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    storage
+        .remove_requirement_survey(
+            &idempotency("remove-plan-review"),
+            "user-1",
+            "survey-1",
+            5_000,
+            "plan-review-removed",
+        )
+        .await
+        .unwrap();
+
+    let listed = storage
+        .list_requirement_surveys("user-1", Some("project-1"), None, false, 1)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].survey_id, "older-survey");
+    assert_eq!(
+        storage
+            .get_requirement_plan("user-1", "survey-1", None)
+            .await
+            .unwrap(),
+        Some(plan)
+    );
+    assert!(storage
+        .confirm_requirement_plan(
+            &idempotency("confirm-removed-plan"),
+            &confirmation(1),
+            6_000
+        )
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
 async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the_same_run() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut project = conversation("plan-tool-chat");

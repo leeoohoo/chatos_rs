@@ -83,6 +83,22 @@ final class NativeLocalAgentRequirementSurveyClientTests: XCTestCase {
         XCTAssertEqual(command["limit"], .number(200))
     }
 
+    func testRemovalUsesTheOwnerAndSurveyIDAndValidatesTheReply() async throws {
+        let host = RequirementSurveyHostStub()
+        let client = NativeLocalAgentRequirementSurveyClient(host: host)
+        try await client.remove(ownerUserID: "user-1", surveyID: "survey-1")
+
+        let command = try await host.lastCommand()
+        XCTAssertEqual(command["type"], .string("remove_requirement_survey"))
+        XCTAssertEqual(command["owner_user_id"], .string("user-1"))
+        XCTAssertEqual(command["survey_id"], .string("survey-1"))
+
+        do {
+            try await client.remove(ownerUserID: "user-1", surveyID: "different-survey")
+            XCTFail("Mismatched removal response should be rejected")
+        } catch { XCTAssertTrue(error is NativeLocalAgentHostError) }
+    }
+
     func testResolveSendsTypedAnswersAndReturnsResumedRun() async throws {
         let host = RequirementSurveyHostStub()
         let client = NativeLocalAgentRequirementSurveyClient(host: host)
@@ -171,6 +187,8 @@ private actor RequirementSurveyHostStub: LocalAgentHostClientServicing {
             return try json(["type": "requirement_surveys", "surveys": [survey(resolved: false)]])
         case "get_requirement_survey":
             return try json(["type": "requirement_survey", "survey": survey(resolved: false)])
+        case "remove_requirement_survey":
+            return try json(["type": "requirement_survey_removed", "survey_id": "survey-1"])
         case "resolve_requirement_survey":
             return try json([
                 "type": "requirement_survey_resolved",

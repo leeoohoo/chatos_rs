@@ -3,10 +3,36 @@ import SwiftUI
 
 struct RequirementSurveyRow: View {
     let survey: LocalAgentHostRequirementSurvey
+    let isRemoving: Bool
+    let onOpen: () -> Void
+    let onRemove: () -> Void
     @State private var isHovering = false
     private var isPlanReview: Bool { survey.status == .resolved && survey.questions.isEmpty }
 
     var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Button(action: onOpen) { cardContent }
+                .buttonStyle(.plain)
+            Button(role: .destructive, action: onRemove) {
+                Image(systemName: "trash")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(isRemoving)
+            .help("从需求调研列表删除")
+            .accessibilityLabel("从需求调研列表删除「\(survey.title)」")
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).stroke(statusColor.opacity(isHovering ? 0.35 : 0.14)) }
+        .shadow(color: .black.opacity(isHovering ? 0.07 : 0.035), radius: isHovering ? 10 : 5, y: 3)
+        .scaleEffect(isHovering ? 1.004 : 1)
+        .animation(.easeOut(duration: 0.16), value: isHovering)
+        .onHover { isHovering = $0 }
+    }
+
+    private var cardContent: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: isPlanReview ? "doc.text.magnifyingglass" : (survey.status == .open ? "square.and.pencil" : "checkmark.seal.fill"))
                 .font(.title3)
@@ -40,18 +66,8 @@ struct RequirementSurveyRow: View {
                     .appFont(.caption.weight(.semibold))
                     .foregroundStyle(statusColor)
             }
-            Image(systemName: "chevron.right")
-                .appFont(.caption)
-                .foregroundStyle(.tertiary)
-                .padding(.top, 10)
         }
-        .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).stroke(statusColor.opacity(isHovering ? 0.35 : 0.14)) }
-        .shadow(color: .black.opacity(isHovering ? 0.07 : 0.035), radius: isHovering ? 10 : 5, y: 3)
-        .scaleEffect(isHovering ? 1.004 : 1)
-        .animation(.easeOut(duration: 0.16), value: isHovering)
-        .onHover { isHovering = $0 }
+        .contentShape(Rectangle())
     }
 
     private var statusColor: Color { isPlanReview || survey.status == .open ? AppPalette.ai : .green }

@@ -95,6 +95,7 @@ impl HostCommand {
             Self::CreateRequirementSurvey(command) => Some(&command.owner_user_id),
             Self::ListRequirementSurveys(command) => Some(&command.owner_user_id),
             Self::GetRequirementSurvey(command) => Some(&command.owner_user_id),
+            Self::RemoveRequirementSurvey(command) => Some(&command.owner_user_id),
             Self::ResolveRequirementSurvey(command) => Some(&command.owner_user_id),
             Self::GetRequirementPlan(command) => Some(&command.owner_user_id),
             Self::SaveRequirementPlan(command) => Some(&command.owner_user_id),

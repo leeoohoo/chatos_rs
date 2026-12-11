@@ -679,6 +679,10 @@
 "执行计划" = "Execution Plan";
 "授予需求调研 Skill" = "Grant Requirement Survey Skill";
 "提交调研" = "Submit Survey";
+"从需求调研列表删除？" = "Remove from the requirements survey list?";
+"从需求调研列表删除" = "Remove from the requirements survey list";
+"从需求调研列表删除「%@」" = "Remove “%@” from the requirements survey list";
+"「%@」将从需求调研列表移除。调研内容、方案和关联任务会保留。" = "“%@” will be removed from the requirements survey list. The survey, plan, and linked task are kept.";
 "暂无需求调研" = "No Requirement Surveys";
 "暂无项目" = "No Projects";
 "正在读取需求调研…" = "Loading Requirement Surveys…";

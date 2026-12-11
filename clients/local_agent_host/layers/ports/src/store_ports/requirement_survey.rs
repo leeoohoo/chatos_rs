@@ -41,6 +41,7 @@ pub trait LocalRequirementSurveyStore: Send + Sync {
         owner_user_id: &str,
         project_resource_id: Option<&str>,
         status: Option<LocalRequirementSurveyStatus>,
+        include_removed: bool,
         limit: u32,
     ) -> Result<Vec<LocalRequirementSurvey>, ClientStorageError>;
 
@@ -49,6 +50,15 @@ pub trait LocalRequirementSurveyStore: Send + Sync {
         owner_user_id: &str,
         survey_id: &str,
     ) -> Result<Option<LocalRequirementSurvey>, ClientStorageError>;
+
+    async fn remove_requirement_survey(
+        &self,
+        command: &IdempotentCommand,
+        owner_user_id: &str,
+        survey_id: &str,
+        now_unix_ms: i64,
+        event_id: &str,
+    ) -> Result<(), ClientStorageError>;
 
     async fn resolve_requirement_survey(
         &self,

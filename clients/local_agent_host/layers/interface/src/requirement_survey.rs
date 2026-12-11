@@ -177,6 +177,8 @@ pub struct ListRequirementSurveysCommand {
     pub project_resource_id: Option<String>,
     #[serde(default)]
     pub status: Option<LocalRequirementSurveyStatus>,
+    #[serde(default)]
+    pub include_removed: bool,
     pub limit: u32,
 }
 
@@ -202,6 +204,19 @@ pub struct GetRequirementSurveyCommand {
 }
 
 impl GetRequirementSurveyCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("survey_id", &self.survey_id)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoveRequirementSurveyCommand {
+    pub owner_user_id: String,
+    pub survey_id: String,
+}
+
+impl RemoveRequirementSurveyCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
         validate_identifier("survey_id", &self.survey_id)
