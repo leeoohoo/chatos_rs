@@ -4,8 +4,28 @@ import CryptoKit
 import Foundation
 
 extension LocalAgentChatToolProvider {
+    static func sendIdentity(context: LocalAgentChatRunContext, call: AgentToolCall) -> ProjectAgentMessageSendIdentity {
+        .init(
+            key: NativePluginManifestLoader.sha256(context.runID + "\n" + call.id),
+            signature: NativePluginManifestLoader.sha256(call.arguments)
+        )
+    }
+
+    private func sendOutcome(for post: AgentGroupChatPostResult) async throws -> AgentToolOutcome {
+        try Self.outcome(SendResponse(
+            messageReference: await references.messageReference(roomID: post.message.roomID, messageID: post.message.id),
+            completed: false, spawnedDeliveryCount: post.deliveries.count, routingStopReason: post.routingStopReason
+        ))
+    }
+
     func sendMessage(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         if let replayed = await replayedSendOutcome(call) { return replayed }
+        let sendIdentity = progressiveCommunication ? Self.sendIdentity(context: context, call: call) : nil
+        if let sendIdentity, let durableStore = store as? SQLiteAgentGroupChatStore,
+           let posted = try await durableStore.replayAgentSend(ownerUserID: context.ownerUserID, identity: sendIdentity) {
+            await roomChangeHandler(posted.message.roomID)
+            return try await sendOutcome(for: posted)
+        }
         let arguments = try Self.arguments(call)
         let content = try Self.requiredString(arguments, key: "content")
         let lengthFailure = Self.messageLengthFailure(content)
@@ -184,7 +204,9 @@ extension LocalAgentChatToolProvider {
                     rootMessageID: replyMessage?.rootMessageID,
                     hopCount: replyMessage.map { min(64, $0.hopCount + 1) }
                         ?? min(64, context.hopCount + 1),
-                    attachments: attachmentDrafts
+                    attachments: attachmentDrafts,
+                    selectedProjects: targetRoomID == context.roomID ? context.selectedProjects : nil,
+                    sendIdentity: sendIdentity
                 ),
                 limits: limits
             )
@@ -204,7 +226,7 @@ extension LocalAgentChatToolProvider {
         await references.consumeDocuments(references: documentReferences, callID: call.id)
         await recordSuccessfulMessage(content, documentCount: attachmentDrafts.count)
         await roomChangeHandler(targetRoomID)
-        if let replyMessage {
+        if context.selectedProjects == nil, let replyMessage {
             _ = try? await store.markMessagesRead(
                 ownerUserID: context.ownerUserID,
                 roomID: targetRoomID,
@@ -213,17 +235,7 @@ extension LocalAgentChatToolProvider {
                 nowUnixMs: now()
             )
         }
-        let outcome = try Self.outcome(
-            SendResponse(
-                messageReference: await references.messageReference(
-                    roomID: targetRoomID,
-                    messageID: post.message.id
-                ),
-                completed: false,
-                spawnedDeliveryCount: post.deliveries.count,
-                routingStopReason: post.routingStopReason
-            )
-        )
+        let outcome = try await sendOutcome(for: post)
         await recordSendOutcome(outcome, call: call)
         return outcome
     }

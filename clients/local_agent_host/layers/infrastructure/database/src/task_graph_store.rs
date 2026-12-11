@@ -17,6 +17,41 @@ pub(super) async fn insert_graph(
     graph: &CreateTaskGraphCommand,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
+    if graph.source_entity_type == "agent_direct_message" {
+        for task in &graph.tasks {
+            let source = task.input["agent_direct_message_id"].as_str();
+            let room = task.input["agent_direct_room_id"].as_str();
+            let project = task.input["project_id"].as_str();
+            let conversation = task.input["source_conversation_id"].as_str();
+            if source != Some(graph.source_entity_id.as_str())
+                || room.is_none_or(str::is_empty)
+                || project.is_none_or(str::is_empty)
+                || conversation.is_none_or(str::is_empty)
+                || task.profile_key != "task_execution"
+            {
+                return Err(ClientStorageError::InvalidState(
+                    "Agent private task is missing its source or project binding".to_string(),
+                ));
+            }
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM local_conversations WHERE owner_user_id = ? \
+                 AND conversation_id = ? AND resource_kind = 'project' AND resource_id = ?)",
+            )
+            .bind(&graph.owner_user_id)
+            .bind(conversation)
+            .bind(project)
+            .fetch_one(&mut *connection)
+            .await
+            .db()?;
+            if !exists {
+                return Err(ClientStorageError::InvalidState(
+                    "Agent private task project does not match the workspace conversation"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
     let external_dependencies = graph
         .tasks
         .iter()

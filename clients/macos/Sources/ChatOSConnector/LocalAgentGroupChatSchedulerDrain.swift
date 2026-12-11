@@ -558,12 +558,13 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
         ), currentDelivery.status == .running,
-           let currentRun = try await store.run(
+           let storedRun = try await store.run(
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
            ) else {
             return nil
         }
+        let currentRun = try await recoverCommittedCommunicationTool(run: storedRun, store: store) ?? storedRun
         if Self.interruptedCheckpointDisposition(currentRun.checkpoint) == .needsReview {
             let detail = currentRun.checkpoint.stopReason
                 ?? "工具调用已开始但结果未被持久确认，需要检查副作用后再决定是否重试。"

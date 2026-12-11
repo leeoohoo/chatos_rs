@@ -169,7 +169,7 @@ extension LocalAgentChatToolProvider {
         let skillRef = try Self.requiredString(arguments, key: "skill_ref")
         if ProductToolSkillSession.recognizes(skillRef: skillRef) {
             let activation = try await productSkills.activate(skillRef: skillRef)
-            return try Self.outcome(ProductSkillActivationResponse(
+            var outcome = try Self.outcome(ProductSkillActivationResponse(
                 skillRef: activation.skillRef,
                 name: activation.document.descriptor.name,
                 role: activation.document.descriptor.role.rawValue,
@@ -177,9 +177,11 @@ extension LocalAgentChatToolProvider {
                 instructions: activation.document.instructions,
                 resources: activation.document.resourcePaths
             ))
+            outcome.hasSkillResources = !activation.document.resourcePaths.isEmpty
+            return outcome
         }
         let skill = try await progressiveSkills.activate(skillRef: skillRef)
-        return try Self.outcome(ProgressiveSkillActivationResponse(
+        var outcome = try Self.outcome(ProgressiveSkillActivationResponse(
             skillRef: skill.skillRef,
             kind: skill.kind.rawValue,
             name: skill.name,
@@ -190,6 +192,8 @@ extension LocalAgentChatToolProvider {
             instructionsSHA256: skill.instructionsSHA256,
             resources: skill.resources.map(ProgressiveSkillResourceResponse.init)
         ))
+        outcome.hasSkillResources = !skill.resources.isEmpty
+        return outcome
     }
 
     func readAgentSkillResource(_ call: AgentToolCall) async throws -> AgentToolOutcome {

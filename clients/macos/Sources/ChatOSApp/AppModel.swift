@@ -178,6 +178,8 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     var agentHeartbeatTask: Task<Void, Never>?
     var agentCommunicationTask: Task<Void, Never>?
     var agentExecutorRecoveryTask: Task<Void, Never>?
+    var agentDirectProjectTaskRecovery: Task<Void, Never>?
+    let directProjectTasks: NativeLocalAgentDirectProjectTasks?
     var agentRuntimeCoordinatorGeneration: UInt64 = 0
     var agentArtifactStorageTask: Task<Void, Never>?
     var temporaryFileMaintenanceTask: Task<Void, Never>?
@@ -381,6 +383,15 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             }
         }
         self.projectConversationService = projectConversationService
+        let directProjectTasks = localAgentHost.flatMap { host in
+            projectConversationService.map { conversations in
+                NativeLocalAgentDirectProjectTasks(
+                    host: host, conversations: conversations, projects: localProjectsService,
+                    groupChat: agentGroupChatService, wakeWorker: { await localAgentPlatformToolWorker?.wake() }
+                )
+            }
+        }
+        self.directProjectTasks = directProjectTasks
         self.prepareProjectConversationUseCase = projectConversationService.map {
             PrepareProjectConversationUseCase(
                 contextLoader: localProjectsService,
@@ -402,6 +413,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             services: agentServices,
             runtime: AgentWorkerProcessClient(),
             nativeExecutor: localAgentTeamExecutor,
+            progressiveCommunication: true,
             maximumConcurrentExecutions: RuntimeConfiguration.swiftAgentMaximumConcurrentRuns,
             machineResourceGovernor: .shared,
             projectTypeKeyProvider: { ownerUserID, projectID in
@@ -466,6 +478,20 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             },
             additionalToolProviders: { profile, member, runContext, productSkillSession in
                 var providers: [any AgentToolProvider] = []
+                if runContext.selectedProjects?.isEmpty == false {
+                    providers.append(LocalAgentDirectProjectTools(
+                        context: runContext,
+                        projectsService: localProjectsService,
+                        connector: localConnectorService,
+                        productSkills: productSkillSession,
+                        startTask: directProjectTasks.map { taskService in
+                            { @Sendable context, project, call in
+                                try await taskService.start(context: context, project: project, call: call)
+                            }
+                        }
+                    ))
+                }
+                if runContext.selectedProjects != nil { return providers }
                 if runContext.lane == .manager,
                    LocalAgentPermission.canAccessLocalProjects(profile.draft.defaultSkillIDs) {
                     let store = try await agentGroupChatService.store()

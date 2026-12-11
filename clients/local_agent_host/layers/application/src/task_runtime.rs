@@ -18,7 +18,8 @@ impl LocalAgentRuntime {
         command: HostCommand,
     ) -> Result<HostResult, LocalAgentRuntimeError> {
         match command {
-            HostCommand::CreateTaskGraph(command) => Ok(HostResult::TaskGraph {
+            HostCommand::CreateTaskGraph(command)
+            | HostCommand::CreateDirectProjectTaskGraph(command) => Ok(HostResult::TaskGraph {
                 graph: self.create_task_graph(idempotency, command).await?,
             }),
             HostCommand::ListTaskGraphs(command) => Ok(HostResult::TaskGraphs {

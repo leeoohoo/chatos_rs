@@ -29,11 +29,27 @@ extension AppModel {
         agentHeartbeatTask = nil
         agentCommunicationTask = nil
         agentExecutorRecoveryTask = nil
+        agentDirectProjectTaskRecovery?.cancel()
+        agentDirectProjectTaskRecovery = nil
         guard let ownerUserID = authenticatedUserID else {
             return
         }
         let service = agentGroupChatService
         let scheduler = agentGroupChatScheduler
+        let directTasks = directProjectTasks
+        if let directTasks, let hub = localAgentEventHub {
+            agentDirectProjectTaskRecovery = Task { [weak self] in
+                let updates = await hub.updates()
+                for await update in updates {
+                    guard !Task.isCancelled, self?.authenticatedUserID == ownerUserID else { return }
+                    guard update.ownerUserID == ownerUserID else { continue }
+                    if case let .events(events) = update.kind, !events.contains(where: {
+                        ["task_run_created", "run_succeeded", "run_failed", "run_cancelled", "run_needs_review", "task_graph_created", "tool_batch_completed"].contains($0.eventType)
+                    }) { continue }
+                    try? await directTasks.drain(ownerUserID: ownerUserID)
+                }
+            }
+        }
         agentCommunicationTask = Task { [weak self] in
             defer {
                 if self?.agentRuntimeCoordinatorGeneration == generation {
@@ -140,6 +156,7 @@ extension AppModel {
                 var shouldContinue = true
                 while shouldContinue, !Task.isCancelled {
                     do {
+                        try await directTasks?.drain(ownerUserID: ownerUserID)
                         let results = try await scheduler.drainAccount(
                             ownerUserID: ownerUserID,
                             maximumRuns: batchSize

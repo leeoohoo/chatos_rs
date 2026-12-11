@@ -2,8 +2,8 @@ import ChatOSAgentRuntime
 import Foundation
 
 public enum ChatOSAgentWorkerProtocol {
-    public static let minimumVersion = 3
-    public static let maximumVersion = 3
+    public static let minimumVersion = 4
+    public static let maximumVersion = 4
     public static let maximumInlineBytes = 64 * 1_024 * 1_024
 }
 

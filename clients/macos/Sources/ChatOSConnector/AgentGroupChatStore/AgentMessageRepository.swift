@@ -17,7 +17,7 @@ enum AgentMessageRepository {
         let attachment: ProjectAgentMessageAttachment
     }
 
-    private static let columns = "owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id, source_run_id, causation_id, root_message_id, hop_count, created_at_unix_ms"
+    private static let columns = "owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id, source_run_id, causation_id, root_message_id, hop_count, created_at_unix_ms, project_selection_json"
 
     static func insert(
         _ handle: OpaquePointer?,
@@ -296,6 +296,7 @@ enum AgentMessageRepository {
              AND cursor.room_id = msg.room_id AND cursor.agent_id = ?
             WHERE msg.owner_user_id = ? AND room.status = 'active'
               AND member.status = 'active'
+              AND msg.project_selection_json IS NULL
               AND NOT (msg.sender_kind = 'system' AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status'))
               AND NOT (msg.sender_kind = 'agent' AND msg.sender_id = ?)
               AND (
@@ -347,7 +348,7 @@ enum AgentMessageRepository {
             SELECT msg.owner_user_id, msg.id, msg.room_id, msg.sender_kind, msg.sender_id,
                    msg.content, msg.reply_to_message_id, msg.source_run_id,
                    msg.causation_id, msg.root_message_id, msg.hop_count,
-                   msg.created_at_unix_ms
+                   msg.created_at_unix_ms, msg.project_selection_json
             \(unreadInboxSource)
             \(boundary.predicate)
             ORDER BY msg.created_at_unix_ms, msg.id LIMIT ?

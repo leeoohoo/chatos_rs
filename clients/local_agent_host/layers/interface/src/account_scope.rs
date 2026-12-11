@@ -37,7 +37,9 @@ impl HostCommand {
             Self::GetEventCursor(command) => Some(&command.owner_user_id),
             Self::ListEvents(command) => Some(&command.owner_user_id),
             Self::WaitEvents(command) => Some(&command.owner_user_id),
-            Self::CreateTaskGraph(command) => Some(&command.owner_user_id),
+            Self::CreateTaskGraph(command) | Self::CreateDirectProjectTaskGraph(command) => {
+                Some(&command.owner_user_id)
+            }
             Self::ListTaskGraphs(command) => Some(&command.owner_user_id),
             Self::GetTaskGraph(command) => Some(&command.owner_user_id),
             Self::GetMessageTaskGraph(command) => Some(&command.owner_user_id),

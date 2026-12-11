@@ -1,0 +1,140 @@
+import ChatOSAgentRuntime
+import ChatOSCore
+import Foundation
+
+/// The App owns the authorized catalog. The Worker receives a separate projection for model calls.
+actor LocalAgentCommunicationToolDisclosure {
+    static let coreNames = [
+        LocalAgentChatToolProvider.inboxToolName,
+        LocalAgentChatToolProvider.sendMessageToolName,
+        LocalAgentChatToolProvider.completeManagerCycleToolName,
+        LocalAgentChatToolProvider.agentSkillActivateToolName,
+    ]
+
+    private let registry: AgentToolProviderRegistry
+    private let chat: LocalAgentChatToolProvider
+    private let toolsBySkill: [String: [String]]
+    private let skills: [String: ProductToolSkillDescriptor]
+    private let skillsByTool: [String: [String]]
+    private var visibility: AgentToolVisibility
+
+    init(registry: AgentToolProviderRegistry, chat: LocalAgentChatToolProvider, saved: AgentToolVisibility) async throws {
+        self.registry = registry
+        self.chat = chat
+        var toolsBySkill: [String: [String]] = [:]
+        var skills: [String: ProductToolSkillDescriptor] = [:]
+        var skillsByTool: [String: [String]] = [:]
+        for definition in registry.definitions where !Self.coreNames.contains(definition.name)
+            && definition.name != LocalAgentChatToolProvider.agentSkillReadResourceToolName {
+            guard let providerID = definition.providerID, let bindingID = definition.skillBindingID else {
+                continue
+            }
+            let descriptors = try await chat.productSkills.descriptors(providerID: providerID, skillBindingID: bindingID)
+            skillsByTool[definition.name] = descriptors.map(\.skillRef)
+            for descriptor in descriptors {
+                skills[descriptor.skillRef] = descriptor
+                toolsBySkill[descriptor.skillRef, default: []].append(definition.name)
+            }
+        }
+        self.toolsBySkill = toolsBySkill
+        self.skills = skills
+        self.skillsByTool = skillsByTool
+        self.visibility = saved
+    }
+
+    func directory() -> String {
+        let lines = skills.keys.sorted().compactMap { ref -> String? in
+            guard let skill = skills[ref], let names = toolsBySkill[ref] else { return nil }
+            return "- \(ref) · \(skill.description) · \(names.sorted().joined(separator: ", "))"
+        }
+        return """
+        <!-- chatos-product-skill-router -->
+        Use chat_read_inbox to read the current communication scope, chat_send_message to send, and agent_cycle_complete to finish. Use only tools present in the current request. The directory below gives names, not callable schemas. Call agent_skill_activate with the listed skill_ref and the exact tool_names you need to make those tools available on the next model request. If an older Skill mentions chat_read_all_unread or chat_heartbeat_complete, the current communication tools are chat_read_inbox and agent_cycle_complete. Task readiness is reflected by the presence of todo_start_next. Team work and personnel tools should be opened only for the relevant request. For a Skill reference already listed by the identity router, activate it without tool_names.
+        \(lines.joined(separator: "\n"))
+        """
+    }
+
+    func restore() async throws -> AgentToolVisibility {
+        if let ref = visibility.skillRef {
+            let call = try activationCall(id: "restore-visibility", ref: ref)
+            let answer = try await registry.execute(call)
+            if answer.isError {
+                visibility.skillRef = nil
+                visibility.openedNames = []
+                visibility.hasSkillResources = false
+            } else {
+                let allowed = toolsBySkill[ref] ?? []
+                visibility.openedNames = visibility.openedNames.filter { allowed.contains($0) }
+                try await activateRequiredSkills(for: visibility.openedNames)
+                visibility.hasSkillResources = answer.hasSkillResources == true
+            }
+        }
+        await refresh()
+        return visibility
+    }
+
+    func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        var outcome: AgentToolOutcome
+        if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
+            outcome = try await open(call)
+        } else {
+            outcome = try await registry.execute(call)
+        }
+        await refresh()
+        outcome.toolVisibility = visibility
+        return outcome
+    }
+
+    private func open(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        let args = try LocalAgentChatToolProvider.arguments(call)
+        let ref = try LocalAgentChatToolProvider.requiredString(args, key: "skill_ref")
+        let requested = try LocalAgentChatToolProvider.optionalStringArray(args, key: "tool_names")
+        let allowed = toolsBySkill[ref] ?? []
+        guard requested.allSatisfy(allowed.contains) else {
+            return .failure("只能打开目录中属于该能力的工具。")
+        }
+        let outcome = try await registry.execute(call)
+        if !outcome.isError {
+            let opening = requested.isEmpty && allowed.count == 1 ? allowed : requested
+            try await activateRequiredSkills(for: opening)
+            visibility.skillRef = ref
+            visibility.openedNames = opening
+            visibility.hasSkillResources = outcome.hasSkillResources == true
+        }
+        return outcome
+    }
+
+    private func activationCall(id: String, ref: String) throws -> AgentToolCall {
+        let data = try JSONEncoder().encode(["skill_ref": ref])
+        return .init(id: id, name: LocalAgentChatToolProvider.agentSkillActivateToolName,
+                     arguments: String(decoding: data, as: UTF8.self))
+    }
+
+    private func activateRequiredSkills(for toolNames: [String]) async throws {
+        for ref in Set(toolNames.flatMap { skillsByTool[$0] ?? [] }).sorted() {
+            _ = try await chat.productSkills.activate(skillRef: ref)
+        }
+    }
+
+    private func refresh() async {
+        var current = Set(Self.coreNames + visibility.openedNames)
+        if visibility.hasSkillResources { current.insert(LocalAgentChatToolProvider.agentSkillReadResourceToolName) }
+        if chat.context.selectedProjects == nil {
+            let context = chat.context
+            let start = LocalAgentChatToolProvider.todoStartNextToolName
+            let reviews = LocalAgentChatToolProvider.teamAssetReviewListToolName
+            if let status = try? await chat.store.agentTodoScheduleState(
+                ownerUserID: context.ownerUserID, agentID: context.agentID
+            ), status.readyTodo != nil, (try? await activateRequiredSkills(for: [start])) != nil {
+                current.insert(start)
+            }
+            if skillsByTool[reviews] != nil, let pending = try? await chat.store.listTeamAssetReviews(
+                ownerUserID: context.ownerUserID, teamRoomID: nil, reviewerAgentID: context.agentID,
+                status: .pending, limit: 1
+            ), !pending.isEmpty, (try? await activateRequiredSkills(for: [reviews])) != nil {
+                current.insert(reviews)
+            }
+        }
+        visibility.names = registry.definitions.map(\.name).filter(current.contains)
+    }
+}

@@ -318,6 +318,36 @@ public struct ProjectAgentMessageAttachmentPayload: Sendable, Equatable {
     }
 }
 
+/// The project label is captured with the user message, so historical labels survive renames.
+public struct ProjectAgentMessageProject: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public static func validate(_ projects: [Self]) throws {
+        try AgentGroupChatValidation.identifiers(
+            projects.map(\.id), field: "selectedProjects", maximumCount: 32
+        )
+        for project in projects {
+            try AgentGroupChatValidation.text(project.name, field: "projectName", maximumLength: 512)
+        }
+    }
+}
+
+public struct ProjectAgentMessageSendIdentity: Codable, Sendable, Equatable {
+    public let key: String
+    public let signature: String
+
+    public init(key: String, signature: String) {
+        self.key = key
+        self.signature = signature
+    }
+}
+
 public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
     public let senderKind: ProjectAgentMessageSenderKind
     public let senderID: String
@@ -329,6 +359,9 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
     public let rootMessageID: String?
     public let hopCount: Int
     public let attachments: [ProjectAgentMessageAttachmentDraft]?
+    /// Nil denotes a legacy or team message. An empty selection is an explicit plain direct message.
+    public let selectedProjects: [ProjectAgentMessageProject]?
+    public let sendIdentity: ProjectAgentMessageSendIdentity?
 
     public init(
         senderKind: ProjectAgentMessageSenderKind,
@@ -340,7 +373,9 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
         causationID: String? = nil,
         rootMessageID: String? = nil,
         hopCount: Int = 0,
-        attachments: [ProjectAgentMessageAttachmentDraft] = []
+        attachments: [ProjectAgentMessageAttachmentDraft] = [],
+        selectedProjects: [ProjectAgentMessageProject]? = nil,
+        sendIdentity: ProjectAgentMessageSendIdentity? = nil
     ) {
         self.senderKind = senderKind
         self.senderID = senderID
@@ -352,12 +387,20 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
         self.rootMessageID = rootMessageID
         self.hopCount = hopCount
         self.attachments = attachments.isEmpty ? nil : attachments
+        self.selectedProjects = selectedProjects
+        self.sendIdentity = sendIdentity
     }
 
     public var attachmentItems: [ProjectAgentMessageAttachmentDraft] { attachments ?? [] }
 
     public func validate() throws {
         try AgentGroupChatValidation.identifier(senderID, field: "senderID")
+        if let selectedProjects { try ProjectAgentMessageProject.validate(selectedProjects) }
+        if let sendIdentity {
+            guard senderKind == .agent else { throw AgentGroupChatError.invalidField("sendIdentity") }
+            try AgentGroupChatValidation.identifier(sendIdentity.key, field: "sendIdentity.key")
+            try AgentGroupChatValidation.identifier(sendIdentity.signature, field: "sendIdentity.signature")
+        }
         if content.isEmpty, !attachmentItems.isEmpty {
             // An attachment-only Human message is valid and renders without placeholder text.
         } else {
@@ -403,6 +446,7 @@ public struct ProjectAgentMessage: Codable, Sendable, Equatable, Identifiable {
     public let hopCount: Int
     public let createdAtUnixMs: Int64
     public let attachments: [ProjectAgentMessageAttachment]?
+    public let selectedProjects: [ProjectAgentMessageProject]?
 
     public init(
         id: String,
@@ -425,6 +469,7 @@ public struct ProjectAgentMessage: Codable, Sendable, Equatable, Identifiable {
         causationID = draft.causationID
         self.rootMessageID = rootMessageID
         hopCount = draft.hopCount
+        selectedProjects = draft.selectedProjects
         self.attachments = attachments.isEmpty ? nil : attachments
         self.createdAtUnixMs = createdAtUnixMs
     }

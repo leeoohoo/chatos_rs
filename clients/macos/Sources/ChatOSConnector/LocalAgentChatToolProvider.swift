@@ -11,6 +11,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     public static let listMembersToolName = "chat_list_members"
     public static let readUnreadToolName = "chat_read_unread"
     public static let readAllUnreadToolName = "chat_read_all_unread"
+    public static let inboxToolName = "chat_read_inbox"
     public static let readMessagesToolName = "chat_read_messages"
     public static let readAttachmentToolName = "chat_read_attachment"
     public static let createDocumentToolName = "chat_document_create"
@@ -59,12 +60,15 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     let progressiveSkills: LocalAgentProgressiveSkillSession
     let productSkills: ProductToolSkillSession
     let managerInboxSession: LocalAgentManagerInboxSession
+    let progressiveCommunication: Bool
+    var inboxToolForRun: String { progressiveCommunication ? Self.inboxToolName : Self.readAllUnreadToolName }
 
     public init(
         store: any AgentGroupChatStore,
         context: LocalAgentChatRunContext,
         professions: [LocalAgentProfessionDefinition] = LocalAgentSkillCatalog.professions,
         progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
+        progressiveCommunication: Bool = false,
         productSkillSession: ProductToolSkillSession = .init(),
         todoPluginOptions: [LocalAgentTodoPluginOption] = [],
         limits: AgentGroupChatRoutingLimits = .init(),
@@ -83,6 +87,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             snapshot: progressiveSkillSnapshot
         )
         self.productSkills = productSkillSession
+        self.progressiveCommunication = progressiveCommunication
         self.managerInboxSession = LocalAgentManagerInboxSession()
         self.limits = limits
         self.now = now
@@ -162,6 +167,26 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             ]
             definitions.removeAll { projectManagerOnly.contains($0.name) }
         }
+        if progressiveCommunication {
+            definitions.removeAll { [Self.completeHeartbeatToolName, Self.todoScheduleStateToolName].contains($0.name) }
+            if let index = definitions.firstIndex(where: { $0.name == Self.readAllUnreadToolName }) {
+                definitions[index].name = Self.inboxToolName
+                definitions[index].description = "分页读取本轮待处理收件箱。处理当前私聊消息时，范围由客户端绑定；团队通讯时，返回本轮可处理的未读。"
+            }
+            if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
+                definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
+                definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
+            }
+            definitions.append(.init(
+                name: Self.readMessagesToolName,
+                description: "分页读取当前会话的历史。首次调用省略 before_message_ref；后续传上页返回的游标。",
+                schema: Data(#"{"type":"object","properties":{"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
+            ))
+        }
+        if context.selectedProjects != nil {
+            let legacyInboxTools = [Self.bootstrapToolName, Self.readUnreadToolName, Self.markReadToolName]
+            definitions.removeAll { legacyInboxTools.contains($0.name) }
+        }
         return try await skillBoundDefinitions(definitions)
     }
 
@@ -227,7 +252,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             return try await listMembers(call)
         case Self.readUnreadToolName:
             return try await readUnread(call)
-        case Self.readAllUnreadToolName:
+        case Self.readAllUnreadToolName, Self.inboxToolName:
             return try await readAllUnread(call)
         case Self.readMessagesToolName:
             return try await readMessages(call)
@@ -390,7 +415,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         case agentSkillActivateToolName, agentSkillReadResourceToolName:
             ProductToolSkillBindingID.agentSkillControlPlane
         case bootstrapToolName, workspaceSnapshotToolName, getTriggerToolName,
-             listMembersToolName, readUnreadToolName, readAllUnreadToolName,
+             listMembersToolName, readUnreadToolName, readAllUnreadToolName, inboxToolName,
              readMessagesToolName, readAttachmentToolName:
             ProductToolSkillBindingID.relayContext
         case createDocumentToolName, markReadToolName, sendMessageToolName,

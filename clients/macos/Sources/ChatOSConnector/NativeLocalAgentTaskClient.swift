@@ -207,6 +207,10 @@ public struct NativeLocalAgentTaskClient: Sendable {
         return result.page
     }
 
+    func createGraph(_ command: LocalAgentJSONValue) async throws -> LocalAgentTaskGraph {
+        try await mutate(command)
+    }
+
     public func graph(ownerUserID: String, graphID: String) async throws -> LocalAgentTaskGraph {
         let result: TaskGraphResult = try await host.request(GetGraphCommand(
             type: "get_task_graph",

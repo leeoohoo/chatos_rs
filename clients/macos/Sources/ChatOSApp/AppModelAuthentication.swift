@@ -60,6 +60,8 @@ extension AppModel {
             agentCommunicationTask = nil
             agentExecutorRecoveryTask?.cancel()
             agentExecutorRecoveryTask = nil
+            agentDirectProjectTaskRecovery?.cancel()
+            agentDirectProjectTaskRecovery = nil
             agentArtifactStorageTask?.cancel()
             agentArtifactStorageTask = nil
             agentArtifactStorageOwnerUserID = nil
@@ -347,6 +349,8 @@ extension AppModel {
         agentCommunicationTask = nil
         agentExecutorRecoveryTask?.cancel()
         agentExecutorRecoveryTask = nil
+        agentDirectProjectTaskRecovery?.cancel()
+        agentDirectProjectTaskRecovery = nil
     }
 
     func recoverLocalAgentHostAfterUnexpectedExit() {

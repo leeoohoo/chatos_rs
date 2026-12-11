@@ -33,43 +33,45 @@ extension LocalAgentChatToolProvider {
         delivery.targetAgentID == context.agentID else {
             throw AgentGroupChatError.conflict
         }
-        let pendingAssetReviews = try await store.listTeamAssetReviews(
-            ownerUserID: context.ownerUserID,
-            teamRoomID: nil,
-            reviewerAgentID: context.agentID,
-            status: .pending,
-            limit: 1
-        )
-        if !pendingAssetReviews.isEmpty {
-            return Self.structuredFailure(
-                code: "team_asset_reviews_pending",
-                field: "manager_cycle",
-                message: "仍有执行者提交的共享资产建议待审核。请先应用到团队资产，或给出事实理由明确拒绝。",
-                retryable: true,
-                nextTool: Self.teamAssetReviewListToolName
+        if context.selectedProjects == nil {
+            let pendingAssetReviews = try await store.listTeamAssetReviews(
+                ownerUserID: context.ownerUserID,
+                teamRoomID: nil,
+                reviewerAgentID: context.agentID,
+                status: .pending,
+                limit: 1
             )
-        }
-        let scheduling = try await store.agentTodoScheduleState(
-            ownerUserID: context.ownerUserID,
-            agentID: context.agentID
-        )
-        if scheduling.readyTodo != nil {
-            return Self.structuredFailure(
-                code: "ready_todo_requires_start",
-                field: "manager_cycle",
-                message: "当前 Agent 仍有可独立启动的 ready 任务。请先调用 todo_start_next，再结束本轮通讯处理。",
-                retryable: true,
-                nextTool: Self.todoStartNextToolName
+            if !pendingAssetReviews.isEmpty {
+                return Self.structuredFailure(
+                    code: "team_asset_reviews_pending",
+                    field: "manager_cycle",
+                    message: "仍有执行者提交的共享资产建议待审核。请先应用到团队资产，或给出事实理由明确拒绝。",
+                    retryable: true,
+                    nextTool: Self.teamAssetReviewListToolName
+                )
+            }
+            let scheduling = try await store.agentTodoScheduleState(
+                ownerUserID: context.ownerUserID,
+                agentID: context.agentID
             )
+            if scheduling.readyTodo != nil {
+                return Self.structuredFailure(
+                    code: "ready_todo_requires_start",
+                    field: "manager_cycle",
+                    message: "当前 Agent 仍有可独立启动的 ready 任务。请先调用 todo_start_next，再结束本轮通讯处理。",
+                    retryable: true,
+                    nextTool: Self.todoStartNextToolName
+                )
+            }
         }
         let inboxReceipt = await managerInboxSession.completionReceipt()
         guard inboxReceipt.didRead else {
             return Self.structuredFailure(
                 code: "manager_inbox_not_read",
                 field: "manager_cycle",
-                message: "本轮尚未读取全局未读消息。请先调用 chat_read_all_unread，再处理消息和任务。",
+                message: "本轮尚未读取待处理消息。请先调用 \(inboxToolForRun)。",
                 retryable: true,
-                nextTool: Self.readAllUnreadToolName
+                nextTool: inboxToolForRun
             )
         }
         _ = try await store.completeManagerCycleDelivery(

@@ -118,10 +118,27 @@ public struct AgentToolDefinition: Codable, Equatable, Sendable {
     }
 }
 
+/// Local runtime state carried beside tool results, never inside model-visible tool text.
+public struct AgentToolVisibility: Codable, Equatable, Sendable {
+    public var names: [String]
+    public var skillRef: String?
+    public var openedNames: [String]
+    public var hasSkillResources: Bool
+
+    public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
+        self.names = names
+        self.skillRef = skillRef
+        self.openedNames = openedNames
+        self.hasSkillResources = hasSkillResources
+    }
+}
+
 public struct AgentToolOutcome: Codable, Equatable, Sendable {
     public var content: String
     public var madeProgress: Bool
     public var isError: Bool
+    public var toolVisibility: AgentToolVisibility?
+    public var hasSkillResources: Bool?
     public init(_ content: String, madeProgress: Bool = true, isError: Bool = false) {
         self.content = content; self.madeProgress = madeProgress; self.isError = isError
     }
@@ -259,6 +276,9 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var scope: String
     public var messages: [AgentMessage]
     public var pendingCalls: [AgentToolCall] = []
+    public var toolVisibility: AgentToolVisibility?
+    public var pendingToolNames: [String]?
+    public var hasPagedToolResults: Bool?
     public var inFlightCallID: String?
     public var receipts: [String: AgentToolOutcome] = [:]
     public var callFingerprints: [String: String] = [:]

@@ -90,7 +90,7 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.taskOrchestration,
                     providerID: ProductToolProviderID.mainChatTask,
                     toolNames: [
-                        "list_tasks", "get_task", "create_task",
+                        "list_tasks", "get_task", "create_task", "agent_project_start_task",
                         "create_tasks_with_prerequisites", "cancel_task",
                         "retry_task",
                         "wait_for_task_completion", "get_task_dependency_graph",
@@ -123,7 +123,7 @@ public extension ToolSkillCoverageCatalog {
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
                         "agent_workspace_snapshot", "chat_read_all_unread",
-                        "chat_read_attachment",
+                        "chat_read_attachment", "chat_read_inbox", "chat_read_messages",
                     ],
                     routerSkillName: "chatos-relay-context",
                     specialistSkillName: "chatos-relay-context",

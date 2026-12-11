@@ -15,8 +15,13 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
            AS scope_conversation_id FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          LEFT JOIN local_conversations source_conversation \
-           ON g.source_entity_type = 'conversation' \
-          AND source_conversation.conversation_id = g.source_entity_id \
+           ON source_conversation.owner_user_id = g.owner_user_id \
+          AND ((g.source_entity_type = 'conversation' \
+                AND source_conversation.conversation_id = g.source_entity_id) \
+            OR (g.source_entity_type = 'agent_direct_message' \
+                AND source_conversation.resource_kind = 'project' \
+                AND source_conversation.resource_id = json_extract(t.input_json, '$.project_id') \
+                AND source_conversation.conversation_id = json_extract(t.input_json, '$.source_conversation_id'))) \
          LEFT JOIN local_conversation_turns source_turn \
            ON g.source_entity_type = 'conversation_turn' \
           AND source_turn.turn_id = g.source_entity_id \

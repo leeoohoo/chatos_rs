@@ -212,7 +212,8 @@ extension SQLiteAgentGroupChatStore {
             sourceRunID: Self.optionalString(statement, 7),
             causationID: Self.optionalString(statement, 8),
             rootMessageID: Self.string(statement, 9),
-            hopCount: Int(sqlite3_column_int64(statement, 10))
+            hopCount: Int(sqlite3_column_int64(statement, 10)),
+            selectedProjects: try readMessageProjects(statement)
         )
         return ProjectAgentMessage(
             id: messageID,
@@ -239,7 +240,8 @@ extension SQLiteAgentGroupChatStore {
             sourceRunID: Self.optionalString(statement, 7),
             causationID: Self.optionalString(statement, 8),
             rootMessageID: Self.string(statement, 9),
-            hopCount: Int(sqlite3_column_int64(statement, 10))
+            hopCount: Int(sqlite3_column_int64(statement, 10)),
+            selectedProjects: try readMessageProjects(statement)
         )
         return ProjectAgentMessage(
             id: Self.string(statement, 1),
@@ -249,6 +251,13 @@ extension SQLiteAgentGroupChatStore {
             rootMessageID: Self.string(statement, 9),
             createdAtUnixMs: sqlite3_column_int64(statement, 11)
         )
+    }
+
+    private func readMessageProjects(_ statement: OpaquePointer) throws -> [ProjectAgentMessageProject]? {
+        guard let json = Self.optionalString(statement, 12) else { return nil }
+        let projects = try JSONDecoder().decode([ProjectAgentMessageProject].self, from: Data(json.utf8))
+        try ProjectAgentMessageProject.validate(projects)
+        return projects
     }
 
     func hydrateMessageRelations(
@@ -272,7 +281,8 @@ extension SQLiteAgentGroupChatStore {
                 sourceRunID: message.sourceRunID,
                 causationID: message.causationID,
                 rootMessageID: message.rootMessageID,
-                hopCount: message.hopCount
+                hopCount: message.hopCount,
+                selectedProjects: message.selectedProjects
             )
             return ProjectAgentMessage(
                 id: message.id,

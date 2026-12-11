@@ -359,6 +359,42 @@ extension LocalAgentGroupChatScheduler {
         ))
     }
 
+    func recoverCommittedCommunicationTool(
+        run: LocalAgentGroupChatRun, store: SQLiteAgentGroupChatStore
+    ) async throws -> LocalAgentGroupChatRun? {
+        let context = run.context
+        guard context.lane == .manager, run.checkpoint.toolVisibility != nil,
+              let callID = run.checkpoint.inFlightCallID,
+              let call = run.checkpoint.pendingCalls.first(where: { $0.id == callID }) else { return nil }
+        let canRecover: Bool
+        switch call.name {
+        case LocalAgentChatToolProvider.sendMessageToolName:
+            canRecover = try await store.replayAgentSend(
+                ownerUserID: context.ownerUserID,
+                identity: LocalAgentChatToolProvider.sendIdentity(context: context, call: call)
+            ) != nil
+        case LocalAgentDirectProjectTools.startTaskName:
+            let key = NativePluginManifestLoader.sha256(context.runID + "\n" + callID)
+            canRecover = try await store.directTaskRequest(
+                ownerUserID: context.ownerUserID, graphID: "agent-direct-graph-\(key)"
+            )?.source == context
+        default:
+            return nil
+        }
+        guard canRecover else { return nil }
+        var recovered = run
+        recovered.checkpoint.inFlightCallID = nil
+        recovered.checkpoint.status = .running
+        recovered.checkpoint.stopReason = nil
+        recovered.events.append(.init(
+            kind: "communication_receipt_recovered",
+            detail: call.name, modelCalls: recovered.checkpoint.modelCalls
+        ))
+        recovered.updatedAtUnixMs = max(now(), recovered.updatedAtUnixMs)
+        try await store.saveRun(recovered)
+        return recovered
+    }
+
     func runClaimedDeliveryHandlingFailure(
         store: SQLiteAgentGroupChatStore,
         ownerUserID: String,
@@ -393,6 +429,13 @@ extension LocalAgentGroupChatScheduler {
                 ownerUserID: ownerUserID,
                 deliveryID: delivery.id
             ) {
+                if let recovered = try await recoverCommittedCommunicationTool(run: savedRun, store: store) {
+                    await service.publishChange(.init(
+                        ownerUserID: ownerUserID, roomID: room.id, agentID: recovered.context.agentID,
+                        runID: recovered.id, kind: .roomUpdated
+                    ))
+                    return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .suspended, detail: detail)
+                }
                 savedRunID = savedRun.context.runID
                 interruptedInFlightCall = savedRun.checkpoint.inFlightCallID != nil
                 savedRun.checkpoint.status = interruptedInFlightCall ? .needsReview : .failed

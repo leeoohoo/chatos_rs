@@ -48,6 +48,7 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
     public let runID: String
     public let hopCount: Int
     public let lane: LocalAgentRunLane
+    public let selectedProjects: [ProjectAgentMessageProject]?
 
     public init(
         ownerUserID: String,
@@ -59,7 +60,8 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         rootMessageID: String,
         runID: String,
         hopCount: Int,
-        lane: LocalAgentRunLane = .manager
+        lane: LocalAgentRunLane = .manager,
+        selectedProjects: [ProjectAgentMessageProject]? = nil
     ) throws {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(projectID, field: "projectID")
@@ -81,12 +83,14 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         self.rootMessageID = rootMessageID
         self.runID = runID
         self.hopCount = hopCount
+        if let selectedProjects { try ProjectAgentMessageProject.validate(selectedProjects) }
         self.lane = lane
+        self.selectedProjects = selectedProjects
     }
 
     private enum CodingKeys: String, CodingKey {
         case ownerUserID, projectID, roomID, agentID, deliveryID, triggerMessageID
-        case rootMessageID, runID, hopCount, lane
+        case rootMessageID, runID, hopCount, lane, selectedProjects
     }
 
     public init(from decoder: Decoder) throws {
@@ -101,7 +105,8 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
             rootMessageID: values.decode(String.self, forKey: .rootMessageID),
             runID: values.decode(String.self, forKey: .runID),
             hopCount: values.decode(Int.self, forKey: .hopCount),
-            lane: values.decodeIfPresent(LocalAgentRunLane.self, forKey: .lane) ?? .manager
+            lane: values.decodeIfPresent(LocalAgentRunLane.self, forKey: .lane) ?? .manager,
+            selectedProjects: values.decodeIfPresent([ProjectAgentMessageProject].self, forKey: .selectedProjects)
         )
     }
 }
@@ -134,6 +139,7 @@ public actor LocalAgentRelayMCPServer {
         context: LocalAgentChatRunContext,
         professions: [LocalAgentProfessionDefinition] = LocalAgentSkillCatalog.professions,
         progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
+        progressiveCommunication: Bool = false,
         todoPluginOptions: [LocalAgentTodoPluginOption] = [],
         productSkillSession: ProductToolSkillSession = .init()
     ) async throws -> LocalAgentChatToolProvider {
@@ -144,6 +150,7 @@ public actor LocalAgentRelayMCPServer {
             context: context,
             professions: professions,
             progressiveSkillSnapshot: progressiveSkillSnapshot,
+            progressiveCommunication: progressiveCommunication,
             productSkillSession: productSkillSession,
             todoPluginOptions: todoPluginOptions,
             limits: limits,

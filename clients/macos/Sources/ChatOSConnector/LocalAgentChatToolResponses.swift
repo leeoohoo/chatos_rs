@@ -47,7 +47,7 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct AttachmentResponse: Encodable {
+    struct AttachmentResponse: Codable {
         let attachmentReference: String
         let name: String
         let mimeType: String
@@ -113,29 +113,33 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct InboxResponse: Encodable {
+    struct InboxResponse: Codable {
         let conversations: [InboxConversationResponse]
         let messageCount: Int
         let markedRead: Bool
+        let hasMore: Bool?
 
         enum CodingKeys: String, CodingKey {
             case conversations
             case messageCount = "message_count"
             case markedRead = "marked_read"
+            case hasMore = "has_more"
         }
     }
 
-    struct InboxConversationResponse: Encodable {
+    struct InboxConversationResponse: Codable {
         let name: String
         let kind: String
         let messages: [InboxMessageResponse]
+        let conversationReference: String?
 
         enum CodingKeys: String, CodingKey {
             case name, kind, messages
+            case conversationReference = "conversation_ref"
         }
     }
 
-    struct InboxMessageResponse: Encodable {
+    struct InboxMessageResponse: Codable {
         let messageReference: String
         let sender: String
         let content: String

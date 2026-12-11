@@ -38,7 +38,13 @@ public struct AgentRuntime: Sendable {
               !tools.contains(where: { $0.name == Self.toolResultReadToolName }) else {
             throw AgentRuntimeError.invalidResponse
         }
-        let modelTools = tools + [Self.toolResultReadDefinition]
+        let allTools = tools + [Self.toolResultReadDefinition]
+        func visibleTools(_ checkpoint: AgentRunCheckpoint) -> [AgentToolDefinition] {
+            guard let visibility = checkpoint.toolVisibility else { return allTools }
+            var names = Set(visibility.names)
+            if checkpoint.hasPagedToolResults == true { names.insert(Self.toolResultReadToolName) }
+            return allTools.filter { names.contains($0.name) }
+        }
         if let inFlight = initial.inFlightCallID, !initial.pendingCalls.contains(where: { $0.id == inFlight }) {
             throw AgentRuntimeError.invalidResponse
         }
@@ -46,7 +52,7 @@ public struct AgentRuntime: Sendable {
         if state.status == .completed { return state }
         let started = Date()
         let elapsedBefore = state.elapsedSeconds
-        let registry = Dictionary(uniqueKeysWithValues: modelTools.map { ($0.name, $0) })
+        let registry = Dictionary(uniqueKeysWithValues: allTools.map { ($0.name, $0) })
         let modelCapability = model.memoryCapabilitySnapshot
         if contextProvider != nil, modelCapability == nil {
             throw AgentRuntimeError.modelConfigurationUnavailable
@@ -101,7 +107,7 @@ public struct AgentRuntime: Sendable {
                 if let contextProvider, let memory = state.memory,
                    memory.syncedMessageCount < state.messages.count {
                     let synced = try await contextProvider.prepare(
-                        checkpoint: snapshot(state), tools: modelTools,
+                        checkpoint: snapshot(state), tools: visibleTools(state),
                         modelCapability: modelCapability!,
                         deadline: deadline, synchronizeOnly: true,
                         shouldPause: { false }, record: record
@@ -131,7 +137,7 @@ public struct AgentRuntime: Sendable {
                 }
                 if let completion = state.completionResult {
                     if let contextProvider {
-                        let synced = try await contextProvider.prepare(checkpoint: snapshot(state), tools: modelTools,
+                        let synced = try await contextProvider.prepare(checkpoint: snapshot(state), tools: visibleTools(state),
                             modelCapability: modelCapability!,
                             deadline: deadline, synchronizeOnly: true, shouldPause: shouldPause, record: record)
                         state = synced.checkpoint
@@ -143,7 +149,8 @@ public struct AgentRuntime: Sendable {
                 }
                 if !state.pendingCalls.isEmpty {
                     let call = state.pendingCalls[0]
-                    let definition = registry[call.name]
+                    let wasVisible = state.pendingToolNames?.contains(call.name) ?? true
+                    let definition = wasVisible ? registry[call.name] : nil
                     var outcome: AgentToolOutcome
                     if let saved = state.receipts[call.id] { outcome = saved }
                     else if let definition {
@@ -154,6 +161,7 @@ public struct AgentRuntime: Sendable {
                             state.receipts[call.id] = outcome
                             state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                             state.pendingCalls.removeFirst()
+                            if state.pendingCalls.isEmpty { state.pendingToolNames = nil }
                             try await emit("tool_rejected", "\(call.name)：\(outcome.content)")
                             continue
                         }
@@ -195,19 +203,24 @@ public struct AgentRuntime: Sendable {
                         .reduce(into: 0) { total, message in
                             total = total.saturatingAdding(message.content.unicodeScalars.count)
                         }
-                    outcome = Self.modelVisibleOutcome(
-                        outcome,
-                        call: call,
-                        currentBatchCharacters: currentBatchCharacters
-                    )
+                    if let reference = Self.pagedOutcomeReference(
+                        outcome, call: call, currentBatchCharacters: currentBatchCharacters
+                    ) {
+                        outcome = reference
+                        state.hasPagedToolResults = true
+                    }
                     let signature = fingerprint(call)
                     if state.observations[signature] == outcome.content { outcome.madeProgress = false }
                     state.observations[signature] = outcome.content
                     state.receipts[call.id] = persistedOutcome
+                    if state.toolVisibility != nil, let visibility = persistedOutcome.toolVisibility {
+                        state.toolVisibility = visibility
+                    }
                     state.callFingerprints[call.id] = signature
                     state.inFlightCallID = nil
                     state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                     state.pendingCalls.removeFirst()
+                    if state.pendingCalls.isEmpty { state.pendingToolNames = nil }
                     if outcome.madeProgress && !outcome.isError { state.noProgressRounds = 0 }
                     if definition?.effect == .terminal && !persistedOutcome.isError {
                         state.completionResult = persistedOutcome.content
@@ -225,6 +238,7 @@ public struct AgentRuntime: Sendable {
                     state.status = .paused; try await emit("no_progress", "连续无进展，已暂停。请检查工具错误或调整设置后继续。")
                     return snapshot(state)
                 }
+                let modelTools = visibleTools(state)
                 var messages: [AgentMessage]
                 let reusedActiveContext = activeModelMessages != nil
                 if let contextProvider {
@@ -352,7 +366,10 @@ public struct AgentRuntime: Sendable {
                         state.receipts[call.id] = rejection
                         state.messages.append(.init(role: .tool, content: rejection.content, toolCallID: call.id))
                     }
-                } else { state.pendingCalls = response.toolCalls }
+                } else {
+                    state.pendingCalls = response.toolCalls
+                    state.pendingToolNames = state.toolVisibility.map { _ in modelTools.map(\.name) }
+                }
                 try await emit("model_response", "收到 \(response.toolCalls.count) 个工具调用")
             }
         } catch {
@@ -401,16 +418,16 @@ public struct AgentRuntime: Sendable {
         }
     }
 
-    private static func modelVisibleOutcome(
+    private static func pagedOutcomeReference(
         _ outcome: AgentToolOutcome,
         call: AgentToolCall,
         currentBatchCharacters: Int
-    ) -> AgentToolOutcome {
+    ) -> AgentToolOutcome? {
         let characters = outcome.content.unicodeScalars.count
         guard characters > inlineToolResultMaximumCharacters
                 || currentBatchCharacters.saturatingAdding(characters)
                     > inlineToolResultBatchMaximumCharacters else {
-            return outcome
+            return nil
         }
         let descriptor: [String: Any] = [
             "type": "tool_result_reference",

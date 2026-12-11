@@ -130,7 +130,12 @@ public actor NativeLocalAgentProjectConversationService: ProjectConversationPort
         guard contact.agentID == WorkspaceSystemContact.mainID else {
             throw ProjectRegistryError.invalidField("contact.agentID")
         }
-        let binding = LocalAgentConversationResourceBinding(kind: .project, resourceID: project.id)
+        return try await ensureBoundProject(ownerUserID: ownerUserID, projectID: project.id, name: project.name)
+    }
+
+    func ensureBoundProject(ownerUserID: String, projectID: String, name: String) async throws -> String {
+        guard self.ownerUserID == ownerUserID else { throw NativeLocalAgentWorkspaceError.notConfigured }
+        let binding = LocalAgentConversationResourceBinding(kind: .project, resourceID: projectID)
         if let existing = try await workspace.listAll(ownerUserID: ownerUserID).first(where: {
             $0.resource == binding
         }) {
@@ -140,7 +145,7 @@ public actor NativeLocalAgentProjectConversationService: ProjectConversationPort
             return try await client.create(
                 ownerUserID: ownerUserID,
                 conversationID: "conversation_\(UUID().uuidString.lowercased())",
-                title: project.name,
+                title: name,
                 resource: binding
             ).conversation.conversationID
         } catch {

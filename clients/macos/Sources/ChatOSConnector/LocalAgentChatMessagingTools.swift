@@ -8,11 +8,23 @@ extension LocalAgentChatToolProvider {
 
     func readMessages(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
+        let roomID: String
+        if let reference = try Self.optionalString(arguments, key: "conversation_ref") {
+            guard let selectedRoom = await references.roomID(conversationReference: reference),
+                  context.selectedProjects == nil || selectedRoom == context.roomID,
+                  try await store.listMembers(ownerUserID: context.ownerUserID, roomID: selectedRoom)
+                    .contains(where: { $0.status == .active && $0.agentID == context.agentID }) else {
+                return .failure("当前会话引用不可用。")
+            }
+            roomID = selectedRoom
+        } else {
+            roomID = context.roomID
+        }
         let beforeReference = try Self.optionalString(arguments, key: "before_message_ref")
         let beforeMessageID: String?
         if let beforeReference {
             guard let authority = await references.messageAuthority(reference: beforeReference),
-                  authority.roomID == context.roomID else {
+                  authority.roomID == roomID else {
                 return Self.structuredFailure(
                     code: "invalid_message_ref",
                     field: "before_message_ref",
@@ -23,12 +35,12 @@ extension LocalAgentChatToolProvider {
             }
             beforeMessageID = authority.messageID
         } else {
-            beforeMessageID = nil
+            beforeMessageID = context.selectedProjects == nil ? nil : context.triggerMessageID
         }
         let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 50
         let page = try await store.pageRecentMessages(
             ownerUserID: context.ownerUserID,
-            roomID: context.roomID,
+            roomID: roomID,
             beforeMessageID: beforeMessageID,
             limit: limit
         )
@@ -44,7 +56,7 @@ extension LocalAgentChatToolProvider {
         let nextReference: String?
         if page.hasMore, let messageID = page.nextCursorMessageID {
             nextReference = await references.messageReference(
-                roomID: context.roomID,
+                roomID: roomID,
                 messageID: messageID
             )
         } else { nextReference = nil }

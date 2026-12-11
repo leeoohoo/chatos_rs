@@ -149,6 +149,101 @@ impl CreateTaskGraphCommand {
         validate_final_delivery(&self.tasks, &self.dependencies)?;
         validate_parallel_write_ownership(&self.tasks, &self.dependencies)
     }
+
+    pub(crate) fn validate_direct_project_task(&self) -> Result<(), String> {
+        self.validate()?;
+        let [task] = self.tasks.as_slice() else {
+            return Err("A private message can submit one project Task per call".to_string());
+        };
+        if self.source_entity_type != "agent_direct_message"
+            || task.profile_key != "task_execution"
+            || !self.dependencies.is_empty()
+        {
+            return Err("Invalid private project Task source or profile".to_string());
+        }
+        let key = self
+            .graph_id
+            .strip_prefix("agent-direct-graph-")
+            .unwrap_or("");
+        if key.len() != 64
+            || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || task.task_id.strip_prefix("agent-direct-task-") != Some(key)
+        {
+            return Err("Invalid private project Task identity".to_string());
+        }
+        let fields = [
+            "objective",
+            "prompt",
+            "description",
+            "source_user_message",
+            "source_conversation_id",
+            "agent_direct_room_id",
+            "agent_direct_message_id",
+            "agent_id",
+            "project_id",
+            "project_name",
+            "acceptance_report_version",
+            "acceptance_criteria",
+            "acceptance_criteria_grounded",
+            "tool_options",
+        ];
+        let input = task
+            .input
+            .as_object()
+            .ok_or("Missing private project Task input")?;
+        if input.keys().any(|key| !fields.contains(&key.as_str()))
+            || input.get("agent_direct_message_id").and_then(Value::as_str)
+                != Some(&self.source_entity_id)
+        {
+            return Err("Invalid private project Task input".to_string());
+        }
+        for key in [
+            "source_conversation_id",
+            "agent_direct_room_id",
+            "agent_id",
+            "project_id",
+        ] {
+            validate_identifier(key, input.get(key).and_then(Value::as_str).unwrap_or(""))?;
+        }
+        let options = task.input["tool_options"]
+            .as_object()
+            .ok_or("Missing project tool options")?;
+        let kinds = options
+            .get("enabled_builtin_kinds")
+            .and_then(Value::as_array)
+            .ok_or("Missing project tool capabilities")?;
+        if options.keys().any(|key| {
+            ![
+                "requires_execution",
+                "enabled_builtin_kinds",
+                "external_mcp_config_ids",
+                "plugin_hints",
+            ]
+            .contains(&key.as_str())
+        }) || options.get("requires_execution").and_then(Value::as_bool) != Some(true)
+            || !["external_mcp_config_ids", "plugin_hints"]
+                .iter()
+                .all(|key| {
+                    options
+                        .get(*key)
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                })
+            || !(1..=3).contains(&kinds.len())
+            || !kinds
+                .iter()
+                .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
+            || kinds.iter().any(|kind| {
+                !matches!(
+                    kind.as_str(),
+                    Some("CodeMaintainerRead" | "CodeMaintainerWrite" | "TerminalController")
+                )
+            })
+        {
+            return Err("Invalid private project Task capabilities".to_string());
+        }
+        Ok(())
+    }
 }
 
 fn validate_final_delivery(

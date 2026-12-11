@@ -1884,3 +1884,90 @@ async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
     assert_eq!(recovered_graph.tasks[0].status, LocalTaskStatus::Blocked);
     assert!(recovered_graph.tasks[0].active_run_id.is_none());
 }
+
+#[tokio::test]
+async fn private_agent_task_uses_the_same_project_write_lock_as_main_chat() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    create_source_turn(
+        &storage,
+        "private-task-project-conversation",
+        "private-task-project-turn",
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            resource_id: "project-a".into(),
+        }),
+        100,
+    )
+    .await;
+    let main = writer_graph(
+        "private-task-main-graph",
+        "private-task-project-turn",
+        "private-task-main-writer",
+        &["src"],
+    );
+    let mut direct = writer_graph(
+        "private-graph",
+        "private-message",
+        "private-writer",
+        &["src/file.swift"],
+    );
+    direct.source_entity_type = "agent_direct_message".into();
+    direct.tasks[0].input["agent_direct_message_id"] = json!("private-message");
+    direct.tasks[0].input["agent_direct_room_id"] = json!("private-room");
+    direct.tasks[0].input["source_conversation_id"] = json!("private-task-project-conversation");
+    direct.tasks[0].input["project_id"] = json!("project-b");
+    assert!(
+        storage
+            .create_task_graph(&command("bad-private-graph"), &direct, 200)
+            .await
+            .is_err()
+    );
+    direct.tasks[0].input["project_id"] = json!("project-a");
+    storage
+        .create_task_graph(&command("create-private-graph"), &direct, 200)
+        .await
+        .expect("matching private graph");
+    storage
+        .create_task_graph(&command("create-main-graph"), &main, 201)
+        .await
+        .expect("main graph");
+    let main_run = storage
+        .start_next_task_run_for_graph("user-1", &main.graph_id, "main-run", "main-event", 300)
+        .await
+        .expect("start main task")
+        .expect("main task Run");
+    assert!(
+        storage
+            .start_next_task_run_for_graph(
+                "user-1",
+                &direct.graph_id,
+                "private-run",
+                "private-event",
+                301,
+            )
+            .await
+            .expect("check private task admission")
+            .is_none()
+    );
+
+    storage
+        .cancel_run(
+            &command("cancel-main-writer"),
+            &main_run.run_id,
+            Some(main_run.version),
+            "release project write lock",
+            "cancel-main-writer-event",
+            302,
+        )
+        .await
+        .expect("finish main Task");
+    finish_next(&storage, "private-run", LocalAgentRunStatus::Succeeded, 303).await;
+    let delivered = storage
+        .get_task_graph("user-1", &direct.graph_id)
+        .await
+        .expect("get private graph")
+        .expect("private graph");
+    assert_eq!(delivered.tasks[0].status, LocalTaskStatus::Succeeded);
+}

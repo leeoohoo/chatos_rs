@@ -573,6 +573,46 @@ enum AgentGroupChatMigrations {
             )
         }
         try migrateAttachmentSyncAndMetrics(handle)
+        if !hasColumn("project_selection_json", table: "project_agent_messages") {
+            try execute("ALTER TABLE project_agent_messages ADD COLUMN project_selection_json TEXT")
+        }
+        if !hasMigration(37) {
+            try execute("""
+                CREATE TABLE IF NOT EXISTS local_agent_direct_task_dispatches (
+                    owner_user_id TEXT NOT NULL,
+                    graph_id TEXT NOT NULL,
+                    request_json TEXT NOT NULL,
+                    published_status TEXT,
+                    progress_cursor INTEGER NOT NULL DEFAULT 0,
+                    finished INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(owner_user_id, graph_id)
+                )
+                """)
+            try execute("""
+                CREATE INDEX IF NOT EXISTS local_agent_direct_task_pending
+                ON local_agent_direct_task_dispatches(owner_user_id, graph_id) WHERE finished = 0
+                """)
+            try execute("INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (37)")
+        }
+        if !hasColumn("progress_cursor", table: "local_agent_direct_task_dispatches") {
+            try execute("ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN progress_cursor INTEGER NOT NULL DEFAULT 0")
+        }
+        if !hasMigration(38) {
+            try execute("""
+                CREATE TABLE IF NOT EXISTS local_agent_message_send_receipts (
+                    owner_user_id TEXT NOT NULL,
+                    send_key TEXT NOT NULL,
+                    signature TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    deliveries_json TEXT NOT NULL,
+                    routing_stop_reason TEXT,
+                    PRIMARY KEY(owner_user_id, send_key),
+                    FOREIGN KEY(owner_user_id, message_id)
+                        REFERENCES project_agent_messages(owner_user_id, id) ON DELETE CASCADE
+                )
+                """)
+            try execute("INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (38)")
+        }
         if !hasMigration(36) {
             try execute(teamAssetReviewsDefinition)
             try execute(

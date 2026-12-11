@@ -49,6 +49,8 @@ final class AgentDirectChatViewModel: ObservableObject {
         didSet { if oldValue != pendingMembershipProposals { rebuildTimeline() } }
     }
     @Published private(set) var teams: [ProjectAgentRoom] = []
+    @Published private(set) var availableProjects: [LocalProjectRecord] = []
+    @Published private(set) var selectedProjectIDs: Set<String> = []
     let composerState = AgentChatComposerState()
     @Published private(set) var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
     @Published private(set) var isLoading = false
@@ -107,6 +109,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         self.scheduler = scheduler
         self.builderService = builderService
         self.projectsService = projectsService
+        selectedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: projectSelectionKey) ?? [])
     }
 
     deinit {
@@ -399,16 +402,61 @@ final class AgentDirectChatViewModel: ObservableObject {
         }
     }
 
+    private var projectSelectionKey: String {
+        "agent-direct-project-selection.\(ownerUserID).\(conversationID)"
+    }
+
+    var selectedProjectNames: [String] {
+        availableProjects.filter { selectedProjectIDs.contains($0.id) }.map { $0.draft.name }
+    }
+
+    func refreshProjectOptions() async {
+        do {
+            let registry = try await projectsService.registry()
+            availableProjects = try await registry.list(ownerUserID: ownerUserID)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleSelectedProject(_ id: String) {
+        if selectedProjectIDs.remove(id) == nil {
+            guard selectedProjectIDs.count < 32 else { return }
+            selectedProjectIDs.insert(id)
+        }
+        saveProjectSelection()
+    }
+
+    func clearProjectSelection() {
+        selectedProjectIDs = []
+        saveProjectSelection()
+    }
+
+    private func saveProjectSelection() {
+        UserDefaults.standard.set(selectedProjectIDs.sorted(), forKey: projectSelectionKey)
+    }
+
+    private func selectedProjectsForSend(_ ids: Set<String>) async throws -> [ProjectAgentMessageProject] {
+        guard !ids.isEmpty else { return [] }
+        let registry = try await projectsService.registry()
+        let projects = try await registry.list(ownerUserID: ownerUserID)
+            .filter { ids.contains($0.id) }
+        guard projects.count == ids.count else { throw ProjectRegistryError.notFound }
+        return projects.map { .init(id: $0.id, name: $0.draft.name) }
+    }
+
     func sendMessage() async {
         guard isHumanDirect, !isSending else { return }
         let content = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let outgoingAttachments = attachments
+        let projectIDs = selectedProjectIDs
         guard !content.isEmpty || !outgoingAttachments.isEmpty else { return }
         errorMessage = nil
         isSending = true
         defer { isSending = false }
         do {
             let store = try await resolveStore()
+            let selectedProjects = try await selectedProjectsForSend(projectIDs)
             let post = try await store.postMessage(
                 ownerUserID: ownerUserID,
                 roomID: conversationID,
@@ -416,7 +464,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                     senderKind: .human,
                     senderID: ownerUserID,
                     content: content,
-                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init)
+                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init),
+                    selectedProjects: selectedProjects
                 ),
                 limits: .init()
             )

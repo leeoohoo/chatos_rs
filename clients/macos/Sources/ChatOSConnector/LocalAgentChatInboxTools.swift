@@ -73,10 +73,13 @@ extension LocalAgentChatToolProvider {
             includeArchived: false
         )
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let allowedProjects = context.selectedProjects.map { Set($0.map(\.id)) }
         let rooms = try await store.listRooms(
             ownerUserID: context.ownerUserID,
             includeArchived: false
-        )
+        ).filter { room in
+            allowedProjects?.contains(room.projectID) ?? true
+        }
         let activeMembers = try await store.listActiveMembers(ownerUserID: context.ownerUserID)
         let membersByRoomID = Dictionary(grouping: activeMembers, by: \.roomID)
         var teamResponses: [WorkspaceTeamResponse] = []
@@ -270,16 +273,46 @@ extension LocalAgentChatToolProvider {
         )
     }
 
+    func restoreManagerInbox(from checkpoint: AgentRunCheckpoint) async throws {
+        for call in checkpoint.messages.flatMap(\.toolCalls) where call.name == inboxToolForRun {
+            guard let receipt = checkpoint.receipts[call.id], !receipt.isError else { continue }
+            let inbox = try JSONDecoder().decode(InboxResponse.self, from: Data(receipt.content.utf8))
+            var boundaries: [String: String] = [:]
+            for conversation in inbox.conversations {
+                guard let reference = conversation.messages.last?.messageReference,
+                      let authority = await references.messageAuthority(reference: reference) else { continue }
+                boundaries[authority.roomID] = authority.messageID
+            }
+            await managerInboxSession.record(boundaries: boundaries)
+        }
+    }
+
     func readAllUnread(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
         let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 200
         let receipt = await managerInboxSession.completionReceipt()
-        let conversations = try await store.listInboxMessagesAfter(
-            ownerUserID: context.ownerUserID,
-            agentID: context.agentID,
-            readThrough: receipt.readThrough,
-            limit: limit
-        )
+        let conversations: [LocalAgentUnreadConversation]
+        if context.selectedProjects != nil {
+            if receipt.didRead {
+                conversations = []
+            } else {
+                guard let room = try await store.room(ownerUserID: context.ownerUserID, roomID: context.roomID),
+                      let trigger = try await store.message(
+                        ownerUserID: context.ownerUserID, roomID: context.roomID,
+                        messageID: context.triggerMessageID
+                      ), trigger.selectedProjects == context.selectedProjects else {
+                    throw AgentGroupChatError.conflict
+                }
+                conversations = [.init(room: room, messages: [trigger])]
+            }
+        } else {
+            conversations = try await store.listInboxMessagesAfter(
+                ownerUserID: context.ownerUserID,
+                agentID: context.agentID,
+                readThrough: receipt.readThrough,
+                limit: limit
+            )
+        }
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
             includeArchived: true
@@ -323,16 +356,27 @@ extension LocalAgentChatToolProvider {
             response.append(.init(
                 name: conversation.room.draft.name,
                 kind: conversation.room.conversationKind.rawValue,
-                messages: messages
+                messages: messages,
+                conversationReference: progressiveCommunication
+                    ? await references.conversationReference(roomID: conversation.room.id) : nil
             ))
         }
-        let outcome = try Self.outcome(InboxResponse(
-            conversations: response,
-            messageCount: response.reduce(0) { $0 + $1.messages.count },
-            markedRead: false
-        ))
         await managerInboxSession.record(conversations: conversations)
-        return outcome
+        let hasMore: Bool?
+        if progressiveCommunication, context.selectedProjects == nil,
+           let durableStore = store as? SQLiteAgentGroupChatStore {
+            let boundary = await managerInboxSession.completionReceipt()
+            hasMore = try? await durableStore.hasNewInboxMessages(
+                ownerUserID: context.ownerUserID, agentID: context.agentID,
+                readThrough: boundary.readThrough
+            )
+        } else {
+            hasMore = progressiveCommunication ? false : nil
+        }
+        return try Self.outcome(InboxResponse(
+            conversations: response, messageCount: response.reduce(0) { $0 + $1.messages.count },
+            markedRead: false, hasMore: hasMore
+        ))
     }
 
 }
@@ -342,12 +386,14 @@ actor LocalAgentManagerInboxSession {
     private var readThroughMessageIDsByRoom: [String: String] = [:]
 
     func record(conversations: [LocalAgentUnreadConversation]) {
+        record(boundaries: Dictionary(uniqueKeysWithValues: conversations.compactMap { conversation in
+            conversation.messages.last.map { (conversation.room.id, $0.id) }
+        }))
+    }
+
+    func record(boundaries: [String: String]) {
         didReadAllUnread = true
-        for conversation in conversations {
-            if let messageID = conversation.messages.last?.id {
-                readThroughMessageIDsByRoom[conversation.room.id] = messageID
-            }
-        }
+        readThroughMessageIDsByRoom.merge(boundaries) { _, updated in updated }
     }
 
     func completionReceipt() -> (didRead: Bool, readThrough: [String: String]) {

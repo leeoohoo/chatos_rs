@@ -11,6 +11,24 @@ public struct AgentGroupChatIdempotentPostResult: Sendable {
 }
 
 extension SQLiteAgentGroupChatStore {
+    func replayAgentSend(
+        ownerUserID: String, identity: ProjectAgentMessageSendIdentity
+    ) throws -> AgentGroupChatPostResult? {
+        let receipt = try query("""
+            SELECT signature, message_id, deliveries_json, routing_stop_reason
+            FROM local_agent_message_send_receipts WHERE owner_user_id = ? AND send_key = ?
+            """, [.text(ownerUserID), .text(identity.key)]) { statement in
+            (Self.string(statement, 0), Self.string(statement, 1), Self.string(statement, 2), Self.optionalString(statement, 3))
+        }.first
+        guard let (signature, messageID, deliveriesJSON, stopReason) = receipt else { return nil }
+        guard signature == identity.signature else { throw AgentGroupChatError.conflict }
+        guard let message = try readMessage(ownerUserID: ownerUserID, messageID: messageID) else {
+            throw AgentGroupChatError.storage("missing message for send receipt")
+        }
+        let deliveries = try JSONDecoder().decode([ProjectAgentDelivery].self, from: Data(deliveriesJSON.utf8))
+        return .init(message: message, deliveries: deliveries, routingStopReason: stopReason)
+    }
+
     public func postMessageIdempotently(
         ownerUserID: String,
         roomID: String,
@@ -57,9 +75,15 @@ extension SQLiteAgentGroupChatStore {
         var attachmentDirectoryToRemove: URL?
         do {
             return try transaction {
+            if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
+                return replay
+            }
             guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID),
                   room.status == .active else {
                 throw AgentGroupChatError.notFound
+            }
+            if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect {
+                throw AgentGroupChatError.invalidField("selectedProjects")
             }
             // A single membership snapshot validates every explicit mention and is also reused
             // for direct-conversation routing. Previously each mentioned Agent performed its own
@@ -95,21 +119,31 @@ extension SQLiteAgentGroupChatStore {
 
             let messageID = UUID().uuidString.lowercased()
             let rootMessageID = draft.rootMessageID ?? messageID
-            let now = Self.now()
+            var now = Self.now()
+            if draft.senderKind == .human, draft.selectedProjects != nil {
+                let previous = try scalarInt64("""
+                    SELECT COALESCE(MAX(created_at_unix_ms), 0)
+                    FROM project_agent_messages WHERE owner_user_id = ? AND room_id = ?
+                    """, [.text(ownerUserID), .text(roomID)])
+                if previous < Int64.max { now = max(now, previous + 1) }
+            }
+            let selectionJSON = try draft.selectedProjects.map {
+                String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+            }
             try execute(
                 """
                 INSERT INTO project_agent_messages (
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
-                    hop_count, created_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hop_count, created_at_unix_ms, project_selection_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(messageID), .text(roomID),
                     .text(draft.senderKind.rawValue), .text(draft.senderID), .text(draft.content),
                     .optionalText(draft.replyToMessageID), .optionalText(draft.sourceRunID),
                     .optionalText(draft.causationID), .text(rootMessageID),
-                    .integer(Int64(draft.hopCount)), .integer(now),
+                    .integer(Int64(draft.hopCount)), .integer(now), .optionalText(selectionJSON),
                 ]
             )
             try AgentMessageRepository.insertMentions(
@@ -199,6 +233,15 @@ extension SQLiteAgentGroupChatStore {
                     deliveries: deliveries,
                     preparedStatement: recordPreparedStatement
                 )
+            }
+            if let identity = draft.sendIdentity {
+                let deliveriesJSON = String(decoding: try JSONEncoder().encode(deliveries), as: UTF8.self)
+                try execute("""
+                    INSERT INTO local_agent_message_send_receipts
+                        (owner_user_id, send_key, signature, message_id, deliveries_json, routing_stop_reason)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, [.text(ownerUserID), .text(identity.key), .text(identity.signature),
+                           .text(messageID), .text(deliveriesJSON), .optionalText(stopReason)])
             }
             return AgentGroupChatPostResult(
                 message: message,

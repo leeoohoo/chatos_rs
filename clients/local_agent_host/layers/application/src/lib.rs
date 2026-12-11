@@ -655,6 +655,7 @@ impl LocalAgentRuntime {
                 })
             }
             command @ (HostCommand::CreateTaskGraph(_)
+            | HostCommand::CreateDirectProjectTaskGraph(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
             | HostCommand::GetMessageTaskGraph(_)

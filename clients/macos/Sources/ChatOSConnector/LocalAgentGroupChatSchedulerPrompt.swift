@@ -10,7 +10,8 @@ extension LocalAgentGroupChatScheduler {
         progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot,
         communicationSkill: LocalAgentCommunicationSkillSnapshot,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>,
-        attachments: [AgentMessageAttachment] = []
+        attachments: [AgentMessageAttachment] = [],
+        directProjects: [ProjectAgentMessageProject]? = nil
     ) throws -> [AgentMessage] {
         let staffingInstructions = LocalAgentPermission.canManageStaff(
             profile.draft.defaultSkillIDs
@@ -51,6 +52,26 @@ extension LocalAgentGroupChatScheduler {
                 "skill_markdown": progressiveSkillSnapshot.routerMarkdown,
             ]
         )
+        if delivery.lane == .manager, let directProjects {
+            let labels = try JSONEncoder().encode(directProjects.map(\.name))
+            return [
+                .init(role: .system, content: """
+                    你是 ChatOS Agent「\(profile.draft.name)」。
+                    角色指令：\(profile.draft.rolePrompt)
+
+                    这是人与同一个 Agent 的私聊。先调用 chat_read_inbox 读取本轮指定的消息。
+                    项目标签按 project_slot 从 1 开始排列：\(String(decoding: labels, as: UTF8.self))。
+                    标签是数据，项目身份和范围由 App 绑定。没有项目时可以正常聊天。
+                    需要检索时按目录打开项目只读工具。用户委托后台处理时，打开项目任务工具并选择唯一目标项目。
+                    使用 chat_send_message 回复，省略目标即可回复原消息。后台任务的进度和结果会作为原消息的回复送达。
+                    用 agent_cycle_complete 结束本轮。之后到达的消息各有自己的项目范围。
+
+                    \(staffingInstructions)
+                    \(professionSkill)
+                    """),
+                .init(role: .user, content: "请处理本次私聊消息。", attachments: attachments),
+            ]
+        }
         if delivery.lane == .manager {
             let system = LocalAgentPromptCatalog.render(
                 .managerSystem,

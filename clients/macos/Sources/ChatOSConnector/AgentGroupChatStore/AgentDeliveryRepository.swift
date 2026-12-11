@@ -237,8 +237,9 @@ enum AgentDeliveryRepository {
                   ON source.owner_user_id = project_agent_deliveries.owner_user_id
                  AND source.room_id = boundary.room_id
                  AND source.id = project_agent_deliveries.message_id
-                WHERE source.created_at_unix_ms < boundary.created_at
-                   OR (source.created_at_unix_ms = boundary.created_at AND source.id <= boundary.message_id)
+                WHERE source.project_selection_json IS NULL
+                  AND (source.created_at_unix_ms < boundary.created_at
+                   OR (source.created_at_unix_ms = boundary.created_at AND source.id <= boundary.message_id))
               )
             """, values + [.integer(nowUnixMs), .text(ownerUserID), .text(agentID)])
     }

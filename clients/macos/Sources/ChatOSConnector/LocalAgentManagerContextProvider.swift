@@ -9,6 +9,7 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
     let store: SQLiteAgentGroupChatStore
     let context: LocalAgentChatRunContext
     let inboxSession: LocalAgentManagerInboxSession
+    var readToolName = LocalAgentChatToolProvider.readAllUnreadToolName
 
     var scope: AgentMemoryScope { base.scope }
 
@@ -22,7 +23,7 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentPreparedContext {
         var checkpoint = initial
-        if checkpoint.messages.last?.role == .tool {
+        if checkpoint.messages.last?.role == .tool, context.selectedProjects == nil {
             let receipt = await inboxSession.completionReceipt()
             let state: String
             do {
@@ -30,16 +31,16 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
                     ownerUserID: context.ownerUserID, agentID: context.agentID,
                     readThrough: receipt.readThrough
                 )
-                state = #"{"inbox":{"status":"available","has_new_messages":\#(hasNew),"read_tool":"chat_read_all_unread"}}"#
+                state = #"{"inbox":{"status":"available","has_new_messages":\#(hasNew),"read_tool":"\#(readToolName)"}}"#
             } catch {
                 // A failed status read must never turn a completed write into an uncertain write
                 // or falsely tell the model that the inbox is empty.
-                state = #"{"inbox":{"status":"unavailable","has_new_messages":null,"read_tool":"chat_read_all_unread"}}"#
+                state = #"{"inbox":{"status":"unavailable","has_new_messages":null,"read_tool":"\#(readToolName)"}}"#
             }
             checkpoint.messages.append(.init(role: .system, content: """
             \(AgentRuntime.runtimeStateMarker)
             \(state)
-            Latest Agent-wide inbox snapshot. If true or unavailable, call chat_read_all_unread before continuing. Reading does not confirm processing.
+            Latest Agent-wide inbox snapshot. If true or unavailable, call \(readToolName) before continuing. Reading does not confirm processing.
             """))
         }
         return try await base.prepare(

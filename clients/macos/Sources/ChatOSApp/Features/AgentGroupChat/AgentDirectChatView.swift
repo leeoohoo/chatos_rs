@@ -5,6 +5,7 @@ struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var reviewingMemory = false
+    @State private var choosingProjects = false
     private let ownerUserID: String
 
     init(
@@ -47,6 +48,9 @@ struct AgentDirectChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await viewModel.activate() }
+        .task {
+            if !viewModel.selectedProjectIDs.isEmpty { await viewModel.refreshProjectOptions() }
+        }
         .sheet(isPresented: $reviewingMemory) {
             if let agentID = viewModel.conversation?.defaultAgentID {
                 AgentMemoryReviewSheet(tenantID: ownerUserID, agentID: agentID, projectID: nil)
@@ -170,6 +174,12 @@ struct AgentDirectChatView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .foregroundStyle(.secondary)
+                if let projects = message.selectedProjects, !projects.isEmpty {
+                    Label(projects.map(\.name).joined(separator: "、"), systemImage: "folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if !message.content.isEmpty {
                     MarkdownDocumentView(
                         markdown: message.content,
@@ -355,6 +365,57 @@ struct AgentDirectChatView: View {
         return model.agentSkillLibrary.projectType(ownerUserID: owner, key: key)
     }
 
+    private var projectPicker: some View {
+        let names = viewModel.selectedProjectNames.joined(separator: "、")
+        let title = if viewModel.selectedProjectIDs.isEmpty {
+            "关联项目"
+        } else if names.isEmpty {
+            "已选项目"
+        } else {
+            names
+        }
+        return Button {
+            choosingProjects.toggle()
+        } label: {
+            Label(title, systemImage: "folder")
+                .lineLimit(1)
+                .frame(maxWidth: 150, alignment: .leading)
+        }
+        .help(title)
+        .popover(isPresented: $choosingProjects, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("为接下来的消息选择项目").font(.headline)
+                    Spacer()
+                    Button("清空") { viewModel.clearProjectSelection() }
+                        .disabled(viewModel.selectedProjectIDs.isEmpty)
+                }
+                if viewModel.availableProjects.isEmpty {
+                    Text("没有可选项目").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(viewModel.availableProjects) { project in
+                                Toggle(
+                                    project.draft.name,
+                                    isOn: Binding(
+                                        get: { viewModel.selectedProjectIDs.contains(project.id) },
+                                        set: { _ in viewModel.toggleSelectedProject(project.id) }
+                                    )
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 260)
+                }
+            }
+            .padding(14)
+            .frame(width: 300)
+            .task { await viewModel.refreshProjectOptions() }
+        }
+    }
+
     private var composer: some View {
         AgentChatComposerView(
             state: viewModel.composerState,
@@ -363,7 +424,7 @@ struct AgentDirectChatView: View {
             mentionCandidates: [],
             onMentionSelected: { _ in },
             onSend: { Task { await viewModel.sendMessage() } },
-            leadingControl: { EmptyView() }
+            leadingControl: { projectPicker }
         )
         .padding(14)
     }

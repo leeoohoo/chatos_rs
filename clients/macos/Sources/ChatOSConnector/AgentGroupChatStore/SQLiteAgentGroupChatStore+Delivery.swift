@@ -339,6 +339,11 @@ extension SQLiteAgentGroupChatStore {
             delivery.targetAgentID == agentID else {
                 throw AgentGroupChatError.conflict
             }
+            let trigger = try readMessage(ownerUserID: ownerUserID, messageID: delivery.messageID)
+            let isScoped = trigger?.selectedProjects != nil
+            if isScoped, readThroughMessageIDsByRoom != [delivery.roomID: delivery.messageID] {
+                throw AgentGroupChatError.conflict
+            }
             var cursors: [ProjectAgentReadCursor] = []
             for (roomID, messageID) in readThroughMessageIDsByRoom.sorted(by: {
                 $0.key < $1.key
@@ -365,11 +370,13 @@ extension SQLiteAgentGroupChatStore {
                     updatedAtUnixMs: max(nowUnixMs, message.createdAtUnixMs)
                 ))
             }
-            try AgentReadCursorRepository.upsert(
-                database,
-                cursors: cursors,
-                preparedStatement: recordPreparedStatement
-            )
+            if !isScoped {
+                try AgentReadCursorRepository.upsert(
+                    database,
+                    cursors: cursors,
+                    preparedStatement: recordPreparedStatement
+                )
+            }
             try execute(
                 """
                 UPDATE project_agent_deliveries
@@ -386,10 +393,12 @@ extension SQLiteAgentGroupChatStore {
                   ) else { throw AgentGroupChatError.conflict }
             // Only wakes actually covered by this run's inbox read can be folded into its cycle.
             // Later arrivals and every existing checkpoint remain independently recoverable.
-            try AgentDeliveryRepository.completeObservedManagerWakes(
-                database, ownerUserID: ownerUserID, agentID: agentID, cursors: cursors,
-                nowUnixMs: nowUnixMs, preparedStatement: recordPreparedStatement
-            )
+            if !isScoped {
+                try AgentDeliveryRepository.completeObservedManagerWakes(
+                    database, ownerUserID: ownerUserID, agentID: agentID, cursors: cursors,
+                    nowUnixMs: nowUnixMs, preparedStatement: recordPreparedStatement
+                )
+            }
             return updated
         }
     }

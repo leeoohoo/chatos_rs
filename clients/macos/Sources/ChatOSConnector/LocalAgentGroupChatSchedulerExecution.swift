@@ -43,6 +43,12 @@ extension LocalAgentGroupChatScheduler {
             executionTodo = nil
         }
 
+        let scopedDirectMessage = if room.conversationKind == .humanAgentDirect, delivery.lane == .manager {
+            try await store.message(ownerUserID: ownerUserID, roomID: room.id, messageID: delivery.messageID)
+        } else {
+            nil as ProjectAgentMessage?
+        }
+        let selectedProjects = scopedDirectMessage?.selectedProjects
         let run: LocalAgentGroupChatRun
         if let savedRun {
             guard savedRun.context.ownerUserID == ownerUserID,
@@ -53,6 +59,7 @@ extension LocalAgentGroupChatScheduler {
                   savedRun.context.triggerMessageID == delivery.messageID,
                   savedRun.context.rootMessageID == delivery.rootMessageID,
                   savedRun.context.lane == delivery.lane,
+                  savedRun.context.selectedProjects == selectedProjects,
                   savedRun.checkpoint.status != .completed else {
                 throw AgentGroupChatError.conflict
             }
@@ -69,7 +76,8 @@ extension LocalAgentGroupChatScheduler {
                 rootMessageID: delivery.rootMessageID,
                 runID: runID.uuidString.lowercased(),
                 hopCount: delivery.hopCount,
-                lane: delivery.lane
+                lane: delivery.lane,
+                selectedProjects: selectedProjects
             )
             let scope = LocalAgentGroupChatRun.runtimeScope(for: context)
             let policy = try settings.load().global
@@ -151,7 +159,8 @@ extension LocalAgentGroupChatScheduler {
                 progressiveSkillSnapshot: progressiveSkillSnapshot,
                 communicationSkill: communicationSkill,
                 builtinCapabilities: builtinCapabilities,
-                attachments: inputAttachments
+                attachments: inputAttachments,
+                directProjects: selectedProjects
             )
             if !hookContexts.isEmpty {
                 let insertionIndex = max(1, initialMessages.count - 1)
@@ -169,6 +178,9 @@ extension LocalAgentGroupChatScheduler {
                 messages: initialMessages
             )
             initial.id = runID
+            if progressiveCommunication, delivery.lane == .manager {
+                initial.toolVisibility = .init(names: LocalAgentCommunicationToolDisclosure.coreNames)
+            }
             initial.instructionBundles = [
                 .init(
                     name: communicationSkill.name,
@@ -342,13 +354,22 @@ extension LocalAgentGroupChatScheduler {
                         tenantID: ownerUserID,
                         agentID: profile.id,
                         agentName: profile.draft.name,
-                        projectID: room.conversationKind == .projectTeam ? projectID : nil,
+                        projectID: room.conversationKind == .projectTeam ? projectID
+                            : (context.selectedProjects?.count == 1 ? context.selectedProjects?.first?.id : nil),
                         runID: runID,
                         runtimeScope: scope
                     )
                 }
             }
-            let memory = try await services.makeAgentMemory(scope: memoryScope)
+            let baseMemory = try await services.makeAgentMemory(scope: memoryScope)
+            let memory: any AgentMemoryServicing
+            if let projects = context.selectedProjects, projects.count > 1 {
+                memory = LocalAgentSelectedProjectMemory(
+                    primary: baseMemory, services: services, scope: memoryScope, projects: projects
+                )
+            } else {
+                memory = baseMemory
+            }
             // Establish the bound thread before attaching Memory to the checkpoint.
             try await memory.ensureThread()
             let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
@@ -396,14 +417,19 @@ extension LocalAgentGroupChatScheduler {
             context: context,
             professions: try await professionCatalogProvider(ownerUserID),
             progressiveSkillSnapshot: run.progressiveSkillSnapshot,
+            progressiveCommunication: checkpoint.toolVisibility != nil,
             todoPluginOptions: context.lane == .manager
                 ? try await todoPluginCatalogProvider(ownerUserID)
                 : [],
             productSkillSession: productSkillSession
         )
+        if checkpoint.toolVisibility != nil {
+            try await chatProvider.restoreManagerInbox(from: checkpoint)
+        }
         if context.lane == .manager, let base = memoryProvider {
             memoryProvider = LocalAgentManagerContextProvider(
-                base: base, store: store, context: context, inboxSession: chatProvider.managerInboxSession
+                base: base, store: store, context: context, inboxSession: chatProvider.managerInboxSession,
+                readToolName: chatProvider.inboxToolForRun
             )
         }
         let extraProviders = try await additionalToolProviders(
@@ -415,7 +441,19 @@ extension LocalAgentGroupChatScheduler {
         let toolRegistry = try await AgentToolProviderRegistry(
             providers: [chatProvider] + extraProviders
         )
-        let productSkillRouter = await productSkillSession.routerMarkdown()
+        let disclosure: LocalAgentCommunicationToolDisclosure?
+        let productSkillRouter: String
+        if let savedVisibility = checkpoint.toolVisibility {
+            let session = try await LocalAgentCommunicationToolDisclosure(
+                registry: toolRegistry, chat: chatProvider, saved: savedVisibility
+            )
+            checkpoint.toolVisibility = try await session.restore()
+            productSkillRouter = await session.directory()
+            disclosure = session
+        } else {
+            productSkillRouter = await productSkillSession.routerMarkdown()
+            disclosure = nil
+        }
         if !productSkillRouter.isEmpty {
             let marker = "<!-- chatos-product-skill-router -->"
             // A resumed Run keeps its frozen router. Replacing a synchronized message would
@@ -450,6 +488,7 @@ extension LocalAgentGroupChatScheduler {
                         )
                     }
                 }
+                if let disclosure { return try await disclosure.execute(call) }
                 return try await toolRegistry.execute(call)
             },
             completionCheck: {
@@ -517,6 +556,12 @@ extension LocalAgentGroupChatScheduler {
             case .todo: "Agent 未通过本地 Relay MCP 更新 Todo 状态并完成本轮执行。"
             default: "Agent 未通过本地 Relay MCP 的 agent_cycle_complete 完成本轮通讯处理。"
             }
+        }
+        if finalCheckpoint.status == .needsReview, currentDelivery?.status == .running,
+           let storedRun = try await store.run(ownerUserID: ownerUserID, deliveryID: delivery.id),
+           let recovered = try await recoverCommittedCommunicationTool(run: storedRun, store: store) {
+            return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .suspended,
+                         detail: recovered.events.last?.detail)
         }
         _ = try await session.finish(checkpoint: finalCheckpoint)
         if currentDelivery?.status == .running {
