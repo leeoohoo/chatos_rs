@@ -153,12 +153,12 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
         do {
             try await syncOnce(entries, reconciling: reconciling)
         } catch {
-            guard Self.isTransientSyncFailure(error) else { throw error }
+            guard Self.isTransientMemoryFailure(error) else { throw error }
             guard !reconciling else { throw AgentContextError.syncUncertain }
             do {
                 try await syncOnce(entries, reconciling: true)
             } catch {
-                guard Self.isTransientSyncFailure(error) else { throw error }
+                guard Self.isTransientMemoryFailure(error) else { throw error }
                 throw AgentContextError.syncUncertain
             }
         }
@@ -201,7 +201,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
               result.upserted_count == recordsToWrite.count else { throw ChatOSAPIError.invalidResponse }
     }
 
-    private static func isTransientSyncFailure(_ error: Error) -> Bool {
+    private static func isTransientMemoryFailure(_ error: Error) -> Bool {
         if AgentRuntimeError.isTransient(error) { return true }
         guard let error = error as? ChatOSAPIError else { return false }
         let statusCode: Int
@@ -213,7 +213,9 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
     }
 
     public func compose(_ composeRequest: AgentMemoryComposeRequest) async throws -> AgentMemoryContext {
-        let assertion = try await runtimeAssertion(operation: "compose")
+        let assertion = try await composeStep("Memory 上下文凭证") {
+            try await runtimeAssertion(operation: "compose")
+        }
         var body: [String: JSONValue] = [
             "tenant_id": .string(scope.tenantID), "source_id": .string(scope.sourceID), "thread_id": .string(scope.threadID),
             "subject_id": .string(scope.subjectID),
@@ -232,7 +234,9 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
         if let projectSubjectID = scope.projectSubjectID {
             body["context_project_subject_id"] = .string(projectSubjectID)
         }
-        let result: MemoryComposeDTO = try await request("/context/compose", method: "POST", body: body)
+        let result: MemoryComposeDTO = try await composeStep("Memory 上下文组合") {
+            try await request("/context/compose", method: "POST", body: body)
+        }
         guard result.thread_id == scope.threadID, result.meta.recent_record_count == result.recent_records.count else {
             throw AgentRuntimeError.scopeMismatch
         }
@@ -246,6 +250,15 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
             budgetUsedTokens: result.meta.budget_used?.total,
             pendingRecordCount: result.meta.candidate_count_by_pool?["raw_tail"]
         )
+    }
+
+    private func composeStep<T>(_ stage: String, request: () async throws -> T) async throws -> T {
+        do {
+            return try await request()
+        } catch {
+            guard Self.isTransientMemoryFailure(error) else { throw error }
+            throw AgentRemoteCallbackError(detail: "\(stage)：\(error.localizedDescription)", transient: true)
+        }
     }
 
     public func compactSummary() async throws {

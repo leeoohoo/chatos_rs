@@ -104,6 +104,16 @@ extension AgentGroupChatViewModel {
         }
     }
 
+    func retryTodoWakeup(todoID: String) async {
+        guard let room else { return }
+        do {
+            try await scheduler.retryTodoWakeup(ownerUserID: ownerUserID, teamRoomID: room.id, todoID: todoID)
+            await load()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func retryInterruptedRun(deliveryID: String) async {
         guard !isRunningAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }

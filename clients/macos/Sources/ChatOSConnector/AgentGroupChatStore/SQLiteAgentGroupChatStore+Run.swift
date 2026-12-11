@@ -6,6 +6,10 @@ import SQLite3
 
 extension SQLiteAgentGroupChatStore {
     public func saveRun(_ run: LocalAgentGroupChatRun) throws {
+        try transaction { try saveRunInTransaction(run) }
+    }
+
+    func saveRunInTransaction(_ run: LocalAgentGroupChatRun) throws {
         try run.validate()
         let context = run.context
         guard let delivery = try readDelivery(
@@ -17,36 +21,34 @@ extension SQLiteAgentGroupChatStore {
            delivery.rootMessageID == context.rootMessageID else {
             throw AgentGroupChatError.conflict
         }
-        try transaction {
-            if let existing = try readRun(
-                ownerUserID: context.ownerUserID,
-                deliveryID: context.deliveryID
-            ), existing.id != run.id || existing.context != context
-                || existing.createdAtUnixMs != run.createdAtUnixMs {
-                throw AgentGroupChatError.conflict
-            }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let json = String(decoding: try encoder.encode(run), as: UTF8.self)
-            try execute(
-                """
-                INSERT INTO local_agent_group_chat_runs (
-                    owner_user_id, id, delivery_id, room_id, project_id, agent_id,
-                    status, run_json, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner_user_id, id) DO UPDATE SET
-                    status = excluded.status,
-                    run_json = excluded.run_json,
-                    updated_at_unix_ms = excluded.updated_at_unix_ms
-                """,
-                [
-                    .text(context.ownerUserID), .text(run.id.uuidString.lowercased()),
-                    .text(context.deliveryID), .text(context.roomID), .text(context.projectID),
-                    .text(context.agentID), .text(run.checkpoint.status.rawValue), .text(json),
-                    .integer(run.createdAtUnixMs), .integer(run.updatedAtUnixMs),
-                ]
-            )
+        if let existing = try readRun(
+            ownerUserID: context.ownerUserID,
+            deliveryID: context.deliveryID
+        ), existing.id != run.id || existing.context != context
+            || existing.createdAtUnixMs != run.createdAtUnixMs {
+            throw AgentGroupChatError.conflict
         }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = String(decoding: try encoder.encode(run), as: UTF8.self)
+        try execute(
+            """
+            INSERT INTO local_agent_group_chat_runs (
+                owner_user_id, id, delivery_id, room_id, project_id, agent_id,
+                status, run_json, created_at_unix_ms, updated_at_unix_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(owner_user_id, id) DO UPDATE SET
+                status = excluded.status,
+                run_json = excluded.run_json,
+                updated_at_unix_ms = excluded.updated_at_unix_ms
+            """,
+            [
+                .text(context.ownerUserID), .text(run.id.uuidString.lowercased()),
+                .text(context.deliveryID), .text(context.roomID), .text(context.projectID),
+                .text(context.agentID), .text(run.checkpoint.status.rawValue), .text(json),
+                .integer(run.createdAtUnixMs), .integer(run.updatedAtUnixMs),
+            ]
+        )
     }
 
     public func run(
@@ -73,7 +75,9 @@ extension SQLiteAgentGroupChatStore {
 
     public func listInterruptedRuns(
         ownerUserID: String,
-        limit: Int
+        limit: Int,
+        dueAtUnixMs: Int64 = .max,
+        lane: LocalAgentRunLane? = nil
     ) throws -> [LocalAgentGroupChatRun] {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         guard (1...500).contains(limit) else {
@@ -83,6 +87,8 @@ extension SQLiteAgentGroupChatStore {
             database,
             ownerUserID: ownerUserID,
             limit: limit,
+            dueAtUnixMs: dueAtUnixMs,
+            lane: lane,
             preparedStatement: recordPreparedStatement
         )
     }

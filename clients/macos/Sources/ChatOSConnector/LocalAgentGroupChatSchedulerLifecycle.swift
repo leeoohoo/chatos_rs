@@ -151,7 +151,28 @@ extension LocalAgentGroupChatScheduler {
             agentID: delivery.targetAgentID,
             kind: .roomUpdated
         ))
+        await publishTodoWakeupChange(store: store, delivery: delivery)
         return receipt
+    }
+
+    public func retryTodoWakeup(ownerUserID: String, teamRoomID: String, todoID: String) async throws {
+        let store = try await service.store()
+        try await store.requeueTodoWakeup(
+            ownerUserID: ownerUserID, teamRoomID: teamRoomID, todoID: todoID, nowUnixMs: now()
+        )
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID, roomID: teamRoomID, kind: .roomUpdated
+        ))
+    }
+
+    func publishTodoWakeupChange(store: SQLiteAgentGroupChatStore, delivery: ProjectAgentDelivery) async {
+        guard delivery.triggerKind == .todoStatus,
+              let teamRoomID = try? await store.teamRoomForTodoWakeup(
+                ownerUserID: delivery.ownerUserID, deliveryID: delivery.id
+              ), teamRoomID != delivery.roomID else { return }
+        await service.publishChange(.init(
+            ownerUserID: delivery.ownerUserID, roomID: teamRoomID, kind: .roomUpdated
+        ))
     }
 
     /// Explicit Human authorization to retry the single write/billable call whose outcome could

@@ -83,7 +83,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let posted = try await store.postMessage(
             ownerUserID: "alice",
             roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "稍后执行"),
+            draft: .init(senderKind: .human, senderID: "alice", content: "稍后执行", mentionedAgentIDs: [agent.id]),
             limits: .init()
         )
         let delivery = try XCTUnwrap(posted.deliveries.first)
@@ -525,41 +525,47 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(claimed?.attempt, 1)
     }
 
-    func testHumanMessageWithoutMentionRoutesOnlyToDefaultAgent() async throws {
+    func testHumanMessageWithoutMentionUsesManagerEvenWithLegacyDefaultAgent() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try SQLiteAgentGroupChatStore(databaseURL: url)
-        let first = try await makeAgent(store, name: "默认成员")
-        let second = try await makeAgent(store, name: "其他成员")
+        let manager = try await store.createAgent(
+            ownerUserID: "alice",
+            draft: .init(
+                name: "项目经理", rolePrompt: "协作调度", modelConfigID: "model-1",
+                professionKey: "project_manager"
+            )
+        )
+        let writer = try await makeAgent(store, name: "旧默认成员")
         let room = try await makeRoom(store)
-        for agent in [first, second] {
+        for agent in [manager, writer] {
             _ = try await store.addMember(
-                ownerUserID: "alice",
-                roomID: room.id,
-                agentID: agent.id,
+                ownerUserID: "alice", roomID: room.id, agentID: agent.id,
                 draft: .init(role: agent.draft.name)
             )
         }
-        _ = try await store.setDefaultAgent(
-            ownerUserID: "alice",
-            roomID: room.id,
-            agentID: first.id
-        )
+        _ = try await store.setDefaultAgent(ownerUserID: "alice", roomID: room.id, agentID: writer.id)
 
-        let posted = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "请看一下"),
-            limits: .init()
+        let beforeManager = try await store.postMessage(
+            ownerUserID: "alice", roomID: room.id,
+            draft: .init(senderKind: .human, senderID: "alice", content: "尚未指定项目经理")
         )
-        XCTAssertEqual(posted.deliveries.map(\.targetAgentID), [first.id])
-        XCTAssertEqual(posted.deliveries.first?.triggerKind, .defaultAgent)
-        let otherClaim = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: second.id,
-            nowUnixMs: posted.message.createdAtUnixMs + 1
+        XCTAssertTrue(beforeManager.deliveries.isEmpty)
+
+        _ = try await store.setProjectManager(ownerUserID: "alice", roomID: room.id, agentID: manager.id)
+        let unaddressed = try await store.postMessage(
+            ownerUserID: "alice", roomID: room.id,
+            draft: .init(senderKind: .human, senderID: "alice", content: "请协调")
         )
-        XCTAssertNil(otherClaim)
+        XCTAssertEqual(unaddressed.deliveries.map(\.targetAgentID), [manager.id])
+
+        let mentioned = try await store.postMessage(
+            ownerUserID: "alice", roomID: room.id,
+            draft: .init(
+                senderKind: .human, senderID: "alice", content: "请写作", mentionedAgentIDs: [writer.id]
+            )
+        )
+        XCTAssertEqual(mentioned.deliveries.map(\.targetAgentID), [writer.id])
     }
 
     func testUnreadCursorIsStableMonotonicAndIsolatedPerAgent() async throws {

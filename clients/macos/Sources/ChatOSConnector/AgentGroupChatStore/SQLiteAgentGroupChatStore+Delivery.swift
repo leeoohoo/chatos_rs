@@ -5,11 +5,12 @@ import Foundation
 import SQLite3
 
 extension SQLiteAgentGroupChatStore {
-    func hasOutstandingDeliveries(ownerUserID: String) throws -> Bool {
+    func hasOutstandingDeliveries(ownerUserID: String, lane: LocalAgentRunLane? = nil) throws -> Bool {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         return try AgentDeliveryRepository.hasOutstandingDeliveries(
             database,
             ownerUserID: ownerUserID,
+            lane: lane,
             preparedStatement: recordPreparedStatement
         )
     }

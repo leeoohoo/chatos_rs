@@ -201,6 +201,8 @@ struct ProjectAgentGroupChatView: View {
                 profilesByID: viewModel.profilesByID,
                 runsByTodoID: viewModel.todoRunPresentationsByTodoID,
                 focusedTodoID: focusedTodoID,
+                wakeupStates: viewModel.todoWakeupStates,
+                onRetryWakeup: viewModel.retryTodoWakeup,
                 onInspectRun: { runID in
                     Task { inspectingRun = await viewModel.loadRun(runID) }
                 }

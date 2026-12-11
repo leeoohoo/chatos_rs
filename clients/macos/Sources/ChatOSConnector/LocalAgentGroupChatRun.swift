@@ -12,6 +12,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     public var events: [AgentRunEvent]
     public let createdAtUnixMs: Int64
     public var updatedAtUnixMs: Int64
+    var contextRetryAtUnixMs: Int64?
 
     public init(
         id: UUID,
@@ -45,6 +46,23 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
               updatedAtUnixMs >= createdAtUnixMs else {
             throw AgentGroupChatError.invalidField("run")
         }
+    }
+
+    // Older builds persisted only the localized error. Recognize the exact pre-model
+    // timeout shape for explicit retries of old, failed Todo notifications.
+    var canRetryTodoWakeup: Bool {
+        guard context.lane == .manager, checkpoint.isBeforeFirstModelCall else { return false }
+        if checkpoint.contextFailure == .transientCompose {
+            return checkpoint.status == .paused
+                || (checkpoint.status == .failed
+                    && events.last?.kind == LocalAgentGroupChatScheduler.automaticRecoveryCircuitOpenEventKind)
+        }
+        guard let reason = checkpoint.stopReason else { return false }
+        return checkpoint.contextFailure == nil && checkpoint.status == .paused
+            && events.last?.kind == "context_paused"
+            && events.contains { $0.kind == "memory_synced" }
+            && [URLError(.timedOut).localizedDescription, "请求超时。", "The request timed out."]
+                .contains(reason)
     }
 
     public static func runtimeScope(for context: LocalAgentChatRunContext) -> String {
@@ -175,7 +193,9 @@ public protocol LocalAgentGroupChatRunStoring: Sendable {
     func run(ownerUserID: String, deliveryID: String) async throws -> LocalAgentGroupChatRun?
     func listInterruptedRuns(
         ownerUserID: String,
-        limit: Int
+        limit: Int,
+        dueAtUnixMs: Int64,
+        lane: LocalAgentRunLane?
     ) async throws -> [LocalAgentGroupChatRun]
     func listUnfinishedRuns(
         ownerUserID: String,
@@ -210,6 +230,11 @@ actor LocalAgentGroupChatRunSession {
         run.checkpoint = checkpoint
         run.events.append(event)
         run.updatedAtUnixMs = max(now(), run.updatedAtUnixMs)
+        if event.kind == "context_paused" {
+            scheduleContextRetry()
+        } else if checkpoint.status != .paused {
+            run.contextRetryAtUnixMs = nil
+        }
         try await store.saveRun(run)
         await didPersist(run)
     }
@@ -221,8 +246,31 @@ actor LocalAgentGroupChatRunSession {
         }
         run.checkpoint = checkpoint
         run.updatedAtUnixMs = max(now(), run.updatedAtUnixMs)
+        if checkpoint.status != .paused || checkpoint.contextFailure != .transientCompose {
+            run.contextRetryAtUnixMs = nil
+        } else if run.contextRetryAtUnixMs == nil {
+            scheduleContextRetry()
+        }
         try await store.saveRun(run)
         await didPersist(run)
         return run
+    }
+
+    private func scheduleContextRetry() {
+        guard run.context.lane == .manager, run.checkpoint.isRetryableContextPause else { return }
+        let count = LocalAgentGroupChatScheduler.consecutiveAutomaticRecoveryCount(run.events)
+        let delays: [Int64] = [5_000, 15_000, 45_000]
+        let delay = count < delays.count ? delays[count] : 0
+        run.contextRetryAtUnixMs = run.updatedAtUnixMs + delay
+    }
+}
+
+extension AgentRunCheckpoint {
+    var isBeforeFirstModelCall: Bool {
+        modelCalls == 0 && pendingCalls.isEmpty && inFlightCallID == nil && receipts.isEmpty
+    }
+
+    var isRetryableContextPause: Bool {
+        status == .paused && contextFailure == .transientCompose && isBeforeFirstModelCall
     }
 }

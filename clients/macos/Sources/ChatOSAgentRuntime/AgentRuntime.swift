@@ -96,6 +96,7 @@ public struct AgentRuntime: Sendable {
         }
         state.status = .running
         state.stopReason = nil
+        state.contextFailure = nil
         try await emit("started", "Agent 运行开始 / 恢复")
         do {
             while true {

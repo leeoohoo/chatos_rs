@@ -208,6 +208,8 @@ enum AgentRunRepository {
         _ handle: OpaquePointer?,
         ownerUserID: String,
         limit: Int,
+        dueAtUnixMs: Int64,
+        lane: LocalAgentRunLane?,
         preparedStatement: () -> Void
     ) throws -> [LocalAgentGroupChatRun] {
         preparedStatement()
@@ -234,13 +236,16 @@ enum AgentRunRepository {
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.id
             WHERE ranked.agent_rank <= 20 AND delivery.status = 'running'
+              AND (? IS NULL OR CASE WHEN delivery.trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
+              AND (run.status != 'paused' OR COALESCE(json_extract(run.run_json, '$.contextRetryAtUnixMs'), 0) <= ?)
             ORDER BY ranked.name, ranked.agent_id,
                      ranked.updated_at_unix_ms DESC, ranked.id DESC
             LIMIT ?
             """,
             [
                 .text(ownerUserID), .text(ownerUserID), .text(ownerUserID),
-                .integer(Int64(limit)),
+                .optionalText(lane?.rawValue), .optionalText(lane?.rawValue),
+                .integer(dueAtUnixMs), .integer(Int64(limit)),
             ]
         ) { string($0, 0) }
         return try values.map(AgentGroupChatRowMapper.run)

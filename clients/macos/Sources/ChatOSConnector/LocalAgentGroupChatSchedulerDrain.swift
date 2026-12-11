@@ -88,16 +88,19 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             nowUnixMs: now()
         )
-        guard try await store.hasPendingDeliveries(
-            ownerUserID: ownerUserID,
-            lane: .manager
-        ) else { return [] }
-        return try await drainAccountQueue(
+        guard try await store.hasOutstandingDeliveries(ownerUserID: ownerUserID, lane: .manager) else {
+            return []
+        }
+        let recovered = try await recoverInterruptedRuns(
+            store: store, ownerUserID: ownerUserID, maximumRuns: 1, lane: .manager
+        )
+        let fresh = try await drainAccountQueue(
             store: store,
             ownerUserID: ownerUserID,
-            maximumRuns: maximumRuns,
+            maximumRuns: maximumRuns - recovered.count,
             lane: .manager
         )
+        return recovered + fresh
     }
 
     /// Drains all account-owned conversations so a Relay message that opens another private
@@ -124,7 +127,8 @@ extension LocalAgentGroupChatScheduler {
         }
         let hasInterruptedRuns = try await store.listInterruptedRuns(
             ownerUserID: ownerUserID,
-            limit: 1
+            limit: 1,
+            dueAtUnixMs: now()
         ).isEmpty == false
         let hasFreshDeliveries = try await store.hasPendingDeliveries(ownerUserID: ownerUserID)
         if maximumRuns > 1, hasInterruptedRuns, hasFreshDeliveries {
@@ -449,9 +453,13 @@ extension LocalAgentGroupChatScheduler {
     func recoverInterruptedRuns(
         store: SQLiteAgentGroupChatStore,
         ownerUserID: String,
-        maximumRuns: Int
+        maximumRuns: Int,
+        lane: LocalAgentRunLane? = nil
     ) async throws -> [DeliveryAttemptReceipt] {
-        let runs = try await store.listInterruptedRuns(ownerUserID: ownerUserID, limit: 500)
+        guard maximumRuns > 0 else { return [] }
+        let runs = try await store.listInterruptedRuns(
+            ownerUserID: ownerUserID, limit: 500, dueAtUnixMs: now(), lane: lane
+        )
         return try await withThrowingTaskGroup(
             of: ScheduledWorkCompletion.self,
             returning: [DeliveryAttemptReceipt].self
@@ -561,7 +569,7 @@ extension LocalAgentGroupChatScheduler {
            let storedRun = try await store.run(
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
-           ) else {
+           ), (storedRun.contextRetryAtUnixMs ?? 0) <= now() else {
             return nil
         }
         let currentRun = try await recoverCommittedCommunicationTool(run: storedRun, store: store) ?? storedRun
@@ -660,6 +668,7 @@ extension LocalAgentGroupChatScheduler {
             var failedRun = currentRun
             failedRun.checkpoint.status = .failed
             failedRun.checkpoint.stopReason = detail
+            failedRun.contextRetryAtUnixMs = nil
             failedRun.events.append(.init(
                 kind: Self.automaticRecoveryCircuitOpenEventKind,
                 detail: detail,
@@ -682,6 +691,7 @@ extension LocalAgentGroupChatScheduler {
                 runID: currentRun.id,
                 kind: .runUpdated
             ))
+            await publishTodoWakeupChange(store: store, delivery: currentDelivery)
             return .init(
                 deliveryID: currentDelivery.id,
                 agentID: currentDelivery.targetAgentID,
@@ -732,7 +742,7 @@ extension LocalAgentGroupChatScheduler {
         if checkpoint.inFlightCallID != nil || checkpoint.status == .needsReview {
             return .needsReview
         }
-        if checkpoint.status == .ready || checkpoint.status == .running {
+        if checkpoint.isRetryableContextPause || checkpoint.status == .ready || checkpoint.status == .running {
             return .safeRetry
         }
         guard checkpoint.status == .paused,
@@ -1027,6 +1037,7 @@ extension LocalAgentGroupChatScheduler {
             agentID: work.delivery.targetAgentID,
             kind: .roomUpdated
         ))
+        await publishTodoWakeupChange(store: store, delivery: work.delivery)
         return completed
     }
 

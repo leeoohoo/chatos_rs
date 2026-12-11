@@ -884,3 +884,11 @@
 
 "任务已恢复" = "Task resumed";
 "这份简报早于任务恢复，当前状态以任务板为准。" = "This brief predates task recovery. See the task board for the latest status.";
+"还没有 Agent。添加成员后可以指定项目经理。" = "Add a member to assign a project manager.";
+"输入消息；不选择 @ 时交给项目经理，也可粘贴图片、文档和长文本…" = "Type a message. Messages without a mention go to the project manager. You can also paste images, files, and long text…";
+"选择要 @ 的 Agent；不选择时交给项目经理" = "Choose an agent to mention. Messages without a mention go to the project manager.";
+"负责人唤醒超时，等待重试" = "The assignee’s wake-up timed out. Waiting to retry.";
+"负责人唤醒超时" = "The assignee’s wake-up timed out.";
+"重试唤醒" = "Retry wake-up";
+"尚未指定项目经理，可用 @ 唤醒指定成员…" = "Assign a project manager or mention a team member to wake them up…";
+"选择要 @ 的 Agent" = "Choose an agent to mention";

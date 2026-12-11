@@ -178,8 +178,8 @@ extension SQLiteAgentGroupChatStore {
                 candidates = activeMemberIDs ?? []
             } else if !draft.mentionedAgentIDs.isEmpty {
                 candidates = draft.mentionedAgentIDs
-            } else if draft.senderKind == .human, let defaultAgentID = room.defaultAgentID {
-                candidates = [defaultAgentID]
+            } else if draft.senderKind == .human, let managerID = room.projectManagerAgentID {
+                candidates = [managerID]
             } else {
                 candidates = []
             }

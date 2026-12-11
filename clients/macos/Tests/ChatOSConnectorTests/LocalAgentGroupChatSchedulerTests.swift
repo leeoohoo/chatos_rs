@@ -327,7 +327,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         let post = try await store.postMessage(
             ownerUserID: "alice",
             roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "开始实现"),
+            draft: .init(senderKind: .human, senderID: "alice", content: "开始实现", mentionedAgentIDs: [agent.id]),
             limits: .init()
         )
         let delivery = try XCTUnwrap(post.deliveries.first)

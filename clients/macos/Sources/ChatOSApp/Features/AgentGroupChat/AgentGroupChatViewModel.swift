@@ -93,6 +93,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var pendingMembershipProposals: [LocalAgentMembershipProposal] = []
     @Published var teams: [ProjectAgentRoom] = []
     @Published var teamTodos: [LocalAgentTodo] = []
+    @Published var todoWakeupStates: [String: LocalAgentTodoWakeupState] = [:]
     @Published var teamAssets: [LocalAgentTeamAsset] = []
     @Published var pendingTeamAssetReviews: [LocalAgentTeamAssetReview] = []
     @Published var projectDashboard: LocalAgentProjectDashboard?
@@ -343,6 +344,7 @@ final class AgentGroupChatViewModel: ObservableObject {
             publishIfChanged([], at: \.pendingTeamProposals)
             publishIfChanged([], at: \.pendingMembershipProposals)
             publishIfChanged([], at: \.teamTodos)
+            publishIfChanged([:], at: \.todoWakeupStates)
             publishIfChanged([], at: \.teamAssets)
             publishIfChanged([], at: \.pendingTeamAssetReviews)
             publishIfChanged(nil, at: \.projectDashboard)
@@ -406,6 +408,8 @@ final class AgentGroupChatViewModel: ObservableObject {
                     teamRoomID: room.id,
                     includeTerminal: true
                 )
+                try Task.checkCancellation()
+                let wakeupStates = try await store.todoWakeupStates(ownerUserID: ownerUserID, teamRoomID: room.id)
                 try Task.checkCancellation()
                 let teamAssets = try await store.listTeamAssets(
                     ownerUserID: ownerUserID,
@@ -480,6 +484,7 @@ final class AgentGroupChatViewModel: ObservableObject {
                 self.publishIfChanged(pendingTeamProposals, at: \.pendingTeamProposals)
                 self.publishIfChanged(pendingMembershipProposals, at: \.pendingMembershipProposals)
                 self.publishIfChanged(teamTodos, at: \.teamTodos)
+                self.publishIfChanged(wakeupStates, at: \.todoWakeupStates)
                 self.publishIfChanged(teamAssets, at: \.teamAssets)
                 self.publishIfChanged(
                     pendingTeamAssetReviews,

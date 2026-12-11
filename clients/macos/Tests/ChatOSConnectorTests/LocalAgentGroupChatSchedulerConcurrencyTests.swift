@@ -1112,7 +1112,7 @@ extension LocalAgentGroupChatSchedulerTests {
         let post = try await store.postMessage(
             ownerUserID: "alice",
             roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "执行时也请回复我"),
+            draft: .init(senderKind: .human, senderID: "alice", content: "执行时也请回复我", mentionedAgentIDs: [agent.id]),
             limits: .init()
         )
         let managerDelivery = try XCTUnwrap(post.deliveries.first)
@@ -1180,7 +1180,7 @@ extension LocalAgentGroupChatSchedulerTests {
         _ = try await store.postMessage(
             ownerUserID: "alice",
             roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "请及时回复"),
+            draft: .init(senderKind: .human, senderID: "alice", content: "请及时回复", mentionedAgentIDs: [agent.id]),
             limits: .init()
         )
         let probe = CommunicationFastLaneProbe(holdsFirstManagerCall: true)

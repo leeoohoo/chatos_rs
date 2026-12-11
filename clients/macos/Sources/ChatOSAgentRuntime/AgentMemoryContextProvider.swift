@@ -155,7 +155,15 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
                 currentTurnID: conversationTurnID(state.messages, index: currentUserIndex),
                 availableMemoryTokens: available
             )
-            let context = try await service.compose(composeRequest)
+            let context: AgentMemoryContext
+            do {
+                context = try await service.compose(composeRequest)
+            } catch {
+                if !Task.isCancelled, Date() < deadline, AgentRuntimeError.isTransient(error) {
+                    state.contextFailure = .transientCompose
+                }
+                throw error
+            }
             if context.needsCompaction {
                 try await emit(
                     state,
@@ -199,6 +207,7 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
         } catch {
             // Preserve the last acknowledged record-sync cursor on every exit. Summary progress
             // is recovered from Memory Engine itself on the next prepare call.
+            if state.contextFailure == nil { state.contextFailure = .other }
             throw AgentContextPreparationFailure(checkpoint: state, reason: error.localizedDescription,
                                                  cancelled: error is CancellationError)
         }

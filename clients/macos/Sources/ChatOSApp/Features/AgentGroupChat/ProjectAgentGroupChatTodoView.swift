@@ -9,10 +9,13 @@ struct TeamTodoBoardView: View {
     let profilesByID: [String: LocalAgentProfile]
     let runsByTodoID: [String: TeamTodoRunPresentation]
     let focusedTodoID: String?
+    let wakeupStates: [String: LocalAgentTodoWakeupState]
+    let onRetryWakeup: (String) async -> Void
     let onInspectRun: (UUID) -> Void
 
     @State private var expandedTodoID: String?
     @State private var resultTodo: LocalAgentTodo?
+    @State private var retryingWakeupIDs: Set<String> = []
     @State private var page = 0
     @State private var pageSize = 10
 
@@ -118,6 +121,27 @@ struct TeamTodoBoardView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if todo.status == .pending, let wakeup = wakeupStates[todo.id] {
+                HStack(spacing: 10) {
+                    if wakeup == .retrying || retryingWakeupIDs.contains(todo.id) {
+                        Label("负责人唤醒超时，等待重试", systemImage: "clock")
+                    } else {
+                        Label("负责人唤醒超时", systemImage: "exclamationmark.triangle")
+                        Button("重试唤醒") {
+                            guard retryingWakeupIDs.insert(todo.id).inserted else { return }
+                            Task {
+                                defer { retryingWakeupIDs.remove(todo.id) }
+                                await onRetryWakeup(todo.id)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .appFont(.caption)
+                .foregroundStyle(.orange)
             }
 
             if todo.status == .inProgress || isExpanded {

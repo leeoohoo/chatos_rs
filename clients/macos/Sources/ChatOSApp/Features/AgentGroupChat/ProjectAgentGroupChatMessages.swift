@@ -136,6 +136,7 @@ extension ProjectAgentGroupChatView {
             state: viewModel.composerState,
             isRunningAgents: viewModel.isRunningAgents,
             isSending: viewModel.isSending,
+            hasProjectManager: viewModel.room?.projectManagerAgentID != nil,
             mentionCandidates: mentionCandidates,
             onToggleMention: { viewModel.toggleMention(agentID: $0) },
             onMentionSelected: { viewModel.selectMention(agentID: $0) },
@@ -159,6 +160,7 @@ private struct AgentGroupChatComposerSection: View {
     @ObservedObject var state: AgentChatComposerState
     let isRunningAgents: Bool
     let isSending: Bool
+    let hasProjectManager: Bool
     let mentionCandidates: [AgentChatMentionCandidate]
     let onToggleMention: (String) -> Void
     let onMentionSelected: (String) -> Void
@@ -186,7 +188,9 @@ private struct AgentGroupChatComposerSection: View {
             AgentChatComposerView(
                 state: state,
                 isSending: isSending,
-                placeholder: "输入消息；不选择 @ 时交给默认 Agent，也可粘贴图片、文档和长文本…",
+                placeholder: hasProjectManager
+                    ? "输入消息；不选择 @ 时交给项目经理，也可粘贴图片、文档和长文本…"
+                    : "尚未指定项目经理，可用 @ 唤醒指定成员…",
                 mentionCandidates: availableMentionCandidates,
                 onMentionSelected: onMentionSelected,
                 onSend: onSend
@@ -211,7 +215,9 @@ private struct AgentGroupChatComposerSection: View {
                 }
                 .menuStyle(.borderlessButton)
                 .disabled(mentionCandidates.isEmpty)
-                .help("选择要 @ 的 Agent；不选择时交给默认 Agent")
+                .help(hasProjectManager
+                      ? String(localized: "选择要 @ 的 Agent；不选择时交给项目经理")
+                      : String(localized: "选择要 @ 的 Agent"))
             }
         }
         .padding(.horizontal, 18)

@@ -266,6 +266,7 @@ enum AgentDeliveryRepository {
     static func hasOutstandingDeliveries(
         _ handle: OpaquePointer?,
         ownerUserID: String,
+        lane: LocalAgentRunLane?,
         preparedStatement: () -> Void
     ) throws -> Bool {
         preparedStatement()
@@ -275,10 +276,11 @@ enum AgentDeliveryRepository {
             SELECT EXISTS(
                 SELECT 1 FROM project_agent_deliveries
                 WHERE owner_user_id = ? AND status IN ('pending', 'running')
+                  AND (? IS NULL OR CASE WHEN trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
                 LIMIT 1
             )
             """,
-            [.text(ownerUserID)]
+            [.text(ownerUserID), .optionalText(lane?.rawValue), .optionalText(lane?.rawValue)]
         ) == 1
     }
 

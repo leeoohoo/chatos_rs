@@ -290,6 +290,11 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var result: String?
     public var completionResult: String?
     public var stopReason: String?
+    public var contextFailure: ContextFailure?
+
+    public enum ContextFailure: String, Codable, Sendable {
+        case transientCompose, other
+    }
     public var memory: AgentMemoryCheckpoint?
     public var usage: AgentUsage?
     public var instructionBundles: [AgentInstructionBundleCheckpoint]?
