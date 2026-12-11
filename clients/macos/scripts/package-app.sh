@@ -256,12 +256,11 @@ chmod 755 "$MACOS_DIR/ChatOSAgentWorker"
 
 if [[ -n "$SIGNING_IDENTITY" ]]; then
   CODESIGN_ARGUMENTS=(--force --sign "$SIGNING_IDENTITY")
-  if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
-    # Developer ID distribution requires both hardened runtime and Apple's
-    # trusted timestamp. A timestamp-free signature cannot pass notarization
-    # and must never be emitted by the Release path.
+  if [[ "$BUILD_CONFIGURATION" == "release" && "$SIGNING_IDENTITY" == "Developer ID Application:"* ]]; then
+    # The notarized Developer ID path requires hardened runtime and an Apple timestamp.
     CODESIGN_ARGUMENTS+=(--options runtime --timestamp)
   else
+    # A Release build for local use can keep the existing local signing identity.
     CODESIGN_ARGUMENTS+=(--timestamp=none)
   fi
   codesign "${CODESIGN_ARGUMENTS[@]}" "$TOOLS_DIR/rg"

@@ -51,6 +51,9 @@ class MacOSReleasePackagingPolicyTests(unittest.TestCase):
         self.assertIn('"$LOCAL_AGENT_HOST" --help', verify)
         self.assertIn("Release ChatOS binary contains a Debug build path", verify)
         self.assertIn("codesign --verify --deep --strict", verify)
+        self.assertIn('"$SIGNING_IDENTITY" == "Developer ID Application:"*', package)
+        self.assertIn("CODESIGN_ARGUMENTS+=(--options runtime --timestamp)", package)
+        self.assertIn("CODESIGN_ARGUMENTS+=(--timestamp=none)", package)
 
         delegate = self.read(
             REPOSITORY_ROOT
