@@ -244,6 +244,27 @@ fn agent_conversation_uses_real_agent_identity_even_on_main_chat_profile() {
 }
 
 #[test]
+fn team_todo_conversation_turn_leaves_the_user_record_to_conversation_storage() {
+    let mut claim = claim(
+        TASK_EXECUTION_PROFILE_KEY,
+        json!({
+            "conversation_id": "team-conversation",
+            "turn_id": "turn-1",
+            "message_id": "agent-team-message-run-1-1",
+            "prompt": "Inspect the current Todo",
+            "memory_thread_id": "client-agent:todo:todo-1",
+            "team_executor_context": {"todo_id": "todo-1"},
+        }),
+    );
+    claim.run.owner_entity_type = "conversation_turn".to_string();
+    claim.run.owner_entity_id = "turn-1".to_string();
+
+    let plan = memory_plan(&claim, "local_agent", "prompt").expect("first step");
+    assert_eq!(plan.thread_id, "client-agent:todo:todo-1");
+    assert!(plan.user_record.is_none());
+}
+
+#[test]
 fn task_retries_and_checkpointed_steps_do_not_resave_initial_user_record() {
     let initial = claim(TASK_EXECUTION_PROFILE_KEY, json!({"prompt": "hello"}));
     assert!(memory_plan(&initial, "local_agent", "prompt")

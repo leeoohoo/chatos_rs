@@ -216,10 +216,10 @@ fn initial_user_record(
     message_mode: &str,
     metadata: Value,
 ) -> Option<SaveRecordInput> {
-    // Main Chat user messages are already projected transactionally when the Turn is
-    // created. Rewriting the same immutable message from the model step gives it a
-    // second owner and can drift from the conversation projection metadata.
-    if claim.run.profile_key == MAIN_CHAT_PROFILE_KEY
+    // Conversation storage projects the user message when it creates the Turn,
+    // including Team Todo Turns that run under task_execution.
+    if claim.run.owner_entity_type == "conversation_turn"
+        || claim.run.profile_key == MAIN_CHAT_PROFILE_KEY
         || !claim.run.checkpoint.is_null()
         || claim.run.model_attempt != 1
         || claim.run.iteration > 1
