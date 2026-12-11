@@ -27,6 +27,7 @@ pub(super) async fn for_resume(
     let Some(mut tool_results) = tool_results else {
         return Ok(requested.clone());
     };
+    restore_recovered_batch_order(connection, run, &mut tool_results).await?;
     if ask_user_resume {
         apply_ask_user_answer(&mut tool_results, requested)?;
         return Ok(tool_results);
@@ -157,6 +158,7 @@ pub(super) async fn recover_tool_results(
     let Some(mut tool_results) = reconstruct_tool_results(connection, run).await? else {
         return Ok(None);
     };
+    restore_recovered_batch_order(connection, run, &mut tool_results).await?;
     let Some(requested) = run.continuation_input.as_ref() else {
         return Ok(Some(tool_results));
     };
@@ -183,6 +185,63 @@ pub(super) async fn recover_tool_results(
         }
         _ => Ok(None),
     }
+}
+
+async fn restore_recovered_batch_order(
+    connection: &mut SqliteConnection,
+    run: &LocalAgentRunRecord,
+    tool_results: &mut Value,
+) -> Result<(), ClientStorageError> {
+    if tool_results["recovered_from_durable_invocations"].as_bool() != Some(true) {
+        return Ok(());
+    }
+    let batch_id = tool_results["batch_id"].as_str().ok_or_else(|| {
+        ClientStorageError::InvalidState("recovered tool results require a batch ID".into())
+    })?;
+    let prefix = format!("{}:tool:{batch_id}", run.run_id);
+    let invocations = tool_results["invocations"].as_array_mut().ok_or_else(|| {
+        ClientStorageError::InvalidState("recovered tool results require invocations".into())
+    })?;
+    // Normal completion orders by invocation_id. Memory keys encode the position
+    // in that list, so preserve any positions an older Host has already written.
+    invocations.sort_unstable_by(|left, right| {
+        left["invocation_id"]
+            .as_str()
+            .cmp(&right["invocation_id"].as_str())
+    });
+    if invocations.len() <= 1 {
+        return Ok(());
+    }
+    let record_ids = (0..invocations.len())
+        .map(|index| format!("{prefix}:{index}"))
+        .collect::<Vec<_>>();
+    let recorded_calls: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT ids.key, json_extract(record.payload_json, '$.tool_call_id') \
+         FROM json_each(?) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
+         WHERE record.tenant_id = ? ORDER BY ids.key",
+    )
+    .bind(serde_json::to_string(&record_ids)?)
+    .bind(&run.owner_user_id)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    for (index, call_id) in recorded_calls {
+        let index = index as usize;
+        let position = call_id
+            .as_deref()
+            .and_then(|call_id| {
+                invocations[index..]
+                    .iter()
+                    .position(|invocation| invocation["call_id"].as_str() == Some(call_id))
+            })
+            .ok_or_else(|| {
+                ClientStorageError::Conflict(
+                    "existing Memory record does not match the recovered tool batch".into(),
+                )
+            })?;
+        invocations[index..=index + position].rotate_right(1);
+    }
+    Ok(())
 }
 
 fn latest_function_calls(checkpoint: &Value) -> Vec<(String, String)> {
@@ -417,6 +476,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
+        let storage = SqliteClientStorage::connect_memory()
+            .await
+            .expect("storage");
+        let mut run = historical_run();
+        let invocations = [
+            json!({"invocation_id":"inv-2","call_id":"criterion-2","result":{"accepted":true}}),
+            json!({"invocation_id":"inv-3","call_id":"criterion-3","result":{"accepted":true}}),
+            json!({"invocation_id":"inv-1","call_id":"criterion-4","result":{"accepted":true}}),
+        ];
+        run.continuation_input = Some(json!({
+            "type":"tool_results",
+            "batch_id":"batch-1",
+            "invocations":invocations,
+            "recovered_from_durable_invocations":true,
+            "guidance":[{"message":"plan confirmed"}]
+        }));
+        let mut connection = storage.pool.acquire().await.expect("connection");
+        let requested = json!({"type":"resume","input":{"message":"continue"}});
+        let fresh = for_resume(&mut connection, &run, &requested)
+            .await
+            .expect("canonical order before a Memory write");
+        assert_eq!(
+            fresh["invocations"],
+            json!([invocations[2], invocations[0], invocations[1]])
+        );
+
+        for (slot, invocation) in [0, 2, 1].into_iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO local_memory_outbox(\
+                 record_id,tenant_id,source_id,thread_id,payload_json,status,attempt_count,version,created_at_unix_ms,updated_at_unix_ms) \
+                 VALUES(?,?,'chatos','thread',?,'synced',1,1,1000,1000)",
+            )
+            .bind(format!("{}:tool:batch-1:{slot}", run.run_id))
+            .bind(&run.owner_user_id)
+            .bind(json!({"tool_call_id":invocations[invocation]["call_id"]}).to_string())
+            .execute(&mut *connection)
+            .await
+            .expect("persist existing slot");
+        }
+        let replay = for_resume(&mut connection, &run, &requested)
+            .await
+            .expect("restore the already written Memory order");
+        assert_eq!(
+            replay["invocations"],
+            json!([invocations[0], invocations[2], invocations[1]])
+        );
+        assert_eq!(replay["guidance"][0]["message"], "plan confirmed");
+        assert_eq!(replay["guidance"][1]["message"], "continue");
+    }
+
+    #[tokio::test]
     async fn waiting_user_resume_restores_the_whole_batch_and_replaces_ask_user_output() {
         let storage = SqliteClientStorage::connect_memory()
             .await
@@ -441,13 +552,13 @@ mod tests {
             .expect("create run");
         for (invocation_id, call_id, tool_name, result) in [
             (
-                "invocation-stage",
+                "invocation-0-stage",
                 "call-stage",
                 "stage_edit_batch",
                 json!({"changed":true}),
             ),
             (
-                "invocation-ask",
+                "invocation-1-ask",
                 "call-ask",
                 "ask_user_prompt_choices",
                 json!({"prompt":{"title":"Choose"}}),
