@@ -299,21 +299,21 @@ pub(crate) async fn search_relevant(
     if patterns.is_empty() {
         return Ok(Vec::new());
     }
+    // Each ranked fact produces at least one row in the left join. Apply the
+    // limit again after the join to preserve the cap if a fact has multiple memberships.
     sqlx::query_as::<_, RelevantMemoryFact>(
-        "WITH shortlisted AS (SELECT fact.tenant_id,fact.source_id,fact.fact_id, \
+        "WITH ranked AS (SELECT fact.tenant_id,fact.source_id,fact.fact_id, \
          fact.output_kind,fact.output_id,fact.scope_kind,fact.scope_key, \
          fact.project_partition_key,fact.fact_key, \
          fact.searchable_text,fact.status,fact.source_refs,fact.source_fact_refs, \
          COALESCE(to_jsonb(fact.corrected_value),fact.fact_value) AS fact_value,fact.observed_at,fact.expires_at,fact.created_at, \
          fact.corrected_value IS NOT NULL AS corrected,fact.user_pinned AS pinned, \
          fact.user_deprioritized AS deprioritized, \
-         dream.canonical_id, \
          GREATEST(similarity(fact.searchable_text,$7), \
            COALESCE(similarity(fact.corrected_value,$7),0.0), \
            CASE WHEN fact.searchable_text ILIKE ANY($6) OR fact.corrected_value ILIKE ANY($6) \
            THEN 0.65 ELSE 0.0 END)::float8 AS lexical_score \
          FROM engine_memory_dream_recall_facts fact \
-         LEFT JOIN engine_memory_dream_current_members dream USING (tenant_id,source_id,fact_id) \
          WHERE fact.tenant_id=$1 AND fact.source_id=$2 \
            AND ((fact.scope_kind='thread' AND fact.scope_key=$3 \
                  AND fact.project_partition_key=$4) \
@@ -324,7 +324,16 @@ pub(crate) async fn search_relevant(
                    OR engine_memory_agent_experience_ready(fact.tenant_id,fact.source_id,fact.fact_id)))) \
            AND (fact.searchable_text ILIKE ANY($6) OR similarity(fact.searchable_text,$7)>=0.08 \
              OR fact.corrected_value ILIKE ANY($6) OR similarity(fact.corrected_value,$7)>=0.08) \
-         ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8) \
+         ORDER BY lexical_score DESC,fact.created_at DESC,fact.fact_id ASC LIMIT $8), \
+         shortlisted AS ( \
+           SELECT ranked.*,dream.canonical_id FROM ranked \
+           LEFT JOIN LATERAL ( \
+               SELECT d.canonical_id FROM engine_memory_dream_current_members d \
+                WHERE (d.tenant_id,d.source_id,d.fact_id)=(ranked.tenant_id,ranked.source_id,ranked.fact_id) \
+                OFFSET 0 \
+           ) dream ON true \
+           ORDER BY ranked.lexical_score DESC,ranked.created_at DESC,ranked.fact_id ASC LIMIT $8 \
+         ) \
          SELECT shortlist.*,annotation.*, \
            engine_memory_verified_tool_execution(shortlist.tenant_id,shortlist.source_id,shortlist.fact_id) AS tool_execution \
            FROM shortlisted shortlist \

@@ -156,6 +156,16 @@ async fn identical_results_in_one_summary_keep_independent_time_and_controls() {
     assert!(first_proof.starts_with("run_acceptance/"));
     assert_ne!(first_proof, second_proof);
     sqlx::query(
+        "INSERT INTO engine_memory_withheld_records(tenant_id,source_id,record_id) VALUES($1,$2,$3)",
+    )
+    .bind(&tenant)
+    .bind(&source)
+    .bind(&independent_record)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(tool_proof(second).fetch_one(&mut *tx).await.unwrap(), None);
+    sqlx::query(
         "UPDATE engine_summary_record_coverage SET status='retired' \
                  WHERE tenant_id=$1 AND source_id=$2 AND summary_id=$3 AND record_id=$4",
     )
