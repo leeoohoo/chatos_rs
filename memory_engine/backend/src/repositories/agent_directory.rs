@@ -54,6 +54,7 @@ pub async fn list_agents(
     let rows = sqlx::query_as::<_, AgentDirectoryRow>(
         "WITH agent_threads AS ( \
            SELECT thread.tenant_id,thread.source_id,thread.updated_at, \
+                  COALESCE(activity.created_at,thread.created_at) AS activity_at, \
                   thread.subject_id AS agent_subject_id, \
                   COALESCE(NULLIF(BTRIM(thread.data #>> '{metadata,agent_name}'),''), \
                            NULLIF(BTRIM(subject.data->>'display_name'),'')) AS display_name \
@@ -61,6 +62,12 @@ pub async fn list_agents(
              LEFT JOIN engine_subjects subject \
                ON subject.tenant_id=thread.tenant_id AND subject.source_id=thread.source_id \
               AND subject.subject_id=thread.subject_id \
+             LEFT JOIN LATERAL ( \
+               SELECT record.created_at FROM engine_records record \
+                WHERE record.tenant_id=thread.tenant_id AND record.source_id=thread.source_id \
+                  AND record.thread_id=thread.id AND record.recall_eligible \
+                ORDER BY record.created_at DESC LIMIT 1 \
+             ) activity ON TRUE \
             WHERE ($1::text IS NULL OR thread.tenant_id=$1) \
               AND ($2::text IS NULL OR thread.source_id=$2) \
               AND ($3::text IS NULL OR thread.subject_id=$3) \
@@ -72,7 +79,7 @@ pub async fn list_agents(
            SELECT tenant_id,source_id,agent_subject_id, \
                   (ARRAY_AGG(display_name ORDER BY updated_at DESC) \
                     FILTER (WHERE display_name IS NOT NULL))[1] AS display_name, \
-                  MAX(updated_at) AS updated_at \
+                  MAX(activity_at) AS updated_at \
              FROM agent_threads \
             GROUP BY tenant_id,source_id,agent_subject_id \
          ) \
@@ -112,67 +119,13 @@ pub async fn list_agent_projects(
     source_id: &str,
     agent_subject_id: &str,
 ) -> Result<Vec<AgentProjectItem>, String> {
-    let rows = sqlx::query_as::<_, AgentProjectRow>(
-        "WITH thread_identities AS ( \
-           SELECT thread.id,thread.tenant_id,thread.source_id,thread.updated_at, \
-                  thread.subject_id AS agent_subject_id,labels.project_subject_id \
-             FROM engine_threads thread \
-             LEFT JOIN LATERAL ( \
-               SELECT MAX(label) FILTER (WHERE label LIKE 'project:%') AS project_subject_id \
-                 FROM jsonb_array_elements_text( \
-                   CASE WHEN jsonb_typeof(thread.data->'labels')='array' \
-                        THEN thread.data->'labels' ELSE '[]'::jsonb END \
-                 ) AS labels(label) \
-             ) labels ON TRUE \
-            WHERE thread.tenant_id=$1 AND thread.source_id=$2 \
-              AND thread.subject_id LIKE 'agent:%' \
-              AND thread.subject_id NOT IN ('agent:main-chat','agent:main_chat','agent:task-execution','agent:task_execution') \
-              AND thread.data->'labels' ? 'memory-schema:v2' \
-              AND thread.data->'labels' ? thread.subject_id \
-         ), matching_threads AS ( \
-           SELECT id,tenant_id,source_id,updated_at,project_subject_id \
-             FROM thread_identities \
-            WHERE agent_subject_id=$3 \
-         ), project_threads AS ( \
-           SELECT thread.tenant_id,thread.source_id,thread.id,thread.updated_at, \
-                  thread.project_subject_id \
-             FROM matching_threads thread \
-            WHERE thread.project_subject_id IS NOT NULL \
-           UNION \
-           SELECT thread.tenant_id,thread.source_id,thread.id, \
-                  record.created_at, \
-                  CASE WHEN BTRIM(record.data #>> '{metadata,memory_project_id}') LIKE 'project:%' \
-                       THEN BTRIM(record.data #>> '{metadata,memory_project_id}') \
-                       ELSE 'project:' || BTRIM(record.data #>> '{metadata,memory_project_id}') END \
-             FROM matching_threads thread \
-             JOIN engine_records record \
-               ON record.tenant_id=thread.tenant_id AND record.source_id=thread.source_id \
-              AND record.thread_id=thread.id \
-            WHERE NULLIF(BTRIM(COALESCE( \
-                    record.data #>> '{metadata,memory_project_id}', '')), '') IS NOT NULL \
-         ) \
-         SELECT project.tenant_id,project.source_id,project.project_subject_id, \
-                NULLIF(BTRIM(subject.data->>'display_name'),'') AS display_name, \
-                COUNT(DISTINCT project.id)::bigint AS thread_count, \
-                COUNT(DISTINCT memory.id)::bigint AS memory_count, \
-                GREATEST(MAX(project.updated_at),MAX(memory.updated_at)) AS updated_at \
-           FROM project_threads project \
-           LEFT JOIN engine_subjects subject \
-             ON subject.tenant_id=project.tenant_id AND subject.source_id=project.source_id \
-            AND subject.subject_id=project.project_subject_id \
-           LEFT JOIN engine_subject_memories memory \
-             ON memory.tenant_id=project.tenant_id AND memory.source_id=project.source_id \
-            AND memory.subject_id=project.project_subject_id \
-            AND memory.memory_type='project_summary' AND memory.status='active' \
-          GROUP BY project.tenant_id,project.source_id,project.project_subject_id,subject.data \
-          ORDER BY updated_at DESC,project.project_subject_id ASC",
-    )
-    .bind(tenant_id)
-    .bind(source_id)
-    .bind(agent_subject_id)
-    .fetch_all(db)
-    .await
-    .map_err(|error| error.to_string())?;
+    let rows = sqlx::query_as::<_, AgentProjectRow>(include_str!("agent_directory_projects.sql"))
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(agent_subject_id)
+        .fetch_all(db)
+        .await
+        .map_err(|error| error.to_string())?;
 
     Ok(rows
         .into_iter()
@@ -211,7 +164,7 @@ pub async fn list_agent_conversations(
                     WHEN EXISTS(SELECT 1 FROM engine_thread_summary_partitions partition \
                       WHERE partition.tenant_id=thread.tenant_id AND partition.source_id=thread.source_id \
                         AND partition.thread_id=thread.id AND partition.summary_status='pending') THEN 'pending' \
-                    ELSE 'idle' END AS summary_status,thread.updated_at, \
+                    ELSE 'idle' END AS summary_status,thread.created_at, \
                   labels.project_subject_id,labels.thread_kind \
              FROM engine_threads thread \
              LEFT JOIN LATERAL ( \
@@ -245,13 +198,13 @@ pub async fn list_agent_conversations(
                   CASE WHEN thread.thread_kind IN ('agent_task','todo_execution','agent_team_run','agent_conversation') THEN NULL \
                        ELSE NULLIF(BTRIM(COALESCE(record.data #>> '{metadata,conversation_id}','')),'') END AS conversation_id, \
                   thread.thread_kind,COUNT(record.id)::bigint AS record_count,thread.status,thread.summary_status, \
-                  GREATEST(thread.updated_at,COALESCE(MAX(record.created_at),thread.updated_at)) AS updated_at \
+                  COALESCE(MAX(record.created_at),thread.created_at) AS updated_at \
              FROM matching_threads thread \
              LEFT JOIN engine_records record \
                ON record.tenant_id=thread.tenant_id AND record.source_id=thread.source_id \
-              AND record.thread_id=thread.id \
+              AND record.thread_id=thread.id AND record.recall_eligible \
             GROUP BY thread.tenant_id,thread.source_id,thread.agent_subject_id,thread.id, \
-                     thread.project_subject_id,thread.thread_kind,thread.status,thread.summary_status,thread.updated_at, \
+                     thread.project_subject_id,thread.thread_kind,thread.status,thread.summary_status,thread.created_at, \
                      CASE WHEN thread.thread_kind IN ('agent_task','todo_execution','agent_team_run') \
                           THEN thread.project_subject_id \
                           WHEN thread.thread_kind='agent_conversation' THEN NULL \

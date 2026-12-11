@@ -465,7 +465,7 @@ async fn shared_agent_thread_activity_does_not_refresh_older_projects() {
             metadata: None,
             status: None,
             created_at: Some(old_activity.to_string()),
-            updated_at: Some(current_activity.to_string()),
+            updated_at: Some("2026-12-10T10:15:14Z".to_string()),
             archived_at: None,
         },
     )
@@ -473,14 +473,19 @@ async fn shared_agent_thread_activity_does_not_refresh_older_projects() {
     .expect("upsert shared Agent thread");
 
     let mut tx = pool.begin().await.expect("begin shared thread records");
-    for (project_id, created_at) in [
-        (old_project_id.as_str(), old_activity),
-        (current_project_id.as_str(), current_activity),
+    for (record_name, project_id, created_at) in [
+        ("old", old_project_id.as_str(), old_activity),
+        ("current", current_project_id.as_str(), current_activity),
+        (
+            "retired",
+            current_project_id.as_str(),
+            "2026-04-05T06:07:08Z",
+        ),
     ] {
         crate::repositories::records::upsert_record_row(
             &mut tx,
             &EngineRecord {
-                id: format!("record-{project_id}"),
+                id: format!("record-{record_name}-{suffix}"),
                 thread_id: thread_id.clone(),
                 tenant_id: tenant.clone(),
                 source_id: source.clone(),
@@ -499,6 +504,23 @@ async fn shared_agent_thread_activity_does_not_refresh_older_projects() {
         .await
         .expect("upsert project record");
     }
+    sqlx::query(
+        "UPDATE engine_records SET project_partition_key=$4 WHERE tenant_id=$1 AND source_id=$2 AND id=$3",
+    )
+    .bind(&tenant)
+    .bind(&source)
+    .bind(format!("record-current-{suffix}"))
+    .bind(format!("project:{current_project_id}"))
+    .execute(&mut *tx)
+    .await
+    .expect("persist verified project partition on the newer record");
+    sqlx::query("UPDATE engine_records SET recall_eligible=false, retired_at=now() WHERE tenant_id=$1 AND source_id=$2 AND id=$3")
+        .bind(&tenant)
+        .bind(&source)
+        .bind(format!("record-retired-{suffix}"))
+        .execute(&mut *tx)
+        .await
+        .expect("withdraw a later record from the conversation detail");
     tx.commit().await.expect("commit shared thread records");
 
     let projects = crate::repositories::agent_directory::list_agent_projects(
@@ -519,7 +541,41 @@ async fn shared_agent_thread_activity_does_not_refresh_older_projects() {
         .iter()
         .find(|project| project.project_id == current_project_id)
         .expect("current project");
-    assert_eq!(current_project.updated_at, "2026-02-03T04:05:06+00:00");
+    assert_eq!(current_project.updated_at, "2026-04-05T06:07:08+00:00");
+    let conversations = crate::repositories::agent_directory::list_agent_conversations(
+        &pool,
+        &tenant,
+        &source,
+        &agent_subject,
+        10,
+        0,
+    )
+    .await
+    .expect("list each project conversation in activity order");
+    assert_eq!(conversations.len(), 2);
+    assert_eq!(
+        conversations[0].project_subject_id.as_deref(),
+        Some(format!("project:{current_project_id}").as_str())
+    );
+    assert_eq!(conversations[0].updated_at, "2026-02-03T04:05:06+00:00");
+    assert_eq!(conversations[0].record_count, 1);
+    assert_eq!(
+        conversations[1].project_subject_id.as_deref(),
+        Some(format!("project:{old_project_id}").as_str())
+    );
+    assert_eq!(conversations[1].updated_at, old_project.updated_at);
+
+    let agents = crate::repositories::agent_directory::list_agents(
+        &pool,
+        Some(&tenant),
+        Some(&source),
+        Some(&agent_subject),
+        10,
+        0,
+    )
+    .await
+    .expect("list latest record activity for the Agent");
+    assert_eq!(agents[0].updated_at, conversations[0].updated_at);
 }
 
 #[tokio::test]
