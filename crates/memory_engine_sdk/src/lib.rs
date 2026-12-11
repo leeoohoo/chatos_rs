@@ -45,7 +45,8 @@ pub use self::runtime_context::{
     issue_runtime_context_assertion, runtime_context_assertion_key_id,
     verify_runtime_context_assertion, ExpectedRuntimeContext, IssueRuntimeContextAssertion,
     RuntimeContextAssertionClaims, RuntimeContextAssertionIssuer,
-    MEMORY_ENGINE_RUNTIME_CONTEXT_AUDIENCE, RUNTIME_CONTEXT_MAX_TTL_SECONDS,
+    MEMORY_ENGINE_RUNTIME_CONTEXT_AUDIENCE, RUNTIME_CONTEXT_ASSERTION_OPERATIONS,
+    RUNTIME_CONTEXT_MAX_TTL_SECONDS,
 };
 pub use self::token_estimator::{
     estimate_text_tokens, estimate_utf8_bytes_tokens, CONSERVATIVE_TOKEN_ESTIMATOR_ID,

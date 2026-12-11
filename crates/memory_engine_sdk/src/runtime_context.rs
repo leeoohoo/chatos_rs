@@ -12,6 +12,16 @@ use uuid::Uuid;
 
 pub const MEMORY_ENGINE_RUNTIME_CONTEXT_AUDIENCE: &str = "memory-engine";
 pub const RUNTIME_CONTEXT_MAX_TTL_SECONDS: u64 = 300;
+pub const RUNTIME_CONTEXT_ASSERTION_OPERATIONS: &[&str] = &[
+    "record_ingest",
+    "compose",
+    "summarize",
+    "repair",
+    crate::models::PROJECT_HISTORY_OPERATION,
+    crate::models::MEMORY_REVIEW_READ_OPERATION,
+    crate::models::MEMORY_REVIEW_WRITE_OPERATION,
+    crate::models::MEMORY_RECALL_EPOCH_OPERATION,
+];
 
 #[derive(Clone)]
 pub struct RuntimeContextAssertionIssuer {
@@ -278,17 +288,7 @@ fn validate_partition(value: &str) -> Result<(), String> {
 }
 
 fn validate_operation(value: &str) -> Result<(), String> {
-    if !matches!(
-        value,
-        "record_ingest"
-            | "compose"
-            | "summarize"
-            | "repair"
-            | crate::models::PROJECT_HISTORY_OPERATION
-            | crate::models::MEMORY_REVIEW_READ_OPERATION
-            | crate::models::MEMORY_REVIEW_WRITE_OPERATION
-            | crate::models::MEMORY_RECALL_EPOCH_OPERATION
-    ) {
+    if !RUNTIME_CONTEXT_ASSERTION_OPERATIONS.contains(&value) {
         return Err(format!("unsupported runtime context operation: {value}"));
     }
     Ok(())

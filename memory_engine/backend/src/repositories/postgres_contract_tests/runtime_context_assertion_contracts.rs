@@ -100,23 +100,29 @@ async fn runtime_context_assertion_is_scope_bound_fail_closed_and_single_use() {
         operation: "compose",
     };
 
-    let valid = issue(
-        &tenant,
-        &source,
-        &subject,
-        &thread_id,
-        &partition,
-        &["compose"],
-        KEY_ID,
-    );
-    let claims = verify_and_consume(&pool, &config, &valid, expected())
-        .await
-        .expect("consume valid assertion");
-    assert_eq!(claims.canonical_agent_subject_id, subject);
-    let replay = verify_and_consume(&pool, &config, &valid, expected())
-        .await
-        .expect_err("replayed assertion must fail");
-    assert!(replay.contains("replay"));
+    for &operation in memory_engine_sdk::RUNTIME_CONTEXT_ASSERTION_OPERATIONS {
+        let valid = issue(
+            &tenant,
+            &source,
+            &subject,
+            &thread_id,
+            &partition,
+            &[operation],
+            KEY_ID,
+        );
+        let scope = ExpectedRuntimeContextScope {
+            operation,
+            ..expected()
+        };
+        let claims = verify_and_consume(&pool, &config, &valid, scope)
+            .await
+            .unwrap_or_else(|error| panic!("consume valid {operation} assertion: {error}"));
+        assert_eq!(claims.canonical_agent_subject_id, subject);
+        let replay = verify_and_consume(&pool, &config, &valid, scope)
+            .await
+            .expect_err("replayed assertion must fail");
+        assert!(replay.contains("replay was rejected"));
+    }
 
     for (label, token, scope) in [
         (
