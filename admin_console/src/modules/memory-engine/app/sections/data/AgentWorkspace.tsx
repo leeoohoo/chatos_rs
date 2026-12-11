@@ -201,13 +201,13 @@ function conversationProjectName(conversation: EngineAgentConversation): string 
 function conversationKindLabel(kind: string): string {
   switch (kind) {
     case 'agent_task':
-      return 'Task';
+      return 'Agent 任务';
     case 'todo_execution':
-      return 'Todo';
+      return '待办执行';
     case 'main_chat':
-      return 'Main Chat';
+      return '主会话';
     case 'agent_conversation':
-      return '沟通层';
+      return 'Agent 对话';
     case 'approval_agent':
       return '审批会话';
     case 'agent_team_run':
@@ -408,6 +408,8 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
               {props.selectedConversation ? (
                 <div className="engine-agent-thread-detail">
                   <Button
+                    type="text"
+                    className="engine-thread-back"
                     icon={<ArrowLeftOutlined />}
                     onClick={props.onCloseConversation}
                   >
@@ -416,8 +418,16 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                   <ThreadDetailWorkspace
                     {...props}
                     showMemories={false}
-                    title={`${conversationProjectName(props.selectedConversation)} · ${conversationKindLabel(props.selectedConversation.thread_kind)}`}
-                    extra={props.selectedConversation.conversation_id ?? props.selectedConversation.thread_id}
+                    title={props.selectedConversation.project_subject_id
+                      ? conversationProjectName(props.selectedConversation)
+                      : conversationKindLabel(props.selectedConversation.thread_kind)}
+                    conversationId={props.selectedConversation.conversation_id ?? props.selectedConversation.thread_id}
+                    conversationKind={props.selectedConversation.project_subject_id
+                      ? conversationKindLabel(props.selectedConversation.thread_kind)
+                      : undefined}
+                    latestRecordAt={props.selectedConversation.record_count > 0
+                      ? props.selectedConversation.updated_at
+                      : undefined}
                   />
                 </div>
               ) : (

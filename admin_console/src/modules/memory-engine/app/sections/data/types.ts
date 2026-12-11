@@ -55,7 +55,6 @@ export type ThreadWorkspaceProps = {
   threadRecordMaxReachablePage: number;
   onThreadRecordPageChange: (page: number, pageSize: number) => void;
   threadSummaries: EngineSummary[];
-  threadSummariesLoaded: boolean;
   threadSummaryPage: number;
   threadSummaryPageSize: number;
   threadSummaryHasMore: boolean;

@@ -157,7 +157,6 @@ export function DataSectionContainer(props: DataSectionContainerProps) {
         void threadExplorer.handleThreadRecordPageChange(page, pageSize)
       }
       threadSummaries={threadExplorer.threadSummaries}
-      threadSummariesLoaded={threadExplorer.threadSummariesLoaded}
       threadSummaryPage={threadExplorer.threadSummaryPage}
       threadSummaryPageSize={threadExplorer.threadSummaryPageSize}
       threadSummaryHasMore={threadExplorer.threadSummaryHasMore}

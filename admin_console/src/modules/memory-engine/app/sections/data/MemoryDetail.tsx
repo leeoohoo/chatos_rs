@@ -54,7 +54,9 @@ function confidenceLabel(value?: string): string | undefined {
   }
 }
 
-export function memoryFactSections(memory: EngineSubjectMemory): MemoryFactSection[] {
+export function memoryFactSections(
+  memory: Pick<EngineSubjectMemory, 'structured_payload'>,
+): MemoryFactSection[] {
   const payload = isObjectRecord(memory.structured_payload) ? memory.structured_payload : null;
   if (!payload) return [];
 

@@ -21,6 +21,8 @@ export interface EngineSummary {
   subject_memory_summarized: number;
   subject_memory_summarized_at?: string | null;
   metadata?: Record<string, unknown> | null;
+  payload_schema?: string | null;
+  structured_payload?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
