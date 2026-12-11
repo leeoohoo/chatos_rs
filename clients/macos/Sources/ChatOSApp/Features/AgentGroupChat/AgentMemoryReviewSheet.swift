@@ -63,6 +63,7 @@ struct AgentMemoryReviewSheet: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if facts.isEmpty && errorMessage == nil {
                 ContentUnavailableView("暂无记忆", systemImage: "tray")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(facts) { fact in
                     VStack(alignment: .leading, spacing: 6) {
@@ -107,7 +108,7 @@ struct AgentMemoryReviewSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 560, minHeight: 440)
+        .frame(minWidth: 560, minHeight: 440, alignment: .topLeading)
         .task(id: selectedScope) { await load() }
         .sheet(item: $pendingFact) { fact in
             VStack(alignment: .leading, spacing: 16) {
