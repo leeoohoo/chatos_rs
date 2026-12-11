@@ -62,6 +62,7 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
     public let receiptCount: Int
     public let committedPaths: [String]
     public let updatedAtUnixMs: Int64
+    public let latestAuthorizedRetryAtUnixMs: Int64?
 
     public init(
         todoID: String,
@@ -69,7 +70,8 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
         status: AgentRunCheckpoint.Status,
         receiptCount: Int,
         committedPaths: [String],
-        updatedAtUnixMs: Int64
+        updatedAtUnixMs: Int64,
+        latestAuthorizedRetryAtUnixMs: Int64? = nil
     ) {
         self.todoID = todoID
         self.runID = runID
@@ -77,6 +79,7 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
         self.receiptCount = receiptCount
         self.committedPaths = committedPaths
         self.updatedAtUnixMs = updatedAtUnixMs
+        self.latestAuthorizedRetryAtUnixMs = latestAuthorizedRetryAtUnixMs
     }
 }
 

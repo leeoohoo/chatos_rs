@@ -63,12 +63,15 @@ extension SQLiteAgentGroupChatStoreTests {
             "duplicate": .init(#"{"committed_paths":["Sources/A.swift"]}"#),
             "failed": .failure(#"{"committed_paths":["Sources/Failed.swift"]}"#),
         ]
+        var retry = AgentRunEvent(kind: "retry_authorized", detail: "The user resumed this Run", modelCalls: 0)
+        retry.date = Date(timeIntervalSince1970: 2)
         try await store.saveRun(try LocalAgentGroupChatRun(
             id: runID,
             context: context,
             modelConfigID: agent.draft.modelConfigID,
             policy: .init(),
             checkpoint: checkpoint,
+            events: [retry],
             createdAtUnixMs: 102,
             updatedAtUnixMs: 102
         ))
@@ -91,7 +94,8 @@ extension SQLiteAgentGroupChatStoreTests {
                 status: .completed,
                 receiptCount: 3,
                 committedPaths: ["Sources/A.swift", "Sources/B.swift"],
-                updatedAtUnixMs: 103
+                updatedAtUnixMs: 103,
+                latestAuthorizedRetryAtUnixMs: 2_000
             ),
         ])
         let completedRun = try await store.run(ownerUserID: "alice", deliveryID: delivery.id)

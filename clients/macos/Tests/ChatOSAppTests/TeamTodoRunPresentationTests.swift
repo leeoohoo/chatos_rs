@@ -59,6 +59,44 @@ final class TeamTodoRunPresentationTests: XCTestCase {
         XCTAssertEqual(presentations["todo-1"]?.committedPaths, ["Sources/App.swift"])
     }
 
+    func testDashboardHidesOnlyASupersededRetryRequest() {
+        let linked = LocalAgentProjectIssue(
+            id: "linked", title: "Recover the interrupted Run", requestedAction: "Retry",
+            severity: .critical, owner: .human, relatedTodoID: "todo-1"
+        )
+        let unlinked = LocalAgentProjectIssue(
+            id: "unlinked", title: "Pick a direction", requestedAction: "Choose a proposal",
+            severity: .warning, owner: .human
+        )
+        func recovered(
+            snapshotAt: Int64, todoStatus: LocalAgentTodoStatus, runStatus: AgentRunCheckpoint.Status,
+            issues: [LocalAgentProjectIssue] = []
+        ) -> Set<String> {
+            let dashboard = LocalAgentProjectDashboard(
+                ownerUserID: "alice", teamRoomID: "room-1", phase: "Interrupted", health: .blocked,
+                summary: "Earlier project brief", nextSteps: [], milestones: [],
+                issues: [linked, unlinked] + issues, revision: 1,
+                updatedByAgentID: "manager-1", updatedAtUnixMs: snapshotAt
+            )
+            let run = TeamTodoRunPresentation(summary: .init(
+                todoID: "todo-1", runID: UUID(), status: runStatus, receiptCount: 0,
+                committedPaths: [], updatedAtUnixMs: 300, latestAuthorizedRetryAtUnixMs: 200
+            ))
+            return ProjectAgentDashboardView.recoveredIssueIDs(
+                dashboard: dashboard, todoStatuses: ["todo-1": todoStatus], runsByTodoID: ["todo-1": run]
+            )
+        }
+        XCTAssertEqual(recovered(snapshotAt: 100, todoStatus: .inProgress, runStatus: .running), ["linked"])
+        XCTAssertEqual(recovered(snapshotAt: 100, todoStatus: .completed, runStatus: .completed), ["linked"])
+        XCTAssertTrue(recovered(snapshotAt: 220, todoStatus: .inProgress, runStatus: .running).isEmpty)
+        XCTAssertTrue(recovered(snapshotAt: 100, todoStatus: .blocked, runStatus: .needsReview).isEmpty)
+        let second = LocalAgentProjectIssue(
+            id: "decision", title: "Choose a prerequisite", requestedAction: "Decide",
+            severity: .warning, owner: .human, relatedTodoID: "todo-1"
+        )
+        XCTAssertTrue(recovered(snapshotAt: 100, todoStatus: .inProgress, runStatus: .running, issues: [second]).isEmpty)
+    }
+
     private func makeRun(
         receipts: [String: AgentToolOutcome]
     ) throws -> LocalAgentGroupChatRun {

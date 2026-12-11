@@ -420,7 +420,12 @@ enum AgentRunRepository {
                            ORDER BY path
                        )
                    ), '[]'),
-                   ranked.updated_at_unix_ms
+                   ranked.updated_at_unix_ms,
+                   (SELECT CAST((MAX(json_extract(event.value, '$.date'))
+                            + \(Date.timeIntervalBetween1970AndReferenceDate)) * 1000 AS INTEGER)
+                    FROM json_each(run.run_json, '$.events') event
+                    WHERE json_extract(event.value, '$.kind') = 'retry_authorized'
+                      AND json_type(event.value, '$.date') IN ('integer', 'real'))
             FROM ranked
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.run_id
@@ -446,7 +451,9 @@ enum AgentRunRepository {
                 status: status,
                 receiptCount: Int(sqlite3_column_int64(statement, 3)),
                 committedPaths: committedPaths,
-                updatedAtUnixMs: sqlite3_column_int64(statement, 5)
+                updatedAtUnixMs: sqlite3_column_int64(statement, 5),
+                latestAuthorizedRetryAtUnixMs: sqlite3_column_type(statement, 6) == SQLITE_NULL
+                    ? nil : sqlite3_column_int64(statement, 6)
             )
         }
     }

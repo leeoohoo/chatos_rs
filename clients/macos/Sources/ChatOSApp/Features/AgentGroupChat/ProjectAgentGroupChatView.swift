@@ -182,7 +182,7 @@ struct ProjectAgentGroupChatView: View {
                 dashboard: viewModel.projectDashboard,
                 todos: viewModel.teamTodos,
                 runs: viewModel.recentRuns,
-                deliveriesByRunID: viewModel.recentRunDeliveries,
+                runsByTodoID: viewModel.todoRunPresentationsByTodoID,
                 profilesByID: viewModel.profilesByID,
                 pendingApprovalCount: viewModel.pendingProposals.count
                     + viewModel.pendingRemovalProposals.count

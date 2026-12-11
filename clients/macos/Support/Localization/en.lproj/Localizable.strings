@@ -877,3 +877,6 @@
 "返回工作流列表" = "Back to Workflows";
 "还原到实际大小" = "Reset to Actual Size";
 "选择一个节点查看详情" = "Select a node to view its details";
+
+"任务已恢复" = "Task resumed";
+"这份简报早于任务恢复，当前状态以任务板为准。" = "This brief predates task recovery. See the task board for the latest status.";

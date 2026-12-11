@@ -9,7 +9,7 @@ struct ProjectAgentDashboardView: View {
     let dashboard: LocalAgentProjectDashboard?
     let todos: [LocalAgentTodo]
     let runs: [LocalAgentGroupChatRun]
-    let deliveriesByRunID: [UUID: ProjectAgentDelivery]
+    let runsByTodoID: [String: TeamTodoRunPresentation]
     let profilesByID: [String: LocalAgentProfile]
     let pendingApprovalCount: Int
     let onOpen: (AgentTeamSection) -> Void
@@ -29,8 +29,44 @@ struct ProjectAgentDashboardView: View {
         todos.filter { $0.status == .blocked }
     }
 
+    private var recoveredIssueIDs: Set<String> {
+        guard let dashboard else { return [] }
+        return Self.recoveredIssueIDs(
+            dashboard: dashboard, todoStatuses: Dictionary(uniqueKeysWithValues: todos.map { ($0.id, $0.status) }),
+            runsByTodoID: runsByTodoID
+        )
+    }
+
+    nonisolated static func recoveredIssueIDs(
+        dashboard: LocalAgentProjectDashboard,
+        todoStatuses: [String: LocalAgentTodoStatus],
+        runsByTodoID: [String: TeamTodoRunPresentation]
+    ) -> Set<String> {
+        let linkedIssues = dashboard.issues.filter { $0.owner == .human && $0.relatedTodoID != nil }
+        let issuesByTodo = Dictionary(grouping: linkedIssues, by: \.relatedTodoID)
+        return Set(issuesByTodo.compactMap { todoID, issues in
+            // Older brief entries have no action type. Require a single linked action
+            // and a verified recovery newer than the brief before hiding it.
+            guard let todoID, issues.count == 1, let issue = issues.first,
+                  let todoStatus = todoStatuses[todoID], let run = runsByTodoID[todoID],
+                  let retriedAt = run.latestAuthorizedRetryAtUnixMs, retriedAt > dashboard.updatedAtUnixMs
+            else { return nil }
+            switch (todoStatus, run.status) {
+            case (.inProgress, .running), (.completed, .completed):
+                return issue.id
+            default:
+                return nil
+            }
+        })
+    }
+
     private var humanIssues: [LocalAgentProjectIssue] {
-        dashboard?.issues.filter { $0.owner == .human } ?? []
+        let recovered = recoveredIssueIDs
+        return dashboard?.issues.filter { $0.owner == .human && !recovered.contains($0.id) } ?? []
+    }
+
+    private var showsRecoveredPhase: Bool {
+        !recoveredIssueIDs.isEmpty && needsReviewRuns.isEmpty && blockedTodos.isEmpty && humanIssues.isEmpty
     }
 
     private var effectiveHealth: LocalAgentProjectHealth {
@@ -78,9 +114,14 @@ struct ProjectAgentDashboardView: View {
                     .appFont(.caption2)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    Text(dashboard?.phase ?? "等待项目经理建立总览")
-                        .appFont(.title3.weight(.semibold))
-                    healthBadge(effectiveHealth)
+                    if showsRecoveredPhase {
+                        Label("任务已恢复", systemImage: "arrow.clockwise")
+                            .appFont(.title3.weight(.semibold))
+                    } else {
+                        Text(dashboard?.phase ?? "等待项目经理建立总览")
+                            .appFont(.title3.weight(.semibold))
+                        healthBadge(effectiveHealth)
+                    }
                 }
                 Text(room?.draft.goal.isEmpty == false ? room?.draft.goal ?? "" : "项目目标尚未填写")
                     .appFont(.caption)
@@ -232,14 +273,17 @@ struct ProjectAgentDashboardView: View {
     }
 
     private var managerBriefPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let recovered = !recoveredIssueIDs.isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
             dashboardSectionHeader(
                 "项目经理简报",
                 subtitle: dashboard.map { "第 \($0.revision) 版" } ?? "尚未维护"
             )
-            if let summary = dashboard?.summary, summary.count > managerBriefMaximumLength {
+            if let summary = dashboard?.summary, recovered || summary.count > managerBriefMaximumLength {
                 Label(
-                    "历史简报包含较多技术记录，已默认收起。最新状态请看当前阶段、里程碑和执行情况。",
+                    recovered
+                        ? String(localized: "这份简报早于任务恢复，当前状态以任务板为准。")
+                        : String(localized: "历史简报包含较多技术记录，已默认收起。最新状态请看当前阶段、里程碑和执行情况。"),
                     systemImage: "text.badge.checkmark"
                 )
                 .appFont(.callout)
@@ -271,7 +315,7 @@ struct ProjectAgentDashboardView: View {
                     .foregroundStyle(dashboard == nil ? .secondary : .primary)
                     .textSelection(.enabled)
             }
-            if let steps = dashboard?.nextSteps,
+            if !recovered, let steps = dashboard?.nextSteps,
                !steps.isEmpty,
                dashboard?.summary.count ?? 0 <= managerBriefMaximumLength {
                 Divider()
