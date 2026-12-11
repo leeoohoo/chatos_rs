@@ -7,7 +7,6 @@ use std::time::Duration;
 use chatos_config_sdk::{ConfigClient, ConfigSnapshot, ServicePressureSignal};
 use tokio::sync::watch;
 
-use crate::models::MemoryEngineBacklogStats;
 use crate::repositories::observability;
 use crate::state::AppState;
 
@@ -175,8 +174,8 @@ pub fn start_pressure_reporter(
     tokio::spawn(async move {
         loop {
             let policy = state.pressure.snapshot();
-            let signal = match observability::system_backlog_stats(&state.pool).await {
-                Ok(backlog) => pressure_signal_from_backlog(&backlog, &policy),
+            let signal = match observability::outstanding_memory_dispatches(&state.pool).await {
+                Ok(ready_work) => pressure_signal_from_backlog(ready_work.max(0) as u64, &policy),
                 Err(error) => ServicePressureSignal {
                     level: PlatformPressureLevel::Critical,
                     reason: format!("memory database backlog inspection failed: {error}"),
@@ -197,14 +196,9 @@ pub fn start_pressure_reporter(
 }
 
 fn pressure_signal_from_backlog(
-    backlog: &MemoryEngineBacklogStats,
+    ready_work: u64,
     policy: &MemoryEnginePressurePolicy,
 ) -> ServicePressureSignal {
-    let ready_work = backlog
-        .summary
-        .pending_threads
-        .max(0)
-        .saturating_add(backlog.rollup.pending_summaries.max(0)) as u64;
     let level = if ready_work >= policy.queue_critical_messages {
         PlatformPressureLevel::Critical
     } else if ready_work >= policy.queue_elevated_messages {
@@ -323,16 +317,12 @@ mod tests {
     fn backlog_signal_uses_managed_thresholds() {
         let policy = MemoryEnginePressurePolicy::from_snapshot(&snapshot("normal", 1, 5_000), 4)
             .expect("pressure policy");
-        let backlog = MemoryEngineBacklogStats {
-            summary: crate::models::MemoryEngineSummaryBacklogStats {
-                pending_threads: 100,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            pressure_signal_from_backlog(&backlog, &policy).level,
-            PlatformPressureLevel::Elevated
-        );
+        for (count, level) in [
+            (9, PlatformPressureLevel::Normal),
+            (100, PlatformPressureLevel::Elevated),
+            (1_000, PlatformPressureLevel::Critical),
+        ] {
+            assert_eq!(pressure_signal_from_backlog(count, &policy).level, level);
+        }
     }
 }
