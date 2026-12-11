@@ -368,9 +368,9 @@ struct AgentDirectChatView: View {
     private var projectPicker: some View {
         let names = viewModel.selectedProjectNames.joined(separator: "、")
         let title = if viewModel.selectedProjectIDs.isEmpty {
-            "关联项目"
+            String(localized: "关联项目")
         } else if names.isEmpty {
-            "已选项目"
+            String(localized: "已选项目")
         } else {
             names
         }

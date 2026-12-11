@@ -226,6 +226,10 @@
 "添加远程仓库" = "Add Remote";
 "清理失败计划" = "Remove Failed Plan";
 "清空" = "Clear";
+"关联项目" = "Link Projects";
+"已选项目" = "Selected Projects";
+"为接下来的消息选择项目" = "Choose Projects for Upcoming Messages";
+"没有可选项目" = "No projects available";
 "点击“重新分析”扫描项目入口和清单文件。" = "Click Analyze Again to scan project entry points and manifest files.";
 "生成执行计划和最终执行是两个独立操作。" = "Generating an execution plan and running it are separate actions.";
 "用户名" = "Username";
