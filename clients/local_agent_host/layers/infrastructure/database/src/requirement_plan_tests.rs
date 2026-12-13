@@ -186,7 +186,7 @@ async fn removing_a_plan_review_keeps_its_plan_and_frees_a_slot_in_the_list() {
         .unwrap();
 
     let listed = storage
-        .list_requirement_surveys("user-1", Some("project-1"), None, false, 1)
+        .list_requirement_surveys("user-1", Some("project-1"), None, None, false, 1)
         .await
         .unwrap();
     assert_eq!(listed[0].survey_id, "older-survey");

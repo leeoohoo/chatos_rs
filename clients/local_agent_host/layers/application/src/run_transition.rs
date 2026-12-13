@@ -96,7 +96,7 @@ pub(super) fn transition_for_outcome(
                     Some(batch.clone()),
                     None,
                     "tool_batch_requested",
-                    batch,
+                    json!({"batch_id": batch_id, "tool_calls": tool_calls, "memory_key_by_call": true}),
                 )
             }
             LocalAgentStepOutcome::WaitForUser { prompt, .. } => (

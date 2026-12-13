@@ -11,6 +11,7 @@ struct TeamTodoBoardView: View {
     let focusedTodoID: String?
     let wakeupStates: [String: LocalAgentTodoWakeupState]
     let onRetryWakeup: (String) async -> Void
+    let onOpenRequirement: (LocalAgentTodo) async -> Void
     let onInspectRun: (UUID) -> Void
 
     @State private var expandedTodoID: String?
@@ -85,7 +86,7 @@ struct TeamTodoBoardView: View {
                             .appFont(.headline)
                             .lineLimit(2)
                         Spacer(minLength: 12)
-                        statusBadge(todo.status, run: run)
+                        statusBadge(todo.status, run: run, wakeup: wakeupStates[todo.id])
                     }
 
                     Label("负责人 · \(agentName)", systemImage: "person.crop.circle.fill")
@@ -123,12 +124,13 @@ struct TeamTodoBoardView: View {
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if todo.status == .pending, let wakeup = wakeupStates[todo.id] {
+            if todo.status == .pending, let wakeup = wakeupStates[todo.id],
+               wakeup == .retrying || wakeup == .failed || retryingWakeupIDs.contains(todo.id) {
                 HStack(spacing: 10) {
                     if wakeup == .retrying || retryingWakeupIDs.contains(todo.id) {
-                        Label("负责人唤醒超时，等待重试", systemImage: "clock")
+                        Label("正在重试调度", systemImage: "clock")
                     } else {
-                        Label("负责人唤醒超时", systemImage: "exclamationmark.triangle")
+                        Label("负责人调度未完成", systemImage: "exclamationmark.triangle")
                         Button("重试唤醒") {
                             guard retryingWakeupIDs.insert(todo.id).inserted else { return }
                             Task {
@@ -142,6 +144,13 @@ struct TeamTodoBoardView: View {
                 }
                 .appFont(.caption)
                 .foregroundStyle(.orange)
+            }
+
+            if todo.status == .inProgress, run?.waitingForUser == true {
+                Button("打开需求调研") {
+                    Task { await onOpenRequirement(todo) }
+                }
+                .buttonStyle(.bordered)
             }
 
             if todo.status == .inProgress || isExpanded {
@@ -529,14 +538,26 @@ struct TeamTodoBoardView: View {
 
     private func statusBadge(
         _ status: LocalAgentTodoStatus,
-        run: TeamTodoRunPresentation?
+        run: TeamTodoRunPresentation?,
+        wakeup: LocalAgentTodoWakeupState?
     ) -> some View {
-        let needsReview = run?.status == .needsReview
+        let title: String
+        let icon: String
         let color = effectiveStatusColor(status, run: run)
-        return Label(
-            needsReview ? "需检查" : todoStatusLabel(status),
-            systemImage: needsReview ? "exclamationmark.triangle.fill" : todoStatusIcon(status)
-        )
+        if run?.status == .needsReview {
+            (title, icon) = ("需检查", "exclamationmark.triangle.fill")
+        } else if status == .pending, wakeup == .dispatching {
+            (title, icon) = ("正在调度", "clock")
+        } else if status == .inProgress, run == nil {
+            (title, icon) = ("已派发", "clock")
+        } else if status == .inProgress, run?.waitingForUser == true {
+            (title, icon) = ("等你决定", "person.crop.circle.badge.questionmark")
+        } else if status == .inProgress, run?.status == .paused {
+            (title, icon) = ("已暂停", "pause.circle")
+        } else {
+            (title, icon) = (todoStatusLabel(status), todoStatusIcon(status))
+        }
+        return Label(LocalizedStringKey(title), systemImage: icon)
             .appFont(.caption2.weight(.semibold))
             .padding(.horizontal, 9)
             .padding(.vertical, 5)

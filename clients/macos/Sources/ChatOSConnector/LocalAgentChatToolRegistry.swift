@@ -182,7 +182,7 @@ extension LocalAgentChatToolProvider {
         ),
         .init(
             name: todoGetContextToolName,
-            description: "仅用于 Todo 执行线程：读取当前 delivery 绑定的任务、可信能力计划和来源消息，不接受任何 ID 参数。",
+            description: "仅用于 Todo 执行线程：读取当前任务、授权和来源。已授权需求调研读取时，返回绑定问卷的状态、版本、题目与正式入口。不接受 ID 参数。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
         ),
         .init(

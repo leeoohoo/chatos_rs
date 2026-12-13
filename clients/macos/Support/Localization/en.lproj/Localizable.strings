@@ -889,6 +889,13 @@
 "选择要 @ 的 Agent；不选择时交给项目经理" = "Choose an agent to mention. Messages without a mention go to the project manager.";
 "负责人唤醒超时，等待重试" = "The assignee’s wake-up timed out. Waiting to retry.";
 "负责人唤醒超时" = "The assignee’s wake-up timed out.";
+"正在重试调度" = "Retrying dispatch";
+"负责人调度未完成" = "The assignee could not dispatch this task";
+"正在调度" = "Dispatching";
+"已派发" = "Dispatched";
+"已暂停" = "Paused";
+"等你决定" = "Your decision is needed";
+"查看团队发布的问卷、已提交的答案和待确认方案。" = "View the team’s published surveys, submitted answers, and plans awaiting confirmation.";
 "重试唤醒" = "Retry wake-up";
 "尚未指定项目经理，可用 @ 唤醒指定成员…" = "Assign a project manager or mention a team member to wake them up…";
 "选择要 @ 的 Agent" = "Choose an agent to mention";

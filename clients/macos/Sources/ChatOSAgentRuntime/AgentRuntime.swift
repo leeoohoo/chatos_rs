@@ -42,7 +42,9 @@ public struct AgentRuntime: Sendable {
         func visibleTools(_ checkpoint: AgentRunCheckpoint) -> [AgentToolDefinition] {
             guard let visibility = checkpoint.toolVisibility else { return allTools }
             var names = Set(visibility.names)
-            if checkpoint.hasPagedToolResults == true { names.insert(Self.toolResultReadToolName) }
+            if checkpoint.hasPagedToolResults == true, visibility.requiredName == nil {
+                names.insert(Self.toolResultReadToolName)
+            }
             return allTools.filter { names.contains($0.name) }
         }
         if let inFlight = initial.inFlightCallID, !initial.pendingCalls.contains(where: { $0.id == inFlight }) {
@@ -232,6 +234,13 @@ public struct AgentRuntime: Sendable {
                 if state.modelCalls >= policy.maximumModelCalls {
                     state.stopReason = "已达到设置中的模型调用上限 \(policy.maximumModelCalls)，未完成的操作需要人工确认。"
                     state.status = .limitReached; try await emit("limit_reached", "已达到设置中的模型调用上限 \(policy.maximumModelCalls)，未宣称业务完成")
+                    return snapshot(state)
+                }
+                if let required = state.toolVisibility?.requiredName, state.noProgressRounds >= 3 {
+                    state.stopReason = "待办调度没有完成必要步骤（\(required)）。"
+                    state.contextFailure = .requiredTool
+                    state.status = .paused
+                    try await emit("required_tool_stalled", state.stopReason ?? "")
                     return snapshot(state)
                 }
                 if state.noProgressRounds >= policy.maximumNoProgressRounds {

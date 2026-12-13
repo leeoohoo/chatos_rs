@@ -287,6 +287,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await
                 .db()?
                 .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+            super::run_continuation::bind_memory_records(&mut connection, &mut run).await?;
             super::task_followup_gate::attach_context(&mut connection, &mut run).await?;
             if candidate_status == "queued" && run.owner_entity_type == "task" {
                 let task_started = sqlx::query(

@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 use chatos_mcp_runtime::ToolResult;
 
@@ -15,6 +16,8 @@ pub struct RuntimeRecordOptions {
     pub persist_tool_records: bool,
     pub assistant_message_id: Option<String>,
     pub tool_message_id_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_message_ids_by_call: Option<BTreeMap<String, String>>,
     pub assistant_message_mode: Option<String>,
     pub assistant_message_source: Option<String>,
     pub assistant_metadata: Option<Value>,
@@ -39,6 +42,11 @@ impl RuntimeRecordOptions {
 
     pub fn with_tool_message_id_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.tool_message_id_prefix = Some(prefix.into());
+        self
+    }
+
+    pub fn with_tool_message_ids_by_call(mut self, ids: BTreeMap<String, String>) -> Self {
+        self.tool_message_ids_by_call = Some(ids);
         self
     }
 

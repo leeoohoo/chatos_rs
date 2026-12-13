@@ -17,6 +17,7 @@ pub(super) async fn prepare_survey_flow(
     project_bound: bool,
     mixed_batch: bool,
     team_todo: bool,
+    wait_for_answers: Option<bool>,
 ) -> Result<SurveyFlowSetup, String> {
     let storage = Arc::new(
         SqliteClientStorage::connect_memory()
@@ -168,6 +169,7 @@ pub(super) async fn prepare_survey_flow(
                         tool_name: REQUIREMENT_SURVEY_CREATE_TOOL.to_string(),
                         arguments: json!({
                             "title": "Choose deployment",
+                            "wait_for_answers": wait_for_answers,
                             "questions": [{
                                 "question_id": "deployment",
                                 "prompt": "Where should this run?",

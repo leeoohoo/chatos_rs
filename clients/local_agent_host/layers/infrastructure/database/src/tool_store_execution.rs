@@ -277,6 +277,7 @@ pub(super) async fn advance_run_after_tool(
            AND invocation.batch_id = ? \
            AND invocation.tool_name = 'requirement_survey_create' \
            AND invocation.status = 'succeeded' \
+           AND json_extract(invocation.result_json, '$.run_state') IS NOT 'continuation_ready' \
          ORDER BY survey.created_at_unix_ms, survey.survey_id LIMIT 1",
     )
     .bind(run_id)

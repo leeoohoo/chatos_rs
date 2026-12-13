@@ -16,11 +16,16 @@ actor LocalAgentCommunicationToolDisclosure {
     private let toolsBySkill: [String: [String]]
     private let skills: [String: ProductToolSkillDescriptor]
     private let skillsByTool: [String: [String]]
+    private let isReadyWakeup: Bool
     private var visibility: AgentToolVisibility
 
-    init(registry: AgentToolProviderRegistry, chat: LocalAgentChatToolProvider, saved: AgentToolVisibility) async throws {
+    init(
+        registry: AgentToolProviderRegistry, chat: LocalAgentChatToolProvider,
+        saved: AgentToolVisibility, isReadyWakeup: Bool = false
+    ) async throws {
         self.registry = registry
         self.chat = chat
+        self.isReadyWakeup = isReadyWakeup
         var toolsBySkill: [String: [String]] = [:]
         var skills: [String: ProductToolSkillDescriptor] = [:]
         var skillsByTool: [String: [String]] = [:]
@@ -69,18 +74,20 @@ actor LocalAgentCommunicationToolDisclosure {
                 visibility.hasSkillResources = answer.hasSkillResources == true
             }
         }
-        await refresh()
+        try await refresh()
         return visibility
     }
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         var outcome: AgentToolOutcome
-        if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
+        if let required = visibility.requiredName, call.name != required {
+            outcome = .failure("当前先完成待办调度，请调用 \(required)。")
+        } else if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
             outcome = try await open(call)
         } else {
             outcome = try await registry.execute(call)
         }
-        await refresh()
+        try await refresh()
         outcome.toolVisibility = visibility
         return outcome
     }
@@ -116,16 +123,26 @@ actor LocalAgentCommunicationToolDisclosure {
         }
     }
 
-    private func refresh() async {
+    private func refresh() async throws {
+        visibility.requiredName = nil
         var current = Set(Self.coreNames + visibility.openedNames)
         if visibility.hasSkillResources { current.insert(LocalAgentChatToolProvider.agentSkillReadResourceToolName) }
         if chat.context.selectedProjects == nil {
             let context = chat.context
             let start = LocalAgentChatToolProvider.todoStartNextToolName
             let reviews = LocalAgentChatToolProvider.teamAssetReviewListToolName
-            if let status = try? await chat.store.agentTodoScheduleState(
+            let status = try await chat.store.agentTodoScheduleState(
                 ownerUserID: context.ownerUserID, agentID: context.agentID
-            ), status.readyTodo != nil, (try? await activateRequiredSkills(for: [start])) != nil {
+            )
+            if status.readyTodo != nil {
+                try await activateRequiredSkills(for: [start])
+                if isReadyWakeup {
+                    let read = await chat.managerInboxSession.completionReceipt().didRead
+                    let required = read ? start : chat.inboxToolForRun
+                    visibility.requiredName = required
+                    visibility.names = [required]
+                    return
+                }
                 current.insert(start)
             }
             if skillsByTool[reviews] != nil, let pending = try? await chat.store.listTeamAssetReviews(

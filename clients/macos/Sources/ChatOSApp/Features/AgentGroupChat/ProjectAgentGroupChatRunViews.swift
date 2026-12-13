@@ -200,7 +200,7 @@ struct TeamRunInspectorSheet: View {
     let delivery: ProjectAgentDelivery?
     let agentName: String
     let isActionPending: Bool
-    let onRetryInterrupted: (() async -> Void)?
+    let onRecovery: (() async -> Void)?
     @State private var toolPage = 0
     @State private var toolPageSize = 10
     @State private var eventPage = 0
@@ -253,9 +253,9 @@ struct TeamRunInspectorSheet: View {
                 Spacer()
                 if isActionPending {
                     ProgressView().controlSize(.small)
-                } else if let onRetryInterrupted {
-                    Button("重试中断步骤") {
-                        Task { await onRetryInterrupted() }
+                } else if let onRecovery {
+                    Button(run.checkpoint.status == .needsReview ? "重试中断步骤" : "继续运行") {
+                        Task { await onRecovery() }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)

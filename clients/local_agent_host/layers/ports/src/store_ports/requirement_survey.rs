@@ -40,6 +40,7 @@ pub trait LocalRequirementSurveyStore: Send + Sync {
         &self,
         owner_user_id: &str,
         project_resource_id: Option<&str>,
+        source_task_id: Option<&str>,
         status: Option<LocalRequirementSurveyStatus>,
         include_removed: bool,
         limit: u32,

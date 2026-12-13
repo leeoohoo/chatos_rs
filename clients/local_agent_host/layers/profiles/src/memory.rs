@@ -88,12 +88,33 @@ pub(super) fn memory_plan(
         "claim_token": claim.claim_token,
         "version": claim.run.version,
     });
+    let external_tool_results = external_tool_results(claim)?;
+    let continuation = claim.run.continuation_input.as_ref();
+    let tool_message_ids = external_tool_results
+        .iter()
+        .map(|result| {
+            let call_id = &result.tool_call_id;
+            let legacy = continuation
+                .and_then(|value| value.get("legacy_memory_ids_by_call"))
+                .and_then(|ids| ids.get(call_id))
+                .and_then(Value::as_str);
+            let record_id = legacy.map(str::to_string).unwrap_or_else(|| {
+                format!(
+                    "{}:tool:{batch_id}:call:{:x}",
+                    claim.run.run_id,
+                    Sha256::digest(call_id)
+                )
+            });
+            (call_id.clone(), record_id)
+        })
+        .collect();
     let record_options = RuntimeRecordOptions::persist_all()
         .with_assistant_message_id(format!(
             "{}:assistant:{}",
             claim.run.run_id, claim.run.iteration
         ))
         .with_tool_message_id_prefix(format!("{}:tool:{batch_id}", claim.run.run_id))
+        .with_tool_message_ids_by_call(tool_message_ids)
         .with_assistant_message_mode(message_mode)
         .with_assistant_message_source(claim.run.profile_key.clone())
         .with_assistant_metadata(assistant_metadata)
@@ -129,7 +150,7 @@ pub(super) fn memory_plan(
         turn_id,
         record_options,
         user_record,
-        external_tool_results: external_tool_results(claim)?,
+        external_tool_results,
     })
 }
 

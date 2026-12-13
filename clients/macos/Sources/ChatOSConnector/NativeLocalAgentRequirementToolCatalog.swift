@@ -6,10 +6,11 @@ extension NativeLocalAgentPlatformToolCatalog {
   public static let requirementSurveyTools: [LocalAgentJSONValue] = [
     taskTool(
       name: requirementSurveyCreateToolName,
-      description: "Collect consequential user decisions in Requirement Survey when the user selects the survey or those decisions are needed to proceed. Project Main Chat, an authorized Agent team survey Todo, or a blocked Task can ask. For clear authorized implementation, dispatch through Task orchestration. Call alone and wait for submitted answers before dispatching work that depends on them.",
+      description: "Collect user decisions in Requirement Survey. Call alone. In a team Todo that only delivers the published survey, set wait_for_answers=false and verify publication through todo_get_context. Work that needs the answers waits for submission.",
       properties: [
         "title": .object(["type": .string("string")]),
         "description": .object(["type": .string("string")]),
+        "wait_for_answers": .object(["type": .string("boolean"), "description": .string("Default true. Use false only for team Todos that finish after survey publication.")]),
         "questions": .object([
           "type": .string("array"), "minItems": .number(1), "maxItems": .number(50),
           "items": .object([

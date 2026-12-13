@@ -4,6 +4,8 @@ import Foundation
 import SQLite3
 
 public enum LocalAgentTodoWakeupState: Sendable, Equatable {
+    case queued
+    case dispatching
     case retrying
     case failed
 }
@@ -15,13 +17,14 @@ extension SQLiteAgentGroupChatStore {
     ) throws -> [String: LocalAgentTodoWakeupState] {
         let candidates = try todoWakeupRuns(ownerUserID: ownerUserID, teamRoomID: teamRoomID, todoID: nil)
         return Dictionary(uniqueKeysWithValues: candidates.compactMap { candidate in
-            if candidate.status == .running, candidate.run.contextRetryAtUnixMs != nil {
-                return (candidate.todoID, .retrying)
+            switch candidate.status {
+            case .pending: return (candidate.todoID, .queued)
+            case .running:
+                return (candidate.todoID, candidate.retrying ? .retrying : .dispatching)
+            case .failed:
+                return candidate.run?.canRetryTodoWakeup == true ? (candidate.todoID, .failed) : nil
+            default: return nil
             }
-            if candidate.status == .failed, candidate.run.canRetryTodoWakeup {
-                return (candidate.todoID, .failed)
-            }
-            return nil
         })
     }
 
@@ -37,15 +40,15 @@ extension SQLiteAgentGroupChatStore {
         try transaction {
             guard let candidate = try todoWakeupRuns(
                 ownerUserID: ownerUserID, teamRoomID: teamRoomID, todoID: todoID
-            ).first, candidate.status == .failed, candidate.run.canRetryTodoWakeup else {
+            ).first, candidate.status == .failed, var run = candidate.run, run.canRetryTodoWakeup else {
                 throw AgentGroupChatError.conflict
             }
 
-            var run = candidate.run
             run.checkpoint.status = .paused
             run.contextRetryAtUnixMs = nil
             run.events.append(.init(
-                kind: "retry_authorized", detail: "Human 已请求重试 Todo 就绪通知。", modelCalls: 0
+                kind: "retry_authorized", detail: "Human 已请求重试 Todo 就绪通知。",
+                modelCalls: run.checkpoint.modelCalls
             ))
             run.updatedAtUnixMs = max(nowUnixMs, run.updatedAtUnixMs)
             try saveRunInTransaction(run)
@@ -79,12 +82,14 @@ extension SQLiteAgentGroupChatStore {
         ownerUserID: String,
         teamRoomID: String,
         todoID: String?
-    ) throws -> [(todoID: String, status: ProjectAgentDeliveryStatus, run: LocalAgentGroupChatRun)] {
+    ) throws -> [(todoID: String, status: ProjectAgentDeliveryStatus, retrying: Bool, run: LocalAgentGroupChatRun?)] {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(teamRoomID, field: "teamRoomID")
         return try query(
             """
-            SELECT todo.id, delivery.status, run.run_json
+            SELECT todo.id, delivery.status,
+                   json_extract(run.run_json, '$.contextRetryAtUnixMs') IS NOT NULL,
+                   CASE WHEN delivery.status = 'failed' THEN run.run_json END
             FROM local_agent_todos todo
             JOIN project_agent_rooms team ON team.owner_user_id = todo.owner_user_id
               AND team.id = todo.team_room_id AND team.status = 'active'
@@ -101,10 +106,9 @@ extension SQLiteAgentGroupChatStore {
             )
             JOIN project_agent_deliveries delivery ON delivery.owner_user_id = event.owner_user_id
               AND delivery.id = event.delivery_id AND delivery.target_agent_id = todo.agent_id
-              AND delivery.trigger_kind = 'todo_status' AND delivery.status IN ('running', 'failed')
-            JOIN local_agent_group_chat_runs run ON run.owner_user_id = delivery.owner_user_id
+              AND delivery.trigger_kind = 'todo_status' AND delivery.status IN ('pending', 'running', 'failed')
+            LEFT JOIN local_agent_group_chat_runs run ON run.owner_user_id = delivery.owner_user_id
               AND run.delivery_id = delivery.id
-              AND (delivery.status = 'failed' OR json_extract(run.run_json, '$.contextRetryAtUnixMs') IS NOT NULL)
             WHERE todo.owner_user_id = ? AND todo.team_room_id = ? AND todo.status = 'pending'
               AND (? IS NULL OR todo.id = ?)
               AND NOT EXISTS (
@@ -122,8 +126,8 @@ extension SQLiteAgentGroupChatStore {
                 throw AgentGroupChatError.conflict
             }
             return (
-                Self.string(statement, 0), status,
-                try AgentGroupChatRowMapper.run(Self.string(statement, 2))
+                Self.string(statement, 0), status, sqlite3_column_int(statement, 2) != 0,
+                try Self.optionalString(statement, 3).map(AgentGroupChatRowMapper.run)
             )
         }
     }

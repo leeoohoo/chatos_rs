@@ -176,6 +176,8 @@ pub struct ListRequirementSurveysCommand {
     #[serde(default)]
     pub project_resource_id: Option<String>,
     #[serde(default)]
+    pub source_task_id: Option<String>,
+    #[serde(default)]
     pub status: Option<LocalRequirementSurveyStatus>,
     #[serde(default)]
     pub include_removed: bool,
@@ -187,6 +189,9 @@ impl ListRequirementSurveysCommand {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
         if let Some(project_id) = self.project_resource_id.as_deref() {
             validate_identifier("project_resource_id", project_id)?;
+        }
+        if let Some(task_id) = self.source_task_id.as_deref() {
+            validate_identifier("source_task_id", task_id)?;
         }
         if self.limit == 0 || self.limit > LOCAL_REQUIREMENT_SURVEY_MAX_LIST_LIMIT {
             return Err(format!(

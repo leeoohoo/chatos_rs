@@ -25,11 +25,98 @@ fn iteration_exhausted_outcome() -> serde_json::Value {
     })
 }
 
+async fn recover_interrupted_memory_replays(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    now_unix_ms: i64,
+) -> Result<usize, ClientStorageError> {
+    let candidates: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT run.run_id, turn.turn_id, turn.conversation_id FROM local_agent_runs run \
+         JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
+         WHERE run.owner_user_id = ? AND run.status = 'needs_review' AND turn.status = 'failed' \
+           AND run.iteration < run.max_iterations AND run.pending_tool_batch_json IS NULL \
+           AND json_extract(run.continuation_input_json, '$.recovered_from_durable_invocations') = 1 \
+           AND json_extract(run.terminal_outcome_json, '$.reason_code') = 'step_requires_review' \
+           AND NOT EXISTS (SELECT 1 FROM local_agent_events e WHERE e.run_id = run.run_id \
+                           AND e.event_type = 'memory_tool_replay_recovered') \
+           AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer \
+             WHERE newer.conversation_id = turn.conversation_id AND newer.rowid > turn.rowid)",
+    )
+    .bind(owner_user_id)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    let mut recovered = 0;
+    for (run_id, turn_id, conversation_id) in candidates {
+        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+            .await?
+            .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+        let Some(continuation) =
+            super::run_continuation::repair_interrupted_memory_replay(connection, &run).await?
+        else {
+            continue;
+        };
+        let updated = sqlx::query(
+            "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
+             continuation_input_json = ?, terminal_outcome_json = NULL, claim_token = NULL, \
+             claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, updated_at_unix_ms = ? \
+             WHERE run_id = ? AND status = 'needs_review' AND version = ?",
+        )
+        .bind(serde_json::to_string(&continuation)?)
+        .bind(now_unix_ms)
+        .bind(&run_id)
+        .bind(run.version as i64)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        if updated.rows_affected() != 1 {
+            return Err(ClientStorageError::Conflict(format!(
+                "Memory replay Run changed during recovery: {run_id}"
+            )));
+        }
+        sqlx::query(
+            "DELETE FROM local_conversation_messages WHERE message_id = ? AND conversation_id = ? \
+             AND turn_id = ? AND json_extract(metadata_json, '$.terminal_status') = 'needs_review'",
+        )
+        .bind(format!("assistant:{run_id}"))
+        .bind(&conversation_id)
+        .bind(&turn_id)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        sqlx::query("UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? WHERE turn_id = ?")
+            .bind(now_unix_ms)
+            .bind(&turn_id)
+            .execute(&mut *connection)
+            .await
+            .db()?;
+        sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? WHERE conversation_id = ?")
+            .bind(now_unix_ms)
+            .bind(&conversation_id)
+            .execute(&mut *connection)
+            .await
+            .db()?;
+        SqliteClientStorage::insert_event(
+            connection,
+            &format!("memory-tool-replay-recovered:{run_id}"),
+            &run_id,
+            "memory_tool_replay_recovered",
+            &serde_json::json!({"reason": "matched saved records to completed tool calls"}),
+            now_unix_ms,
+        )
+        .await?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
 pub(super) async fn recover_expired_claims(
     connection: &mut SqliteConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
+    let recovered_memory_replays =
+        recover_interrupted_memory_replays(connection, owner_user_id, now_unix_ms).await?;
     // Older Hosts allowed the last model iteration to request another tool/user/model
     // step. Its result could be persisted as continuation_ready even though the claim
     // query can never lease a Run whose iteration budget is exhausted. Close those
@@ -564,6 +651,7 @@ pub(super) async fn recover_expired_claims(
     Ok((exhausted_rows.len()
         + stranded_followup_rows.len()
         + recovered_missing_tool_outputs
+        + recovered_memory_replays
         + replayable_rows.len()
         + rows.len()
         + stranded_task_runs.len()

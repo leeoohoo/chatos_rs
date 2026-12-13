@@ -124,6 +124,7 @@ public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var skillRef: String?
     public var openedNames: [String]
     public var hasSkillResources: Bool
+    public var requiredName: String?
 
     public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
         self.names = names
@@ -291,9 +292,10 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var completionResult: String?
     public var stopReason: String?
     public var contextFailure: ContextFailure?
+    public var waitingForUser: Bool?
 
     public enum ContextFailure: String, Codable, Sendable {
-        case transientCompose, other
+        case transientCompose, requiredTool, other
     }
     public var memory: AgentMemoryCheckpoint?
     public var usage: AgentUsage?

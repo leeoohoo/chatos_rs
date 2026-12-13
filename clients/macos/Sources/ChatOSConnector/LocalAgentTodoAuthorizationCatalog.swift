@@ -58,7 +58,7 @@ public enum LocalAgentTodoAuthorizationCatalog {
             displayName = "项目终端"
             detail = "在当前任务绑定的项目目录内执行和管理命令进程。"
         case .requirementSurveyRead:
-            toolNames = []
+            toolNames = [LocalAgentChatToolProvider.todoGetContextToolName]
             displayName = "需求调研读取"
             detail = "读取当前团队 Todo 绑定的调研答案与方案上下文。"
         case .requirementSurveyWrite:

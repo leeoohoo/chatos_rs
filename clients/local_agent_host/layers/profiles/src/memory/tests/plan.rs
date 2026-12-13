@@ -316,6 +316,15 @@ fn task_memory_uses_task_thread_and_decodes_external_tool_results() {
         plan.record_options.tool_message_id_prefix.as_deref(),
         Some("run-1:tool:batch-1")
     );
+    let ids = plan.record_options.tool_message_ids_by_call.unwrap();
+    assert!(ids["call-1"].starts_with("run-1:tool:batch-1:call:"));
+    claim.run.continuation_input.as_mut().unwrap()["legacy_memory_ids_by_call"] =
+        json!({"call-1": "run-1:tool:batch-1:0"});
+    let replay = memory_plan(&claim, "local_agent", "prompt").expect("legacy replay");
+    assert_eq!(
+        replay.record_options.tool_message_ids_by_call.unwrap()["call-1"],
+        "run-1:tool:batch-1:0"
+    );
 }
 
 #[test]

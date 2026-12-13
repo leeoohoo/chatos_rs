@@ -6,6 +6,7 @@ struct NativeLocalAgentTeamExecutorOutcome: Sendable, Equatable {
   enum State: Sendable, Equatable {
     case completed
     case suspended
+    case waitingForUser
     case needsReview
     case failed
   }
@@ -223,7 +224,9 @@ public actor NativeLocalAgentTeamExecutor {
           detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
             ?? "团队 Executor 的当前步骤已中断，需要确认后重试。"
         )
-      case "waiting_user", "paused":
+      case "waiting_user":
+        return .init(state: .waitingForUser, detail: "等待需求调研或方案决定。")
+      case "paused":
         return .init(
           state: .suspended,
           detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)

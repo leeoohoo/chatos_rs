@@ -70,6 +70,8 @@ extension LocalAgentGroupChatSchedulerTests {
         )
         let wakeup = try XCTUnwrap(wakeups.first)
         XCTAssertEqual(wakeup.targetAgentID, manager.id)
+        let queuedStates = try await store.todoWakeupStates(ownerUserID: "alice", teamRoomID: room.id)
+        XCTAssertEqual(queuedStates[followup.id], .queued)
 
         let services = TodoWakeupTestServices(memoryFailures: exhaustRetries ? 4 : 1)
         let suite = "todo-wakeup-\(UUID())"
@@ -201,8 +203,10 @@ private actor TodoWakeupTestModel: MemoryCapableTestModel {
         switch turns {
         case 1:
             call = .init(id: "read-ready-notification", name: LocalAgentChatToolProvider.inboxToolName, arguments: "{}")
+            XCTAssertEqual(tools.map(\.name), [call.name])
         case 2:
             call = .init(id: "start-followup", name: LocalAgentChatToolProvider.todoStartNextToolName, arguments: "{}")
+            XCTAssertEqual(tools.map(\.name), [call.name])
         default:
             call = .init(id: "finish-handoff", name: LocalAgentChatToolProvider.completeManagerCycleToolName, arguments: "{}")
         }

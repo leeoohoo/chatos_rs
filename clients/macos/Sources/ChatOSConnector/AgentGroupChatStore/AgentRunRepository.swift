@@ -430,7 +430,8 @@ enum AgentRunRepository {
                             + \(Date.timeIntervalBetween1970AndReferenceDate)) * 1000 AS INTEGER)
                     FROM json_each(run.run_json, '$.events') event
                     WHERE json_extract(event.value, '$.kind') = 'retry_authorized'
-                      AND json_type(event.value, '$.date') IN ('integer', 'real'))
+                      AND json_type(event.value, '$.date') IN ('integer', 'real')),
+                   COALESCE(json_extract(run.run_json, '$.checkpoint.waitingForUser'), 0)
             FROM ranked
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.run_id
@@ -458,7 +459,8 @@ enum AgentRunRepository {
                 committedPaths: committedPaths,
                 updatedAtUnixMs: sqlite3_column_int64(statement, 5),
                 latestAuthorizedRetryAtUnixMs: sqlite3_column_type(statement, 6) == SQLITE_NULL
-                    ? nil : sqlite3_column_int64(statement, 6)
+                    ? nil : sqlite3_column_int64(statement, 6),
+                waitingForUser: sqlite3_column_int(statement, 7) != 0
             )
         }
     }

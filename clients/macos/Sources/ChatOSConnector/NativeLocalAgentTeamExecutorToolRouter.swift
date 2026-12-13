@@ -10,14 +10,17 @@ actor NativeLocalAgentTeamExecutorToolRouter {
     let context: LocalAgentChatRunContext
     let todoID: String
     let cacheKey: String
+    let canReadRequirements: Bool
   }
 
   private let service: NativeAgentGroupChatService
   private let relay: LocalAgentRelayMCPServer
+  private let surveys: NativeLocalAgentRequirementSurveyClient?
   private var providers: [String: LocalAgentChatToolProvider] = [:]
 
-  init(service: NativeAgentGroupChatService) {
+  init(service: NativeAgentGroupChatService, surveys: NativeLocalAgentRequirementSurveyClient? = nil) {
     self.service = service
+    self.surveys = surveys
     relay = LocalAgentRelayMCPServer(service: service)
   }
 
@@ -59,12 +62,51 @@ actor NativeLocalAgentTeamExecutorToolRouter {
       agentID: bound.context.agentID,
       kind: .roomUpdated
     ))
-    guard outcome.isError else { return content }
+    if !outcome.isError {
+      guard invocation.toolName == LocalAgentChatToolProvider.todoGetContextToolName,
+        bound.canReadRequirements, let surveys, var result = Self.object(content)
+      else { return content }
+      result["requirement_surveys"] = .array(try await requirementProof(bound, surveys: surveys))
+      return .object(result)
+    }
     return .object([
       "is_error": .bool(true),
       "made_progress": .bool(outcome.madeProgress),
       "detail": content,
     ])
+  }
+
+  private func requirementProof(
+    _ bound: BoundExecution, surveys: NativeLocalAgentRequirementSurveyClient
+  ) async throws -> [LocalAgentJSONValue] {
+    let owner = bound.context.ownerUserID
+    let project = bound.context.projectID
+    let candidates = try await surveys.list(
+      ownerUserID: owner, projectResourceID: project, sourceTaskID: bound.todoID, limit: 20
+    )
+    var results: [LocalAgentJSONValue] = []
+    for survey in candidates where survey.ownerUserID == owner
+      && survey.projectResourceID == project && survey.sourceTaskID == bound.todoID {
+      guard let route = try await surveys.sourceTeamRoute(ownerUserID: owner, survey: survey),
+        route.roomID == bound.context.roomID, route.todoID == bound.todoID
+      else { continue }
+      let plan = try await surveys.planClient.get(ownerUserID: owner, survey: survey)
+      let questions = try JSONDecoder().decode(
+        LocalAgentJSONValue.self, from: JSONEncoder().encode(survey.questions)
+      )
+      results.append(.object([
+        "survey_id": .string(survey.id),
+        "title": .string(survey.title),
+        "status": .string(survey.status.rawValue),
+        "version": .number(Double(survey.version)),
+        "entry": .string("当前团队 → 需求调研 → \(survey.title)"),
+        "questions": questions,
+        "answers": survey.answers.map(LocalAgentJSONValue.object) ?? .null,
+        "plan_revision": plan.map { .number(Double($0.revision)) } ?? .null,
+        "plan_confirmed": .bool(plan?.confirmedAtUnixMs != nil),
+      ]))
+    }
+    return results
   }
 
   func appendProjectToolAudit(
@@ -167,7 +209,10 @@ actor NativeLocalAgentTeamExecutorToolRouter {
     return .init(
       context: context,
       todoID: todoID,
-      cacheKey: "\(ownerUserID):\(deliveryID):\(groupRun.context.runID)"
+      cacheKey: "\(ownerUserID):\(deliveryID):\(groupRun.context.runID)",
+      canReadRequirements: todo.executionPlan.builtinCapabilities.contains(.requirementSurveyRead)
+        && Self.array(Self.object(executor["execution_plan"])?["builtin_capabilities"])
+          .contains(.string(LocalAgentTodoBuiltinCapability.requirementSurveyRead.rawValue))
     )
   }
 

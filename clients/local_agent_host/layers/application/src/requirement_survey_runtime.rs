@@ -72,6 +72,7 @@ impl LocalAgentRuntime {
                     .list_requirement_surveys(
                         &command.owner_user_id,
                         command.project_resource_id.as_deref(),
+                        command.source_task_id.as_deref(),
                         command.status,
                         command.include_removed,
                         command.limit,

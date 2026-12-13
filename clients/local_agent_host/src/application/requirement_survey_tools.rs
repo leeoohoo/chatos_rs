@@ -140,6 +140,12 @@ impl LocalRequirementSurveyToolExecutor {
                     .to_string(),
             ),
         };
+        let publishes_only = args.wait_for_answers == Some(false);
+        if publishes_only && team_project_id.is_none() {
+            return Err(
+                "publishing without waiting is only available for a bound team Todo".into(),
+            );
+        }
         let conversation_id = parent
             .input
             .get(conversation_field)
@@ -204,7 +210,7 @@ impl LocalRequirementSurveyToolExecutor {
         };
         Ok(json!({
             "survey": survey,
-            "run_state": "waiting_user"
+            "run_state": if publishes_only { "continuation_ready" } else { "waiting_user" }
         }))
     }
 
@@ -248,6 +254,7 @@ struct CreateSurveyArgs {
     #[serde(default)]
     description: Option<String>,
     questions: Vec<LocalRequirementSurveyQuestion>,
+    wait_for_answers: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +312,7 @@ pub fn requirement_survey_model_tools() -> Vec<Value> {
                 "properties": {
                     "title": {"type": "string"},
                     "description": {"type": "string"},
+                    "wait_for_answers": {"type": "boolean", "description": "Defaults to true. For a team Todo whose sole deliverable is publishing and verifying the survey, set false so the Todo may finish while the published survey remains open."},
                     "questions": {
                         "type": "array",
                         "minItems": 1,

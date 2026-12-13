@@ -1,7 +1,8 @@
 use super::*;
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, ClaimNextRunCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, GetRequirementSurveyCommand, LocalAgentRunStatus, LocalAgentStepOutcome,
+    CreateRunCommand, GetRequirementSurveyCommand, ListRequirementSurveysCommand,
+    LocalAgentRunStatus, LocalAgentStepOutcome, LocalRequirementSurveyStatus,
     ResolveRequirementSurveyCommand,
 };
 use std::collections::BTreeMap;
@@ -123,6 +124,118 @@ async fn team_todo_survey_uses_the_bound_project_and_resumes_the_same_run() {
 }
 
 #[tokio::test]
+async fn team_todo_can_finish_after_scoped_readback_and_accept_answers_later() {
+    let setup = setup::prepare_survey_flow(false, false, false, true, Some(false))
+        .await
+        .expect("team publication setup");
+    let runtime = setup.runtime;
+    let tool = setup.tool_claim;
+    let executor =
+        LocalRequirementSurveyToolExecutor::new(runtime.clone(), "user-1").expect("survey tool");
+    let survey_id = format!("local-survey-{}", tool.invocation.invocation_id);
+    let outcome = executor
+        .execute_tool(&tool.invocation)
+        .await
+        .expect("publish");
+    let HostResult::ToolCommit { result } = runtime
+        .try_handle(envelope(
+            "publish-only-commit",
+            HostCommand::CommitTool(CommitToolCommand {
+                owner_user_id: "user-1".into(),
+                invocation_id: tool.invocation.invocation_id,
+                claim_token: tool.claim_token,
+                expected_version: tool.invocation.version,
+                outcome,
+            }),
+        ))
+        .await
+        .expect("commit publication")
+    else {
+        panic!("tool commit")
+    };
+    assert_eq!(result.run.status, LocalAgentRunStatus::ContinuationReady);
+
+    for (todo_id, count) in [("todo-1", 1), ("unrelated-todo", 0)] {
+        let HostResult::RequirementSurveys { surveys } = runtime
+            .try_handle(envelope(
+                &format!("read-back-{todo_id}"),
+                HostCommand::ListRequirementSurveys(ListRequirementSurveysCommand {
+                    owner_user_id: "user-1".into(),
+                    project_resource_id: Some("project-1".into()),
+                    source_task_id: Some(todo_id.into()),
+                    status: None,
+                    include_removed: false,
+                    limit: 20,
+                }),
+            ))
+            .await
+            .expect("scoped survey readback")
+        else {
+            panic!("survey list")
+        };
+        assert_eq!(surveys.len(), count);
+        if let Some(survey) = surveys.first() {
+            assert_eq!(survey.survey_id, survey_id);
+            assert_eq!(survey.status, LocalRequirementSurveyStatus::Open);
+            assert_eq!(survey.questions[0].options, ["local", "cloud"]);
+        }
+    }
+    let HostResult::Claim { claim: Some(claim) } = runtime
+        .try_handle(envelope(
+            "claim-published-run",
+            HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "model-worker".into(),
+                lease_duration_ms: 30_000,
+            }),
+        ))
+        .await
+        .expect("claim publication run")
+    else {
+        panic!("claimed run")
+    };
+    runtime
+        .try_handle(envelope(
+            "finish-after-readback",
+            HostCommand::CommitStep(CommitStepCommand {
+                owner_user_id: "user-1".into(),
+                run_id: claim.run.run_id.clone(),
+                claim_token: claim.claim_token,
+                expected_version: claim.run.version,
+                outcome: LocalAgentStepOutcome::Succeed {
+                    output: json!({"message":"Published and verified"}),
+                },
+            }),
+        ))
+        .await
+        .expect("finish the source run");
+    let HostResult::RequirementSurveyResolved { resolution } = runtime
+        .try_handle(envelope(
+            "resolve-after-publication",
+            HostCommand::ResolveRequirementSurvey(ResolveRequirementSurveyCommand {
+                owner_user_id: "user-1".into(),
+                survey_id,
+                expected_version: 1,
+                answers: BTreeMap::from([("deployment".into(), json!("local"))]),
+            }),
+        ))
+        .await
+        .expect("accept answers without reopening the run")
+    else {
+        panic!("survey resolution")
+    };
+    assert_eq!(
+        resolution.survey.status,
+        LocalRequirementSurveyStatus::Resolved
+    );
+    assert_eq!(resolution.resumed_run.run_id, claim.run.run_id);
+    assert_eq!(
+        resolution.resumed_run.status,
+        LocalAgentRunStatus::Succeeded
+    );
+}
+
+#[tokio::test]
 async fn contact_main_chat_can_create_a_resource_bound_survey() {
     survey_flow(true, false, false, false, false).await;
 }
@@ -145,7 +258,7 @@ async fn survey_flow(
     team_todo: bool,
 ) {
     let prepared =
-        setup::prepare_survey_flow(main_chat, project_bound, mixed_batch, team_todo).await;
+        setup::prepare_survey_flow(main_chat, project_bound, mixed_batch, team_todo, None).await;
     if mixed_batch {
         let Err(error) = prepared else {
             panic!("mixed tool batch should fail");
@@ -555,11 +668,17 @@ async fn survey_flow(
         );
         assert_eq!(conversation.messages[1].content["status"], "plan_confirmed");
 
-        let replay = runtime.try_handle(envelope(
-            "confirm-proposal",
-            HostCommand::ConfirmRequirementPlan(confirm),
-        )).await.unwrap();
-        let HostResult::RequirementPlan { plan: Some(replayed) } = replay else {
+        let replay = runtime
+            .try_handle(envelope(
+                "confirm-proposal",
+                HostCommand::ConfirmRequirementPlan(confirm),
+            ))
+            .await
+            .unwrap();
+        let HostResult::RequirementPlan {
+            plan: Some(replayed),
+        } = replay
+        else {
             panic!("confirmation replay");
         };
         assert_eq!(replayed, confirmed);
@@ -585,13 +704,18 @@ async fn survey_flow(
             "enabled_builtin_kinds":["CodeMaintainerRead"]
         });
         let dispatched = task_executor.execute_tool(&dispatch).await.unwrap();
-        assert!(matches!(dispatched, LocalAgentToolOutcome::Succeeded { .. }), "{dispatched:?}");
-        let graph = runtime.task_graph_by_id("user-1", "local-task-graph-dispatch-confirmed-plan")
-            .await.unwrap().unwrap();
+        assert!(
+            matches!(dispatched, LocalAgentToolOutcome::Succeeded { .. }),
+            "{dispatched:?}"
+        );
+        let graph = runtime
+            .task_graph_by_id("user-1", "local-task-graph-dispatch-confirmed-plan")
+            .await
+            .unwrap()
+            .unwrap();
         let snapshot = &graph.tasks[0].input["requirement_plan"]["snapshot"];
         assert_eq!(snapshot["plan_id"], confirmed.plan_id);
         assert_eq!(snapshot["revision"], 1);
         assert_eq!(snapshot["markdown"], markdown);
-
     }
 }

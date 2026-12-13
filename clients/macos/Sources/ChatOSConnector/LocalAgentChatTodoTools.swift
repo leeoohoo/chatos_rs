@@ -49,6 +49,7 @@ extension LocalAgentChatToolProvider {
             nowUnixMs: now()
         )
         if let delivery, let todo = try await todoBoundToDelivery(delivery) {
+            await roomChangeHandler(todo.teamRoomID)
             return try Self.outcome(TodoStartNextResponse(
                 status: "started",
                 todo: try await todoResponse(todo)

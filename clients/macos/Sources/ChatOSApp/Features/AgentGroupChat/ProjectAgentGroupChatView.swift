@@ -110,10 +110,16 @@ struct ProjectAgentGroupChatView: View {
                 isActionPending: viewModel.recentRunDeliveries[run.id].map {
                     viewModel.runActionDeliveryIDs.contains($0.id)
                 } ?? false,
-                onRetryInterrupted: run.checkpoint.status == .needsReview
+                onRecovery: [.needsReview, .paused].contains(run.checkpoint.status)
+                    && run.checkpoint.waitingForUser != true
+                    && viewModel.recentRunDeliveries[run.id]?.status == .running
                     ? {
                         guard let deliveryID = viewModel.recentRunDeliveries[run.id]?.id else { return }
-                        await viewModel.retryInterruptedRun(deliveryID: deliveryID)
+                        if run.checkpoint.status == .needsReview {
+                            await viewModel.retryInterruptedRun(deliveryID: deliveryID)
+                        } else {
+                            await viewModel.resumeRun(deliveryID: deliveryID)
+                        }
                         inspectingRun = nil
                     }
                     : nil
@@ -203,6 +209,7 @@ struct ProjectAgentGroupChatView: View {
                 focusedTodoID: focusedTodoID,
                 wakeupStates: viewModel.todoWakeupStates,
                 onRetryWakeup: viewModel.retryTodoWakeup,
+                onOpenRequirement: openRequirement,
                 onInspectRun: { runID in
                     Task { inspectingRun = await viewModel.loadRun(runID) }
                 }
@@ -211,7 +218,7 @@ struct ProjectAgentGroupChatView: View {
             ContentUnavailableView {
                 Label("项目需求调研", systemImage: "list.clipboard.fill")
             } description: {
-                Text("团队发起的正式调研由 Local Agent Host 保存；提交后会恢复原团队 Todo 并继续整理方案。")
+                Text("查看团队发布的问卷、已提交的答案和待确认方案。")
             } actions: {
                 Button("打开需求调研") { model.selection = .requirementSurveys }
                     .buttonStyle(.borderedProminent)
@@ -556,6 +563,25 @@ struct ProjectAgentGroupChatView: View {
         )
     }
 
+    private func openRequirement(for todo: LocalAgentTodo) async {
+        guard let host = model.localAgentHost else { return }
+        let owner = viewModel.ownerUserID
+        let surveys = NativeLocalAgentRequirementSurveyClient(host: host)
+        do {
+            let candidates = try await surveys.list(
+                ownerUserID: owner, projectResourceID: viewModel.projectID, sourceTaskID: todo.id
+            )
+            for survey in candidates.sorted(by: { $0.status == .open && $1.status != .open }) {
+                guard let route = try await surveys.sourceTeamRoute(ownerUserID: owner, survey: survey),
+                      route.todoID == todo.id, route.roomID == todo.teamRoomID else { continue }
+                model.requestedRequirementSurvey = .init(ownerUserID: owner, surveyID: survey.id)
+                break
+            }
+            model.selection = .requirementSurveys
+        } catch {
+            viewModel.errorMessage = error.localizedDescription
+        }
+    }
 }
 
 extension AgentTeamSection {

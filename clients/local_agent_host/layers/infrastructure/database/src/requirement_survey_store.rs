@@ -22,9 +22,15 @@ pub(crate) async fn reject_resume_with_open_survey(
     run_id: &str,
 ) -> Result<(), ClientStorageError> {
     let survey_id: Option<String> = sqlx::query_scalar(
-        "SELECT survey_id FROM local_requirement_surveys \
-         WHERE source_run_id = ? AND status = 'open' \
-         ORDER BY created_at_unix_ms, survey_id LIMIT 1",
+        "SELECT survey.survey_id FROM local_requirement_surveys survey \
+         LEFT JOIN local_agent_tool_invocations invocation \
+           ON invocation.run_id = survey.source_run_id \
+          AND survey.survey_id = 'local-survey-' || invocation.invocation_id \
+          AND invocation.tool_name = 'requirement_survey_create' \
+          AND invocation.status = 'succeeded' \
+         WHERE survey.source_run_id = ? AND survey.status = 'open' \
+           AND json_extract(invocation.result_json, '$.run_state') IS NOT 'continuation_ready' \
+         ORDER BY survey.created_at_unix_ms, survey.survey_id LIMIT 1",
     )
     .bind(run_id)
     .fetch_optional(&mut *database)
@@ -167,6 +173,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         &self,
         owner_user_id: &str,
         project_resource_id: Option<&str>,
+        source_task_id: Option<&str>,
         status: Option<LocalRequirementSurveyStatus>,
         include_removed: bool,
         limit: u32,
@@ -175,6 +182,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             "{SURVEY_SELECT} WHERE owner_user_id = ? \
              AND (? OR removed_at_unix_ms IS NULL) \
              AND (? IS NULL OR project_resource_id = ?) \
+             AND (? IS NULL OR source_task_id = ?) \
              AND (? IS NULL OR status = ?) \
              ORDER BY updated_at_unix_ms DESC, survey_id DESC LIMIT ?"
         );
@@ -184,6 +192,8 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             .bind(include_removed)
             .bind(project_resource_id)
             .bind(project_resource_id)
+            .bind(source_task_id)
+            .bind(source_task_id)
             .bind(status)
             .bind(status)
             .bind(i64::from(limit))
@@ -313,26 +323,39 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             let plan_binding = serde_json::json!({
                 "source_survey_id": survey.survey_id,
             });
-            let resumed = sqlx::query(
-                "UPDATE local_agent_runs SET input_json = json_set(input_json, \
+            let publishes_only: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM local_agent_tool_invocations \
+                 WHERE run_id = ? AND 'local-survey-' || invocation_id = ? \
+                   AND tool_name = 'requirement_survey_create' AND status = 'succeeded' \
+                   AND json_extract(result_json, '$.run_state') = 'continuation_ready')",
+            )
+            .bind(&survey.source_run_id)
+            .bind(&survey.survey_id)
+            .fetch_one(&mut *database)
+            .await
+            .db()?;
+            if !publishes_only {
+                let resumed = sqlx::query(
+                    "UPDATE local_agent_runs SET input_json = json_set(input_json, \
                    '$.requirement_plan_binding', json(?)), \
                    status = 'continuation_ready', version = version + 1, \
                    continuation_input_json = ?, claim_token = NULL, claim_until_unix_ms = NULL, \
                    updated_at_unix_ms = ? \
                  WHERE run_id = ? AND owner_user_id = ? AND status = 'waiting_user'",
-            )
-            .bind(serde_json::to_string(&plan_binding)?)
-            .bind(serde_json::to_string(&continuation)?)
-            .bind(survey.updated_at_unix_ms)
-            .bind(&survey.source_run_id)
-            .bind(&survey.owner_user_id)
-            .execute(&mut *database)
-            .await
-            .db()?;
-            if resumed.rows_affected() != 1 {
-                return Err(ClientStorageError::Conflict(
-                    "the survey source Run must be waiting_user before resolution".to_string(),
-                ));
+                )
+                .bind(serde_json::to_string(&plan_binding)?)
+                .bind(serde_json::to_string(&continuation)?)
+                .bind(survey.updated_at_unix_ms)
+                .bind(&survey.source_run_id)
+                .bind(&survey.owner_user_id)
+                .execute(&mut *database)
+                .await
+                .db()?;
+                if resumed.rows_affected() != 1 {
+                    return Err(ClientStorageError::Conflict(
+                        "the survey source Run must be waiting_user before resolution".to_string(),
+                    ));
+                }
             }
             write_back_main_chat_survey_status(
                 &mut database,

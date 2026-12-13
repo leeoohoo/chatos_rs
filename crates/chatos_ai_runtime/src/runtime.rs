@@ -163,11 +163,17 @@ impl AiRuntime {
                     options.conversation_turn_id.clone(),
                     result,
                 );
-                input.message_id = options
-                    .record_options
-                    .tool_message_id_prefix
+                let record_options = &options.record_options;
+                input.message_id = record_options
+                    .tool_message_ids_by_call
                     .as_ref()
-                    .map(|prefix| format!("{prefix}:{index}"));
+                    .and_then(|ids| ids.get(&result.tool_call_id).cloned())
+                    .or_else(|| {
+                        record_options
+                            .tool_message_id_prefix
+                            .as_ref()
+                            .map(|prefix| format!("{prefix}:{index}"))
+                    });
                 input.metadata = options.record_options.tool_metadata.clone();
                 input.message_mode = options.record_options.tool_message_mode.clone();
                 input.message_source = options.record_options.tool_message_source.clone();

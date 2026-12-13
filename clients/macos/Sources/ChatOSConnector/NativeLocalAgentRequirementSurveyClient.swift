@@ -153,6 +153,7 @@ public struct NativeLocalAgentRequirementSurveyClient: Sendable {
     public func list(
         ownerUserID: String,
         projectResourceID: String? = nil,
+        sourceTaskID: String? = nil,
         status: LocalAgentHostRequirementSurveyStatus? = nil,
         limit: UInt32 = 200,
         includeRemoved: Bool = false
@@ -161,6 +162,7 @@ public struct NativeLocalAgentRequirementSurveyClient: Sendable {
             type: "list_requirement_surveys",
             ownerUserID: ownerUserID,
             projectResourceID: projectResourceID,
+            sourceTaskID: sourceTaskID,
             status: status,
             limit: limit,
             includeRemoved: includeRemoved ? true : nil
@@ -253,6 +255,7 @@ private struct ListCommand: Encodable, Sendable {
     let type: String
     let ownerUserID: String
     let projectResourceID: String?
+    let sourceTaskID: String?
     let status: LocalAgentHostRequirementSurveyStatus?
     let limit: UInt32
     let includeRemoved: Bool?
@@ -262,6 +265,7 @@ private struct ListCommand: Encodable, Sendable {
         case includeRemoved = "include_removed"
         case ownerUserID = "owner_user_id"
         case projectResourceID = "project_resource_id"
+        case sourceTaskID = "source_task_id"
     }
 }
 

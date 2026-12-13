@@ -51,7 +51,11 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     // Older builds persisted only the localized error. Recognize the exact pre-model
     // timeout shape for explicit retries of old, failed Todo notifications.
     var canRetryTodoWakeup: Bool {
-        guard context.lane == .manager, checkpoint.isBeforeFirstModelCall else { return false }
+        guard context.lane == .manager else { return false }
+        if checkpoint.contextFailure == .requiredTool {
+            return checkpoint.status == .paused && checkpoint.inFlightCallID == nil
+        }
+        guard checkpoint.isBeforeFirstModelCall else { return false }
         if checkpoint.contextFailure == .transientCompose {
             return checkpoint.status == .paused
                 || (checkpoint.status == .failed
@@ -81,6 +85,7 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
     public let committedPaths: [String]
     public let updatedAtUnixMs: Int64
     public let latestAuthorizedRetryAtUnixMs: Int64?
+    public let waitingForUser: Bool
 
     public init(
         todoID: String,
@@ -89,7 +94,8 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
         receiptCount: Int,
         committedPaths: [String],
         updatedAtUnixMs: Int64,
-        latestAuthorizedRetryAtUnixMs: Int64? = nil
+        latestAuthorizedRetryAtUnixMs: Int64? = nil,
+        waitingForUser: Bool = false
     ) {
         self.todoID = todoID
         self.runID = runID
@@ -98,6 +104,7 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
         self.committedPaths = committedPaths
         self.updatedAtUnixMs = updatedAtUnixMs
         self.latestAuthorizedRetryAtUnixMs = latestAuthorizedRetryAtUnixMs
+        self.waitingForUser = waitingForUser
     }
 }
 

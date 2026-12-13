@@ -212,20 +212,9 @@ async fn restore_recovered_batch_order(
     if invocations.len() <= 1 {
         return Ok(());
     }
-    let record_ids = (0..invocations.len())
-        .map(|index| format!("{prefix}:{index}"))
-        .collect::<Vec<_>>();
-    let recorded_calls: Vec<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT ids.key, json_extract(record.payload_json, '$.tool_call_id') \
-         FROM json_each(?) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
-         WHERE record.tenant_id = ? ORDER BY ids.key",
-    )
-    .bind(serde_json::to_string(&record_ids)?)
-    .bind(&run.owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
-    for (index, call_id) in recorded_calls {
+    for (index, _, call_id) in
+        legacy_memory_slots(connection, &run.owner_user_id, &prefix, invocations.len()).await?
+    {
         let index = index as usize;
         let position = call_id
             .as_deref()
@@ -242,6 +231,167 @@ async fn restore_recovered_batch_order(
         invocations[index..=index + position].rotate_right(1);
     }
     Ok(())
+}
+
+async fn legacy_memory_slots(
+    connection: &mut SqliteConnection,
+    tenant_id: &str,
+    prefix: &str,
+    count: usize,
+) -> Result<Vec<(i64, String, Option<String>)>, ClientStorageError> {
+    let record_ids = (0..count)
+        .map(|index| format!("{prefix}:{index}"))
+        .collect::<Vec<_>>();
+    sqlx::query_as(
+        "SELECT ids.key, record.record_id, json_extract(record.payload_json, '$.tool_call_id') \
+         FROM json_each(?) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
+         WHERE record.tenant_id = ? ORDER BY ids.key",
+    )
+    .bind(serde_json::to_string(&record_ids)?)
+    .bind(tenant_id)
+    .fetch_all(connection)
+    .await
+    .db()
+}
+
+/// Attach legacy keys to the claim delivered to the worker. Newly persisted
+/// results derive their keys from the call, independently of array position.
+pub(super) async fn bind_memory_records(
+    connection: &mut SqliteConnection,
+    run: &mut LocalAgentRunRecord,
+) -> Result<(), ClientStorageError> {
+    let Some(continuation) = run.continuation_input.as_mut() else {
+        return Ok(());
+    };
+    if continuation["type"].as_str() != Some("tool_results") {
+        return Ok(());
+    }
+    let (Some(batch), Some(invocations)) = (
+        continuation["batch_id"].as_str(),
+        continuation["invocations"].as_array(),
+    ) else {
+        return Ok(());
+    };
+    let prefix = format!("{}:tool:{batch}", run.run_id);
+    let slots =
+        legacy_memory_slots(connection, &run.owner_user_id, &prefix, invocations.len()).await?;
+    let calls = invocations
+        .iter()
+        .filter_map(|row| row["call_id"].as_str())
+        .collect::<HashSet<_>>();
+    let by_call: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = ? \
+           AND event_type = 'tool_batch_requested' AND json_extract(payload_json, '$.batch_id') = ? \
+           AND json_extract(payload_json, '$.memory_key_by_call') = 1)",
+    )
+    .bind(&run.run_id)
+    .bind(batch)
+    .fetch_one(connection)
+    .await
+    .db()?;
+    let mut ids = serde_json::Map::new();
+    let mut occupied = HashSet::new();
+    for (index, record_id, call_id) in slots {
+        let Some(call_id) = call_id.filter(|id| calls.contains(id.as_str())) else {
+            continue;
+        };
+        occupied.insert(index as usize);
+        ids.entry(call_id).or_insert(Value::String(record_id));
+    }
+    if !by_call {
+        // Successfully synced outbox rows can be pruned. Historical batches
+        // still use their original slot IDs even when those rows are gone.
+        let mut unbound = invocations
+            .iter()
+            .filter(|invocation| {
+                invocation["call_id"]
+                    .as_str()
+                    .is_some_and(|id| !ids.contains_key(id))
+            })
+            .collect::<Vec<_>>();
+        unbound.sort_unstable_by(|left, right| {
+            left["invocation_id"]
+                .as_str()
+                .cmp(&right["invocation_id"].as_str())
+        });
+        for (invocation, index) in unbound
+            .into_iter()
+            .zip((0..invocations.len()).filter(|index| !occupied.contains(index)))
+        {
+            if let Some(call_id) = invocation["call_id"].as_str() {
+                ids.insert(call_id.into(), Value::String(format!("{prefix}:{index}")));
+            }
+        }
+    }
+    continuation["legacy_memory_ids_by_call"] = Value::Object(ids);
+    Ok(())
+}
+
+pub(super) async fn repair_interrupted_memory_replay(
+    connection: &mut SqliteConnection,
+    run: &LocalAgentRunRecord,
+) -> Result<Option<Value>, ClientStorageError> {
+    let Some(continuation) = run.continuation_input.as_ref() else {
+        return Ok(None);
+    };
+    if continuation["recovered_from_durable_invocations"].as_bool() != Some(true) {
+        return Ok(None);
+    }
+    let (Some(batch), Some(invocations), Some(error)) = (
+        continuation["batch_id"].as_str(),
+        continuation["invocations"].as_array(),
+        run.terminal_outcome
+            .as_ref()
+            .and_then(|outcome| outcome["error"].as_str()),
+    ) else {
+        return Ok(None);
+    };
+    let Some(record) = error
+        .strip_prefix("storage conflict: Memory record id was reused with different content: ")
+        .and_then(|error| error.rsplit_once('/').map(|(_, record)| record))
+    else {
+        return Ok(None);
+    };
+    let prefix = format!("{}:tool:{batch}", run.run_id);
+    let Some(failed_index) = record
+        .strip_prefix(&prefix)
+        .and_then(|suffix| suffix.strip_prefix(':'))
+        .and_then(|index| index.parse::<usize>().ok())
+    else {
+        return Ok(None);
+    };
+    let stored =
+        legacy_memory_slots(connection, &run.owner_user_id, &prefix, invocations.len()).await?;
+    let Some((_, _, Some(saved_call))) = stored
+        .iter()
+        .find(|(index, id, _)| *index as usize == failed_index && id == record)
+    else {
+        return Ok(None);
+    };
+    if invocations
+        .get(failed_index)
+        .and_then(|item| item["call_id"].as_str())
+        == Some(saved_call)
+    {
+        return Ok(None);
+    }
+    let repaired = match recover_tool_results(connection, run).await {
+        Err(ClientStorageError::Conflict(_)) => return Ok(None),
+        result => result?,
+    };
+    Ok(repaired.filter(|repaired| {
+        repaired["invocations"]
+            .as_array()
+            .is_some_and(|invocations| {
+                invocations
+                    .iter()
+                    .all(|item| item["status"].as_str() == Some("succeeded"))
+                    && invocations
+                        .get(failed_index)
+                        .and_then(|item| item["call_id"].as_str())
+                        == Some(saved_call)
+            })
+    }))
 }
 
 fn latest_function_calls(checkpoint: &Value) -> Vec<(String, String)> {
@@ -525,6 +675,80 @@ mod tests {
         );
         assert_eq!(replay["guidance"][0]["message"], "plan confirmed");
         assert_eq!(replay["guidance"][1]["message"], "continue");
+
+        run.checkpoint = json!({"response":{"response_output_items":invocations.iter()
+            .map(|invocation| json!({
+                "type":"function_call","name":"todo_acceptance_update","call_id":invocation["call_id"]
+            })).collect::<Vec<_>>()}});
+        run.terminal_outcome = Some(json!({
+            "reason_code":"step_requires_review",
+            "error":format!(
+                "storage conflict: Memory record id was reused with different content: chatos/{}:tool:batch-1:1",
+                run.run_id
+            )
+        }));
+        drop(connection);
+        storage
+            .create_run(
+                &IdempotentCommand {
+                    command_id: "create-replay-recovery".into(),
+                    request_fingerprint: "create-replay-recovery".into(),
+                    persist_receipt: true,
+                },
+                &run,
+                "replay-created",
+            )
+            .await
+            .expect("persist paused run");
+        let mut connection = storage.pool.acquire().await.expect("connection");
+        sqlx::query("UPDATE local_agent_runs SET continuation_input_json=?, terminal_outcome_json=? WHERE run_id=?")
+            .bind(run.continuation_input.as_ref().unwrap().to_string())
+            .bind(run.terminal_outcome.as_ref().unwrap().to_string())
+            .bind(&run.run_id)
+            .execute(&mut *connection).await.expect("persist interrupted continuation");
+        sqlx::query("INSERT INTO local_conversations(conversation_id,owner_user_id,title,version,created_at_unix_ms,updated_at_unix_ms) VALUES ('conversation-1','user-1','Team Todo',1,1,1)")
+            .execute(&mut *connection).await.expect("original conversation");
+        sqlx::query(
+            "INSERT INTO local_conversation_turns(turn_id,conversation_id,user_message_id,run_id,status,created_at_unix_ms,updated_at_unix_ms) \
+             VALUES('turn-1','conversation-1','message-1',?,'failed',1,1)",
+        ).bind(&run.run_id).execute(&mut *connection).await.expect("failed turn");
+        for invocation in &invocations {
+            sqlx::query(
+                "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,result_json,version,created_at_unix_ms,updated_at_unix_ms) \
+                 VALUES(?,?,'batch-1',?,'todo_acceptance_update','{}',1,'succeeded',?,1,1,1)",
+            )
+            .bind(invocation["invocation_id"].as_str())
+            .bind(&run.run_id)
+            .bind(invocation["call_id"].as_str())
+            .bind(invocation["result"].to_string())
+            .execute(&mut *connection).await.expect("durable tool result");
+        }
+        assert_eq!(
+            crate::run_recovery_store::recover_expired_claims(&mut connection, "user-1", 5_000)
+                .await
+                .expect("auto recover confirmed replay"),
+            1
+        );
+        assert_eq!(
+            crate::run_recovery_store::recover_expired_claims(&mut connection, "user-1", 5_001)
+                .await
+                .expect("no duplicate recovery"),
+            0
+        );
+        let mut recovered = SqliteClientStorage::fetch_run_on(&mut connection, &run.run_id)
+            .await
+            .expect("read original run")
+            .expect("existing run");
+        assert_eq!(recovered.status, LocalAgentRunStatus::ContinuationReady);
+        bind_memory_records(&mut connection, &mut recovered)
+            .await
+            .expect("restore legacy identities");
+        let recovered = recovered.continuation_input.unwrap();
+        assert_eq!(
+            recovered["legacy_memory_ids_by_call"]["criterion-4"],
+            format!("{}:tool:batch-1:1", run.run_id)
+        );
+        assert_eq!(recovered["guidance"][0]["message"], "plan confirmed");
     }
 
     #[tokio::test]

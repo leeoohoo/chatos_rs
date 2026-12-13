@@ -56,7 +56,11 @@ struct NativeLocalAgentPlatformToolExecutor: NativeLocalAgentPlatformToolExecuti
     pluginInstallerTools = connector.map {
       NativeLocalAgentPluginInstallerToolExecutor(host: host, connector: $0)
     }
-    teamExecutorTools = agentGroupChatService.map(NativeLocalAgentTeamExecutorToolRouter.init)
+    teamExecutorTools = agentGroupChatService.map {
+      NativeLocalAgentTeamExecutorToolRouter(
+        service: $0, surveys: NativeLocalAgentRequirementSurveyClient(host: host)
+      )
+    }
   }
 
   func execute(

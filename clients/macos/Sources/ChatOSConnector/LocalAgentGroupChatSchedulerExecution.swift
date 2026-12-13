@@ -254,6 +254,7 @@ extension LocalAgentGroupChatScheduler {
 
         if let todo = executionTodo, let nativeExecutor {
             checkpoint.status = .running
+            checkpoint.waitingForUser = nil
             checkpoint.stopReason = nil
             try await session.record(
                 checkpoint: checkpoint,
@@ -297,8 +298,9 @@ extension LocalAgentGroupChatScheduler {
                     outcome: .completed,
                     detail: outcome.detail
                 )
-            case .suspended, .needsReview:
+            case .suspended, .needsReview, .waitingForUser:
                 checkpoint.status = outcome.state == .needsReview ? .needsReview : .paused
+                checkpoint.waitingForUser = outcome.state == .waitingForUser ? true : nil
                 checkpoint.stopReason = outcome.detail ?? "Rust Local Agent Host Run 已暂停。"
                 _ = try await session.finish(checkpoint: checkpoint)
                 return .init(
@@ -444,8 +446,12 @@ extension LocalAgentGroupChatScheduler {
         let disclosure: LocalAgentCommunicationToolDisclosure?
         let productSkillRouter: String
         if let savedVisibility = checkpoint.toolVisibility {
+            let wakeupRoom = delivery.triggerKind == .todoStatus
+                ? try await store.teamRoomForTodoWakeup(ownerUserID: ownerUserID, deliveryID: delivery.id)
+                : nil
             let session = try await LocalAgentCommunicationToolDisclosure(
-                registry: toolRegistry, chat: chatProvider, saved: savedVisibility
+                registry: toolRegistry, chat: chatProvider, saved: savedVisibility,
+                isReadyWakeup: wakeupRoom != nil
             )
             checkpoint.toolVisibility = try await session.restore()
             productSkillRouter = await session.directory()

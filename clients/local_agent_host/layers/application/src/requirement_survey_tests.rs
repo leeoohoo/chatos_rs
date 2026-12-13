@@ -232,6 +232,7 @@ async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
             HostCommand::ListRequirementSurveys(ListRequirementSurveysCommand {
                 owner_user_id: "user-1".to_string(),
                 project_resource_id: Some("project-1".to_string()),
+                source_task_id: None,
                 status: Some(LocalRequirementSurveyStatus::Open),
                 include_removed: false,
                 limit: 20,
@@ -270,6 +271,7 @@ async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
                 HostCommand::ListRequirementSurveys(ListRequirementSurveysCommand {
                     owner_user_id: "user-1".into(),
                     project_resource_id: Some("project-1".into()),
+                    source_task_id: None,
                     status: Some(LocalRequirementSurveyStatus::Open),
                     include_removed,
                     limit: 1,
@@ -450,6 +452,7 @@ async fn cancelling_a_run_removes_its_unanswerable_open_survey() {
             HostCommand::ListRequirementSurveys(ListRequirementSurveysCommand {
                 owner_user_id: "user-1".to_string(),
                 project_resource_id: Some("project-1".to_string()),
+                source_task_id: None,
                 status: None,
                 include_removed: false,
                 limit: 20,

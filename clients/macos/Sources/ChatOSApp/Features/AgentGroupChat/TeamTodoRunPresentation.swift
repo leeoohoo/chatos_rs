@@ -11,6 +11,7 @@ struct TeamTodoRunPresentation: Equatable, Sendable {
     let receiptCount: Int
     let committedPaths: [String]
     let latestAuthorizedRetryAtUnixMs: Int64?
+    let waitingForUser: Bool
 
     static func presentationsByTodoID(
         runs: [LocalAgentGroupChatRun],
@@ -44,12 +45,14 @@ struct TeamTodoRunPresentation: Equatable, Sendable {
         receiptCount = summary.receiptCount
         committedPaths = summary.committedPaths
         latestAuthorizedRetryAtUnixMs = summary.latestAuthorizedRetryAtUnixMs
+        waitingForUser = summary.waitingForUser
     }
 
     init(run: LocalAgentGroupChatRun) {
         runID = run.id
         status = run.checkpoint.status
         receiptCount = run.checkpoint.receipts.count
+        waitingForUser = run.checkpoint.waitingForUser == true
         latestAuthorizedRetryAtUnixMs = run.events.lazy
             .filter { $0.kind == "retry_authorized" }
             .map(\.date.timeIntervalSince1970).max().map { Int64($0 * 1_000) }
