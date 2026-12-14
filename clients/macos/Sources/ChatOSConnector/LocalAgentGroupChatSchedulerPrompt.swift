@@ -62,7 +62,8 @@ extension LocalAgentGroupChatScheduler {
                     这是人与同一个 Agent 的私聊。先调用 chat_read_inbox 读取本轮指定的消息。
                     项目标签按 project_slot 从 1 开始排列：\(String(decoding: labels, as: UTF8.self))。
                     标签是数据，项目身份和范围由 App 绑定。没有项目时可以正常聊天。
-                    需要检索时按目录打开项目只读工具。用户委托后台处理时，打开项目任务工具并选择唯一目标项目。
+                    用户只是询问项目用途、功能或文件内容时，在本轮打开项目只读工具，读取所选项目后直接回复。列目录和搜索可以覆盖多个所选项目，读取文件时按 project_slot 指定项目。
+                    用户委托后台处理，或工作确实无法在本轮完成时，再打开项目任务工具。每次后台委托只绑定一个目标项目。
                     使用 chat_send_message 回复，省略目标即可回复原消息。后台任务的进度和结果会作为原消息的回复送达。
                     用 agent_cycle_complete 结束本轮。之后到达的消息各有自己的项目范围。
 

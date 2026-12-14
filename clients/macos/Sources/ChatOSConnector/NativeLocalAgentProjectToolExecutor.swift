@@ -188,7 +188,13 @@ struct NativeLocalAgentTaskToolAuthorization: Sendable {
         guard pluginSelectionIDs.count == selectionIDs.count else {
             throw NativeLocalAgentPlatformToolError.invalidRunContext
         }
-        guard case let .array(rawSnapshots)? = options["plugin_release_snapshots"] else {
+        let rawSnapshots: [LocalAgentJSONValue]
+        switch options["plugin_release_snapshots"] {
+        case let .array(values):
+            rawSnapshots = values
+        case nil where pluginSelectionIDs.isEmpty:
+            rawSnapshots = []
+        default:
             throw NativeLocalAgentPlatformToolError.invalidRunContext
         }
         let snapshots = try rawSnapshots.map(NativeLocalAgentTaskPluginReleaseSnapshot.init(jsonValue:))
@@ -339,7 +345,12 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         guard detail.conversation.ownerUserID == ownerUserID else {
             throw NativeLocalAgentPlatformToolError.invalidRunContext
         }
-        let authorization = try NativeLocalAgentTaskToolAuthorization.resolve(input)
+        let authorization: NativeLocalAgentTaskToolAuthorization
+        do {
+            authorization = try NativeLocalAgentTaskToolAuthorization.resolve(input)
+        } catch NativeLocalAgentPlatformToolError.invalidRunContext {
+            throw NativeLocalAgentPlatformToolError.invalidTaskToolOptions
+        }
         let requirementPlan = try Self.requirementPlan(input)
         if detail.conversation.resource?.kind == .contact {
             let root = try await connector.taskExecutionConversationRoot(

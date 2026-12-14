@@ -218,6 +218,7 @@ impl CreateTaskGraphCommand {
                 "enabled_builtin_kinds",
                 "external_mcp_config_ids",
                 "plugin_hints",
+                "plugin_release_snapshots",
             ]
             .contains(&key.as_str())
         }) || options.get("requires_execution").and_then(Value::as_bool) != Some(true)
@@ -229,6 +230,9 @@ impl CreateTaskGraphCommand {
                         .and_then(Value::as_array)
                         .is_some_and(Vec::is_empty)
                 })
+            || options
+                .get("plugin_release_snapshots")
+                .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
             || !(1..=3).contains(&kinds.len())
             || !kinds
                 .iter()

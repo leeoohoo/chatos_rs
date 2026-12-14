@@ -560,10 +560,14 @@ public actor NativeLocalAgentPlatformToolWorker {
       return .succeeded(output)
     } catch {
       let summary = Self.safeErrorSummary(error)
-      let detail: LocalAgentJSONValue = .object([
+      var fields: [String: LocalAgentJSONValue] = [
         "tool_name": .string(claim.invocation.toolName),
         "phase": .string("native_platform_execution"),
-      ])
+      ]
+      if case .invalidTaskToolOptions? = error as? NativeLocalAgentPlatformToolError {
+        fields["error_code"] = .string("invalid_task_tool_options")
+      }
+      let detail: LocalAgentJSONValue = .object(fields)
       let knownPreEffectFailure =
         (error as? NativeLocalAgentPlatformToolError)?.isKnownPreEffectFailure == true
         || error is NativeLocalAgentPluginInstallerToolError
@@ -620,6 +624,7 @@ enum NativeLocalAgentPlatformToolError: LocalizedError, Equatable {
   case invalidArguments
   case invalidField(String)
   case invalidRunContext
+  case invalidTaskToolOptions
   case attachmentNotAuthorized
   case projectUnavailable
   case projectToolRejected(String)
@@ -635,6 +640,7 @@ enum NativeLocalAgentPlatformToolError: LocalizedError, Equatable {
     case .invalidArguments: "The local platform tool arguments are invalid."
     case .invalidField(let field): "The local platform tool field is invalid: \(field)."
     case .invalidRunContext: "The local platform tool Run context is invalid."
+    case .invalidTaskToolOptions: "The Task's saved tool configuration is invalid."
     case .attachmentNotAuthorized: "The attachment is not authorized for this conversation."
     case .projectUnavailable: "The project is unavailable for this conversation."
     case .projectToolRejected(let reason): reason
@@ -653,7 +659,7 @@ enum NativeLocalAgentPlatformToolError: LocalizedError, Equatable {
     switch self {
     case .projectToolFailed, .pluginInstallerFileOperationFailed:
       false
-    case .unsupportedTool, .invalidArguments, .invalidField, .invalidRunContext,
+    case .unsupportedTool, .invalidArguments, .invalidField, .invalidRunContext, .invalidTaskToolOptions,
          .attachmentNotAuthorized, .projectUnavailable, .projectToolRejected,
          .pluginInstallerRejected, .approvalRequired, .capabilityNotSelected:
       true

@@ -597,6 +597,9 @@ enum AgentGroupChatMigrations {
         if !hasColumn("progress_cursor", table: "local_agent_direct_task_dispatches") {
             try execute("ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN progress_cursor INTEGER NOT NULL DEFAULT 0")
         }
+        if !hasColumn("published_task_version", table: "local_agent_direct_task_dispatches") {
+            try execute("ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN published_task_version INTEGER")
+        }
         if !hasMigration(38) {
             try execute("""
                 CREATE TABLE IF NOT EXISTS local_agent_message_send_receipts (

@@ -18,10 +18,22 @@ impl LocalAgentRuntime {
         command: HostCommand,
     ) -> Result<HostResult, LocalAgentRuntimeError> {
         match command {
-            HostCommand::CreateTaskGraph(command)
-            | HostCommand::CreateDirectProjectTaskGraph(command) => Ok(HostResult::TaskGraph {
+            HostCommand::CreateTaskGraph(command) => Ok(HostResult::TaskGraph {
                 graph: self.create_task_graph(idempotency, command).await?,
             }),
+            HostCommand::CreateDirectProjectTaskGraph(mut command) => {
+                for task in &mut command.tasks {
+                    if let Some(options) = task.input["tool_options"].as_object_mut() {
+                        // Older clients omitted this empty field in durable private Task requests.
+                        options
+                            .entry("plugin_release_snapshots")
+                            .or_insert_with(|| serde_json::json!([]));
+                    }
+                }
+                Ok(HostResult::TaskGraph {
+                    graph: self.create_task_graph(idempotency, command).await?,
+                })
+            }
             HostCommand::ListTaskGraphs(command) => Ok(HostResult::TaskGraphs {
                 page: self.list_task_graphs(command).await?,
             }),

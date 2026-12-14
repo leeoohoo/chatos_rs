@@ -1,6 +1,7 @@
 import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
+import OSLog
 import SQLite3
 
 struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
@@ -9,6 +10,14 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let project: ProjectAgentMessageProject
     let signature: String
     let command: LocalAgentJSONValue
+}
+
+struct LocalAgentDirectTaskPublication: Sendable {
+    let request: LocalAgentDirectTaskRequest
+    let status: String?
+    let version: UInt64?
+    let progressCursor: Int64
+    let finished: Bool
 }
 
 extension SQLiteAgentGroupChatStore {
@@ -28,13 +37,25 @@ extension SQLiteAgentGroupChatStore {
         }.first
     }
 
-    func pendingDirectTasks(ownerUserID: String) throws -> [(LocalAgentDirectTaskRequest, String?, Int64)] {
-        try query("""
-            SELECT request_json, published_status, progress_cursor FROM local_agent_direct_task_dispatches
-            WHERE owner_user_id = ? AND finished = 0 ORDER BY graph_id
-            """, [.text(ownerUserID)]) { statement in
+    func pendingDirectTasks(
+        ownerUserID: String, includeFinished: Bool = false, changedGraphIDs: Set<String> = []
+    ) throws -> [LocalAgentDirectTaskPublication] {
+        let graphIDs = String(decoding: try JSONEncoder().encode(changedGraphIDs.sorted()), as: UTF8.self)
+        return try query("""
+            SELECT request_json, published_status, published_task_version, progress_cursor, finished
+            FROM local_agent_direct_task_dispatches
+            WHERE owner_user_id = ?
+              AND (finished = 0 OR ? = 1 OR graph_id IN (SELECT value FROM json_each(?)))
+            ORDER BY graph_id
+            """, [.text(ownerUserID), .integer(includeFinished ? 1 : 0), .text(graphIDs)]) { statement in
             let request = try JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8))
-            return (request, Self.optionalString(statement, 1), sqlite3_column_int64(statement, 2))
+            let rawVersion = sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 2)
+            return .init(
+                request: request, status: Self.optionalString(statement, 1),
+                version: rawVersion.flatMap(UInt64.init(exactly:)),
+                progressCursor: sqlite3_column_int64(statement, 3),
+                finished: sqlite3_column_int(statement, 4) != 0
+            )
         }
     }
 
@@ -45,17 +66,24 @@ extension SQLiteAgentGroupChatStore {
             """, [.integer(cursor), .text(ownerUserID), .text(graphID)])
     }
 
-    func recordDirectTaskPublication(ownerUserID: String, graphID: String, status: String, finished: Bool) throws {
+    func recordDirectTaskPublication(
+        ownerUserID: String, graphID: String, status: String, version: UInt64, finished: Bool
+    ) throws {
+        let version = Int64(clamping: version)
         try execute("""
-            UPDATE local_agent_direct_task_dispatches SET published_status = ?, finished = ?
-            WHERE owner_user_id = ? AND graph_id = ? AND finished = 0
-            """, [.text(status), .integer(finished ? 1 : 0), .text(ownerUserID), .text(graphID)])
+            UPDATE local_agent_direct_task_dispatches
+            SET published_status = ?, published_task_version = ?, finished = ?
+            WHERE owner_user_id = ? AND graph_id = ?
+              AND (published_task_version IS NULL OR published_task_version <= ?)
+            """, [.text(status), .integer(version), .integer(finished ? 1 : 0),
+                  .text(ownerUserID), .text(graphID), .integer(version)])
     }
 }
 
 /// The team-chat database keeps the durable source and delivery intent. The Host keeps the Task,
 /// execution state, locks and acceptance. The stable graph and publication IDs bridge the stores.
 public actor NativeLocalAgentDirectProjectTasks {
+    private static let logger = Logger(subsystem: "com.chatos.swift-client", category: "DirectProjectTasks")
     private let client: NativeLocalAgentTaskClient
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
@@ -102,6 +130,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                 return .failure("同一次工具调用不能更换任务或项目。")
             }
             _ = try await ensureGraph(saved)
+            await wakeWorker()
             return taskReceipt(project: project, graphID: graphID)
         }
 
@@ -133,6 +162,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             "enabled_builtin_kinds": .array(boundedCapabilities.map(LocalAgentJSONValue.string)),
             "external_mcp_config_ids": .array([]),
             "plugin_hints": .array([]),
+            "plugin_release_snapshots": .array([]),
         ])
         let input: LocalAgentJSONValue = .object([
             "objective": .string(objective),
@@ -169,6 +199,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
               saved.signature == signature else { return .failure("已有不同内容的任务使用了相同调用 ID。") }
         _ = try await ensureGraph(saved)
+        await wakeWorker()
         return taskReceipt(project: project, graphID: graphID)
     }
 
@@ -176,12 +207,14 @@ public actor NativeLocalAgentDirectProjectTasks {
         .init("已提交「\(project.name)」后台任务。进度和结果会回到这条私聊。\n任务编号：\(graphID)")
     }
 
-    private func ensureGraph(_ request: LocalAgentDirectTaskRequest) async throws -> LocalAgentTaskGraph {
+    private func ensureGraph(
+        _ request: LocalAgentDirectTaskRequest, createIfMissing: Bool = true
+    ) async throws -> LocalAgentTaskGraph {
         let owner = request.source.ownerUserID
         let graph: LocalAgentTaskGraph
         do {
             graph = try await client.graph(ownerUserID: owner, graphID: request.graphID)
-        } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
+        } catch NativeLocalAgentHostError.hostError("not_found", _, _) where createIfMissing {
             do {
                 graph = try await client.createGraph(request.command)
             } catch {
@@ -199,53 +232,142 @@ public actor NativeLocalAgentDirectProjectTasks {
               input["agent_direct_room_id"] == .string(request.source.roomID) else {
             throw NativeLocalAgentHostError.invalidResponse
         }
-        await wakeWorker()
         return graph
     }
 
-    public func drain(ownerUserID: String) async throws {
+    public func drain(
+        ownerUserID: String, reconcileFinished: Bool = false, startedRunIDs: Set<String> = []
+    ) async throws {
         guard drainingOwners.insert(ownerUserID).inserted else { return }
         defer { drainingOwners.remove(ownerUserID) }
         let store = try await groupChat.store()
-        for (request, publishedStatus, progressCursor) in try await store.pendingDirectTasks(ownerUserID: ownerUserID) {
+        var changedGraphIDs: Set<String> = []
+        for runID in startedRunIDs {
+            guard let run = try? await client.run(ownerUserID: ownerUserID, runID: runID),
+                  run.ownerEntityType == "task", run.ownerEntityID.hasPrefix("agent-direct-task-")
+            else { continue }
+            changedGraphIDs.insert("agent-direct-graph-" + run.ownerEntityID.dropFirst("agent-direct-task-".count))
+        }
+        let publications = try await store.pendingDirectTasks(
+            ownerUserID: ownerUserID, includeFinished: reconcileFinished, changedGraphIDs: changedGraphIDs
+        )
+        for publication in publications {
             try Task.checkCancellation()
             do {
-                let graph = try await ensureGraph(request)
-                let task = graph.tasks[0]
-                let finished = ["succeeded", "failed", "cancelled", "blocked"].contains(task.status)
-                if task.status == "running", task.status != publishedStatus {
-                    try await publish(request, status: "running", content: "**\(task.title) · 开始执行**", store: store)
-                    try await store.recordDirectTaskPublication(
-                        ownerUserID: ownerUserID, graphID: request.graphID, status: task.status, finished: false
-                    )
-                }
-                let latest = finished
-                    ? try await client.runs(ownerUserID: ownerUserID, taskID: task.taskID, limit: 1).first : nil
-                if let runID = task.activeRunID ?? latest?.runID {
-                    try await publishProgress(request, task: task, runID: runID, after: progressCursor, store: store)
-                }
-                guard finished, task.status != publishedStatus else { continue }
-                let status: String = switch task.status {
-                case "succeeded": "已完成"
-                case "failed": "执行失败"
-                case "cancelled": "已取消"
-                default: "需要处理阻塞"
-                }
-                let detail = latest?.terminalOutcome?.conversationDisplayText
-                let finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
-                let content = ["**\(task.title) · \(status)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
-                try await publish(request, status: task.status, content: content, store: store)
-                try await store.recordDirectTaskPublication(
-                    ownerUserID: ownerUserID, graphID: request.graphID, status: task.status, finished: finished
-                )
+                try await reconcile(publication, store: store)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // The durable intent remains pending for the next pass; an unavailable project
-                // or Host request must not prevent other project results from being delivered.
-                continue
+                Self.logger.error("Private Task reconciliation failed. graph=\(publication.request.graphID, privacy: .public) error_type=\(String(reflecting: type(of: error)), privacy: .public)")
             }
         }
+    }
+
+    private func reconcile(
+        _ publication: LocalAgentDirectTaskPublication, store: SQLiteAgentGroupChatStore
+    ) async throws {
+        let request = publication.request
+        let owner = request.source.ownerUserID
+        let graph = try await ensureGraph(request, createIfMissing: publication.status == nil)
+        let task = graph.tasks[0]
+        let finished = ["succeeded", "failed", "cancelled", "blocked"].contains(task.status)
+        let alreadyPublished = publication.status == task.status && publication.version == task.version
+        if finished && alreadyPublished { return }
+
+        if !finished {
+            if task.status == "running" && !alreadyPublished {
+                try await publish(
+                    request, status: "running-v\(task.version)", content: "**\(task.title) · 开始执行**", store: store
+                )
+            }
+            if !alreadyPublished {
+                try await store.recordDirectTaskPublication(
+                    ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version,
+                    finished: false
+                )
+            }
+            if let runID = task.activeRunID {
+                try await publishProgress(request, task: task, runID: runID, after: publication.progressCursor, store: store)
+            }
+            return
+        }
+
+        let runs = try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 2)
+        if task.status == "blocked", case let .object(input) = task.input,
+           case let .object(options)? = input["tool_options"], options["plugin_release_snapshots"] == nil,
+           options["enabled_builtin_kinds"] == .array([.string("CodeMaintainerRead")]),
+           options["plugin_hints"] == .array([]), options["external_mcp_config_ids"] == .array([]),
+           runs.count == 1, let run = runs.first, run.status == "succeeded",
+           try await wasBlockedByLegacyToolOptions(ownerUserID: owner, runID: run.runID) {
+            let retried = try await client.retry(
+                ownerUserID: owner, taskID: task.taskID, expectedVersion: task.version, retryInstruction: nil
+            )
+            if let reopened = retried.tasks.first(where: { $0.taskID == task.taskID }) {
+                try await store.recordDirectTaskPublication(
+                    ownerUserID: owner, graphID: request.graphID, status: reopened.status, version: reopened.version,
+                    finished: false
+                )
+            }
+            await wakeWorker()
+            return
+        }
+
+        // Legacy rows used a status-only receipt. Record its version without replaying
+        // the visible result when no subsequent attempt has been made.
+        if publication.finished, publication.version == nil, publication.status == task.status, runs.count < 2 {
+            try await store.recordDirectTaskPublication(
+                ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version, finished: true
+            )
+            return
+        }
+        if let runID = runs.first?.runID {
+            try await publishProgress(request, task: task, runID: runID, after: publication.progressCursor, store: store)
+        }
+        let label: String = switch task.status {
+        case "succeeded": "已完成"
+        case "failed": "执行失败"
+        case "cancelled": "已取消"
+        default: "需要处理阻塞"
+        }
+        let detail = runs.first?.terminalOutcome?.conversationDisplayText
+        let finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
+        let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
+        try await publish(request, status: "\(task.status)-v\(task.version)", content: content, store: store)
+        try await store.recordDirectTaskPublication(
+            ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version, finished: true
+        )
+    }
+
+    private func wasBlockedByLegacyToolOptions(ownerUserID: String, runID: String) async throws -> Bool {
+        let limit: UInt32 = 100
+        let page = try await client.events(
+            ownerUserID: ownerUserID, runID: runID, limit: limit, eventType: "tool_batch_completed"
+        )
+        guard page.events.count < Int(limit) else { return false }
+        var activationRejected = false
+        for event in page.events {
+            guard case let .object(payload)? = event.payload,
+                  case let .array(invocations)? = payload["invocations"] else { return false }
+            for invocation in invocations {
+                guard case let .object(tool) = invocation,
+                      case let .string(name)? = tool["tool_name"] else { return false }
+                switch name {
+                case "task_run_process_record_process", "task_run_process_report_outcome":
+                    guard tool["execution_route"] == .string("shared"), tool["status"] == .string("succeeded")
+                    else { return false }
+                case "agent_skill_activate", "capability_search", "list_dir":
+                    guard tool["execution_route"] == .string("platform"), tool["status"] == .string("failed")
+                    else { return false }
+                    if name == "list_dir", tool["error"] == .string("skill_activation_required") { continue }
+                    guard let legacyError = NativeLocalAgentPlatformToolError.invalidRunContext.errorDescription,
+                          tool["error"] == .string(legacyError) else { return false }
+                    if name == "agent_skill_activate" { activationRejected = true }
+                default:
+                    return false
+                }
+            }
+        }
+        return activationRejected
     }
 
     private func publishProgress(
@@ -283,7 +405,8 @@ public actor NativeLocalAgentDirectProjectTasks {
                 senderKind: .agent, senderID: source.agentID,
                 content: String(content.prefix(64_000)).trimmingCharacters(in: .whitespacesAndNewlines),
                 replyToMessageID: source.triggerMessageID, sourceRunID: source.runID,
-                causationID: "\(request.graphID)-\(status)", selectedProjects: [request.project]
+                causationID: "\(request.graphID)-\(status)", rootMessageID: source.rootMessageID,
+                selectedProjects: [request.project]
             )
         )
         await groupChat.publishChange(.init(ownerUserID: source.ownerUserID, roomID: source.roomID,

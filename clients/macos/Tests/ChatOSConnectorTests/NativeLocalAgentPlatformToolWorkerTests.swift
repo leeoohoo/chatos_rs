@@ -570,6 +570,22 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
     }
 
     func testTaskToolAuthorizationEnforcesSelectedCapabilities() throws {
+        let legacyOptions: [String: LocalAgentJSONValue] = [
+            "requires_execution": .bool(true), "enabled_builtin_kinds": .array([.string("CodeMaintainerRead")]),
+            "plugin_hints": .array([]), "external_mcp_config_ids": .array([]),
+        ]
+        let legacy = try NativeLocalAgentTaskToolAuthorization.resolve(["tool_options": .object(legacyOptions)])
+        XCTAssertTrue(legacy.allows("agent_skill_activate"))
+        XCTAssertTrue(legacy.allows("read_file"))
+        XCTAssertFalse(legacy.allows("commit_edit_session"))
+        var missingPluginSnapshot = legacyOptions
+        missingPluginSnapshot["plugin_hints"] = .array([.object([
+            "plugin_key": .string("browser"), "component_key": .string("browser-cdp-mcp"),
+        ])])
+        XCTAssertThrowsError(try NativeLocalAgentTaskToolAuthorization.resolve([
+            "tool_options": .object(missingPluginSnapshot),
+        ]))
+
         let readOnly = try NativeLocalAgentTaskToolAuthorization.resolve([
             "tool_options": .object([
                 "requires_execution": .bool(false),
