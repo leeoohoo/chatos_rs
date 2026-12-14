@@ -369,7 +369,12 @@ pub async fn compose_dry_run(
     };
     let response = context::compose_context(&state.pool, request)
         .await
-        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
+        .map_err(|error| match error {
+            memory_engine_sdk::ComposeContextError::RecallChanged => {
+                crate::api::context_api::compose_error(error)
+            }
+            memory_engine_sdk::ComposeContextError::Other(message) => (StatusCode::BAD_REQUEST, message),
+        })?;
     let mut selected = response
         .blocks
         .into_iter()

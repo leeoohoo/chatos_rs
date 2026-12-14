@@ -18,6 +18,8 @@ mod tests;
 
 use std::collections::BTreeMap;
 
+use memory_engine_sdk::ComposeContextError;
+
 use crate::db::Db;
 use crate::models::{
     ComposeContextMeta, ComposeContextPolicy, ComposeContextRequest, ComposeContextResponse,
@@ -34,7 +36,7 @@ use self::policy::{ResolvedComposeContextPolicy, CONTEXT_POLICY_REVISION};
 pub async fn compose_context(
     db: &Db,
     req: ComposeContextRequest,
-) -> Result<ComposeContextResponse, String> {
+) -> Result<ComposeContextResponse, ComposeContextError> {
     for _ in 0..2 {
         // Startup validates the lexical index and migrations before serving compose.
         let snapshot = threads::get_thread_with_recall_epoch(
@@ -53,7 +55,7 @@ pub async fn compose_context(
             return Ok(response);
         }
     }
-    Err("memory recall changed during compose; retry required".to_owned())
+    Err(ComposeContextError::RecallChanged)
 }
 
 async fn compose_context_snapshot(

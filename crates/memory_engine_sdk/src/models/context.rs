@@ -98,3 +98,30 @@ pub struct ComposeContextResponse {
     pub recent_records: Vec<EngineRecord>,
     pub meta: ComposeContextMeta,
 }
+
+pub const MEMORY_RECALL_CHANGED_CODE: &str = "memory_recall_changed";
+
+#[derive(Debug)]
+pub enum ComposeContextError {
+    RecallChanged,
+    Other(String),
+}
+
+impl From<String> for ComposeContextError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for ComposeContextError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RecallChanged => {
+                formatter.write_str("Memory recall changed during context composition")
+            }
+            Self::Other(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ComposeContextError {}

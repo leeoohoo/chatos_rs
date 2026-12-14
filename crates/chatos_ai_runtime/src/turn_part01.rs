@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -12,7 +13,7 @@ use super::{
     ContextualTurnRequest, RuntimeTurnSpec,
 };
 use crate::{
-    AiRuntime, AiRuntimeOptions, MemoryContextComposer, MemoryScope, ModelRequest,
+    AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, MemoryContextComposer, MemoryScope, ModelRequest,
     ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput,
 };
 
@@ -97,6 +98,64 @@ async fn memory_composer_mock(
     .with_runtime_context_assertion_provider(test_issuer());
     let scope = test_scope();
     (composer, scope, server)
+}
+
+#[tokio::test]
+async fn recall_version_changes_schedule_a_bounded_retry_before_model_io() {
+    let config = published_test_config(ModelRuntimeConfig::openai_compatible(
+        "http://127.0.0.1:1",
+        "not-used",
+        "gpt-test",
+        "openai",
+    ));
+    for (status, body) in [
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "memory recall changed during compose; retry required",
+        ),
+        (StatusCode::SERVICE_UNAVAILABLE, memory_engine_sdk::MEMORY_RECALL_CHANGED_CODE),
+        (StatusCode::INTERNAL_SERVER_ERROR, "a different memory backend failure"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/api/memory-engine/v1/context/compose",
+                post(move || async move { (status, body) }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let composer = MemoryContextComposer::new_direct(
+            format!("http://{address}"),
+            Duration::from_secs(1),
+            "task_execution",
+        )
+        .unwrap()
+        .with_runtime_context_assertion_provider(test_issuer());
+        let runner = super::ContextualTurnRunner::new(AiRuntime::default(), Some(composer));
+        let mut request = ContextualTurnRequest::for_user_text(
+            &config, AiRuntimeOptions::for_conversation("task-1"), "Read the current project",
+        )
+        .with_memory_scope(Some(test_scope()));
+        request.model_request.max_transient_retries = Some(1);
+        let first = runner.execute_once(request.clone(), 1, "initial", 1).await;
+        if body == "a different memory backend failure" {
+            assert!(first.err().expect("unrelated error").contains(body));
+        } else {
+            let AiSingleStepOutcome::Retry { retry_kind, next_model_attempt, backoff_ms, .. } =
+                first.expect("retry returned as a step outcome")
+            else {
+                panic!("expected a scheduled Memory retry");
+            };
+            assert_eq!(retry_kind, memory_engine_sdk::MEMORY_RECALL_CHANGED_CODE);
+            assert_eq!(next_model_attempt, 2);
+            assert!(backoff_ms > 0);
+            let final_attempt = runner.execute_once(request, 1, "retry", next_model_attempt)
+                .await.expect("failure returned as a step outcome");
+            assert!(matches!(final_attempt, AiSingleStepOutcome::Failed { .. }));
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]

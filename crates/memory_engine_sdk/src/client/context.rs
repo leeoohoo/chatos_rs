@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 
 use crate::models::{
-    ComposeContextRequest, ComposeContextResponse, MemoryRecallEpoch, MemoryReviewContext,
-    MemoryReviewFact, MemoryReviewReceipt, MemoryReviewRequest, MemoryReviewWriteRequest,
-    SdkComposeContextRequest,
+    ComposeContextError, ComposeContextRequest, ComposeContextResponse, MemoryRecallEpoch,
+    MemoryReviewContext, MemoryReviewFact, MemoryReviewReceipt, MemoryReviewRequest,
+    MemoryReviewWriteRequest, SdkComposeContextRequest, MEMORY_RECALL_CHANGED_CODE,
 };
 
+use super::transport::RequestError;
 use super::{require_direct_source_id, AuthMode, MemoryEngineClient};
 
 impl MemoryEngineClient {
@@ -60,7 +61,16 @@ impl MemoryEngineClient {
         &self,
         req: &SdkComposeContextRequest,
     ) -> Result<ComposeContextResponse, String> {
-        match &self.auth {
+        self.compose_context_checked(req)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn compose_context_checked(
+        &self,
+        req: &SdkComposeContextRequest,
+    ) -> Result<ComposeContextResponse, ComposeContextError> {
+        let result = match &self.auth {
             AuthMode::Direct { source_id } => {
                 let source_id = require_direct_source_id(source_id, "compose_context")?;
                 let direct = ComposeContextRequest {
@@ -75,13 +85,24 @@ impl MemoryEngineClient {
                     runtime_context_assertion: req.runtime_context_assertion.clone(),
                     policy: req.policy.clone(),
                 };
-                self.send_json(Method::POST, "/context/compose", Some(&direct))
+                self.send_json_checked(Method::POST, "/context/compose", Some(&direct))
                     .await
             }
             AuthMode::SystemKey { .. } => {
-                self.send_json(Method::POST, "/sdk/context/compose", Some(req))
+                self.send_json_checked(Method::POST, "/sdk/context/compose", Some(req))
                     .await
             }
-        }
+        };
+        result.map_err(|error| match error {
+            RequestError::Http { status, ref detail, .. }
+                if (status == StatusCode::SERVICE_UNAVAILABLE
+                    && detail.trim() == MEMORY_RECALL_CHANGED_CODE)
+                    || (status == StatusCode::INTERNAL_SERVER_ERROR
+                        && detail.trim() == "memory recall changed during compose; retry required") =>
+            {
+                ComposeContextError::RecallChanged
+            }
+            error => error.to_string().into(),
+        })
     }
 }

@@ -11,7 +11,7 @@ use crate::services::context;
 use crate::state::AppState;
 
 use super::auth::SdkAuthContext;
-use super::internal_error;
+use crate::api::context_api::compose_error;
 use super::requests::SdkComposeContextRequest;
 
 pub async fn recall_epoch(
@@ -79,7 +79,7 @@ pub async fn compose_context(
     };
     let mut response = context::compose_context(&state.pool, direct)
         .await
-        .map_err(internal_error)?;
+        .map_err(compose_error)?;
     response.meta.estimator_id = capability.protocol_overhead_estimator_id.clone();
     response.meta.tokenizer_id = capability.tokenizer_id.clone();
     state.runtime_stats.record_compose_context(&response);

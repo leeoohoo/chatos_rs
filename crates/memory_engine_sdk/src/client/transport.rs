@@ -22,6 +22,29 @@ const CONNECT_RETRY_DELAYS: [Duration; 3] = [
 ];
 const REFRESH_RESPONSE_LIMIT_BYTES: usize = 64 * 1024;
 
+pub(super) enum RequestError {
+    Http {
+        status: StatusCode,
+        detail: String,
+        message: String,
+    },
+    Other(String),
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http { message, .. } | Self::Other(message) => formatter.write_str(message),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct RefreshAccessTokenResponse {
     #[serde(alias = "access_token")]
@@ -103,6 +126,7 @@ impl MemoryEngineClient {
             retry_request_errors,
         )
         .await
+        .map_err(|error| error.to_string())
     }
 
     pub(super) async fn send_json<T, B>(
@@ -111,6 +135,21 @@ impl MemoryEngineClient {
         path: &str,
         body: Option<&B>,
     ) -> Result<T, String>
+    where
+        T: DeserializeOwned,
+        B: Serialize + ?Sized,
+    {
+        self.send_json_checked(method, path, body)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) async fn send_json_checked<T, B>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<T, RequestError>
     where
         T: DeserializeOwned,
         B: Serialize + ?Sized,
@@ -126,7 +165,7 @@ impl MemoryEngineClient {
         path: &str,
         body: Option<&B>,
         retry_request_errors: bool,
-    ) -> Result<T, String>
+    ) -> Result<T, RequestError>
     where
         T: DeserializeOwned,
         B: Serialize + ?Sized,
@@ -163,7 +202,8 @@ impl MemoryEngineClient {
                             method_label.as_str(),
                             url,
                             err,
-                        ));
+                        )
+                        .into());
                     }
                 }
             };
@@ -183,17 +223,16 @@ impl MemoryEngineClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "status={} method={} url={} detail={}",
+            let detail = truncate_detail(body.as_str(), 4096);
+            return Err(RequestError::Http {
                 status,
-                method_label,
-                url,
-                truncate_detail(body.as_str(), 4096)
-            ));
+                message: format!("status={status} method={method_label} url={url} detail={detail}"),
+                detail,
+            });
         }
         resp.json::<T>()
             .await
-            .map_err(|err| format_reqwest_error("decode_json", method_label.as_str(), url, err))
+            .map_err(|err| format_reqwest_error("decode_json", method_label.as_str(), url, err).into())
     }
 
     pub(super) async fn delete_with_query(

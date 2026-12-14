@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+use memory_engine_sdk::{ComposeContextError, MEMORY_RECALL_CHANGED_CODE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::memory_context::{MemoryContextComposer, MemoryScope};
 use crate::runtime::{AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleStepRequest};
-use crate::traits::{ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput};
+use crate::traits::{
+    ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput,
+    DEFAULT_MODEL_REQUEST_MAX_RETRIES,
+};
 
 #[path = "turn_budget.rs"]
 mod budget;
@@ -109,7 +113,7 @@ impl ContextualTurnRunner {
         if !include_memory {
             memory_scope = None;
         }
-        let contextual_input = build_contextual_input(
+        let contextual_input = match build_contextual_input_checked(
             self.memory_composer.as_ref(),
             memory_scope.as_ref(),
             prefixed_input_items.as_slice(),
@@ -117,7 +121,29 @@ impl ContextualTurnRunner {
             model_request.input.clone(),
             runtime_options.conversation_turn_id.as_deref(),
         )
-        .await?;
+        .await
+        {
+            Ok(input) => input,
+            Err(ComposeContextError::RecallChanged) => {
+                let retries = model_request
+                    .max_transient_retries
+                    .unwrap_or(DEFAULT_MODEL_REQUEST_MAX_RETRIES);
+                let error = "Memory 上下文在读取期间更新，需要重新读取。".to_string();
+                return Ok(if model_attempt.saturating_sub(1) < retries {
+                    AiSingleStepOutcome::Retry {
+                        error,
+                        retry_kind: MEMORY_RECALL_CHANGED_CODE.to_string(),
+                        next_model_attempt: model_attempt.saturating_add(1),
+                        backoff_ms: crate::error_policy::transient_retry_backoff_ms(
+                            MEMORY_RECALL_CHANGED_CODE, model_attempt,
+                        ),
+                    }
+                } else {
+                    AiSingleStepOutcome::Failed { error }
+                });
+            }
+            Err(ComposeContextError::Other(error)) => return Err(error),
+        };
         if let Some(user_record) = user_record {
             self.runtime.save_record(user_record).await?;
         }
@@ -309,6 +335,22 @@ pub async fn build_contextual_input(
     fallback_input: Value,
     excluded_memory_turn_id: Option<&str>,
 ) -> Result<Value, String> {
+    build_contextual_input_checked(
+        memory_composer, memory_scope, prefixed_input_items, current_input_items,
+        fallback_input, excluded_memory_turn_id,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+async fn build_contextual_input_checked(
+    memory_composer: Option<&MemoryContextComposer>,
+    memory_scope: Option<&MemoryScope>,
+    prefixed_input_items: &[Value],
+    current_input_items: &[Value],
+    fallback_input: Value,
+    excluded_memory_turn_id: Option<&str>,
+) -> Result<Value, ComposeContextError> {
     let current_items = if current_input_items.is_empty() {
         input_value_to_items(fallback_input)
     } else {
@@ -320,7 +362,7 @@ pub async fn build_contextual_input(
     }
     let memory_items = if let (Some(composer), Some(scope)) = (memory_composer, memory_scope) {
         composer
-            .compose_input_items_excluding_turn(scope, excluded_memory_turn_id, None)
+            .compose_input_items_checked(scope, excluded_memory_turn_id, None)
             .await?
     } else {
         Vec::new()

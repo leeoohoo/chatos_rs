@@ -20,8 +20,9 @@ pub use self::admin::{
 pub use self::common::ListResponse;
 use self::common::{default_active, default_pending};
 pub use self::context::{
-    ComposeContextBlock, ComposeContextMeta, ComposeContextPolicy, ComposeContextRequest,
-    ComposeContextResponse, ComposeTokenBudget, SdkComposeContextRequest,
+    ComposeContextBlock, ComposeContextError, ComposeContextMeta, ComposeContextPolicy,
+    ComposeContextRequest, ComposeContextResponse, ComposeTokenBudget, SdkComposeContextRequest,
+    MEMORY_RECALL_CHANGED_CODE,
 };
 pub use self::project_history::{
     ProjectHistoryAttachment, ProjectHistoryMessage, ProjectHistoryPage, ProjectHistoryQuery,

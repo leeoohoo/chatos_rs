@@ -9,6 +9,7 @@ mod token_estimator;
 
 #[cfg(feature = "client")]
 pub use self::client::{MemoryEngineClient, RunPendingRollupsOptions};
+pub use self::models::{ComposeContextError, MEMORY_RECALL_CHANGED_CODE};
 pub use self::models::{
     BatchSyncRecordsResponse, CompactTurnsResponse, ComposeContextBlock, ComposeContextMeta,
     ComposeContextPolicy, ComposeContextRequest, ComposeContextResponse, ComposeTokenBudget,

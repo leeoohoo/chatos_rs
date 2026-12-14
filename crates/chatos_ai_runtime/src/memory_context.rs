@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use memory_engine_sdk::{
-    ComposeContextMeta, ComposeContextPolicy, ComposeContextResponse, MemoryEngineClient,
-    RunThreadActiveSummaryResponse, RuntimeContextAssertionIssuer, SdkComposeContextRequest,
-    SdkUpsertThreadRequest,
+    ComposeContextError, ComposeContextMeta, ComposeContextPolicy, ComposeContextResponse,
+    MemoryEngineClient, RunThreadActiveSummaryResponse, RuntimeContextAssertionIssuer,
+    SdkComposeContextRequest, SdkUpsertThreadRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -212,9 +212,21 @@ impl MemoryContextComposer {
     }
 
     pub async fn compose(&self, scope: &MemoryScope) -> Result<ComposeContextResponse, String> {
+        self.compose_checked(scope)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn compose_checked(
+        &self,
+        scope: &MemoryScope,
+    ) -> Result<ComposeContextResponse, ComposeContextError> {
         let response = match self.compose_once(scope).await {
             Ok(response) => response,
-            Err(error) => return self.fallback_after_compose_error(scope, error).await,
+            Err(ComposeContextError::Other(error)) => {
+                return self.fallback_after_compose_error(scope, error).await.map_err(Into::into);
+            }
+            Err(error) => return Err(error),
         };
         self.start_background_compaction(scope, &response);
         self.store_resilient_cache(scope, &response).await;
@@ -312,11 +324,14 @@ impl MemoryContextComposer {
         }
     }
 
-    async fn compose_once(&self, scope: &MemoryScope) -> Result<ComposeContextResponse, String> {
+    async fn compose_once(
+        &self,
+        scope: &MemoryScope,
+    ) -> Result<ComposeContextResponse, ComposeContextError> {
         self.validate_scope_source(scope)?;
         let runtime_context_assertion = self.issue_assertion(scope, "compose").await?;
         self.client
-            .compose_context(&SdkComposeContextRequest {
+            .compose_context_checked(&SdkComposeContextRequest {
                 tenant_id: scope.tenant_id.clone(),
                 subject_id: scope.subject_id.clone(),
                 context_project_subject_id: scope.context_project_subject_id.clone(),
@@ -377,7 +392,18 @@ impl MemoryContextComposer {
         excluded_turn_id: Option<&str>,
         limits: Option<ToolResultModelBudgetLimits>,
     ) -> Result<Vec<Value>, String> {
-        let mut response = self.compose(scope).await?;
+        self.compose_input_items_checked(scope, excluded_turn_id, limits)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn compose_input_items_checked(
+        &self,
+        scope: &MemoryScope,
+        excluded_turn_id: Option<&str>,
+        limits: Option<ToolResultModelBudgetLimits>,
+    ) -> Result<Vec<Value>, ComposeContextError> {
+        let mut response = self.compose_checked(scope).await?;
         if let Some(excluded_turn_id) = excluded_turn_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
