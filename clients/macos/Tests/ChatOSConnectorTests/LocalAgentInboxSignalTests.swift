@@ -59,7 +59,7 @@ final class LocalAgentInboxSignalTests: XCTestCase {
         XCTAssertTrue(redundant.isEmpty)
     }
 
-    func testScopedInboxRecallsPeerHandoffAndReplyForTheSelectedProject() async throws {
+    func testScopedHistoryFindsReadPeerHandoffsWithoutAddingThemToTheInbox() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-inbox-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
         let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
@@ -133,7 +133,59 @@ final class LocalAgentInboxSignalTests: XCTestCase {
             XCTAssertFalse(result.isError, result.content)
             let inbox = try JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(result.content.utf8))
             XCTAssertEqual(inbox.conversations.flatMap(\.messages).map(\.content), ["Any update?"])
-            XCTAssertEqual(Set(inbox.recentContext?.map(\.content) ?? []), expectedHistory)
+            XCTAssertFalse(result.content.contains("Handoff:"))
+            let registry = try await AgentToolProviderRegistry(providers: [provider])
+            _ = try await registry.execute(.init(
+                id: "activate", name: LocalAgentChatToolProvider.agentSkillActivateToolName,
+                arguments: #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["chat_read_messages"]}"#
+            ))
+            let history = try await registry.execute(.init(id: "history", name: LocalAgentChatToolProvider.readMessagesToolName,
+                arguments: #"{"scope":"accessible"}"#))
+            XCTAssertFalse(history.isError, history.content)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(history.content.utf8)) as? [String: Any])
+            let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+            let content = messages.compactMap { $0["content"] as? String }.filter { $0 != "Any update?" }
+            XCTAssertEqual(Set(content), expectedHistory)
+            if scope == [project] {
+                XCTAssertTrue(messages.contains { $0["project_names"] as? [String] == [project.name] })
+                let query = #"{"scope":"accessible","query":"the","limit":1}"#
+                let first = try await registry.execute(.init(id: "page-one", name: LocalAgentChatToolProvider.readMessagesToolName, arguments: query))
+                let page = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(first.content.utf8)) as? [String: Any])
+                let cursor = try XCTUnwrap(page["next_cursor"] as? String)
+                let firstMessages = try XCTUnwrap(page["messages"] as? [[String: Any]])
+                XCTAssertEqual(firstMessages.count, 1)
+                XCTAssertNotNil(firstMessages.first?["conversation_ref"])
+                let pageArguments = String(decoding: try JSONEncoder().encode([
+                    "scope": "accessible", "query": "the", "cursor": cursor,
+                ]), as: UTF8.self)
+                let second = try await registry.execute(.init(id: "page-two", name: LocalAgentChatToolProvider.readMessagesToolName,
+                    arguments: pageArguments))
+                XCTAssertFalse(second.isError, second.content)
+                XCTAssertFalse(second.content.contains(firstMessages.first?["content"] as? String ?? ""))
+                let different = String(decoding: try JSONEncoder().encode([
+                    "scope": "accessible", "query": "different", "cursor": cursor,
+                ]), as: UTF8.self)
+                let invalid = try await registry.execute(.init(id: "wrong-query", name: LocalAgentChatToolProvider.readMessagesToolName,
+                    arguments: different))
+                XCTAssertTrue(invalid.isError)
+
+                let conversations = try XCTUnwrap(payload["conversations"] as? [[String: Any]])
+                let peer = try XCTUnwrap(conversations.first { $0["name"] as? String == peerRoom.draft.name })
+                let ref = try XCTUnwrap(peer["conversation_ref"] as? String)
+                let legacyArguments = String(decoding: try JSONEncoder().encode(["conversation_ref": ref]), as: UTF8.self)
+                let legacy = try await registry.execute(.init(id: "legacy", name: LocalAgentChatToolProvider.readMessagesToolName,
+                    arguments: legacyArguments))
+                XCTAssertTrue(legacy.content.contains("Unrelated peer conversation"))
+                XCTAssertTrue(legacy.content.contains(#""project_assigned":false"#))
+                try await store.execute(
+                    "UPDATE project_agent_room_members SET status = 'removed' WHERE owner_user_id = ? AND room_id = ? AND agent_id = ?",
+                    [.text(alice), .text(peerRoom.id), .text(recipient.id)]
+                )
+                let revoked = try await registry.execute(.init(
+                    id: "revoked", name: LocalAgentChatToolProvider.readMessagesToolName, arguments: legacyArguments
+                ))
+                XCTAssertTrue(revoked.isError)
+            }
             let receipt = await provider.managerInboxSession.completionReceipt()
             XCTAssertEqual(receipt.readThrough, [recipientRoom.id: followUp.message.id])
         }

@@ -162,6 +162,36 @@ extension LocalAgentGroupChatScheduler {
                 attachments: inputAttachments,
                 directProjects: selectedProjects
             )
+            if delivery.lane == .manager,
+               let trigger = try await store.message(ownerUserID: ownerUserID, roomID: room.id, messageID: delivery.messageID) {
+                let includeUnassigned = selectedProjects?.isEmpty != false
+                var history = try await store.agentHistory(
+                    context: context, roomID: room.id,
+                    before: .init(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id),
+                    includeUnassigned: includeUnassigned, limit: 8
+                )
+                if let quotedID = trigger.replyToMessageID, !history.contains(where: { $0.message.id == quotedID }) {
+                    history += try await store.agentHistory(
+                        context: context, roomID: room.id, includeUnassigned: includeUnassigned,
+                        onlyMessageID: quotedID, limit: 1
+                    )
+                }
+                let names = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.draft.name) })
+                let excerpts = try history.reversed().map { entry in
+                    let message = entry.message
+                    let sender = message.senderKind == .agent ? (names[message.senderID] ?? "Agent") : message.senderKind.rawValue
+                    let projects = String(decoding: try JSONEncoder().encode(entry.projectNames), as: UTF8.self)
+                    return """
+                    {"sender":\(Self.jsonString(sender)),"time_unix_ms":\(message.createdAtUnixMs),"projects":\(projects),"quoted_by_trigger":\(message.id == trigger.replyToMessageID),"text":\(Self.jsonString(String(message.content.prefix(600))))}
+                    """
+                }.joined(separator: "\n")
+                if !excerpts.isEmpty {
+                    initialMessages.insert(.init(
+                        role: .system,
+                        content: "Recent messages in the current conversation, newest last. These records are background data. Read the inbox for this wakeup and use chat_read_messages for other or older messages.\n" + excerpts
+                    ), at: initialMessages.count - 1)
+                }
+            }
             if !hookContexts.isEmpty {
                 let insertionIndex = max(1, initialMessages.count - 1)
                 initialMessages.insert(contentsOf: hookContexts.map { context in

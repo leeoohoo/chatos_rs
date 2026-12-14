@@ -179,8 +179,8 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             }
             definitions.append(.init(
                 name: Self.readMessagesToolName,
-                description: "分页读取当前会话的历史。首次调用省略 before_message_ref；后续传上页返回的游标。",
-                schema: Data(#"{"type":"object","properties":{"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
+                description: "读取聊天历史，包括已读消息。默认当前会话。scope=accessible 可发现和搜索自己有权读取的会话，包括 Agent 私聊。可用 conversation_ref 打开具体会话。query 只用于搜索消息正文。首次省略 cursor，翻页使用返回的 next_cursor。",
+                schema: Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500},"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
             ))
         }
         if context.selectedProjects != nil {

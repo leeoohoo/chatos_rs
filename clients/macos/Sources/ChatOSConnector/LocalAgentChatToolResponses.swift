@@ -87,6 +87,10 @@ extension LocalAgentChatToolProvider {
         let replyToMessageReference: String?
         let attachments: [AttachmentResponse]
         let createdAtUnixMs: Int64
+        let historyConversation: String?
+        let historyConversationReference: String?
+        let historyProjectAssigned: Bool?
+        let historyProjectNames: [String]?
 
         enum CodingKeys: String, CodingKey {
             case messageReference = "message_ref"
@@ -96,6 +100,10 @@ extension LocalAgentChatToolProvider {
             case replyToMessageReference = "reply_to_message_ref"
             case attachments
             case createdAtUnixMs = "created_at_unix_ms"
+            case historyConversation = "conversation"
+            case historyConversationReference = "conversation_ref"
+            case historyProjectAssigned = "project_assigned"
+            case historyProjectNames = "project_names"
         }
     }
 
@@ -104,12 +112,25 @@ extension LocalAgentChatToolProvider {
         let nextCursorReference: String?
         let hasMore: Bool
         let readThroughReference: String?
+        var nextCursor: String? = nil
+        var conversations: [HistoryConversation]? = nil
 
         enum CodingKeys: String, CodingKey {
-            case messages
+            case messages, conversations
+            case nextCursor = "next_cursor"
             case nextCursorReference = "next_before_message_ref"
             case hasMore = "has_more"
             case readThroughReference = "read_through_message_ref"
+        }
+    }
+
+    struct HistoryConversation: Encodable {
+        let name: String
+        let reference: String
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case reference = "conversation_ref"
         }
     }
 
@@ -118,11 +139,9 @@ extension LocalAgentChatToolProvider {
         let messageCount: Int
         let markedRead: Bool
         let hasMore: Bool?
-        let recentContext: [LocalAgentDirectHistoryMessage]?
 
         enum CodingKeys: String, CodingKey {
             case conversations
-            case recentContext = "recent_context"
             case messageCount = "message_count"
             case markedRead = "marked_read"
             case hasMore = "has_more"

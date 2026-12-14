@@ -905,3 +905,6 @@
 "正在自动重试读取聊天历史" = "Retrying conversation history";
 "重试打开聊天" = "Retry Opening Chat";
 "无法打开聊天" = "Unable to Open Chat";
+"暂时无法读取后台任务状态" = "Background Task Status Is Temporarily Unavailable";
+"后台任务" = "Background Tasks";
+"通讯与团队运行" = "Communication and Team Runs";

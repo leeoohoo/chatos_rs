@@ -29,6 +29,14 @@ actor LocalAgentRunReferenceVault {
         let messageID: String
     }
 
+    struct HistoryCursor: Codable, Sendable {
+        let roomID: String?
+        let query: String?
+        let includeUnassigned: Bool
+        let messageID: String
+        let createdAtUnixMs: Int64
+    }
+
     struct TodoAuthority: Codable, Sendable {
         let todoID: String
         let agentID: String
@@ -180,6 +188,14 @@ actor LocalAgentRunReferenceVault {
             kind: "conversation",
             as: StringAuthority.self
         )?.value
+    }
+
+    func historyCursorReference(_ cursor: HistoryCursor) -> String {
+        sealedReference(prefix: "history_", kind: "history", authority: cursor)
+    }
+
+    func historyCursor(reference: String) -> HistoryCursor? {
+        openedReference(reference, prefix: "history_", kind: "history", as: HistoryCursor.self)
     }
 
     func todoReference(todoID: String, agentID: String, teamRoomID: String) -> String {

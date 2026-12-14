@@ -12,6 +12,21 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let command: LocalAgentJSONValue
 }
 
+public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let roomID: String
+    public let sourceMessageID: String
+    public let projectName: String
+    public let title: String
+    public let taskStatus: String?
+    public let runStatus: String?
+    public let activity: PetActivity?
+
+    public var isTerminal: Bool {
+        taskStatus.map { ["succeeded", "failed", "cancelled", "blocked"].contains($0) } ?? false
+    }
+}
+
 struct LocalAgentDirectTaskPublication: Sendable {
     let request: LocalAgentDirectTaskRequest
     let status: String?
@@ -35,6 +50,25 @@ extension SQLiteAgentGroupChatStore {
             """, [.text(ownerUserID), .text(graphID)]) { statement in
             try JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8))
         }.first
+    }
+
+    func directTaskRequests(ownerUserID: String, agentID: String) throws -> [(LocalAgentDirectTaskRequest, Bool)] {
+        try query("""
+            SELECT dispatch.request_json, dispatch.published_status IS NOT NULL
+            FROM local_agent_direct_task_dispatches dispatch
+            JOIN project_agent_messages message
+              ON message.owner_user_id = dispatch.owner_user_id
+             AND message.id = json_extract(dispatch.request_json, '$.source.triggerMessageID')
+             AND message.room_id = json_extract(dispatch.request_json, '$.source.roomID')
+            WHERE dispatch.owner_user_id = ? AND json_extract(dispatch.request_json, '$.source.agentID') = ?
+            ORDER BY dispatch.finished ASC, message.created_at_unix_ms DESC, dispatch.graph_id DESC
+            LIMIT 30
+            """, [.text(ownerUserID), .text(agentID)]) { statement in
+                let request = try JSONDecoder().decode(
+                    LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8)
+                )
+                return (request, sqlite3_column_int(statement, 1) != 0)
+            }
     }
 
     func pendingDirectTasks(
@@ -198,9 +232,70 @@ public actor NativeLocalAgentDirectProjectTasks {
         try await store.saveDirectTaskRequest(request)
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
               saved.signature == signature else { return .failure("已有不同内容的任务使用了相同调用 ID。") }
+        await groupChat.publishChange(.init(
+            ownerUserID: context.ownerUserID, roomID: context.roomID, agentID: context.agentID, kind: .roomUpdated
+        ))
         _ = try await ensureGraph(saved)
         await wakeWorker()
         return taskReceipt(project: project, graphID: graphID)
+    }
+
+    public func activity(ownerUserID: String, agentID: String) async throws -> [LocalAgentDirectTaskActivity] {
+        let store = try await groupChat.store()
+        let requests = try await store.directTaskRequests(ownerUserID: ownerUserID, agentID: agentID)
+        var activities: [LocalAgentDirectTaskActivity] = []
+        for (request, published) in requests {
+            try Task.checkCancellation()
+            let graph: LocalAgentTaskGraph
+            do {
+                graph = try await ensureGraph(request, createIfMissing: false)
+            } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
+                guard !published, case let .object(command) = request.command,
+                      case let .array(tasks)? = command["tasks"], case let .object(task)? = tasks.first,
+                      case let .string(title)? = task["title"] else { continue }
+                activities.append(.init(
+                    id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
+                    projectName: request.project.name, title: title, taskStatus: nil, runStatus: nil, activity: nil
+                ))
+                continue
+            }
+            let task = graph.tasks[0]
+            let run: LocalAgentRunRecord?
+            if let runID = task.activeRunID {
+                run = try await client.run(ownerUserID: ownerUserID, runID: runID)
+            } else if ["succeeded", "failed", "cancelled", "blocked"].contains(task.status) {
+                run = try await client.runs(ownerUserID: ownerUserID, taskID: task.taskID, limit: 1).first
+            } else {
+                run = nil
+            }
+            if let run, run.ownerUserID != ownerUserID || run.ownerEntityType != "task" || run.ownerEntityID != task.taskID {
+                throw NativeLocalAgentHostError.invalidResponse
+            }
+
+            let presentation: PetActivity
+            if let run {
+                presentation = await NativeLocalAgentPetActivityService.activity(for: run, taskClient: client)
+            } else {
+                let conversationID: String?
+                if case let .object(input) = task.input, case let .string(id)? = input["source_conversation_id"] {
+                    conversationID = id
+                } else {
+                    conversationID = nil
+                }
+                presentation = .init(
+                    id: "local-task:\(task.taskID)", source: .taskExecution, kind: .working,
+                    title: task.title, detail: task.resultSummary,
+                    route: .init(conversationID: conversationID, taskID: task.taskID),
+                    updatedAt: Date(timeIntervalSince1970: Double(task.updatedAtUnixMs) / 1_000)
+                )
+            }
+            activities.append(.init(
+                id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
+                projectName: request.project.name, title: task.title, taskStatus: task.status,
+                runStatus: run?.status, activity: presentation
+            ))
+        }
+        return activities
     }
 
     private func taskReceipt(project: ProjectAgentMessageProject, graphID: String) -> AgentToolOutcome {
@@ -229,7 +324,9 @@ public actor NativeLocalAgentDirectProjectTasks {
               graph.sourceEntityType == "agent_direct_message", graph.sourceEntityID == request.source.triggerMessageID,
               graph.tasks.count == 1, case let .object(input) = graph.tasks[0].input,
               input["project_id"] == .string(request.project.id),
-              input["agent_direct_room_id"] == .string(request.source.roomID) else {
+              input["agent_direct_room_id"] == .string(request.source.roomID),
+              input["agent_direct_message_id"] == .string(request.source.triggerMessageID),
+              input["agent_id"] == .string(request.source.agentID) else {
             throw NativeLocalAgentHostError.invalidResponse
         }
         return graph

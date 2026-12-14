@@ -265,6 +265,17 @@ extension LocalAgentDirectProjectCommunicationTests {
         _ = try await registry.execute(call)
         let creates = await host.creates
         XCTAssertEqual(creates, 1)
+        let queued = try await taskService.activity(ownerUserID: "alice", agentID: profile.id)
+        XCTAssertEqual(queued.map(\.sourceMessageID), [posted.message.id])
+        XCTAssertEqual(queued.first?.taskStatus, "ready")
+        let otherAgent = try await taskService.activity(ownerUserID: "alice", agentID: "another-agent")
+        XCTAssertTrue(otherAgent.isEmpty)
+        await host.startRunning()
+        let running = try await taskService.activity(ownerUserID: "alice", agentID: profile.id)
+        XCTAssertEqual(running.first?.id, queued.first?.id)
+        XCTAssertEqual(running.first?.runStatus, "waiting_tool_result")
+        XCTAssertEqual(running.first?.activity?.detail, "正在执行本地工具")
+        XCTAssertEqual(running.first?.activity?.route.runID, "task-run")
         await host.finish()
         let switched = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
             senderKind: .human, senderID: "alice", content: "Back to Alpha", selectedProjects: [selected[0]]
@@ -274,6 +285,10 @@ extension LocalAgentDirectProjectCommunicationTests {
         )
         try await recovered.drain(ownerUserID: "alice")
         try await recovered.drain(ownerUserID: "alice")
+        let afterRestart = try await recovered.activity(ownerUserID: "alice", agentID: profile.id)
+        XCTAssertEqual(afterRestart.first?.id, queued.first?.id)
+        XCTAssertEqual(afterRestart.first?.taskStatus, "succeeded")
+        XCTAssertEqual(afterRestart.first?.activity?.route.taskID, queued.first?.activity?.route.taskID)
         let transcript = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
         let result = try XCTUnwrap(transcript.first { $0.content.contains("Verified in Beta") })
         let progress = try XCTUnwrap(transcript.first { $0.content.contains("Read Beta file") })
@@ -430,9 +445,18 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
     func start(ownerUserID: String) async throws {}
     func stop() async {}
 
+    func startRunning() {
+        guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
+        tasks[0]["status"] = "running"
+        tasks[0]["active_run_id"] = "task-run"
+        graph["tasks"] = tasks
+        self.graph = graph
+    }
+
     func finish(summary: String = "Verified in Beta", version: UInt64 = 3) {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         tasks[0]["status"] = "succeeded"
+        tasks[0].removeValue(forKey: "active_run_id")
         tasks[0]["result_summary"] = summary
         tasks[0]["version"] = version
         graph["status"] = "succeeded"
@@ -484,6 +508,15 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
             ]
             graph = saved
             result = ["type": "task_graph", "graph": saved]
+        case "get_run":
+            let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
+            let task = try XCTUnwrap(tasks.first)
+            result = ["type": "run", "run": [
+                "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",
+                "owner_entity_id": task["task_id"] as? String ?? "", "profile_key": "task_execution",
+                "capability_policy_revision": "cap", "input": task["input"] ?? [:], "version": 1,
+                "status": "waiting_tool_result", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
+            ]]
         case "get_task_runs":
             result = ["type": "task_runs", "task_id": input["task_id"] as? String ?? "", "runs": [[
                 "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",

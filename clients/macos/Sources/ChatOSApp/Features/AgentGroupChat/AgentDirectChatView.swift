@@ -7,6 +7,7 @@ struct AgentDirectChatView: View {
     @State private var reviewingMemory = false
     @State private var choosingProjects = false
     private let ownerUserID: String
+    private let directTasks: [LocalAgentDirectTaskActivity]
 
     init(
         ownerUserID: String,
@@ -14,9 +15,11 @@ struct AgentDirectChatView: View {
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
-        projectsService: NativeLocalProjectsService
+        projectsService: NativeLocalProjectsService,
+        directTasks: [LocalAgentDirectTaskActivity] = []
     ) {
         self.ownerUserID = ownerUserID
+        self.directTasks = directTasks.filter { $0.roomID == conversationID }
         _viewModel = StateObject(wrappedValue: AgentDirectChatViewModel(
             ownerUserID: ownerUserID,
             conversationID: conversationID,
@@ -36,6 +39,14 @@ struct AgentDirectChatView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 transcript
+            }
+            let displayedMessageIDs = Set(viewModel.messages.map(\.id))
+            ForEach(directTasks.filter { !$0.isTerminal && !displayedMessageIDs.contains($0.sourceMessageID) }) { task in
+                AgentDirectTaskActivityCard(task: task)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 4)
             }
             if let errorMessage = viewModel.presentedErrorMessage {
                 Divider()
@@ -145,7 +156,14 @@ struct AgentDirectChatView: View {
                 Group {
                     switch item {
                     case let .message(message):
-                        messageRow(message)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            messageRow(message)
+                            ForEach(directTasks.filter { $0.sourceMessageID == message.id }) { task in
+                                AgentDirectTaskActivityCard(task: task)
+                                    .frame(maxWidth: 520)
+                                    .padding(.trailing, AgentAvatarMetrics.message + 12)
+                            }
+                        }
                     case let .agentProposal(proposal):
                         agentProposalCard(proposal)
                     case let .teamProposal(proposal):

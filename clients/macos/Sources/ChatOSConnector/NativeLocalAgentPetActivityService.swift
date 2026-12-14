@@ -78,10 +78,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             .prefix(max(1, limit))
         var activities: [PetActivity] = []
         for run in runs {
-            let modelPhase = run.status == "model_running"
-                ? await latestModelPhase(ownerUserID: ownerUserID, run: run)
-                : nil
-            activities.append(Self.activity(run, survey: surveysByRun[run.runID], modelPhase: modelPhase))
+            activities.append(await Self.activity(for: run, survey: surveysByRun[run.runID], taskClient: taskClient))
         }
         return activities.filter {
             !dismissalStore.contains(ownerUserID: ownerUserID, activity: $0)
@@ -142,12 +139,11 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         ownerUserID
     }
 
-    private func latestModelPhase(
-        ownerUserID: String,
-        run: LocalAgentRunRecord
+    private static func latestModelPhase(
+        run: LocalAgentRunRecord, taskClient: NativeLocalAgentTaskClient
     ) async -> (detail: String, since: Date)? {
         guard let page = try? await taskClient.events(
-            ownerUserID: ownerUserID,
+            ownerUserID: run.ownerUserID,
             runID: run.runID,
             limit: 8,
             eventType: "model_transport_phase",
@@ -183,6 +179,15 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         case "request_started": return ("等待模型响应", latest.since)
         default: return nil
         }
+    }
+
+    static func activity(
+        for run: LocalAgentRunRecord,
+        survey: LocalAgentHostRequirementSurvey? = nil,
+        taskClient: NativeLocalAgentTaskClient
+    ) async -> PetActivity {
+        let phase = run.status == "model_running" ? await latestModelPhase(run: run, taskClient: taskClient) : nil
+        return activity(run, survey: survey, modelPhase: phase)
     }
 
     private static func activity(

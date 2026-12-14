@@ -8,64 +8,101 @@ extension LocalAgentChatToolProvider {
 
     func readMessages(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
-        let roomID: String
-        if let reference = try Self.optionalString(arguments, key: "conversation_ref") {
-            guard let selectedRoom = await references.roomID(conversationReference: reference),
-                  context.selectedProjects == nil || selectedRoom == context.roomID,
-                  try await store.listMembers(ownerUserID: context.ownerUserID, roomID: selectedRoom)
-                    .contains(where: { $0.status == .active && $0.agentID == context.agentID }) else {
-                return .failure("当前会话引用不可用。")
-            }
-            roomID = selectedRoom
-        } else {
-            roomID = context.roomID
+        guard let store = store as? SQLiteAgentGroupChatStore else {
+            return .failure("聊天历史暂时不可用。")
         }
-        let beforeReference = try Self.optionalString(arguments, key: "before_message_ref")
-        let beforeMessageID: String?
-        if let beforeReference {
-            guard let authority = await references.messageAuthority(reference: beforeReference),
-                  authority.roomID == roomID else {
-                return Self.structuredFailure(
-                    code: "invalid_message_ref",
-                    field: "before_message_ref",
-                    message: "消息游标无效或已经过期，请从最近一页重新读取。",
-                    retryable: true,
-                    nextTool: Self.readMessagesToolName
-                )
+        let conversationRef = try Self.optionalString(arguments, key: "conversation_ref")
+        let scope = try Self.optionalString(arguments, key: "scope")
+            ?? (conversationRef == nil ? "current" : "accessible")
+        guard ["current", "accessible"].contains(scope) else { throw AgentGroupChatError.invalidField("scope") }
+        let query = try Self.optionalString(arguments, key: "query")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let search = query.flatMap { $0.isEmpty ? nil : $0 }
+        let roomID: String?
+        if let conversationRef {
+            guard let id = await references.roomID(conversationReference: conversationRef),
+                  scope != "current" || id == context.roomID,
+                  try await store.canReadAgentHistory(context: context, roomID: id) else {
+                return .failure("当前会话引用不可用。请重新查询可读取的会话。")
             }
-            beforeMessageID = authority.messageID
+            roomID = id
         } else {
-            beforeMessageID = context.selectedProjects == nil ? nil : context.triggerMessageID
+            roomID = scope == "current" ? context.roomID : nil
         }
-        let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 50
-        let page = try await store.pageRecentMessages(
-            ownerUserID: context.ownerUserID,
-            roomID: roomID,
-            beforeMessageID: beforeMessageID,
-            limit: limit
+        let includeUnassigned = conversationRef != nil
+            || (roomID != nil && context.selectedProjects?.isEmpty == true)
+        let cursor = try Self.optionalString(arguments, key: "cursor")
+        let legacy = try Self.optionalString(arguments, key: "before_message_ref")
+        guard cursor == nil || legacy == nil else { throw AgentGroupChatError.invalidField("cursor") }
+        let before: AgentMessageRepository.Cursor?
+        if let cursor {
+            guard let position = await references.historyCursor(reference: cursor),
+                  position.roomID == roomID, position.query == search,
+                  position.includeUnassigned == includeUnassigned,
+                  try await store.canReadAgentHistory(context: context, roomID: roomID ?? context.roomID) else {
+                return Self.invalidHistoryCursor(field: "cursor")
+            }
+            before = .init(createdAtUnixMs: position.createdAtUnixMs, messageID: position.messageID)
+        } else if let legacy {
+            guard let roomID, let authority = await references.messageAuthority(reference: legacy),
+                  authority.roomID == roomID,
+                  let message = try await store.message(
+                    ownerUserID: context.ownerUserID, roomID: roomID, messageID: authority.messageID
+                  ) else { return Self.invalidHistoryCursor(field: "before_message_ref") }
+            before = .init(createdAtUnixMs: message.createdAtUnixMs, messageID: message.id)
+        } else if roomID == context.roomID, conversationRef == nil, context.selectedProjects != nil,
+                  let trigger = try await store.message(
+                    ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
+                  ) {
+            before = .init(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id)
+        } else {
+            before = nil
+        }
+        let limit = Int(try Self.optionalInteger(arguments, key: "limit") ?? 50)
+        guard (1...200).contains(limit) else { throw AgentGroupChatError.invalidField("limit") }
+        let page = try await store.agentHistory(
+            context: context, roomID: roomID, before: before, query: search,
+            includeUnassigned: includeUnassigned,
+            limit: limit + 1
         )
-        let profiles = try await store.listAgents(
-            ownerUserID: context.ownerUserID,
-            includeArchived: true
-        )
+        let profiles = try await store.listAgents(ownerUserID: context.ownerUserID, includeArchived: true)
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let entries = page.prefix(limit)
         var messages: [MessageResponse] = []
-        for message in page.messages {
-            messages.append(await messageResponse(message, profiles: profilesByID))
+        for entry in entries.reversed() {
+            messages.append(await messageResponse(entry.message, profiles: profilesByID, history: entry))
         }
-        let nextReference: String?
-        if page.hasMore, let messageID = page.nextCursorMessageID {
-            nextReference = await references.messageReference(
-                roomID: roomID,
-                messageID: messageID
-            )
-        } else { nextReference = nil }
-        return try Self.outcome(MessagePageResponse(
-            messages: messages,
-            nextCursorReference: nextReference,
-            hasMore: page.hasMore,
-            readThroughReference: nil
-        ))
+        let hasMore = page.count > limit
+        var nextCursor: String?
+        var legacyCursor: String?
+        if hasMore, let last = entries.last?.message {
+            nextCursor = await references.historyCursorReference(.init(
+                roomID: roomID, query: search, includeUnassigned: includeUnassigned,
+                messageID: last.id, createdAtUnixMs: last.createdAtUnixMs
+            ))
+            if roomID != nil {
+                legacyCursor = await references.messageReference(roomID: last.roomID, messageID: last.id)
+            }
+        }
+        var response = MessagePageResponse(
+            messages: messages, nextCursorReference: legacyCursor, hasMore: hasMore,
+            readThroughReference: nil, nextCursor: nextCursor
+        )
+        if roomID == nil, cursor == nil, search == nil || page.isEmpty {
+            var conversations: [HistoryConversation] = []
+            for room in try await store.agentHistoryConversations(context: context) {
+                conversations.append(.init(name: room.name, reference: await references.conversationReference(roomID: room.id)))
+            }
+            response.conversations = conversations
+        }
+        return try Self.outcome(response)
+    }
+
+    private static func invalidHistoryCursor(field: String) -> AgentToolOutcome {
+        structuredFailure(
+            code: "invalid_message_ref", field: field,
+            message: "消息游标无效、已过期或与当前查询不匹配，请从最近一页重新读取。",
+            retryable: true, nextTool: readMessagesToolName
+        )
     }
 
     func readAttachment(_ call: AgentToolCall) async throws -> AgentToolOutcome {
@@ -86,6 +123,13 @@ extension LocalAgentChatToolProvider {
                 retryable: true,
                 nextTool: Self.readMessagesToolName
             )
+        }
+        if let historyStore = store as? SQLiteAgentGroupChatStore {
+            let readable = try await historyStore.agentHistory(
+                context: context, roomID: messageAuthority.roomID, includeUnassigned: true,
+                onlyMessageID: messageAuthority.messageID, limit: 1
+            )
+            guard !readable.isEmpty else { return .failure("当前 Agent 无权读取这条消息的附件。") }
         }
         let messageID = messageAuthority.messageID
         let attachmentID = attachmentAuthority.attachmentID

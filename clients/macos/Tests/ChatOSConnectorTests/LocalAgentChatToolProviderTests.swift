@@ -1221,6 +1221,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         )
         let claimedValue = try await store.claimNextDelivery(
             ownerUserID: "alice",
+            roomID: direct.id,
             agentID: agent.id,
             nowUnixMs: anchor.message.createdAtUnixMs + 1
         )

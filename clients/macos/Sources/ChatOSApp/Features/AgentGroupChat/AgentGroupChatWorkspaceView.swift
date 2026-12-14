@@ -367,7 +367,7 @@ struct AgentGroupChatWorkspaceView: View {
                 agent: agent,
                 ownerUserID: ownerUserID,
                 skillLibrary: skillLibrary
-            ) {
+            ) { directTasks in
                 if let conversation = humanConversation(for: agent) {
                     AgentDirectChatView(
                         ownerUserID: ownerUserID,
@@ -375,7 +375,8 @@ struct AgentGroupChatWorkspaceView: View {
                         service: service,
                         scheduler: scheduler,
                         builderService: builderService,
-                        projectsService: model.localProjectsService
+                        projectsService: model.localProjectsService,
+                        directTasks: directTasks
                     )
                     .id(conversation.id)
                 } else if directChatLoadFailedAgentID == agent.id {

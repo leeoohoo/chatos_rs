@@ -20,7 +20,7 @@ struct AgentManagementView<Chat: View>: View {
     let agent: LocalAgentProfile
     let ownerUserID: String
     let skillLibrary: LocalAgentSkillLibrary
-    @ViewBuilder let chat: () -> Chat
+    @ViewBuilder let chat: ([LocalAgentDirectTaskActivity]) -> Chat
 
     private enum Tab: Hashable {
         case chat, activity, details
@@ -33,10 +33,13 @@ struct AgentManagementView<Chat: View>: View {
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
     @State private var agentPendingDeletion: LocalAgentProfile?
     @State private var expandedRunIDs: Set<UUID> = []
+    @State private var directTasks: [LocalAgentDirectTaskActivity] = []
+    @State private var taskStatusUnavailable = false
+    @State private var taskRefreshGeneration = 0
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            chat()
+            chat(directTasks)
                 .tabItem { Text("聊天") }
                 .tag(Tab.chat)
 
@@ -56,6 +59,7 @@ struct AgentManagementView<Chat: View>: View {
             .tag(Tab.details)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await observeDirectTasks() }
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
@@ -139,7 +143,10 @@ struct AgentManagementView<Chat: View>: View {
                         ProgressView().controlSize(.small)
                     }
                     Button("刷新", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.loadTriggerRuns() }
+                        Task {
+                            await viewModel.loadTriggerRuns()
+                            await reloadDirectTasks()
+                        }
                     }
                     .buttonStyle(.borderless)
                 }
@@ -159,7 +166,13 @@ struct AgentManagementView<Chat: View>: View {
                     )
                 }
 
-                if viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
+                if taskStatusUnavailable {
+                    Label("暂时无法读取后台任务状态", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if directTasks.isEmpty, viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
                     ContentUnavailableView(
                         "还没有运行记录",
                         systemImage: "bolt.horizontal.circle",
@@ -168,7 +181,16 @@ struct AgentManagementView<Chat: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if !directTasks.isEmpty {
+                                Text("后台任务").font(.headline)
+                                ForEach(directTasks) { task in
+                                    AgentDirectTaskActivityCard(task: task)
+                                }
+                            }
+                            if !directTasks.isEmpty, !viewModel.triggerRuns.isEmpty {
+                                Text("通讯与团队运行").font(.headline).padding(.top, 8)
+                            }
                             ForEach(viewModel.triggerRuns) { item in
                                 triggerRunCard(item)
                             }
@@ -181,6 +203,58 @@ struct AgentManagementView<Chat: View>: View {
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func observeDirectTasks() async {
+        guard model.directProjectTasks != nil else { return }
+        guard let eventHub = model.localAgentEventHub else {
+            await reloadDirectTasks()
+            return
+        }
+        let changes = await model.agentGroupChatService.changes(ownerUserID: ownerUserID)
+        let updates = await eventHub.updates()
+        let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(280)) {
+            await reloadDirectTasks()
+        }
+        let chatChanges = Task {
+            for await change in changes where change.kind == .roomUpdated && change.agentID == agent.id {
+                coalescer.signal()
+            }
+        }
+        defer {
+            chatChanges.cancel()
+            coalescer.cancel()
+        }
+        await reloadDirectTasks()
+        for await update in updates where update.ownerUserID == ownerUserID {
+            switch update.kind {
+            case .reconcile:
+                coalescer.signal()
+            case let .events(events):
+                let runIDs = Set(directTasks.compactMap { $0.activity?.route.runID })
+                if events.contains(where: {
+                    runIDs.contains($0.runID)
+                    || ["task_run_created", "task_graph_written_back", "task_state_reconciled"].contains($0.eventType)
+                }) {
+                    coalescer.signal()
+                }
+            }
+        }
+    }
+
+    private func reloadDirectTasks() async {
+        guard let service = model.directProjectTasks else { return }
+        taskRefreshGeneration += 1
+        let generation = taskRefreshGeneration
+        do {
+            let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id)
+            guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
+            directTasks = activities
+            taskStatusUnavailable = false
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled, taskRefreshGeneration == generation { taskStatusUnavailable = true }
         }
     }
 
