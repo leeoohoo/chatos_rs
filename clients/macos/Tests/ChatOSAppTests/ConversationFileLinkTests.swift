@@ -49,6 +49,56 @@ struct ConversationFileLinkTests {
         }
     }
 
+    @Test func agentFilesUseTheMessageProjectAndNestedDocumentsUseTheirDirectory() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = directory.appendingPathComponent("Project A")
+        let other = directory.appendingPathComponent("Project B")
+        let docs = project.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let readme = docs.appendingPathComponent("交接与验证.md")
+        try Data("Report".utf8).write(to: readme)
+        let comparison = docs.appendingPathComponent("comparison.html")
+        try Data("Comparison".utf8).write(to: comparison)
+
+        let root = ConversationFileLinkReader.ProjectRoot(
+            id: "A", logicalPath: "local://connector/device/workspace/Project%20A", url: project
+        )
+        let unrelated = ConversationFileLinkReader.ProjectRoot(
+            id: "B", logicalPath: "local://connector/device/workspace/Project%20B", url: other
+        )
+        let readmeLink = try #require(URL(string: "docs/交接与验证.md"))
+        let match = try ConversationFileLinkReader.projectFile(readmeLink, roots: [root, unrelated])
+        #expect(match.url.path == readme.path)
+        #expect(match.projectID == "A")
+        let nested = try ConversationFileLinkReader.projectFile(
+            try #require(URL(string: "comparison.html")), roots: [root], relativeTo: docs
+        )
+        #expect(nested.url.path == comparison.path)
+        var logicalLink = try #require(URLComponents(string: root.logicalPath))
+        logicalLink.path += "/docs/交接与验证.md"
+        let logical = try ConversationFileLinkReader.projectFile(
+            try #require(logicalLink.url), roots: [root, unrelated]
+        )
+        #expect(logical.url.path == readme.path)
+        #expect(throws: ConversationFileLinkError.self) {
+            try ConversationFileLinkReader.projectFile(readmeLink, roots: [unrelated])
+        }
+        #expect(throws: ConversationFileLinkError.self) {
+            try ConversationFileLinkReader.projectFile(
+                try #require(URL(string: "../docs/comparison.html")), roots: [root], relativeTo: docs
+            )
+        }
+
+        let otherDocs = other.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: otherDocs, withIntermediateDirectories: true)
+        try Data("Another report".utf8).write(to: otherDocs.appendingPathComponent(readme.lastPathComponent))
+        #expect(throws: ConversationFileLinkError.self) {
+            try ConversationFileLinkReader.projectFile(readmeLink, roots: [root, unrelated])
+        }
+    }
+
     @Test @MainActor func nativeLinksAreForwardedInsteadOfLaunchingAppKit() throws {
         let view = MarkdownLayoutTextView()
         var links: [URL] = []

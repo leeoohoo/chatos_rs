@@ -215,6 +215,7 @@ struct AgentDirectChatView: View {
                         allowsTextSelection: true,
                         widthBehavior: .fitContent
                     )
+                        .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .background(messageBubbleBackground(isHuman: isHuman))

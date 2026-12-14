@@ -10,6 +10,7 @@ enum PetFileAccess: Sendable, Equatable {
     case workspace
     case userSelectedLocal
     case conversationLocal
+    case projectLink(String)
 }
 
 struct PetFileOpenRequest: Sendable, Equatable {
@@ -468,7 +469,7 @@ final class PetFileWorkbenchStore: ObservableObject {
         switch access {
         case .workspace:
             workspaceService
-        case .userSelectedLocal, .conversationLocal:
+        case .userSelectedLocal, .conversationLocal, .projectLink:
             localFileService
         }
     }

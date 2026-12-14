@@ -60,6 +60,7 @@ extension ProjectAgentGroupChatView {
                             allowsTextSelection: true,
                             widthBehavior: .fitContent
                         )
+                        .projectFileLinks(projectIDs: [viewModel.projectID])
                     }
                     if !message.attachmentItems.isEmpty {
                         AgentMessageAttachmentChips(

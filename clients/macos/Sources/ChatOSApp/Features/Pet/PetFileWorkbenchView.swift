@@ -314,8 +314,17 @@ struct PetFileWorkbenchView: View {
         } else if ["md", "markdown"].contains(
             URL(fileURLWithPath: file.name).pathExtension.lowercased()
         ), tab.targetLine == nil {
-            MarkdownReaderView(markdown: file.content)
-                .padding(24)
+            if case let .projectLink(projectID) = tab.access {
+                MarkdownReaderView(markdown: file.content)
+                    .projectFileLinks(
+                        projectIDs: [projectID],
+                        relativeTo: URL(fileURLWithPath: tab.path).deletingLastPathComponent()
+                    )
+                    .padding(24)
+            } else {
+                MarkdownReaderView(markdown: file.content)
+                    .padding(24)
+            }
         } else {
             CodePreviewView(
                 content: file.content,
