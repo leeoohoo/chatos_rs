@@ -26,15 +26,9 @@ struct AgentManagementView: View {
     @State private var skillRevision = 0
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
     @State private var agentPendingDeletion: LocalAgentProfile?
-    @State private var agentPage = 0
-    @State private var agentPageSize = 20
     @State private var runPage = 0
     @State private var runPageSize = 20
     @State private var expandedRunIDs: Set<UUID> = []
-
-    private var pagedAgents: [LocalAgentProfile] {
-        viewModel.agents.agentPage(index: agentPage, size: agentPageSize)
-    }
 
     private var pagedTriggerRuns: [AgentGroupChatWorkspaceViewModel.TriggerRunPresentation] {
         viewModel.triggerRuns.agentPage(index: runPage, size: runPageSize)
@@ -104,7 +98,7 @@ struct AgentManagementView: View {
                             alignment: .leading,
                             spacing: 14
                         ) {
-                            ForEach(pagedAgents) { agent in
+                            ForEach(viewModel.agents) { agent in
                                 agentCard(agent)
                             }
                         }
@@ -112,20 +106,10 @@ struct AgentManagementView: View {
                     }
                     .frame(maxHeight: .infinity)
 
-                    AgentListPaginationBar(
-                        totalCount: viewModel.agents.count,
-                        page: $agentPage,
-                        pageSize: $agentPageSize
-                    )
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 10)
-
                     if viewModel.selectedAgentID != nil {
                         Divider()
                         triggerRunsPanel
                             .frame(height: 340)
-                    } else {
-                        Spacer(minLength: 0)
                     }
                 }
             }
