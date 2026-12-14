@@ -70,7 +70,10 @@ struct NativeProjectRunAnalyzer: Sendable {
                         throw CodeReadWorkerProcessClientError.invalidResponse
                     }
                     return value
-                }
+                },
+                mavenLombokVersion: target.projectRunOptionalString("maven_lombok_version"),
+                minimumJavaMajor: target.projectRunOptionalInt("minimum_java_major"),
+                rebuildsMavenDependencies: (try? target.projectRunBool("rebuilds_maven_dependencies")) ?? false
             )
         }
         let configurationFiles = try object.projectRunArray("configuration_files").map { value in
@@ -117,12 +120,14 @@ enum NativeProjectRunError: LocalizedError {
     case targetNotFound
     case instanceNotFound
     case processLaunchFailed(String)
+    case javaRepairUnavailable
 
     var errorDescription: String? {
         switch self {
         case .projectNotRegistered: "项目尚未连接本机目录"
         case .projectDirectoryUnavailable: "项目目录不存在或当前不可访问"
         case .targetNotFound: "没有找到所选运行目标，请重新分析项目"
+        case .javaRepairUnavailable: "修复方案已变化，请重新查看运行预检。"
         case .instanceNotFound: "运行实例不存在或已经结束"
         case let .processLaunchFailed(message): "启动本机进程失败：\(message)"
         }
@@ -149,6 +154,11 @@ private extension Dictionary where Key == String, Value == CodeReadWorkerJSONVal
     func projectRunOptionalString(_ key: String) -> String? {
         guard case let .string(value)? = self[key] else { return nil }
         return value
+    }
+
+    func projectRunOptionalInt(_ key: String) -> Int? {
+        guard case let .number(value)? = self[key] else { return nil }
+        return Int(exactly: value)
     }
 
     func projectRunBool(_ key: String) throws -> Bool {

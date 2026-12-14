@@ -97,6 +97,10 @@ private actor ProjectRunUseCaseService: ProjectRunServicing {
         return catalog(projectID: projectID, defaultTargetID: targetID)
     }
 
+    func applyJavaRepair(projectID: String, repair: ProjectRunJavaRepair) async throws -> ProjectRunCatalog {
+        catalog(projectID: projectID, defaultTargetID: repair.targetID)
+    }
+
     func start(projectID: String, targetID: String) async throws {
         startedTargets.append(targetID)
     }

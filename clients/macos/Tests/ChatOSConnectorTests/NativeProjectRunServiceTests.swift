@@ -1,10 +1,129 @@
 @testable import ChatOSConnector
 import ChatOSCore
+import ChatOSCodeReadWorkerClient
 import Darwin
 import Foundation
 import XCTest
 
 final class NativeProjectRunServiceTests: XCTestCase {
+    func testRepairsMavenJDKAndTargetTogetherWithoutChangingOtherSettings() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-run-java-repair-\(UUID().uuidString)", isDirectory: true)
+        let module = root.appendingPathComponent("admin", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        try Data("<project><modules><module>admin</module></modules></project>".utf8).write(to: root.appendingPathComponent("pom.xml"))
+        try Data("""
+        <project><artifactId>admin</artifactId><version>1</version>
+          <properties><maven.compiler.release>17</maven.compiler.release></properties>
+          <dependencies><dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.24</version></dependency></dependencies>
+          <build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId>
+            <executions><execution><goals><goal>repackage</goal></goals></execution></executions>
+          </plugin></plugins></build>
+        </project>
+        """.utf8).write(to: module.appendingPathComponent("pom.xml"))
+        for wrapper in [root.appendingPathComponent("mvnw"), module.appendingPathComponent("mvnw")] {
+            try Data("#!/bin/sh\nprintf '%s\\n' 'class file has wrong version 65.0, should be 61.0' >&2\nexit 1\n".utf8).write(to: wrapper)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        }
+        var jdks: [ProjectRunToolchainOption] = []
+        for version in ["21.0.11", "19.0.2", "1.8.0_361", "17.0.6"] {
+            let home = root.appendingPathComponent("jdk-\(version)", isDirectory: true)
+            let bin = home.appendingPathComponent("bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try Data("JAVA_VERSION=\"\(version)\"\n".utf8).write(to: home.appendingPathComponent("release"))
+            for name in ["java", "javac"] {
+                let tool = bin.appendingPathComponent(name)
+                try Data("#!/bin/sh\nexit 0\n".utf8).write(to: tool)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+            }
+            let java = bin.appendingPathComponent("java").resolvingSymlinksInPath().path
+            jdks.append(.init(id: java, kind: "java", label: "JDK", version: version, path: java, source: "fixture", isDefault: false))
+        }
+        let context = try await makeRunService(root: root, codeReadWorker: ProjectRunInProcessCodeReadWorker(javaOptions: jdks))
+        let catalog = try await context.service.fetchCatalog(projectID: context.projectID)
+        let target = try XCTUnwrap(catalog.targets.first {
+            $0.cwd.hasSuffix("/admin") && !$0.rebuildsMavenDependencies
+        })
+        let reactor = try XCTUnwrap(catalog.targets.first { $0.rebuildsMavenDependencies })
+        _ = try await context.service.setDefaultTarget(projectID: context.projectID, targetID: target.id)
+        let configuration = try await context.service.updateEnvironment(
+            projectID: context.projectID, selectedToolchains: ["java": jdks[0].path], customToolchains: [:], environmentVariables: ["PORT": "8081"]
+        )
+        let repair = try XCTUnwrap(configuration.javaRepair)
+        XCTAssertEqual(repair.javaVersion, "17.0.6")
+        XCTAssertEqual(repair.targetID, reactor.id)
+
+        let updated = try await context.service.applyJavaRepair(projectID: context.projectID, repair: repair)
+
+        XCTAssertEqual(updated.defaultTargetID, reactor.id)
+        let environment = try await context.service.fetchEnvironment(projectID: context.projectID)
+        XCTAssertEqual(environment.selectedToolchains["java"], repair.javaPath)
+        XCTAssertEqual(environment.environmentVariables, ["PORT": "8081"])
+        XCTAssertNil(environment.javaRepair)
+        do {
+            _ = try await context.service.applyJavaRepair(projectID: context.projectID, repair: repair)
+            XCTFail("An outdated repair should not apply again")
+        } catch NativeProjectRunError.javaRepairUnavailable {}
+
+        _ = try await context.service.setDefaultTarget(projectID: context.projectID, targetID: target.id)
+        try await context.service.start(projectID: context.projectID, targetID: target.id)
+        let didExit = try await waitForProjectRunExit(context: context, timeout: .seconds(3))
+        XCTAssertTrue(didExit)
+        let failedEnvironment = try await context.service.fetchEnvironment(projectID: context.projectID)
+        XCTAssertEqual(failedEnvironment.javaRepair?.targetID, reactor.id)
+        XCTAssertEqual(failedEnvironment.javaRepair?.javaVersion, "17.0.6")
+    }
+
+    func testReportsMavenJavaCompatibilityBeforeAndAfterLaunch() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-run-lombok-\(UUID().uuidString)", isDirectory: true)
+        let jdk = root.appendingPathComponent("jdk21", isDirectory: true)
+        let bin = jdk.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("""
+        <project><dependencies><dependency><groupId>org.projectlombok</groupId>
+        <artifactId>lombok</artifactId><version>1.18.24</version></dependency></dependencies></project>
+        """.utf8).write(to: root.appendingPathComponent("pom.xml"))
+        let java = bin.appendingPathComponent("java")
+        let javac = bin.appendingPathComponent("javac")
+        let wrapper = root.appendingPathComponent("mvnw")
+        let release = jdk.appendingPathComponent("release")
+        try Data("JAVA_VERSION=\"21.0.11\"\n".utf8).write(to: release)
+        for executable in [java, javac] { try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable) }
+        try Data(#"""
+        #!/bin/sh
+        printf '%s\n' 'java.lang.NoSuchFieldError: com.sun.tools.javac.tree.JCTree$JCImport qualid' >&2
+        exit 1
+        """#.utf8).write(to: wrapper)
+        for executable in [java, javac, wrapper] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
+        let context = try await makeRunService(root: root)
+        let environment = try await context.service.updateEnvironment(
+            projectID: context.projectID, selectedToolchains: ["java": java.path], customToolchains: [:], environmentVariables: [:]
+        )
+        XCTAssertFalse(environment.hasBlockingIssues)
+        let issue = try XCTUnwrap(environment.validationIssues.first)
+        XCTAssertEqual(issue.kind, "warning")
+        XCTAssertTrue(issue.message.contains("JDK 21"))
+        XCTAssertTrue(issue.hint?.contains("1.18.30") == true)
+
+        try await context.service.start(projectID: context.projectID, targetID: context.targetID)
+
+        let didExit = try await waitForProjectRunExit(context: context, timeout: .seconds(3))
+        XCTAssertTrue(didExit)
+        let state = try await context.service.fetchState(projectID: context.projectID)
+        XCTAssertEqual(state.instances.first?.failureSummary, .javaAnnotationProcessor)
+        XCTAssertTrue(state.instances.first?.log?.contains("JCImport") == true)
+        XCTAssertEqual(NativeProjectJavaDiagnostics.failureSummary(log: "错误的类文件: example.jar，类文件具有错误的版本 65.0, 应为 52.0"), .javaClassVersion)
+
+        try Data("JAVA_VERSION=\"17.0.6\"\n".utf8).write(to: release)
+        let compatibleEnvironment = try await context.service.fetchEnvironment(projectID: context.projectID)
+        XCTAssertTrue(compatibleEnvironment.validationIssues.isEmpty)
+    }
+
     func testUsesSelectedPackageManagerAndNodeWhenTheirDirectoriesOverlap() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("project-run-node-\(UUID().uuidString)", isDirectory: true)
@@ -247,7 +366,10 @@ final class NativeProjectRunServiceTests: XCTestCase {
         }
     }
 
-    private func makeRunService(root: URL) async throws -> ProjectRunTestContext {
+    private func makeRunService(
+        root: URL,
+        codeReadWorker: any CodeReadWorkerExecuting = ProjectRunInProcessCodeReadWorker()
+    ) async throws -> ProjectRunTestContext {
         let stateURL = root.appendingPathComponent("connector-state.json")
         var connectorState = NativeConnectorPersistentState.empty
         connectorState.deviceID = "device"
@@ -270,7 +392,7 @@ final class NativeProjectRunServiceTests: XCTestCase {
         let service = NativeProjectRunService(
             connector: connector,
             preferencesURL: root.appendingPathComponent("run-preferences.json"),
-            codeReadWorker: ProjectRunInProcessCodeReadWorker()
+            codeReadWorker: codeReadWorker
         )
         let projectID = "project"
         await service.updateProjects([.init(

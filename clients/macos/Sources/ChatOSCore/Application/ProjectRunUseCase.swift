@@ -19,6 +19,7 @@ public struct ProjectRunSnapshot: Sendable, Equatable {
 public enum ProjectRunMutation: Sendable, Equatable {
     case analyze
     case selectDefaultTarget(String)
+    case applyJavaRepair(ProjectRunJavaRepair)
     case updateEnvironment(
         selectedToolchains: [String: String],
         customToolchains: [String: ProjectRunCustomToolchain],
@@ -79,6 +80,10 @@ public struct ProjectRunUseCase: Sendable {
         try await service.fetchState(projectID: projectID)
     }
 
+    public func environment(projectID: String) async throws -> ProjectRunEnvironment {
+        try await service.fetchEnvironment(projectID: projectID)
+    }
+
     public func mutate(
         projectID: String,
         mutation: ProjectRunMutation
@@ -108,6 +113,11 @@ public struct ProjectRunUseCase: Sendable {
                 environment: environment,
                 refreshIsComplete: environment != nil
             )
+
+        case let .applyJavaRepair(repair):
+            let catalog = try await service.applyJavaRepair(projectID: projectID, repair: repair)
+            let environment = try? await service.fetchEnvironment(projectID: projectID)
+            return .init(catalog: catalog, environment: environment, refreshIsComplete: environment != nil)
 
         case let .updateEnvironment(selectedToolchains, customToolchains, environmentVariables):
             let environment = try await service.updateEnvironment(

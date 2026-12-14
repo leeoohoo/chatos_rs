@@ -7,6 +7,7 @@ final class ProjectRunSettingsViewModel: ObservableObject {
         case analyzed
         case defaultTargetSaved
         case environmentSaved
+        case javaRepairApplied
         case instanceStarted
         case stopRequested
         case instanceDeleted
@@ -47,6 +48,7 @@ final class ProjectRunSettingsViewModel: ObservableObject {
     private let favoriteUseCase: ProjectFavoriteUseCase
     private var lifecycle = ProjectRunLifecycleState()
     private var monitorSequence: UInt64 = 0
+    private var refreshedJavaFailureID: String?
 
     init(
         projectID: String,
@@ -135,6 +137,10 @@ final class ProjectRunSettingsViewModel: ObservableObject {
         )
     }
 
+    func applyJavaRepair(_ repair: ProjectRunJavaRepair) async {
+        await mutate(.applyJavaRepair(repair), successNotice: .javaRepairApplied)
+    }
+
     func addEnvironmentVariable() { environmentVariables.append(.init()) }
     func removeEnvironmentVariable(id: UUID) { environmentVariables.removeAll(where: { $0.id == id }) }
 
@@ -169,6 +175,12 @@ final class ProjectRunSettingsViewModel: ObservableObject {
             let state = try await useCase.state(projectID: projectID)
             guard !Task.isCancelled, lifecycle.acceptsState(request) else { return }
             applyState(state)
+            if let failure = state.instances.first(where: { $0.failureSummary != nil }), failure.id != refreshedJavaFailureID,
+               let updated = try? await useCase.environment(projectID: projectID),
+               !Task.isCancelled, lifecycle.acceptsState(request) {
+                refreshedJavaFailureID = failure.id
+                environment = updated
+            }
         } catch {
             // Realtime refresh is a reconciliation hint. Preserve the last
             // trusted state; explicit loads and mutations surface errors.
@@ -240,11 +252,20 @@ final class ProjectRunSettingsViewModel: ObservableObject {
                 if selectedTargetID == targetID {
                     selectedTargetID = catalog.defaultTargetID ?? targetID
                 }
+            } else if case .applyJavaRepair = mutation {
+                selectedTargetID = preferredTargetID(in: catalog)
             } else if targets.contains(where: { $0.id == selectedTargetID }) == false {
                 selectedTargetID = preferredTargetID(in: catalog)
             }
         }
         if let state = result.state { applyState(state) }
+        if case let .applyJavaRepair(repair) = mutation {
+            if selectedToolchains["java"] == environmentDraftAtStart.selectedToolchains["java"] {
+                selectedToolchains["java"] = repair.javaPath
+            }
+            environment = result.environment
+            return
+        }
         if let environment = result.environment {
             self.environment = environment
             if environmentDraftSnapshot() == environmentDraftAtStart {

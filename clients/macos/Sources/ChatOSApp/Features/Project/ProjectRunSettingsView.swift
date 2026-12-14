@@ -163,10 +163,11 @@ struct ProjectRunSettingsView: View {
 
     private var preflightSection: some View {
         SettingsCard(title: "运行预检", systemImage: "checklist") {
-            let issues = viewModel.environment?.validationIssues ?? []
-            if issues.isEmpty {
-                Label("没有发现阻塞问题", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
+            if let environment = viewModel.environment {
+                let issues = environment.validationIssues
+                if issues.isEmpty {
+                    Label("没有发现阻塞问题", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
                 ForEach(issues) { issue in
                     VStack(alignment: .leading, spacing: 5) {
                         Label(issue.message, systemImage: issue.kind == "warning" ? "exclamationmark.triangle" : "xmark.octagon")
@@ -176,6 +177,25 @@ struct ProjectRunSettingsView: View {
                     }
                     .padding(.vertical, 5)
                 }
+                if let repair = environment.javaRepair {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(model.localized(
+                            "使用 JDK \(repair.javaVersion)，切换到 \(repair.targetLabel)",
+                            english: "Use JDK \(repair.javaVersion) with \(repair.targetLabel)"
+                        )).appFont(.callout.weight(.medium))
+                        if repair.rebuildsMavenDependencies {
+                            Text(model.localized(
+                                "下次启动时会使用此 JDK 重建项目内的 Maven 依赖。",
+                                english: "The next launch rebuilds this project's Maven dependencies with the selected JDK."
+                            )).appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(model.localized("应用修复方案", english: "Apply Repair"), systemImage: "wrench") {
+                            Task { await viewModel.applyJavaRepair(repair) }
+                        }.disabled(viewModel.isMutating)
+                    }
+                }
+            } else {
+                ProgressView().controlSize(.small)
             }
         }
     }
@@ -216,7 +236,7 @@ struct ProjectRunSettingsView: View {
                             systemImage: "play.fill"
                         ) { Task { await viewModel.start() } }
                             .buttonStyle(.borderedProminent)
-                            .disabled(viewModel.isMutating || !(viewModel.environment?.validationIssues.isEmpty ?? true))
+                            .disabled(viewModel.isMutating || (viewModel.environment?.hasBlockingIssues ?? false))
                     }
                 }
             }
@@ -324,6 +344,8 @@ struct ProjectRunSettingsView: View {
             model.localized("默认运行目标已保存。", english: "The default run target was saved.")
         case .environmentSaved:
             model.localized("工具链和环境变量已保存。", english: "Toolchains and environment variables were saved.")
+        case .javaRepairApplied:
+            model.localized("已应用 JDK 和运行目标设置，可以重新启动项目。", english: "The JDK and run target were updated. You can now start the project again.")
         case .instanceStarted:
             model.localized("运行实例已启动。", english: "The run instance was started.")
         case .stopRequested:

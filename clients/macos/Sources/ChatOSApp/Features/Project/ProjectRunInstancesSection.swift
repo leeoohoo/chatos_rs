@@ -80,6 +80,14 @@ struct ProjectRunInstancesSection: View {
                 .disabled(viewModel.isMutating)
             }
 
+            if let failureSummary = instance.failureSummary {
+                Text(failureDescription(failureSummary))
+                    .appFont(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     isExpanded.wrappedValue.toggle()
@@ -137,6 +145,21 @@ struct ProjectRunInstancesSection: View {
         .padding(14)
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
         .overlay { RoundedRectangle(cornerRadius: 11).stroke(.separator.opacity(0.7)) }
+    }
+
+    private func failureDescription(_ failure: ProjectRunFailureSummary) -> String {
+        switch failure {
+        case .javaAnnotationProcessor:
+            model.localized(
+                "Java 编译器与注解处理器不兼容。请使用项目支持的 JDK，或检查 Lombok 等注解处理器的版本。",
+                english: "The Java compiler and its annotation processor are incompatible. Choose a JDK supported by the project or check the version of Lombok or other annotation processors."
+            )
+        case .javaClassVersion:
+            model.localized(
+                "项目或依赖由更高版本的 JDK 编译。请使用兼容的 JDK，或用当前 JDK 重新构建依赖。多模块 Maven 项目可尝试 Maven Build & Run。",
+                english: "The project or a dependency was compiled for a newer Java version. Use a compatible JDK or rebuild the dependencies. For a multi-module Maven project, try Maven Build & Run."
+            )
+        }
     }
 
     private func localizedRunStatus(_ status: String) -> String {

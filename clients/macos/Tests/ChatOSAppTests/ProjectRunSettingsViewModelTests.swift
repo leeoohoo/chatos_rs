@@ -5,6 +5,28 @@ import XCTest
 
 @MainActor
 final class ProjectRunSettingsViewModelTests: XCTestCase {
+    func testApplyingJavaRepairPreservesUnrelatedEnvironmentDrafts() async {
+        let model = ProjectRunSettingsViewModel(
+            projectID: "project", service: ProjectRunViewModelService(), favoritePreferences: ProjectFavoriteViewModelPreferences()
+        )
+        await model.load()
+        model.environmentVariables = [.init(key: "PORT", value: "4000")]
+        model.selectedToolchains["mvn"] = "/tools/mvn"
+        let target = ProjectRunTarget(
+            id: "reactor", label: "Maven Build & Run", kind: "java", language: "Java", cwd: "/project",
+            command: "mvn package", source: "pom.xml", isDefault: false, entrypoint: nil, manifestPath: nil,
+            requiredToolchains: ["java", "mvn"], rebuildsMavenDependencies: true
+        )
+        let repair = ProjectRunJavaRepair(currentTargetID: "new", target: target, javaPath: "/jdk17/bin/java", javaVersion: "17.0.6")
+
+        await model.applyJavaRepair(repair)
+
+        XCTAssertEqual(model.selectedTargetID, "reactor")
+        XCTAssertEqual(model.selectedToolchains, ["java": "/jdk17/bin/java", "mvn": "/tools/mvn"])
+        XCTAssertEqual(model.environmentVariables.first?.value, "4000")
+        XCTAssertEqual(model.notice, .javaRepairApplied)
+    }
+
     func testLateLoadCannotReplaceNewerCatalog() async {
         let service = ProjectRunViewModelService(deferFirstCatalog: true)
         let model = ProjectRunSettingsViewModel(
@@ -194,6 +216,10 @@ private actor ProjectRunViewModelService: ProjectRunServicing {
 
     func setDefaultTarget(projectID: String, targetID: String) async throws -> ProjectRunCatalog {
         catalog(projectID: projectID, targetID: targetID)
+    }
+
+    func applyJavaRepair(projectID: String, repair: ProjectRunJavaRepair) async throws -> ProjectRunCatalog {
+        catalog(projectID: projectID, targetID: repair.targetID)
     }
 
     func start(projectID: String, targetID: String) async throws {

@@ -74,7 +74,7 @@ struct ProjectRunWorkerAnalyzer {
             detectRust(in: directory, files: files, output: &targets, configs: &configurationURLs)
             detectPython(in: directory, files: files, output: &targets, configs: &configurationURLs)
             detectGo(in: directory, files: files, output: &targets, configs: &configurationURLs)
-            detectJava(in: directory, files: files, output: &targets, configs: &configurationURLs)
+            try detectJava(in: directory, files: files, output: &targets, configs: &configurationURLs)
             detectSwift(in: directory, files: files, output: &targets, configs: &configurationURLs)
         }
 
@@ -217,15 +217,44 @@ struct ProjectRunWorkerAnalyzer {
         files: [String: URL],
         output: inout [WorkerRunTarget],
         configs: inout Set<URL>
-    ) {
+    ) throws {
         if let manifest = files["pom.xml"] {
             configs.insert(manifest)
+            let pom = try boundedData(at: manifest, maximumBytes: Self.maximumManifestBytes)
+                .flatMap(ProjectRunMavenManifest.init(data:))
             let command = files["mvnw"] == nil ? "mvn spring-boot:run" : "./mvnw spring-boot:run"
-            output.append(target(
+            var maven = target(
                 label: "Java: Spring Boot (Maven)", kind: "java", language: "Java", cwd: directory,
                 command: command, source: "pom.xml", entrypoint: nil,
                 manifest: manifest, toolchains: files["mvnw"] == nil ? ["java", "mvn"] : ["java"]
-            ))
+            )
+            maven.mavenLombokVersion = pom?.lombokVersion
+            maven.minimumJavaMajor = pom?.minimumJavaMajor
+            output.append(maven)
+            if let jar = pom?.executableBootJar, directory.path != root.path {
+                let parent = directory.deletingLastPathComponent()
+                let parentManifest = parent.appendingPathComponent("pom.xml")
+                let modulePath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+                if let reactor = try boundedData(at: parentManifest, maximumBytes: Self.maximumManifestBytes)
+                    .flatMap(ProjectRunMavenManifest.init(data:)),
+                   reactor.modules.contains(where: {
+                       parent.appendingPathComponent($0).resolvingSymlinksInPath().standardizedFileURL.path == modulePath
+                   }) {
+                    let wrapper = parent.appendingPathComponent("mvnw").path
+                    let usesWrapper = FileManager.default.isExecutableFile(atPath: wrapper)
+                    let executable = usesWrapper ? shellQuote(wrapper) : "mvn"
+                    let package = "\(executable) -f \(shellQuote(parentManifest.path)) -pl \(shellQuote("./" + directory.lastPathComponent)) -am -DskipTests clean package"
+                    var reactorTarget = target(
+                        label: "Java: Spring Boot (Maven Build & Run)", kind: "java", language: "Java", cwd: directory,
+                        command: "\(package) && java -jar \(shellQuote(jar))", source: "pom.xml", entrypoint: nil,
+                        manifest: manifest, toolchains: usesWrapper ? ["java"] : ["java", "mvn"]
+                    )
+                    reactorTarget.mavenLombokVersion = maven.mavenLombokVersion
+                    reactorTarget.minimumJavaMajor = maven.minimumJavaMajor
+                    reactorTarget.rebuildsMavenDependencies = true
+                    output.append(reactorTarget)
+                }
+            }
         }
         if let manifest = files["build.gradle"] ?? files["build.gradle.kts"] {
             configs.insert(manifest)
@@ -236,6 +265,10 @@ struct ProjectRunWorkerAnalyzer {
                 manifest: manifest, toolchains: files["gradlew"] == nil ? ["java", "gradle"] : ["java"]
             ))
         }
+    }
+
+    private func shellQuote(_ argument: String) -> String {
+        "'\(argument.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     private func detectSwift(
@@ -474,6 +507,9 @@ private struct WorkerRunTarget {
     var entrypoint: String?
     var manifestPath: String?
     var requiredToolchains: [String]
+    var mavenLombokVersion: String? = nil
+    var minimumJavaMajor: Int? = nil
+    var rebuildsMavenDependencies = false
 
     var jsonValue: CodeReadWorkerJSONValue {
         .object([
@@ -488,6 +524,9 @@ private struct WorkerRunTarget {
             "entrypoint": entrypoint.map(CodeReadWorkerJSONValue.string) ?? .null,
             "manifest_path": manifestPath.map(CodeReadWorkerJSONValue.string) ?? .null,
             "required_toolchains": .array(requiredToolchains.map(CodeReadWorkerJSONValue.string)),
+            "maven_lombok_version": mavenLombokVersion.map(CodeReadWorkerJSONValue.string) ?? .null,
+            "minimum_java_major": minimumJavaMajor.map { .number(Double($0)) } ?? .null,
+            "rebuilds_maven_dependencies": .bool(rebuildsMavenDependencies),
         ])
     }
 }

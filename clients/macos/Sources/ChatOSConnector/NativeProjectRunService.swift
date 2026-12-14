@@ -89,14 +89,22 @@ public actor NativeProjectRunService: ProjectRunServicing {
     public func fetchEnvironment(projectID: String) async throws -> ProjectRunEnvironment {
         let catalog = try await catalog(projectID: projectID, force: false)
         guard let analysis = analyses[projectID] else { throw NativeProjectRunError.projectDirectoryUnavailable }
+        return environment(projectID: projectID, catalog: catalog, analysis: analysis)
+    }
+
+    private func environment(projectID: String, catalog: ProjectRunCatalog, analysis: NativeProjectRunAnalysis) -> ProjectRunEnvironment {
         let selection = preferences.projects[projectID] ?? .init()
         let target = catalog.targets.first(where: { $0.id == catalog.defaultTargetID }) ?? catalog.targets.first
-        let missing = target?.requiredToolchains.filter { kind in
-            let selected = selection.selectedToolchains[kind]
-            if let selected, !selected.isEmpty { return !FileManager.default.isExecutableFile(atPath: selected) }
-            return analysis.toolchainOptions[kind]?.isEmpty != false
-        } ?? []
-        let issues = missing.map { kind in
+        func missingToolchains(_ target: ProjectRunTarget) -> [String] {
+            target.requiredToolchains.filter { kind in
+                if let selected = selection.selectedToolchains[kind], !selected.isEmpty {
+                    return !FileManager.default.isExecutableFile(atPath: selected)
+                }
+                return analysis.toolchainOptions[kind]?.isEmpty != false
+            }
+        }
+        let missing = target.map(missingToolchains) ?? []
+        var issues = missing.map { kind in
             ProjectRunValidationIssue(
                 kind: "error",
                 message: "没有发现可用的 \(kind) 工具链",
@@ -106,6 +114,22 @@ public actor NativeProjectRunService: ProjectRunServicing {
                 hint: "请安装 \(kind)，或在工具链设置中选择可执行文件。"
             )
         }
+        var javaRepair: ProjectRunJavaRepair?
+        if let target, target.kind == "java", !missing.contains("java") {
+            let configuredHome = selection.environmentVariables["JAVA_HOME"] ?? ProcessInfo.processInfo.environment["JAVA_HOME"]
+            let installed = analysis.toolchainOptions["java"] ?? []
+            let javaHome = launchJavaHome(selected: selection.selectedToolchains["java"], automatic: installed.first?.path, configuredHome: configuredHome)
+            let reactor = catalog.targets.first {
+                $0.manifestPath == target.manifestPath && $0.rebuildsMavenDependencies && missingToolchains($0).isEmpty
+            }
+            let latestRun = processes.values.filter { $0.projectID == projectID && $0.targetID == target.id && $0.javaHome == javaHome }
+                .max { $0.startedAt < $1.startedAt }
+            let result = NativeProjectJavaDiagnostics.preflight(
+                target: target, reactor: reactor, javaHome: javaHome, installedJDKs: installed, failure: latestRun?.failureSummary
+            )
+            if let issue = result.issue { issues.append(issue) }
+            if let repair = result.repair, missing.isEmpty || repair.targetID == reactor?.id { javaRepair = repair }
+        }
         return .init(
             toolchainOptions: analysis.toolchainOptions,
             configurationFiles: analysis.configurationFiles,
@@ -113,8 +137,24 @@ public actor NativeProjectRunService: ProjectRunServicing {
             selectedToolchains: selection.selectedToolchains,
             customToolchains: selection.customToolchains,
             environmentVariables: selection.environmentVariables,
-            terminalUIEnabled: false
+            terminalUIEnabled: false,
+            javaRepair: javaRepair
         )
+    }
+
+    public func applyJavaRepair(projectID: String, repair: ProjectRunJavaRepair) async throws -> ProjectRunCatalog {
+        let catalog = try await catalog(projectID: projectID, force: true)
+        guard let analysis = analyses[projectID], environment(projectID: projectID, catalog: catalog, analysis: analysis).javaRepair == repair else {
+            throw NativeProjectRunError.javaRepairUnavailable
+        }
+        var updated = preferences
+        var selection = updated.projects[projectID] ?? .init()
+        selection.selectedToolchains["java"] = repair.javaPath
+        selection.defaultTargetID = repair.targetID
+        updated.projects[projectID] = selection
+        try persistPreferences(updated)
+        preferences = updated
+        return self.catalog(projectID: projectID, analysis: analysis)
     }
 
     public func updateEnvironment(
@@ -130,7 +170,7 @@ public actor NativeProjectRunService: ProjectRunServicing {
         selection.environmentVariables = environmentVariables
         preferences.projects[projectID] = selection
         if previousPath != environmentVariables["PATH"] { analyses[projectID] = nil }
-        try persistPreferences()
+        try persistPreferences(preferences)
         return try await fetchEnvironment(projectID: projectID)
     }
 
@@ -142,7 +182,7 @@ public actor NativeProjectRunService: ProjectRunServicing {
         var selection = preferences.projects[projectID] ?? .init()
         selection.defaultTargetID = targetID
         preferences.projects[projectID] = selection
-        try persistPreferences()
+        try persistPreferences(preferences)
         catalog.defaultTargetID = targetID
         catalog.targets = catalog.targets.map { target in
             var target = target
@@ -177,9 +217,13 @@ public actor NativeProjectRunService: ProjectRunServicing {
         defer { close(nullInput) }
         let executable = "/bin/zsh"
         let environment = ProcessInfo.processInfo.environment.merging(selection.environmentVariables) { _, project in project }
+        let tools = analyses[projectID]?.toolchainOptions ?? [:]
+        let javaHome = target.requiredToolchains.contains("java") ? launchJavaHome(
+            selected: selection.selectedToolchains["java"], automatic: tools["java"]?.first?.path, configuredHome: environment["JAVA_HOME"]
+        ) : nil
         let arguments = launchArguments(
             shell: executable, target: target, selection: selection,
-            toolchains: analyses[projectID]?.toolchainOptions ?? [:], environment: environment
+            toolchains: tools, javaHome: javaHome
         )
         var processID: pid_t = 0
         let spawnResult = Self.withCStringArray(arguments) { argv in
@@ -222,7 +266,9 @@ public actor NativeProjectRunService: ProjectRunServicing {
             processStartSeconds: startSeconds,
             processStartMicroseconds: startMicroseconds,
             outputPipe: outputPipe,
-            logBuffer: logBuffer
+            logBuffer: logBuffer,
+            isJava: target.kind == "java",
+            javaHome: javaHome
         )
         instance.status = "running"
         instance.isRunning = true
@@ -317,21 +363,20 @@ public actor NativeProjectRunService: ProjectRunServicing {
         target: ProjectRunTarget,
         selection: NativeProjectRunSelection,
         toolchains: [String: [ProjectRunToolchainOption]],
-        environment: [String: String]
+        javaHome: String?
     ) -> [String] {
         var tools: [String: String] = [:]
         var directories: [String] = []
         for kind in target.requiredToolchains {
             let selected = selection.selectedToolchains[kind]
-            if kind == "java", selected == nil, environment["JAVA_HOME"]?.isEmpty == false { continue }
+            if kind == "java", javaHome != nil { continue }
             guard let path = selected ?? toolchains[kind]?.first?.path,
                   FileManager.default.isExecutableFile(atPath: path) else { continue }
-            tools[kind] = path
             if path == "/usr/bin/java" { continue }
+            tools[kind] = path
             let directory = URL(fileURLWithPath: path).deletingLastPathComponent().path
             if !directories.contains(directory) { directories.append(directory) }
         }
-        let javaHome = tools["java"].flatMap(launchJavaHome)
         if let javaHome {
             let bin = URL(fileURLWithPath: javaHome).appendingPathComponent("bin").path
             directories.removeAll { $0 == bin }
@@ -350,8 +395,12 @@ public actor NativeProjectRunService: ProjectRunServicing {
         return [shell, "-lc", command, shell, directories.joined(separator: ":"), javaHome ?? "", primary ?? ""]
     }
 
-    private func launchJavaHome(_ java: String) -> String? {
-        guard java != "/usr/bin/java" else { return nil }
+    private func launchJavaHome(selected: String?, automatic: String?, configuredHome: String?) -> String? {
+        if selected == nil || selected == "/usr/bin/java", let configuredHome, configuredHome.hasPrefix("/") {
+            return configuredHome
+        }
+        guard let java = selected ?? automatic, java != "/usr/bin/java" else { return nil }
+        guard FileManager.default.isExecutableFile(atPath: java) else { return nil }
         let bin = URL(fileURLWithPath: java).resolvingSymlinksInPath().deletingLastPathComponent()
         guard bin.lastPathComponent == "bin", bin.path != "/usr/bin",
               FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent("javac").path) else { return nil }
@@ -362,6 +411,9 @@ public actor NativeProjectRunService: ProjectRunServicing {
         guard let instance = processes[id] else { return }
         instance.logBuffer.append("\n[进程已退出，代码 \(exitCode)]\n")
         instance.exitCode = exitCode
+        if exitCode != 0, instance.isJava {
+            instance.failureSummary = NativeProjectJavaDiagnostics.failureSummary(log: instance.logBuffer.snapshot())
+        }
         instance.isRunning = false
         instance.status = exitCode == 0 ? "exited" : "failed"
         notifyStateChanged(projectID: instance.projectID)
@@ -391,7 +443,7 @@ public actor NativeProjectRunService: ProjectRunServicing {
         }
     }
 
-    private func persistPreferences() throws {
+    private func persistPreferences(_ preferences: NativeProjectRunPreferences) throws {
         let data = try JSONEncoder().encode(preferences)
         guard data.count <= Self.maximumPreferencesBytes else {
             throw NativeBoundedFileReadError.fileTooLarge(
@@ -465,9 +517,12 @@ private final class NativeProjectProcess: @unchecked Sendable {
     let outputPipe: Pipe
     let logBuffer: NativeProjectLogBuffer
     let startedAt: Date
+    let isJava: Bool
+    let javaHome: String?
     var status = "starting"
     var isRunning = false
     var exitCode: Int32?
+    var failureSummary: ProjectRunFailureSummary?
 
     init(
         id: String,
@@ -480,7 +535,9 @@ private final class NativeProjectProcess: @unchecked Sendable {
         processStartSeconds: UInt64,
         processStartMicroseconds: UInt64,
         outputPipe: Pipe,
-        logBuffer: NativeProjectLogBuffer
+        logBuffer: NativeProjectLogBuffer,
+        isJava: Bool,
+        javaHome: String?
     ) {
         self.id = id
         self.projectID = projectID
@@ -493,6 +550,8 @@ private final class NativeProjectProcess: @unchecked Sendable {
         self.processStartMicroseconds = processStartMicroseconds
         self.outputPipe = outputPipe
         self.logBuffer = logBuffer
+        self.isJava = isJava
+        self.javaHome = javaHome
         self.startedAt = Date()
     }
 
@@ -506,7 +565,8 @@ private final class NativeProjectProcess: @unchecked Sendable {
             isRunning: isRunning,
             log: logBuffer.snapshot(),
             startedAt: startedAt,
-            exitCode: exitCode
+            exitCode: exitCode,
+            failureSummary: failureSummary
         )
     }
 }

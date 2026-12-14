@@ -12,6 +12,9 @@ public struct ProjectRunTarget: Sendable, Equatable, Hashable, Identifiable {
     public var entrypoint: String?
     public var manifestPath: String?
     public var requiredToolchains: [String]
+    public var mavenLombokVersion: String?
+    public var minimumJavaMajor: Int?
+    public var rebuildsMavenDependencies: Bool
 
     public init(
         id: String,
@@ -24,7 +27,10 @@ public struct ProjectRunTarget: Sendable, Equatable, Hashable, Identifiable {
         isDefault: Bool,
         entrypoint: String?,
         manifestPath: String?,
-        requiredToolchains: [String]
+        requiredToolchains: [String],
+        mavenLombokVersion: String? = nil,
+        minimumJavaMajor: Int? = nil,
+        rebuildsMavenDependencies: Bool = false
     ) {
         self.id = id
         self.label = label
@@ -37,6 +43,9 @@ public struct ProjectRunTarget: Sendable, Equatable, Hashable, Identifiable {
         self.entrypoint = entrypoint
         self.manifestPath = manifestPath
         self.requiredToolchains = requiredToolchains
+        self.mavenLombokVersion = mavenLombokVersion
+        self.minimumJavaMajor = minimumJavaMajor
+        self.rebuildsMavenDependencies = rebuildsMavenDependencies
     }
 }
 
@@ -66,6 +75,7 @@ public struct ProjectRunInstance: Sendable, Equatable, Hashable, Identifiable {
     public var log: String?
     public var startedAt: Date?
     public var exitCode: Int32?
+    public var failureSummary: ProjectRunFailureSummary?
 
     public init(
         id: String,
@@ -76,7 +86,8 @@ public struct ProjectRunInstance: Sendable, Equatable, Hashable, Identifiable {
         isRunning: Bool,
         log: String? = nil,
         startedAt: Date? = nil,
-        exitCode: Int32? = nil
+        exitCode: Int32? = nil,
+        failureSummary: ProjectRunFailureSummary? = nil
     ) {
         self.id = id
         self.name = name
@@ -87,7 +98,13 @@ public struct ProjectRunInstance: Sendable, Equatable, Hashable, Identifiable {
         self.log = log
         self.startedAt = startedAt
         self.exitCode = exitCode
+        self.failureSummary = failureSummary
     }
+}
+
+public enum ProjectRunFailureSummary: Sendable, Equatable, Hashable {
+    case javaAnnotationProcessor
+    case javaClassVersion
 }
 
 public struct ProjectRunState: Sendable, Equatable {
@@ -133,6 +150,9 @@ public struct ProjectRunEnvironment: Sendable, Equatable {
     public var customToolchains: [String: ProjectRunCustomToolchain]
     public var environmentVariables: [String: String]
     public var terminalUIEnabled: Bool
+    public var javaRepair: ProjectRunJavaRepair?
+
+    public var hasBlockingIssues: Bool { validationIssues.contains { $0.kind == "error" } }
 
     public init(
         toolchainOptions: [String: [ProjectRunToolchainOption]] = [:],
@@ -141,7 +161,8 @@ public struct ProjectRunEnvironment: Sendable, Equatable {
         selectedToolchains: [String: String],
         customToolchains: [String: ProjectRunCustomToolchain] = [:],
         environmentVariables: [String: String],
-        terminalUIEnabled: Bool
+        terminalUIEnabled: Bool,
+        javaRepair: ProjectRunJavaRepair? = nil
     ) {
         self.toolchainOptions = toolchainOptions
         self.configurationFiles = configurationFiles
@@ -150,6 +171,25 @@ public struct ProjectRunEnvironment: Sendable, Equatable {
         self.customToolchains = customToolchains
         self.environmentVariables = environmentVariables
         self.terminalUIEnabled = terminalUIEnabled
+        self.javaRepair = javaRepair
+    }
+}
+
+public struct ProjectRunJavaRepair: Sendable, Equatable {
+    public let currentTargetID: String
+    public let targetID: String
+    public let targetLabel: String
+    public let javaPath: String
+    public let javaVersion: String
+    public let rebuildsMavenDependencies: Bool
+
+    public init(currentTargetID: String, target: ProjectRunTarget, javaPath: String, javaVersion: String) {
+        self.currentTargetID = currentTargetID
+        self.targetID = target.id
+        self.targetLabel = target.label
+        self.javaPath = javaPath
+        self.javaVersion = javaVersion
+        self.rebuildsMavenDependencies = target.rebuildsMavenDependencies
     }
 }
 
@@ -214,6 +254,7 @@ public protocol ProjectRunServicing: Sendable {
         customToolchains: [String: ProjectRunCustomToolchain],
         environmentVariables: [String: String]
     ) async throws -> ProjectRunEnvironment
+    func applyJavaRepair(projectID: String, repair: ProjectRunJavaRepair) async throws -> ProjectRunCatalog
     func setDefaultTarget(projectID: String, targetID: String) async throws -> ProjectRunCatalog
     func start(projectID: String, targetID: String) async throws
     func stop(instanceID: String) async throws
