@@ -35,6 +35,12 @@ pub trait LocalAgentTaskStore: Send + Sync {
         graph_id: &str,
     ) -> Result<Option<LocalTaskGraph>, ClientStorageError>;
 
+    async fn get_task_graph_for_task(
+        &self,
+        owner_user_id: &str,
+        task_id: &str,
+    ) -> Result<Option<LocalTaskGraph>, ClientStorageError>;
+
     async fn list_task_graphs(
         &self,
         owner_user_id: &str,

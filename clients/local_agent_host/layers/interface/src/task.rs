@@ -436,6 +436,12 @@ pub struct GetTaskGraphCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GetTaskGraphForTaskCommand {
+    pub owner_user_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GetMessageTaskGraphCommand {
     pub owner_user_id: String,
     pub source_conversation_id: String,
@@ -612,6 +618,13 @@ impl GetTaskGraphCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
         validate_identifier("graph_id", &self.graph_id)
+    }
+}
+
+impl GetTaskGraphForTaskCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("task_id", &self.task_id)
     }
 }
 

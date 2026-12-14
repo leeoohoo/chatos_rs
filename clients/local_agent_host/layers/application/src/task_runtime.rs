@@ -42,6 +42,13 @@ impl LocalAgentRuntime {
                     .get_task_graph(&command.owner_user_id, &command.graph_id)
                     .await?,
             }),
+            HostCommand::GetTaskGraphForTask(command) => Ok(HostResult::TaskGraph {
+                graph: self
+                    .store
+                    .get_task_graph_for_task(&command.owner_user_id, &command.task_id)
+                    .await?
+                    .ok_or_else(|| ClientStorageError::NotFound(command.task_id))?,
+            }),
             HostCommand::GetMessageTaskGraph(command) => Ok(HostResult::MessageTaskGraph {
                 graph: self.message_task_graph(command).await?,
             }),
@@ -342,10 +349,11 @@ impl LocalAgentRuntime {
 mod tests {
     use super::*;
     use chatos_client_storage::SqliteClientStorage;
+    use chatos_local_agent_ports::LocalAgentTaskStore;
     use chatos_local_agent_protocol::{
-        CancelTaskCommand, GetTaskGraphCommand, GetTaskRunsCommand, HostRequestEnvelope,
-        LocalTaskDependency, LocalTaskGraphStatus, LocalTaskSpec, LocalTaskStatus,
-        RestartTaskCommand, RetryTaskCommand, LOCAL_AGENT_PROTOCOL_VERSION,
+        CancelTaskCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand, GetTaskRunsCommand,
+        HostRequestEnvelope, LocalTaskDependency, LocalTaskGraphStatus, LocalTaskSpec,
+        LocalTaskStatus, RestartTaskCommand, RetryTaskCommand, LOCAL_AGENT_PROTOCOL_VERSION,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -389,7 +397,7 @@ mod tests {
                 .await
                 .expect("storage"),
         );
-        let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
+        let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
         runtime.initialize("user-1").await.expect("initialize");
         let created = runtime
             .handle(request(
@@ -408,6 +416,31 @@ mod tests {
             ))
             .await;
         assert_eq!(created.result, loaded.result);
+        let loaded_by_task = runtime
+            .handle(request(
+                "get-graph-for-task-2",
+                HostCommand::GetTaskGraphForTask(GetTaskGraphForTaskCommand {
+                    owner_user_id: "user-1".to_string(),
+                    task_id: "task-2".to_string(),
+                }),
+            ))
+            .await;
+        assert_eq!(loaded_by_task.result, loaded.result);
+        assert!(storage
+            .get_task_graph_for_task("user-2", "task-2")
+            .await
+            .expect("other owner lookup")
+            .is_none());
+        let missing = runtime
+            .handle(request(
+                "get-graph-for-missing-task",
+                HostCommand::GetTaskGraphForTask(GetTaskGraphForTaskCommand {
+                    owner_user_id: "user-1".to_string(),
+                    task_id: "missing-task".to_string(),
+                }),
+            ))
+            .await;
+        assert_eq!(missing.error.expect("missing task error").code, "not_found");
         let graph = match loaded.result.expect("task graph result") {
             HostResult::TaskGraph { graph } => graph,
             result => panic!("unexpected result: {result:?}"),

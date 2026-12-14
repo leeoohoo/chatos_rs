@@ -221,6 +221,16 @@ public struct NativeLocalAgentTaskClient: Sendable {
         return result.graph
     }
 
+    func graph(ownerUserID: String, containingTaskID taskID: String) async throws -> LocalAgentTaskGraph {
+        let result: TaskGraphResult = try await host.request(GetTaskGraphForTaskCommand(
+            type: "get_task_graph_for_task",
+            ownerUserID: ownerUserID,
+            taskID: taskID
+        ))
+        guard result.type == "task_graph" else { throw NativeLocalAgentHostError.invalidResponse }
+        return result.graph
+    }
+
     public func messageGraph(
         ownerUserID: String,
         sourceConversationID: String,
@@ -263,7 +273,9 @@ public struct NativeLocalAgentTaskClient: Sendable {
             ownerUserID: ownerUserID,
             runID: runID
         ))
-        guard result.type == "run" else { throw NativeLocalAgentHostError.invalidResponse }
+        guard result.type == "run", result.run.runID == runID else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
         return result.run
     }
 
@@ -384,6 +396,18 @@ private struct GetGraphCommand: Encodable, Sendable {
         case type
         case ownerUserID = "owner_user_id"
         case graphID = "graph_id"
+    }
+}
+
+private struct GetTaskGraphForTaskCommand: Encodable, Sendable {
+    let type: String
+    let ownerUserID: String
+    let taskID: String
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case ownerUserID = "owner_user_id"
+        case taskID = "task_id"
     }
 }
 

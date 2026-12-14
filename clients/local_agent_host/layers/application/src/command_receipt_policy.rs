@@ -46,6 +46,7 @@ impl CommandReceiptPolicy {
             | HostCommand::WaitEvents(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
+            | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
             | HostCommand::GetPluginInstallation(_)

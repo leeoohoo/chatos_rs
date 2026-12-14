@@ -345,6 +345,43 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
         XCTAssertEqual(command["reason"], .string("restart from the beginning"))
     }
 
+    func testPrivateTaskProcessReadsTheSelectedRunAndItsEvents() async throws {
+        let host = LocalTaskHostStub()
+        let service = NativeLocalAgentMessageTaskGraphService(host: host)
+        await service.configure(ownerUserID: "user-1")
+
+        let runID = "run-task-2-previous"
+        let task = try await service.fetchTaskProcess(
+            taskID: "task-2",
+            runID: runID,
+            lookup: .init(sessionID: "conversation-1")
+        )
+
+        XCTAssertEqual(task.id, "task-2")
+        XCTAssertEqual(task.prerequisiteTaskIDs, ["task-1"])
+        XCTAssertEqual(task.lastRun?.id, runID)
+        XCTAssertEqual(task.status, "succeeded")
+        XCTAssertTrue(task.processLog?.contains("Previous execution event") == true)
+        XCTAssertFalse(task.processLog?.contains("检查项目结构") == true)
+
+        let commands = try await host.recordedCommands()
+        let taskQueries = commands.filter {
+            [.string("get_task_graph_for_task"), .string("get_message_task_graph"),
+             .string("get_task_graph"), .string("list_task_graphs")].contains($0["type"])
+        }
+        XCTAssertEqual(taskQueries.count, 1)
+        XCTAssertEqual(taskQueries.first?["type"], .string("get_task_graph_for_task"))
+        XCTAssertEqual(taskQueries.first?["owner_user_id"], .string("user-1"))
+        XCTAssertEqual(taskQueries.first?["task_id"], .string("task-2"))
+        let runQueries = commands.filter { $0["type"] == .string("get_run") }
+        XCTAssertEqual(runQueries.map { $0["run_id"] }, [.string(runID)])
+        XCTAssertFalse(commands.contains { $0["type"] == .string("get_task_runs") })
+        let eventQueries = commands.filter { $0["type"] == .string("list_events") }
+        XCTAssertFalse(eventQueries.isEmpty)
+        XCTAssertTrue(eventQueries.allSatisfy { $0["run_id"] == .string(runID) })
+        XCTAssertTrue(eventQueries.contains { $0["newest_first"] == .bool(true) })
+    }
+
     func testRunDetailsRequestNewestEventsWithLookAhead() async throws {
         let host = LocalTaskHostStub()
         let service = NativeLocalAgentMessageTaskGraphService(host: host)
@@ -772,7 +809,7 @@ private actor LocalTaskHostStub: LocalAgentHostClientServicing {
                     "next_before_graph_id": NSNull(),
                 ],
             ])
-        case "get_task_graph", "cancel_task", "restart_task":
+        case "get_task_graph", "get_task_graph_for_task", "cancel_task", "restart_task":
             return try json(["type": "task_graph", "graph": graph()])
         case "retry_task":
             if retryPrerequisiteConflict {
@@ -786,7 +823,7 @@ private actor LocalTaskHostStub: LocalAgentHostClientServicing {
         case "get_run":
             return try json([
                 "type": "run",
-                "run": run(),
+                "run": run(id: object?["run_id"] as? String ?? "run-task-2"),
             ])
         case "get_model_config_snapshot":
             return try json([
@@ -828,6 +865,13 @@ private actor LocalTaskHostStub: LocalAgentHostClientServicing {
                 ]],
             ])
         case "list_events":
+            if object?["run_id"] as? String == "run-task-2-previous" {
+                let rawEvents = object?["event_type"] == nil ? [
+                    event(cursor: 1, type: "run_succeeded",
+                          payload: ["message": "Previous execution event"], runID: "run-task-2-previous")
+                ] : []
+                return try json(["type": "events", "events": rawEvents, "next_cursor": rawEvents.count])
+            }
             if let runError {
                 let filter = object?["event_type"] as? String
                 let events = filter == nil || filter == "run_needs_review"
@@ -1051,9 +1095,9 @@ private actor LocalTaskHostStub: LocalAgentHostClientServicing {
         ]
     }
 
-    private func run() -> [String: Any] {
+    private func run(id: String = "run-task-2") -> [String: Any] {
         [
-            "run_id": "run-task-2",
+            "run_id": id,
             "owner_user_id": "user-1",
             "owner_entity_type": "task",
             "owner_entity_id": "task-2",
@@ -1071,11 +1115,16 @@ private actor LocalTaskHostStub: LocalAgentHostClientServicing {
         ]
     }
 
-    private func event(cursor: Int, type: String, payload: [String: Any]) -> [String: Any] {
+    private func event(
+        cursor: Int,
+        type: String,
+        payload: [String: Any],
+        runID: String = "run-task-2"
+    ) -> [String: Any] {
         [
             "cursor": cursor,
             "event_id": "event-\(cursor)",
-            "run_id": "run-task-2",
+            "run_id": runID,
             "event_type": type,
             "payload": payload,
             "created_at_unix_ms": cursor,

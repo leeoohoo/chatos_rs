@@ -658,6 +658,7 @@ impl LocalAgentRuntime {
             | HostCommand::CreateDirectProjectTaskGraph(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
+            | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
             | HostCommand::CancelTask(_)

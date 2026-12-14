@@ -124,7 +124,8 @@ pub use task_followup::{ResolveTaskFollowupCommand, TaskFollowupAction, TaskFoll
 
 pub use task::{
     resolve_local_task_graph_notification_policy, CancelTaskCommand, CreateTaskGraphCommand,
-    GetMessageTaskGraphCommand, GetTaskGraphCommand, GetTaskRunsCommand, ListTaskGraphsCommand,
+    GetMessageTaskGraphCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand, GetTaskRunsCommand,
+    ListTaskGraphsCommand,
     LocalMessageTaskGraph, LocalMessageTaskGraphEdge, LocalMessageTaskGraphNode,
     LocalMessageTaskGraphRunSummary, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
     LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,

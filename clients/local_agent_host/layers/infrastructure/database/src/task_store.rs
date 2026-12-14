@@ -138,6 +138,27 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         fetch_graph_for_owner(&mut connection, owner_user_id, graph_id).await
     }
 
+    async fn get_task_graph_for_task(
+        &self,
+        owner_user_id: &str,
+        task_id: &str,
+    ) -> Result<Option<LocalTaskGraph>, ClientStorageError> {
+        let mut connection = self.pool.acquire().await.db()?;
+        let graph_id = sqlx::query_scalar::<_, String>(
+            "SELECT t.graph_id FROM local_tasks t JOIN local_task_graphs g \
+             ON g.graph_id = t.graph_id WHERE t.task_id = ? AND g.owner_user_id = ?",
+        )
+        .bind(task_id)
+        .bind(owner_user_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .db()?;
+        match graph_id {
+            Some(graph_id) => fetch_graph(&mut connection, &graph_id).await.db(),
+            None => Ok(None),
+        }
+    }
+
     async fn list_task_graphs(
         &self,
         owner_user_id: &str,

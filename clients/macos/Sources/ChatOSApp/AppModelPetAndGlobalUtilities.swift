@@ -301,9 +301,6 @@ extension AppModel {
               !taskID.isEmpty else {
             throw PetActivityActionError.taskDetailUnavailable
         }
-        let messageID = activity.route.messageID?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .petNonEmpty ?? "local-task:\(taskID)"
         let lookup = MessageTaskLookup(
             sessionID: activity.route.conversationID,
             turnID: activity.route.turnID
@@ -311,46 +308,11 @@ extension AppModel {
         guard let messageTaskGraphService else {
             throw PetActivityActionError.taskDetailUnavailable
         }
-        let task = try await messageTaskGraphService.fetchTask(
-            messageID: messageID,
+        return try await messageTaskGraphService.fetchTaskProcess(
             taskID: taskID,
+            runID: activity.route.runID?.trimmingCharacters(in: .whitespacesAndNewlines).petNonEmpty,
             lookup: lookup
         )
-        let existingProcess = task.processLog?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !existingProcess.isEmpty {
-            return task
-        }
-        guard let runID = (activity.route.runID ?? task.lastRunID)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !runID.isEmpty else {
-            return task
-        }
-        let runDetail = try? await messageTaskGraphService.fetchRun(
-            messageID: messageID,
-            runID: runID,
-            lookup: lookup,
-            includeEvents: true,
-            eventLimit: 40,
-            eventOffset: 0
-        )
-        guard let runDetail else { return task }
-        var mergedTask = runDetail.task.merging(run: runDetail.run)
-        let mergedProcess = mergedTask.processLog?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if mergedProcess.isEmpty, !runDetail.events.isEmpty {
-            let formatter = ISO8601DateFormatter()
-            mergedTask.processLog = runDetail.events.map { event in
-                let timestamp = event.createdAt.map(formatter.string(from:)) ?? "事件"
-                let title = event.eventType.trimmingCharacters(in: .whitespacesAndNewlines)
-                let detail = event.message?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return "[\(timestamp)] \(title.isEmpty ? "过程更新" : title)\n"
-                    + (detail.isEmpty ? "已记录该执行事件" : detail)
-            }
-            .joined(separator: "\n")
-        }
-        return mergedTask
     }
 
     func loadPetAskUserPrompt(_ activity: PetActivity) async throws -> AskUserPrompt {
