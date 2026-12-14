@@ -15,6 +15,7 @@ pub const LOCAL_REQUIREMENT_SURVEY_CREATE_TOOL_NAME: &str = "requirement_survey_
 pub enum LocalRequirementSurveyStatus {
     Open,
     Resolved,
+    Expired,
 }
 
 impl LocalRequirementSurveyStatus {
@@ -22,6 +23,7 @@ impl LocalRequirementSurveyStatus {
         match self {
             Self::Open => "open",
             Self::Resolved => "resolved",
+            Self::Expired => "expired",
         }
     }
 }

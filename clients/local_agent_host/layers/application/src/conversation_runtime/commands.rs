@@ -39,23 +39,47 @@ impl LocalAgentRuntime {
             .await?)
     }
 
-    /// Resolves the model's opaque ID using a completed search by this Run and the live project binding.
-    pub async fn project_history_attachment_for_tool(
+    /// Resolves an ID from the Run's bound attachments or from its completed project search.
+    pub async fn attachment_by_id_for_tool(
         &self,
         run: &chatos_local_agent_protocol::LocalAgentRunRecord,
         arguments: &serde_json::Value,
     ) -> Result<LocalConversationAttachmentRecord, LocalAgentRuntimeError> {
         let invalid = |message: &str| LocalAgentRuntimeError::InvalidRequest(message.into());
-        let project = chatos_local_agent_protocol::bound_history_project(&run.input)
-            .ok_or_else(|| invalid("this Run has no project binding"))?;
         if arguments.get("authorized_local_ref").is_some() {
             return Err(invalid("pass one of attachment_id or authorized_local_ref"));
         }
-        let id = arguments["attachment_id"]
-            .as_str()
-            .ok_or_else(|| invalid("pass the attachment_id returned by project history"))?;
+        let id = arguments["attachment_id"].as_str().ok_or_else(|| {
+            invalid("pass an attachment_id from the Run's attachments or project history")
+        })?;
         chatos_local_agent_protocol::validate_identifier("attachment_id", id)
             .map_err(LocalAgentRuntimeError::InvalidRequest)?;
+
+        let bound_reference = run.input["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|attachment| attachment["attachment_id"].as_str() == Some(id))
+            .and_then(|attachment| attachment["authorized_local_ref"].as_str());
+        let source_conversation = run.input["source_conversation_id"]
+            .as_str()
+            .or_else(|| run.input["conversation_id"].as_str());
+        if let (Some(reference), Some(conversation_id)) = (bound_reference, source_conversation) {
+            if let Some(attachment) = self
+                .conversation_attachment_by_ref(&run.owner_user_id, conversation_id, reference)
+                .await?
+                .filter(|attachment| attachment.attachment_id == id)
+            {
+                return Ok(attachment);
+            }
+        }
+
+        let project =
+            chatos_local_agent_protocol::bound_history_project(&run.input).ok_or_else(|| {
+                invalid(
+                    "this attachment is not bound to the Run and the Run has no project binding",
+                )
+            })?;
         self.store.get_project_history_attachment(&run.owner_user_id, project, &run.run_id, id)
             .await?
             .ok_or_else(|| invalid("the attachment is unavailable on this device or is not authorized for this Run"))
@@ -101,7 +125,7 @@ impl LocalAgentRuntime {
             .ok_or_else(|| {
                 LocalAgentRuntimeError::InvalidRequest("attachment tool Run is unavailable".into())
             })?;
-        self.project_history_attachment_for_tool(&run, &invocation.arguments)
+        self.attachment_by_id_for_tool(&run, &invocation.arguments)
             .await
     }
 

@@ -295,9 +295,14 @@ pub(super) async fn guide_conversation_turn(
             now_unix_ms,
         )
         .await?;
+        // Guidance is already queued. A pending survey uses its answers to resume the Run.
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET \
-             status = CASE WHEN status IN (\
+             status = CASE WHEN status = 'waiting_user' AND EXISTS (\
+               SELECT 1 FROM local_requirement_surveys survey \
+               WHERE survey.source_run_id = local_agent_runs.run_id \
+                 AND survey.owner_user_id = local_agent_runs.owner_user_id AND survey.status = 'open'\
+             ) THEN status WHEN status IN (\
                'model_running','waiting_user','retry_scheduled','paused','needs_review'\
              ) THEN 'continuation_ready' ELSE status END, \
              version = version + 1, \

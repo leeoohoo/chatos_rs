@@ -5,10 +5,25 @@ struct RequirementSurveyRow: View {
     let survey: LocalAgentHostRequirementSurvey
     @State private var isHovering = false
     private var isPlanReview: Bool { survey.status == .resolved && survey.questions.isEmpty }
+    private var statusTitle: LocalizedStringKey {
+        switch survey.status {
+        case .open: "待填写"
+        case .resolved: isPlanReview ? "方案评审" : "已提交"
+        case .expired: "已失效"
+        }
+    }
+
+    private var statusIcon: String {
+        switch survey.status {
+        case .open: "square.and.pencil"
+        case .resolved: isPlanReview ? "doc.text.magnifyingglass" : "checkmark.seal.fill"
+        case .expired: "clock.badge.xmark"
+        }
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: isPlanReview ? "doc.text.magnifyingglass" : (survey.status == .open ? "square.and.pencil" : "checkmark.seal.fill"))
+            Image(systemName: statusIcon)
                 .font(.title3)
                 .foregroundStyle(statusColor)
                 .frame(width: 34, height: 34)
@@ -17,7 +32,7 @@ struct RequirementSurveyRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(survey.title).appFont(.headline).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(isPlanReview ? "方案评审" : (survey.status == .open ? "待填写" : "已提交"))
+                    Text(statusTitle)
                         .appFont(.caption)
                         .foregroundStyle(statusColor)
                         .padding(.horizontal, 8)
@@ -54,7 +69,13 @@ struct RequirementSurveyRow: View {
         .onHover { isHovering = $0 }
     }
 
-    private var statusColor: Color { isPlanReview || survey.status == .open ? AppPalette.ai : .green }
+    private var statusColor: Color {
+        switch survey.status {
+        case .open: AppPalette.ai
+        case .resolved: isPlanReview ? AppPalette.ai : .green
+        case .expired: .secondary
+        }
+    }
     private var createdAt: String {
         Date(timeIntervalSince1970: TimeInterval(survey.createdAtUnixMs) / 1_000)
             .formatted(date: .abbreviated, time: .shortened)
@@ -131,6 +152,10 @@ struct RequirementSurveyDetailView: View {
                             .tint(AppPalette.ai)
                             .disabled(isSubmitting || !canSubmit)
                         }
+                    } else if survey.status == .expired {
+                        Label("原对话或任务已结束，这份调研无法提交。你可以回到原对话继续说明需求。", systemImage: "info.circle")
+                            .appFont(.body)
+                            .foregroundStyle(.secondary)
                     } else {
                         if !survey.questions.isEmpty {
                             Label("你的回答已提交。下方可查看方案或后续回复。", systemImage: "checkmark.seal.fill")
@@ -174,15 +199,23 @@ struct RequirementSurveyDetailView: View {
                     .appFont(.caption.weight(.semibold))
                     .foregroundStyle(AppPalette.ai)
                 if !survey.questions.isEmpty {
-                    Text(survey.status == .open ? "等待你的输入" : "已提交")
+                    Text(detailStatusTitle)
                         .appFont(.caption.weight(.medium))
-                        .foregroundStyle(survey.status == .open ? AppPalette.ai : .green)
+                        .foregroundStyle(survey.status == .open ? AppPalette.ai : (survey.status == .resolved ? .green : .secondary))
                 }
             }
             Text(survey.title).appFont(.title2.weight(.bold))
             if let description = survey.description, !description.isEmpty {
                 Text(description).appFont(.body).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var detailStatusTitle: LocalizedStringKey {
+        switch survey.status {
+        case .open: "等待你的输入"
+        case .resolved: "已提交"
+        case .expired: "已失效"
         }
     }
 
@@ -230,7 +263,7 @@ struct RequirementSurveyDetailView: View {
         .padding(10)
         .background(AppPalette.inputSurface, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).stroke(AppPalette.border) }
-        .disabled(survey.status == .resolved)
+        .disabled(survey.status != .open)
     }
 
     private func booleanAnswer(_ question: LocalAgentHostRequirementSurveyQuestion) -> some View {
@@ -257,7 +290,7 @@ struct RequirementSurveyDetailView: View {
                 .overlay { RoundedRectangle(cornerRadius: 9).stroke(selected ? AppPalette.ai : AppPalette.border) }
         }
         .buttonStyle(.plain)
-        .disabled(survey.status == .resolved)
+        .disabled(survey.status != .open)
     }
 
     private func choiceButton(
@@ -292,7 +325,7 @@ struct RequirementSurveyDetailView: View {
             .overlay { RoundedRectangle(cornerRadius: 9).stroke(selected ? AppPalette.ai : AppPalette.border) }
         }
         .buttonStyle(.plain)
-        .disabled(survey.status == .resolved)
+        .disabled(survey.status != .open)
     }
 
     private func selectedOptions(

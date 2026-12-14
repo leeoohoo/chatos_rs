@@ -58,14 +58,14 @@ pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
         }
     });
     if has_history {
-        reader["description"] = json!("Read text or import an attachment. Pass attachment_id returned by search_project_history or an authorized_local_ref. With attachment_id, delivery defaults to content. Use read_image for images.");
+        reader["description"] = json!("Read text or import an attachment. For attachments supplied to this Run, use authorized_local_ref or the listed attachment_id. For earlier attachments, use attachment_id returned by search_project_history. With attachment_id, delivery defaults to content. Use read_image for images.");
         if let Some(delivery) = reader
             .pointer_mut("/parameters/properties/delivery")
             .and_then(Value::as_object_mut)
         {
             delivery.remove("default");
         }
-        image["description"] = json!("Inspect an image with the selected model. Pass attachment_id returned by search_project_history or an authorized_local_ref, plus a prompt describing what to inspect.");
+        image["description"] = json!("Inspect an image with the selected model. For images supplied to this Run, use authorized_local_ref or the listed attachment_id. For earlier images, use attachment_id returned by search_project_history. Include a prompt describing what to inspect.");
         for (tool, required) in [(reader, json!([])), (&mut image, json!(["prompt"]))] {
             tool["parameters"]["properties"]["attachment_id"] =
                 json!({"type":"string","minLength":1,"maxLength":256});

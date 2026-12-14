@@ -230,12 +230,12 @@ pub(crate) async fn load_requirement_survey_follow_up(
         .session_generation_for_owner(&owner_user_id)
         .await?;
     let survey = get_survey(&manager, &owner_user_id, &project_id, &survey_id).await?;
-    let (follow_up, source_team_route) = if survey.status == LocalRequirementSurveyStatus::Open {
-        (RequirementSurveyFollowUp::awaiting_answers(), None)
-    } else {
+    let (follow_up, source_team_route) = if survey.status == LocalRequirementSurveyStatus::Resolved {
         let run = get_run(&manager, &owner_user_id, &survey.source_run_id).await?;
         validate_survey_run(&survey, &run)?;
         (project_follow_up(&run), source_team_route(&survey, &run)?)
+    } else {
+        (RequirementSurveyFollowUp::awaiting_answers(), None)
     };
     let plan = get_plan(&manager, &owner_user_id, &survey_id, None).await?;
     let (plan, plan_follow_up) = if let Some(plan) = plan {

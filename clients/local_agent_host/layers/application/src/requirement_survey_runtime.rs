@@ -92,6 +92,13 @@ impl LocalAgentRuntime {
                     .get_requirement_survey(&command.owner_user_id, &command.survey_id)
                     .await?
                     .ok_or_else(|| ClientStorageError::NotFound(command.survey_id.clone()))?;
+                if current.status == LocalRequirementSurveyStatus::Expired {
+                    return Err(ClientStorageError::Conflict(
+                        "the requirement survey has expired because its source Run has ended"
+                            .to_string(),
+                    )
+                    .into());
+                }
                 current
                     .validate_answers(&command.answers)
                     .map_err(LocalAgentRuntimeError::InvalidRequest)?;

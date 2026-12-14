@@ -68,6 +68,7 @@ struct ProjectRequirementSurveysView: View {
                     } else {
                         let open = pagedSurveys.filter { $0.status == .open }
                         let resolved = pagedSurveys.filter { $0.status == .resolved }
+                        let expired = pagedSurveys.filter { $0.status == .expired }
                         if !open.isEmpty {
                             sectionTitle("待填写", count: open.count, color: AppPalette.ai)
                             surveyGrid(open)
@@ -76,6 +77,10 @@ struct ProjectRequirementSurveysView: View {
                             sectionTitle("已提交", count: resolved.count, color: .green)
                                 .padding(.top, open.isEmpty ? 0 : 8)
                             surveyGrid(resolved)
+                        }
+                        if !expired.isEmpty {
+                            sectionTitle("已失效", count: expired.count, color: .secondary)
+                            surveyGrid(expired)
                         }
                         AgentListPaginationBar(
                             totalCount: surveys.count,

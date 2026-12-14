@@ -161,7 +161,10 @@ impl AiRequestHandler {
             "dispatching ai provider request"
         );
         let request_started_at = Instant::now();
-        let transport_phase = |phase, provider_request_id: Option<&str>, usage: Option<&Value>| {
+        let transport_phase = |phase,
+                               provider_request_id: Option<&str>,
+                               usage: Option<&Value>,
+                               diagnostic: Option<Value>| {
             let elapsed_ms = request_started_at.elapsed().as_millis() as u64;
             let preparation_ms = (request_started_at - preparation_started_at).as_millis() as u64;
             info!(
@@ -170,6 +173,7 @@ impl AiRequestHandler {
                 preparation_ms,
                 payload_bytes,
                 provider_request_id,
+                diagnostic = ?diagnostic,
                 "model transport milestone"
             );
             if let Some(observer) = &options.on_transport_phase {
@@ -186,10 +190,13 @@ impl AiRequestHandler {
                     event["cached_tokens"] = json!(usage.cached_tokens);
                     event["output_tokens"] = json!(usage.output_tokens);
                 }
+                if let Some(diagnostic) = diagnostic {
+                    event["diagnostic"] = diagnostic;
+                }
                 observer(event);
             }
         };
-        transport_phase("request_started", None, None);
+        transport_phase("request_started", None, None, None);
         let response = send_json_request(
             &self.client,
             url.as_str(),
@@ -202,7 +209,7 @@ impl AiRequestHandler {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                transport_phase("request_failed", None, None);
+                transport_phase("request_failed", None, None, None);
                 return Err(error);
             }
         };
@@ -213,8 +220,10 @@ impl AiRequestHandler {
             .and_then(|value| value.to_str().ok())
             .filter(|id| id.len() <= 256)
             .map(ToOwned::to_owned);
-        let phase = |name| transport_phase(name, provider_request_id.as_deref(), None);
-        phase("response_headers");
+        let phase = |name, diagnostic| {
+            transport_phase(name, provider_request_id.as_deref(), None, diagnostic);
+        };
+        phase("response_headers", None);
         let response_headers_ms = request_started_at.elapsed().as_millis();
         info!(
             transport = "responses",
@@ -224,7 +233,7 @@ impl AiRequestHandler {
         );
         if !response.status().is_success() {
             let error = provider_response_error(response, url.as_str()).await;
-            phase("request_failed");
+            phase("request_failed", None);
             return Err(error);
         }
 
@@ -247,6 +256,7 @@ impl AiRequestHandler {
                 .as_ref()
                 .ok()
                 .and_then(|response| response.usage.as_ref()),
+            None,
         );
         log_parsed_response(&parsed, url.as_str(), options.stream, request_started_at);
         parsed

@@ -492,6 +492,13 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
         .record_model_transport_phase(&claim, "headers", &phase, 2_006)
         .await
         .unwrap();
+    let body_ended = serde_json::json!({
+        "phase": "response_body_ended", "diagnostic": {"reason":"eof"}
+    });
+    storage
+        .record_model_transport_phase(&claim, "body-ended", &body_ended, 2_007)
+        .await
+        .unwrap();
     let mut stale = claim.clone();
     stale.claim_token = "old-token".to_string();
     storage
@@ -514,6 +521,11 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
     assert_eq!(model_events.len(), 1);
     assert_eq!(model_events[0].created_at_unix_ms, 2_006);
     assert_eq!(model_events[0].payload, phase);
+    let diagnostic = events
+        .iter()
+        .find(|event| event.event_type == "model_step_diagnostic")
+        .expect("response body diagnostic");
+    assert_eq!(diagnostic.payload, body_ended);
     assert_eq!(
         storage
             .get_run(&claim.run.run_id)
@@ -652,6 +664,17 @@ async fn expired_model_step_is_requeued_without_user_review() {
     assert_eq!(recovered.status, LocalAgentRunStatus::ModelReady);
     assert_eq!(recovered.iteration, 0);
     assert!(recovered.claim_token.is_none());
+    let events = storage
+        .list_events(0, 100, Some("run-1"))
+        .await
+        .expect("events");
+    let requeued = events
+        .iter()
+        .find(|event| event.event_type == "claim_expired_requeued")
+        .expect("expired claim event");
+    assert_eq!(requeued.payload["run_version"], recovered.version - 1);
+    assert_eq!(requeued.payload["claim_until_unix_ms"], 3_000);
+    assert_eq!(requeued.payload["expired_for_ms"], 1);
     storage.pool.close().await;
     drop(storage);
     for path in [

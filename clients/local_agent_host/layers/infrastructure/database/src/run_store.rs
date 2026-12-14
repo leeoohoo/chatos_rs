@@ -14,13 +14,19 @@ impl LocalAgentRunStore for SqliteClientStorage {
         observed_at_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
+        let event_type = if payload.get("diagnostic").is_some() {
+            "model_step_diagnostic"
+        } else {
+            "model_transport_phase"
+        };
         sqlx::query(
             "INSERT INTO local_agent_events(event_id, run_id, event_type, payload_json, created_at_unix_ms) \
-             SELECT ?, run_id, 'model_transport_phase', ?, ? FROM local_agent_runs \
+             SELECT ?, run_id, ?, ?, ? FROM local_agent_runs \
              WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
                AND claim_token = ? AND version = ? AND claim_until_unix_ms > ?",
         )
         .bind(event_id)
+        .bind(event_type)
         .bind(serde_json::to_string(payload)?)
         .bind(observed_at_unix_ms)
         .bind(&claim.run.run_id)

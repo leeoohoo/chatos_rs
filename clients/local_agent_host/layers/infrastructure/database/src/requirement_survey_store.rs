@@ -11,11 +11,14 @@ use chatos_local_agent_protocol::{
 };
 use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
 
+// Older Hosts could finish a Run while its survey was still open. Project those
+// forms as expired while retaining their questions and completed Run history.
 const SURVEY_SELECT: &str =
-    "SELECT owner_user_id, survey_id, project_resource_id, source_conversation_id, \
-     source_run_id, source_task_id, title, description, questions_json, answers_json, status, \
-     version, created_at_unix_ms, updated_at_unix_ms, resolved_at_unix_ms \
-     FROM local_requirement_surveys";
+    "SELECT survey.*, CASE WHEN survey.status = 'open' \
+     AND run.status IN ('succeeded', 'failed', 'cancelled') THEN 'expired' \
+     ELSE survey.status END AS effective_status \
+     FROM local_requirement_surveys survey JOIN local_agent_runs run \
+       ON run.run_id = survey.source_run_id AND run.owner_user_id = survey.owner_user_id";
 
 pub(crate) async fn reject_resume_with_open_survey(
     database: &mut SqliteConnection,
@@ -171,9 +174,9 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         limit: u32,
     ) -> Result<Vec<LocalRequirementSurvey>, ClientStorageError> {
         let query = format!(
-            "{SURVEY_SELECT} WHERE owner_user_id = ? \
+            "SELECT * FROM ({SURVEY_SELECT}) WHERE owner_user_id = ? \
              AND (? IS NULL OR project_resource_id = ?) \
-             AND (? IS NULL OR status = ?) \
+             AND (? IS NULL OR effective_status = ?) \
              ORDER BY updated_at_unix_ms DESC, survey_id DESC LIMIT ?"
         );
         let status = status.map(LocalRequirementSurveyStatus::as_str);
@@ -197,7 +200,8 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         owner_user_id: &str,
         survey_id: &str,
     ) -> Result<Option<LocalRequirementSurvey>, ClientStorageError> {
-        let query = format!("{SURVEY_SELECT} WHERE owner_user_id = ? AND survey_id = ?");
+        let query =
+            format!("{SURVEY_SELECT} WHERE survey.owner_user_id = ? AND survey.survey_id = ?");
         sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(owner_user_id)
             .bind(survey_id)
@@ -525,7 +529,7 @@ fn decode_survey(row: &SqliteRow) -> Result<LocalRequirementSurvey, ClientStorag
             .db()?
             .map(|value| serde_json::from_str(&value))
             .transpose()?,
-        status: parse_status(row.try_get("status").db()?)?,
+        status: parse_status(row.try_get("effective_status").db()?)?,
         version: to_u64(row.try_get("version").db()?, "survey version")?,
         created_at_unix_ms: row.try_get("created_at_unix_ms").db()?,
         updated_at_unix_ms: row.try_get("updated_at_unix_ms").db()?,
@@ -568,6 +572,7 @@ fn parse_status(value: &str) -> Result<LocalRequirementSurveyStatus, ClientStora
     match value {
         "open" => Ok(LocalRequirementSurveyStatus::Open),
         "resolved" => Ok(LocalRequirementSurveyStatus::Resolved),
+        "expired" => Ok(LocalRequirementSurveyStatus::Expired),
         other => Err(ClientStorageError::InvalidState(format!(
             "unknown requirement survey status: {other}"
         ))),

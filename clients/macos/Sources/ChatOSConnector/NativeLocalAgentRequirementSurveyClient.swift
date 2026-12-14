@@ -4,6 +4,7 @@ import Foundation
 public enum LocalAgentHostRequirementSurveyStatus: String, Codable, Sendable, Equatable {
     case open
     case resolved
+    case expired
 }
 
 public enum LocalAgentHostRequirementSurveyResponseKind: String, Codable, Sendable, Equatable {

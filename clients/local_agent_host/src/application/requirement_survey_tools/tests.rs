@@ -1,8 +1,8 @@
 use super::*;
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, ClaimNextRunCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, GetRequirementSurveyCommand, LocalAgentRunStatus, LocalAgentStepOutcome,
-    ResolveRequirementSurveyCommand,
+    CreateRunCommand, GetRequirementSurveyCommand, GuideConversationTurnCommand,
+    LocalAgentRunStatus, LocalAgentStepOutcome, ResolveRequirementSurveyCommand,
 };
 use std::collections::BTreeMap;
 
@@ -213,6 +213,27 @@ async fn survey_flow(
         };
         assert_eq!(conversation.messages.len(), 2);
         assert_eq!(conversation.messages[1].content["status"], "open");
+        if !cancel {
+            let guided = runtime
+                .try_handle(envelope(
+                    "guide-waiting-chat",
+                    HostCommand::GuideConversationTurn(GuideConversationTurnCommand {
+                        owner_user_id: "user-1".into(),
+                        conversation_id: conversation_id.into(),
+                        expected_conversation_version: conversation.conversation.version,
+                        turn_id: "turn-survey-flow".into(),
+                        expected_run_version: Some(result.run.version),
+                        message_id: "message-survey-guidance".into(),
+                        message: "Include deployment instructions".into(),
+                        message_metadata: json!({}),
+                        attachments: vec![],
+                    }),
+                ))
+                .await
+                .expect("queue guidance without resuming the survey");
+            assert!(matches!(guided, HostResult::ConversationTurnUpdated { result }
+                if result.run.status == LocalAgentRunStatus::WaitingUser));
+        }
     }
     let replayed_commit = runtime
         .try_handle(envelope(
@@ -369,6 +390,16 @@ async fn survey_flow(
     else {
         panic!("proposal claim")
     };
+    if main_chat {
+        let continuation = generation.run.continuation_input.as_ref().unwrap();
+        assert_eq!(continuation["type"], "requirement_survey_resolved");
+        assert_eq!(continuation["answers"]["deployment"], "local");
+        assert_eq!(
+            continuation["guidance"][0]["message"],
+            "Include deployment instructions"
+        );
+        assert_eq!(continuation["guidance"].as_array().unwrap().len(), 1);
+    }
     let markdown = "## Fictional finance proposal\nLocal-only prototype. No real bookkeeping.";
     if team_todo {
         runtime
@@ -550,8 +581,8 @@ async fn survey_flow(
         };
         assert_eq!(
             conversation.messages.len(),
-            3,
-            "submission updates the original notice, generation adds one final reply"
+            4,
+            "submission updates the original notice and retains the queued guidance"
         );
         assert_eq!(conversation.messages[1].content["status"], "plan_confirmed");
 
