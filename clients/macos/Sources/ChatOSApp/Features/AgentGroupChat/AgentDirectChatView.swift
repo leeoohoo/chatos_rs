@@ -390,25 +390,28 @@ struct AgentDirectChatView: View {
                     Button("清空") { viewModel.clearProjectSelection() }
                         .disabled(viewModel.selectedProjectIDs.isEmpty)
                 }
-                if viewModel.availableProjects.isEmpty {
-                    Text("没有可选项目").foregroundStyle(.secondary)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(viewModel.availableProjects) { project in
-                                Toggle(
-                                    project.draft.name,
-                                    isOn: Binding(
-                                        get: { viewModel.selectedProjectIDs.contains(project.id) },
-                                        set: { _ in viewModel.toggleSelectedProject(project.id) }
+                Group {
+                    if viewModel.availableProjects.isEmpty {
+                        Text("没有可选项目").foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(viewModel.availableProjects) { project in
+                                    Toggle(
+                                        project.draft.name,
+                                        isOn: Binding(
+                                            get: { viewModel.selectedProjectIDs.contains(project.id) },
+                                            set: { _ in viewModel.toggleSelectedProject(project.id) }
+                                        )
                                     )
-                                )
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 260)
                 }
+                // Keep the popover tall enough when projects arrive after it opens.
+                .frame(height: 260, alignment: .topLeading)
             }
             .padding(14)
             .frame(width: 300)
