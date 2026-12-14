@@ -97,7 +97,7 @@ struct ProjectRunWorkerAnalyzer {
         return .object([
             "targets": .array(targets.map(\.jsonValue)),
             "configuration_files": .array(configurationFiles),
-            "toolchain_options": .object(discoverToolchains()),
+            "toolchain_options": .object(try discoverToolchains(arguments["search_path"])),
             "visited_directories": .number(Double(visited)),
         ])
     }
@@ -347,34 +347,100 @@ struct ProjectRunWorkerAnalyzer {
         return data
     }
 
-    private func discoverToolchains() -> [String: CodeReadWorkerJSONValue] {
-        let candidates: [String: [String]] = [
-            "node": ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"],
-            "npm": ["/opt/homebrew/bin/npm", "/usr/local/bin/npm", "/usr/bin/npm"],
-            "pnpm": ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
-            "yarn": ["/opt/homebrew/bin/yarn", "/usr/local/bin/yarn"],
-            "python": ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"],
-            "cargo": [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cargo/bin/cargo").path],
-            "go": ["/opt/homebrew/bin/go", "/usr/local/bin/go", "/usr/bin/go"],
-            "java": ["/usr/bin/java", "/opt/homebrew/bin/java"],
-            "mvn": ["/opt/homebrew/bin/mvn", "/usr/local/bin/mvn"],
-            "gradle": ["/opt/homebrew/bin/gradle", "/usr/local/bin/gradle"],
-            "swift": ["/usr/bin/swift", "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift"],
-        ]
-        return candidates.reduce(into: [:]) { result, item in
-            let options = item.value.filter(FileManager.default.isExecutableFile(atPath:)).map { path in
-                CodeReadWorkerJSONValue.object([
-                    "id": .string(path),
-                    "kind": .string(item.key),
-                    "label": .string(URL(fileURLWithPath: path).lastPathComponent),
-                    "version": .null,
-                    "path": .string(path),
-                    "source": .string("本机"),
-                    "is_default": .bool(false),
-                ])
-            }
-            if !options.isEmpty { result[item.key] = .array(options) }
+    private func discoverToolchains(_ searchPath: CodeReadWorkerJSONValue?) throws -> [String: CodeReadWorkerJSONValue] {
+        let directories: [String]
+        if case let .string(path) = searchPath {
+            directories = path.split(separator: ":").map(String.init)
+        } else {
+            directories = []
         }
+        let userHome = FileManager.default.homeDirectoryForCurrentUser
+        var toolchains = try ProjectRunToolchainDiscovery(
+            home: userHome, projectRoot: root, searchPath: directories,
+            brewCellars: ["/opt/homebrew/Cellar", "/usr/local/Cellar"], checkDeadline: checkDeadline
+        ).discover()
+        let home = userHome.path
+        let java = try discoverJavaToolchains(
+            registeredRoots: [
+                "\(home)/Library/Java/JavaVirtualMachines", "/Library/Java/JavaVirtualMachines",
+                "/System/Library/Java/JavaVirtualMachines",
+            ],
+            brewRoots: ["/opt/homebrew/opt", "/usr/local/opt"],
+            versionManagerRoots: [
+                "\(home)/.sdkman/candidates/java", "\(home)/.asdf/installs/java",
+                "\(home)/.local/share/mise/installs/java", "\(home)/.jenv/versions",
+            ]
+        )
+        if !java.isEmpty { toolchains["java"] = .array(java) }
+        return toolchains
+    }
+
+    func discoverJavaToolchains(
+        registeredRoots: [String],
+        brewRoots: [String],
+        versionManagerRoots: [String]
+    ) throws -> [CodeReadWorkerJSONValue] {
+        var installations: [(home: URL, label: String, version: String?)] = []
+        var seenHomes: Set<URL> = []
+        var hasRegisteredJDK = false
+        for directory in registeredRoots + brewRoots + versionManagerRoots {
+            try checkDeadline()
+            let isBrew = brewRoots.contains(directory)
+            let isRegistered = registeredRoots.contains(directory)
+            let children = FileManager.default.enumerator(
+                at: URL(fileURLWithPath: directory, isDirectory: true),
+                includingPropertiesForKeys: [],
+                options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]
+            )
+            while let child = children?.nextObject() as? URL {
+                try checkDeadline()
+                let name = child.lastPathComponent
+                if isBrew && name != "openjdk" && !name.hasPrefix("openjdk@") { continue }
+                let jdkHome = child.appendingPathComponent(
+                    isBrew ? "libexec/openjdk.jdk/Contents/Home" : "Contents/Home",
+                    isDirectory: true
+                )
+                let candidates = isBrew || isRegistered ? [jdkHome] : [child, jdkHome]
+                for candidate in candidates {
+                    let java = candidate.appendingPathComponent("bin/java").path
+                    let javac = candidate.appendingPathComponent("bin/javac").path
+                    guard FileManager.default.isExecutableFile(atPath: java),
+                          FileManager.default.isExecutableFile(atPath: javac) else { continue }
+                    if isRegistered { hasRegisteredJDK = true }
+                    let resolvedHome = candidate.resolvingSymlinksInPath().standardizedFileURL
+                    guard seenHomes.insert(resolvedHome).inserted else { continue }
+                    let release = try boundedData(at: resolvedHome.appendingPathComponent("release"), maximumBytes: 32 * 1_024)
+                    let lines = release.flatMap { String(data: $0, encoding: .utf8) }?.split(whereSeparator: \.isNewline) ?? []
+                    let version = lines.first { $0.hasPrefix("JAVA_VERSION=") }?
+                        .dropFirst("JAVA_VERSION=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                    let label = isBrew ? "OpenJDK (Homebrew)" : name
+                    installations.append((resolvedHome, label, version))
+                }
+            }
+        }
+
+        var options: [CodeReadWorkerJSONValue] = []
+        if hasRegisteredJDK {
+            options.append(javaOption(path: "/usr/bin/java", label: "java", version: nil, isDefault: true))
+        }
+        options += installations.sorted { left, right in
+            let leftVersion = left.version ?? ""
+            let rightVersion = right.version ?? ""
+            let order = leftVersion.compare(rightVersion, options: .numeric)
+            return order == .orderedSame ? left.home.path < right.home.path : order == .orderedDescending
+        }.map { installation in
+            javaOption(
+                path: installation.home.appendingPathComponent("bin/java").path,
+                label: installation.label,
+                version: installation.version,
+                isDefault: false
+            )
+        }
+        return options
+    }
+
+    private func javaOption(path: String, label: String, version: String?, isDefault: Bool) -> CodeReadWorkerJSONValue {
+        ProjectRunWorkerToolchain(kind: "java", path: path, label: label, version: version, source: "本机", isDefault: isDefault).json
     }
 
     private func relativePath(_ url: URL) -> String {

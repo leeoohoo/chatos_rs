@@ -5,6 +5,76 @@ import Foundation
 import XCTest
 
 final class NativeProjectRunServiceTests: XCTestCase {
+    func testUsesSelectedPackageManagerAndNodeWhenTheirDirectoriesOverlap() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-run-node-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"scripts":{"dev":"example"}}"#.utf8).write(to: root.appendingPathComponent("package.json"))
+        let node = root.appendingPathComponent("Node install/bin/node")
+        let npm = root.appendingPathComponent("Npm install/bin/npm")
+        for (executable, script) in [
+            (node, "echo selected-node"),
+            (npm, "node > selected-tools.txt"),
+            (node.deletingLastPathComponent().appendingPathComponent("npm"), "exit 1"),
+            (npm.deletingLastPathComponent().appendingPathComponent("node"), "exit 1"),
+        ] {
+            try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n\(script)\n".utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
+        let context = try await makeRunService(root: root)
+        let environment = try await context.service.updateEnvironment(
+            projectID: context.projectID, selectedToolchains: ["node": node.path, "npm": npm.path],
+            customToolchains: [:], environmentVariables: ["PATH": npm.deletingLastPathComponent().path]
+        )
+        XCTAssertEqual(environment.toolchainOptions["npm"]?.first?.path, npm.path)
+
+        try await context.service.start(projectID: context.projectID, targetID: context.targetID)
+
+        let didExit = try await waitForProjectRunExit(context: context, timeout: .seconds(3))
+        XCTAssertTrue(didExit)
+        let output = try String(contentsOf: root.appendingPathComponent("selected-tools.txt"), encoding: .utf8)
+        XCTAssertEqual(output, "selected-node\n")
+    }
+
+    func testSelectedJDKReachesMavenWrapper() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-run-java-\(UUID().uuidString)", isDirectory: true)
+        let javaBin = root.appendingPathComponent("Selected JDK/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: javaBin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("<project/>".utf8).write(to: root.appendingPathComponent("pom.xml"))
+        let java = javaBin.appendingPathComponent("java")
+        let javac = javaBin.appendingPathComponent("javac")
+        let wrapper = root.appendingPathComponent("mvnw")
+        for executable in [java, javac] {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        }
+        try Data(#"""
+        #!/bin/sh
+        printf '%s\n' "$JAVA_HOME" "$(command -v java)" > selected-java.txt
+        """#.utf8).write(to: wrapper)
+        for executable in [java, javac, wrapper] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
+        let context = try await makeRunService(root: root)
+        _ = try await context.service.updateEnvironment(
+            projectID: context.projectID,
+            selectedToolchains: ["java": java.path],
+            customToolchains: [:],
+            environmentVariables: ["JAVA_HOME": "/another-jdk"]
+        )
+
+        try await context.service.start(projectID: context.projectID, targetID: context.targetID)
+
+        let didExit = try await waitForProjectRunExit(context: context, timeout: .seconds(3))
+        XCTAssertTrue(didExit)
+        let output = try String(contentsOf: root.appendingPathComponent("selected-java.txt"), encoding: .utf8)
+        let resolvedJava = java.resolvingSymlinksInPath()
+        XCTAssertEqual(output, "\(resolvedJava.deletingLastPathComponent().deletingLastPathComponent().path)\n\(resolvedJava.path)\n")
+    }
+
     func testPublishesStartAndTerminationChangesWithoutPolling() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("project-run-\(UUID().uuidString)", isDirectory: true)

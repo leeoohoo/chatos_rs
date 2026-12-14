@@ -38,12 +38,13 @@ public actor NativeProjectRunService: ProjectRunServicing {
     }
 
     public func updateProjects(_ projects: [WorkspaceProject]) {
-        rootsByProjectID = Dictionary(
+        let roots = Dictionary(
             uniqueKeysWithValues: projects.compactMap { project in
                 project.rootPath.map { (project.id, $0) }
             }
         )
-        analyses = analyses.filter { rootsByProjectID[$0.key] != nil }
+        analyses = analyses.filter { roots[$0.key] != nil && roots[$0.key] == rootsByProjectID[$0.key] }
+        rootsByProjectID = roots
     }
 
     public func fetchCatalog(projectID: String) async throws -> ProjectRunCatalog {
@@ -123,10 +124,12 @@ public actor NativeProjectRunService: ProjectRunServicing {
         environmentVariables: [String: String]
     ) async throws -> ProjectRunEnvironment {
         var selection = preferences.projects[projectID] ?? .init()
+        let previousPath = selection.environmentVariables["PATH"]
         selection.selectedToolchains = selectedToolchains.filter { !$0.value.isEmpty }
         selection.customToolchains = customToolchains
         selection.environmentVariables = environmentVariables
         preferences.projects[projectID] = selection
+        if previousPath != environmentVariables["PATH"] { analyses[projectID] = nil }
         try persistPreferences()
         return try await fetchEnvironment(projectID: projectID)
     }
@@ -154,6 +157,12 @@ public actor NativeProjectRunService: ProjectRunServicing {
         guard let target = catalog.targets.first(where: { $0.id == targetID }) else {
             throw NativeProjectRunError.targetNotFound
         }
+        let selection = preferences.projects[projectID] ?? .init()
+        for kind in target.requiredToolchains {
+            if let selected = selection.selectedToolchains[kind], !FileManager.default.isExecutableFile(atPath: selected) {
+                throw NativeProjectRunError.processLaunchFailed("找不到选中的 \(kind) 程序：\(selected)")
+            }
+        }
         let outputPipe = Pipe()
         let logBuffer = NativeProjectLogBuffer(initialText: "$ \(target.command)\n")
         NativeProcessPipeReader.install(
@@ -167,8 +176,11 @@ public actor NativeProjectRunService: ProjectRunServicing {
         }
         defer { close(nullInput) }
         let executable = "/bin/zsh"
-        let arguments = [executable, "-lc", target.command]
-        let environment = launchEnvironment(projectID: projectID)
+        let environment = ProcessInfo.processInfo.environment.merging(selection.environmentVariables) { _, project in project }
+        let arguments = launchArguments(
+            shell: executable, target: target, selection: selection,
+            toolchains: analyses[projectID]?.toolchainOptions ?? [:], environment: environment
+        )
         var processID: pid_t = 0
         let spawnResult = Self.withCStringArray(arguments) { argv in
             Self.withCStringArray(environment.map { "\($0.key)=\($0.value)" }) { envp in
@@ -268,10 +280,18 @@ public actor NativeProjectRunService: ProjectRunServicing {
             throw NativeProjectRunError.projectNotRegistered
         }
         let resolved = try await connector.resolveProjectPath(rootPath)
+        let searchPath = toolchainSearchPath(projectID: projectID)
         let analysis = try await NativeProjectRunAnalyzer(codeReadWorker: codeReadWorker)
-            .analyze(root: resolved.absoluteURL)
+            .analyze(root: resolved.absoluteURL, searchPath: searchPath)
+        guard rootsByProjectID[projectID] == rootPath, toolchainSearchPath(projectID: projectID) == searchPath else {
+            return try await catalog(projectID: projectID, force: false)
+        }
         analyses[projectID] = analysis
         return catalog(projectID: projectID, analysis: analysis)
+    }
+
+    private func toolchainSearchPath(projectID: String) -> String? {
+        preferences.projects[projectID]?.environmentVariables["PATH"] ?? ProcessInfo.processInfo.environment["PATH"]
     }
 
     private func catalog(projectID: String, analysis: NativeProjectRunAnalysis) -> ProjectRunCatalog {
@@ -292,16 +312,50 @@ public actor NativeProjectRunService: ProjectRunServicing {
         )
     }
 
-    private func launchEnvironment(projectID: String) -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
-        let selection = preferences.projects[projectID] ?? .init()
-        for (key, value) in selection.environmentVariables { environment[key] = value }
-        let directories = selection.selectedToolchains.values
-            .map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
-        if !directories.isEmpty {
-            environment["PATH"] = (directories + [environment["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+    private func launchArguments(
+        shell: String,
+        target: ProjectRunTarget,
+        selection: NativeProjectRunSelection,
+        toolchains: [String: [ProjectRunToolchainOption]],
+        environment: [String: String]
+    ) -> [String] {
+        var tools: [String: String] = [:]
+        var directories: [String] = []
+        for kind in target.requiredToolchains {
+            let selected = selection.selectedToolchains[kind]
+            if kind == "java", selected == nil, environment["JAVA_HOME"]?.isEmpty == false { continue }
+            guard let path = selected ?? toolchains[kind]?.first?.path,
+                  FileManager.default.isExecutableFile(atPath: path) else { continue }
+            tools[kind] = path
+            if path == "/usr/bin/java" { continue }
+            let directory = URL(fileURLWithPath: path).deletingLastPathComponent().path
+            if !directories.contains(directory) { directories.append(directory) }
         }
-        return environment
+        let javaHome = tools["java"].flatMap(launchJavaHome)
+        if let javaHome {
+            let bin = URL(fileURLWithPath: javaHome).appendingPathComponent("bin").path
+            directories.removeAll { $0 == bin }
+            directories.insert(bin, at: 0)
+        }
+        let name = target.command.prefix { !$0.isWhitespace }
+        let kind = name == "python3" ? "python" : String(name)
+        let primary = tools[kind]
+        let invocation = primary == nil ? target.command : "\"$3\"\(target.command.dropFirst(name.count))"
+        // Bind the executables after login profiles have run, including tools launched by wrappers.
+        let command = """
+        if [[ -n "$1" ]]; then export PATH="$1:$PATH"; fi
+        if [[ -n "$2" ]]; then export JAVA_HOME="$2"; fi
+        \(invocation)
+        """
+        return [shell, "-lc", command, shell, directories.joined(separator: ":"), javaHome ?? "", primary ?? ""]
+    }
+
+    private func launchJavaHome(_ java: String) -> String? {
+        guard java != "/usr/bin/java" else { return nil }
+        let bin = URL(fileURLWithPath: java).resolvingSymlinksInPath().deletingLastPathComponent()
+        guard bin.lastPathComponent == "bin", bin.path != "/usr/bin",
+              FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent("javac").path) else { return nil }
+        return bin.deletingLastPathComponent().path
     }
 
     private func processTerminated(id: String, exitCode: Int32) {
