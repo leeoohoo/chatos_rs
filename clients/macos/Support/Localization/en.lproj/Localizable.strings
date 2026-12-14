@@ -538,6 +538,8 @@
 "发消息" = "Message";
 "开始对话" = "Start a conversation";
 "私聊" = "Direct Messages";
+"我的私聊" = "My Chats";
+"Agent 之间" = "Agent-to-Agent Chats";
 "还没有私聊" = "No direct messages yet";
 "创建后可以直接私聊，也可以加入项目团队。" = "Start a direct message or add the agent to a project team.";
 "私聊与项目团队" = "Direct messages and project teams";

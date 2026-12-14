@@ -249,54 +249,23 @@ struct AgentGroupChatWorkspaceView: View {
                             }
                         }
 
-                        sidebarSectionTitle("私聊")
-                        if viewModel.directConversations.isEmpty {
+                        let humanChats = viewModel.directConversations.filter { $0.conversationKind == .humanAgentDirect }
+                        let agentChats = viewModel.directConversations.filter { $0.conversationKind == .agentAgentDirect }
+
+                        sidebarSectionTitle("我的私聊")
+                        if humanChats.isEmpty {
                             Text("还没有私聊")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(viewModel.directConversations) { conversation in
-                                navigationRow(.direct(conversation.id)) {
-                                    HStack(spacing: 12) {
-                                        if conversation.conversationKind == .humanAgentDirect,
-                                           let agentID = conversation.defaultAgentID,
-                                           let agent = viewModel.agents.first(where: { $0.id == agentID }) {
-                                            AgentAvatarView(
-                                                name: agent.draft.name,
-                                                data: agent.draft.avatarData,
-                                                size: AgentAvatarMetrics.navigation,
-                                                cornerRadius: 15
-                                            )
-                                        } else {
-                                            Image(systemName: "person.2.wave.2")
-                                                .foregroundStyle(AppPalette.ai)
-                                                .frame(
-                                                    width: AgentAvatarMetrics.navigation,
-                                                    height: AgentAvatarMetrics.navigation
-                                                )
-                                                .background(
-                                                    AppPalette.aiSoft,
-                                                    in: RoundedRectangle(cornerRadius: 15)
-                                                )
-                                        }
+                            ForEach(humanChats, content: directConversationRow)
+                        }
 
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(conversation.draft.name)
-                                                .font(.body.weight(.medium))
-                                                .lineLimit(1)
-                                            Text(conversation.conversationKind == .humanAgentDirect
-                                                 ? "Agent 私聊" : "Agent 之间")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .frame(minHeight: AgentAvatarMetrics.navigation + 8)
-                                }
-                            }
+                        if !agentChats.isEmpty {
+                            sidebarSectionTitle("Agent 之间")
+                            ForEach(agentChats, content: directConversationRow)
                         }
                     }
                     .padding(8)
@@ -308,10 +277,38 @@ struct AgentGroupChatWorkspaceView: View {
         .background(AppPalette.surfaceSubtle)
     }
 
-    private func sidebarSectionTitle(_ title: String) -> some View {
-        Text(title.uppercased())
+    private func directConversationRow(_ conversation: ProjectAgentRoom) -> some View {
+        navigationRow(.direct(conversation.id)) {
+            HStack(spacing: 12) {
+                if conversation.conversationKind == .humanAgentDirect,
+                   let agentID = conversation.defaultAgentID,
+                   let agent = viewModel.agents.first(where: { $0.id == agentID }) {
+                    AgentAvatarView(
+                        name: agent.draft.name,
+                        data: agent.draft.avatarData,
+                        size: AgentAvatarMetrics.navigation,
+                        cornerRadius: 15
+                    )
+                } else {
+                    Image(systemName: "person.2.wave.2")
+                        .foregroundStyle(AppPalette.ai)
+                        .frame(width: AgentAvatarMetrics.navigation, height: AgentAvatarMetrics.navigation)
+                        .background(AppPalette.aiSoft, in: RoundedRectangle(cornerRadius: 15))
+                }
+
+                Text(conversation.draft.name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+            }
+            .frame(minHeight: AgentAvatarMetrics.navigation + 8)
+        }
+    }
+
+    private func sidebarSectionTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
             .padding(.horizontal, 10)
             .padding(.top, 12)
             .padding(.bottom, 3)
