@@ -7,7 +7,6 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
     case overview = "总览"
     case chat = "聊天"
     case tasks = "任务"
-    case research = "需求调研"
     case assets = "共享资产"
     case runs = "运行"
 
@@ -214,15 +213,6 @@ struct ProjectAgentGroupChatView: View {
                     Task { inspectingRun = await viewModel.loadRun(runID) }
                 }
             )
-        case .research:
-            ContentUnavailableView {
-                Label("项目需求调研", systemImage: "list.clipboard.fill")
-            } description: {
-                Text("查看团队发布的问卷、已提交的答案和待确认方案。")
-            } actions: {
-                Button("打开需求调研") { model.selection = .requirementSurveys }
-                    .buttonStyle(.borderedProminent)
-            }
         case .assets:
             TeamAssetsView(
                 assets: viewModel.teamAssets,
@@ -590,7 +580,6 @@ extension AgentTeamSection {
         case .overview: "rectangle.3.group"
         case .chat: "bubble.left.and.bubble.right"
         case .tasks: "checklist"
-        case .research: "list.clipboard"
         case .assets: "folder"
         case .runs: "waveform.path.ecg"
         }
