@@ -6,12 +6,16 @@
 use crate::{application::work_activity::HostWorkActivity, LocalHookCoordinator};
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, GetRunCommand, HostCommand, HostRequestEnvelope,
-    HostResult, LocalAgentRunRecord, LocalAgentStepOutcome, LOCAL_AGENT_PROTOCOL_VERSION,
+    HostResult, LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentStepOutcome,
+    LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use chatos_local_agent_runtime::{
     LocalAgentProfileRegistry, LocalAgentRuntime, LocalAgentRuntimeError,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -184,6 +188,9 @@ impl LocalAgentScheduler {
         let owner_user_id = claim.run.owner_user_id.clone();
         let claim_token = claim.claim_token.clone();
         let expected_version = claim.run.version;
+        self.record_model_diagnostic(&claim, "model_step_commit_started", serde_json::json!({}))
+            .await;
+        let commit_started_at = Instant::now();
         let committed = self
             .runtime
             .try_handle_ephemeral(envelope(
@@ -200,6 +207,10 @@ impl LocalAgentScheduler {
         let committed = match committed {
             Ok(result) => result,
             Err(error) => {
+                eprintln!(
+                    "Local Agent model step commit failed run_id={run_id} run_version={expected_version} elapsed_ms={}: {error}",
+                    commit_started_at.elapsed().as_millis()
+                );
                 let current = self
                     .runtime
                     .try_handle_ephemeral(envelope(
@@ -230,7 +241,7 @@ impl LocalAgentScheduler {
     async fn execute_with_heartbeat(
         &self,
         profile: Arc<dyn chatos_local_agent_runtime::LocalAgentProfile>,
-        claim: &chatos_local_agent_protocol::LocalAgentRunClaim,
+        claim: &LocalAgentRunClaim,
     ) -> Result<Option<Result<LocalAgentStepOutcome, String>>, LocalAgentRuntimeError> {
         let execution = profile.execute_step(claim);
         tokio::pin!(execution);
@@ -244,23 +255,11 @@ impl LocalAgentScheduler {
                     // executor future is also ready when the runtime resumes. Verify ownership
                     // once more before committing; a lost claim is recovered durably by the
                     // next scheduler pass and must never terminate the Host process.
-                    let renewed = self.runtime.renew_run_claim(
-                        &self.owner_user_id,
-                        &claim.run.run_id,
-                        &claim.claim_token,
-                        claim.run.version,
-                        self.lease_duration_ms,
-                    ).await?;
+                    let renewed = self.renew_model_claim(claim, "after_model_step").await?;
                     return Ok(renewed.then_some(outcome));
                 },
                 _ = tokio::time::sleep(heartbeat_interval) => {
-                    let renewed = self.runtime.renew_run_claim(
-                        &self.owner_user_id,
-                        &claim.run.run_id,
-                        &claim.claim_token,
-                        claim.run.version,
-                        self.lease_duration_ms,
-                    ).await?;
+                    let renewed = self.renew_model_claim(claim, "heartbeat").await?;
                     if !renewed {
                         return Ok(None);
                     }
@@ -295,6 +294,66 @@ impl LocalAgentScheduler {
             }
         }
     }
+
+    async fn renew_model_claim(
+        &self,
+        claim: &LocalAgentRunClaim,
+        trigger: &str,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        let started_at = Instant::now();
+        let renewed = self
+            .runtime
+            .renew_run_claim(
+                &self.owner_user_id,
+                &claim.run.run_id,
+                &claim.claim_token,
+                claim.run.version,
+                self.lease_duration_ms,
+            )
+            .await;
+        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+        match &renewed {
+            Ok(true) => {
+                self.record_model_diagnostic(claim, "model_claim_renewed", serde_json::json!({
+                    "trigger": trigger,
+                    "renewal_elapsed_ms": elapsed_ms,
+                    "lease_duration_ms": self.lease_duration_ms,
+                })).await;
+            }
+            Ok(false) => eprintln!(
+                "Local Agent model claim renewal rejected run_id={} run_version={} trigger={trigger} elapsed_ms={elapsed_ms}",
+                claim.run.run_id, claim.run.version
+            ),
+            Err(error) => eprintln!(
+                "Local Agent model claim renewal failed run_id={} run_version={} trigger={trigger} elapsed_ms={elapsed_ms}: {error}",
+                claim.run.run_id, claim.run.version
+            ),
+        }
+        renewed
+    }
+
+    async fn record_model_diagnostic(
+        &self,
+        claim: &LocalAgentRunClaim,
+        phase: &str,
+        diagnostic: serde_json::Value,
+    ) {
+        let observed_at_unix_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(error) = self
+            .runtime
+            .record_model_transport_phase_for_host_worker(
+                claim,
+                serde_json::json!({"phase": phase, "diagnostic": diagnostic}),
+                observed_at_unix_ms,
+            )
+            .await
+        {
+            eprintln!(
+                "Local Agent could not record model diagnostic run_id={} run_version={} phase={phase}: {error}",
+                claim.run.run_id, claim.run.version
+            );
+        }
+    }
 }
 
 fn claim_heartbeat_interval(lease_duration_ms: u64) -> Duration {
@@ -315,7 +374,7 @@ mod tests {
     use async_trait::async_trait;
     use chatos_ai_runtime::{MemoryRecordWriter, SaveRecordInput};
     use chatos_client_storage::SqliteClientStorage;
-    use chatos_local_agent_ports::LocalMemoryOutboxStore;
+    use chatos_local_agent_ports::{LocalAgentRunStore, LocalMemoryOutboxStore};
     use chatos_local_agent_protocol::{
         CreateConversationCommand, CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand,
         GuideConversationTurnCommand, LocalAgentRunClaim, LocalAgentRunStatus,
@@ -480,7 +539,7 @@ mod tests {
                 .await
                 .expect("storage"),
         );
-        let runtime = Arc::new(LocalAgentRuntime::new(storage));
+        let runtime = Arc::new(LocalAgentRuntime::new(storage.clone()));
         runtime.initialize("user-1").await.expect("initialize");
         runtime
             .try_handle(envelope(
@@ -513,6 +572,19 @@ mod tests {
             panic!("expected committed run")
         };
         assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+        let events = storage
+            .list_events(0, 100, Some(&run.run_id))
+            .await
+            .expect("events");
+        assert!(events
+            .iter()
+            .any(|event| event.event_type == "model_step_diagnostic"
+                && event.payload["phase"] == "model_claim_renewed"
+                && event.payload["diagnostic"]["trigger"] == "heartbeat"));
+        assert!(events
+            .iter()
+            .any(|event| event.event_type == "model_step_diagnostic"
+                && event.payload["phase"] == "model_step_commit_started"));
     }
 
     #[tokio::test]

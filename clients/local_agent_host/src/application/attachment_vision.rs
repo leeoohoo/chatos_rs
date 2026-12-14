@@ -73,7 +73,7 @@ impl AttachmentVision {
             .ok_or("The read-image tool's Run is no longer waiting for this result.")?;
         let attachment = if invocation.arguments.get("attachment_id").is_some() {
             self.runtime
-                .project_history_attachment_for_tool(&run, &invocation.arguments)
+                .attachment_by_id_for_tool(&run, &invocation.arguments)
                 .await
                 .map_err(|error| error.to_string())?
         } else {

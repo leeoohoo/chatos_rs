@@ -387,7 +387,7 @@ pub(super) async fn recover_expired_claims(
     // for the conservative needs_review path below. Tool recovery separately handles
     // the important case where a side-effecting invocation has an unknown result.
     let replayable_rows = sqlx::query(
-        "SELECT run_id, version FROM local_agent_runs run \
+        "SELECT run_id, version, claim_until_unix_ms FROM local_agent_runs run \
          WHERE owner_user_id = ? AND status = 'model_running' \
          AND claim_until_unix_ms IS NOT NULL \
          AND claim_until_unix_ms <= ? \
@@ -404,6 +404,7 @@ pub(super) async fn recover_expired_claims(
     for row in &replayable_rows {
         let run_id: String = row.try_get("run_id").db()?;
         let version: i64 = row.try_get("version").db()?;
+        let claim_until_unix_ms: i64 = row.try_get("claim_until_unix_ms").db()?;
         sqlx::query(
             "UPDATE local_agent_runs SET \
              status = CASE WHEN continuation_input_json IS NULL \
@@ -427,7 +428,10 @@ pub(super) async fn recover_expired_claims(
             &run_id,
             "claim_expired_requeued",
             &serde_json::json!({
-                "reason": "the host stopped during model response generation"
+                "reason": "the host stopped during model response generation",
+                "run_version": version,
+                "claim_until_unix_ms": claim_until_unix_ms,
+                "expired_for_ms": now_unix_ms.saturating_sub(claim_until_unix_ms),
             }),
             now_unix_ms,
         )

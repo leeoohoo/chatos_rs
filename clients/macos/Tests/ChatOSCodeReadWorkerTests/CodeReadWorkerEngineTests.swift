@@ -1,4 +1,4 @@
-import ChatOSCodeReadWorkerCore
+@testable import ChatOSCodeReadWorkerCore
 import ChatOSCodeReadWorkerProtocol
 import CryptoKit
 import Darwin
@@ -6,6 +6,85 @@ import Foundation
 import XCTest
 
 final class CodeReadWorkerEngineTests: XCTestCase {
+    func testFindsToolsAcrossPathHomebrewAndVersionManagers() throws {
+        let fixture = try Fixture()
+        defer { fixture.dispose() }
+        let cellar = fixture.root.appendingPathComponent("Cellar", isDirectory: true)
+        let pathBin = fixture.root.appendingPathComponent("custom-bin", isDirectory: true)
+        let python = cellar.appendingPathComponent("python@3.12/3.12.7/libexec/bin/python3")
+        let virtualEnv = fixture.root.appendingPathComponent(".venv", isDirectory: true)
+        let executables = [
+            python, pathBin.appendingPathComponent("mvn"),
+            fixture.root.appendingPathComponent(".nvm/versions/node/v22.4.1/bin/node"),
+            fixture.root.appendingPathComponent(".nvm/versions/node/v20.19.0/bin/node"),
+            fixture.root.appendingPathComponent(".sdkman/candidates/gradle/9.2.1/bin/gradle"),
+        ]
+        for executable in executables {
+            try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Discovery must work without running the candidate binary.
+            try Data().write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
+        try FileManager.default.createSymbolicLink(at: pathBin.appendingPathComponent("python3"), withDestinationURL: python)
+        try FileManager.default.createDirectory(at: virtualEnv.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data().write(to: virtualEnv.appendingPathComponent("pyvenv.cfg"))
+        try FileManager.default.createSymbolicLink(at: virtualEnv.appendingPathComponent("bin/python3"), withDestinationURL: python)
+
+        let options = try ProjectRunToolchainDiscovery(
+            home: fixture.root, projectRoot: fixture.root, searchPath: [pathBin.path], brewCellars: [cellar.path], checkDeadline: {}
+        ).discover()
+
+        let pythonOptions = try options.array("python").map { try $0.object }
+        XCTAssertEqual(pythonOptions.first?["version"], .string("3.12.7"))
+        XCTAssertEqual(pythonOptions.filter { $0["source"] == .string("Homebrew") }.count, 1)
+        XCTAssertTrue(pythonOptions.contains { $0["source"] == .string(".venv") })
+        let nodeOptions = try options.array("node").map { try $0.object }
+        XCTAssertEqual(nodeOptions.filter { $0["source"] == .string("nvm") }.map { $0["version"] }, [.string("v22.4.1"), .string("v20.19.0")])
+        let maven = try options.array("mvn").first?.object
+        XCTAssertEqual(maven?["path"], .string(pathBin.appendingPathComponent("mvn").path))
+        let gradle = try options.array("gradle").first?.object
+        XCTAssertEqual(gradle?["version"], .string("9.2.1"))
+    }
+
+    func testFindsRegisteredAndHomebrewJDKsWithoutDuplicateSymlinks() throws {
+        let fixture = try Fixture()
+        defer { fixture.dispose() }
+        let registered = fixture.root.appendingPathComponent("JavaVirtualMachines", isDirectory: true)
+        let brew = fixture.root.appendingPathComponent("opt", isDirectory: true)
+        try FileManager.default.createDirectory(at: registered, withIntermediateDirectories: true)
+        let jdk25 = brew.appendingPathComponent("openjdk@25/libexec/openjdk.jdk", isDirectory: true)
+        for (bundle, version) in [(jdk25, "25.0.1"), (registered.appendingPathComponent("jdk8.jdk"), "1.8.0_361")] {
+            let home = bundle.appendingPathComponent("Contents/Home", isDirectory: true)
+            let bin = home.appendingPathComponent("bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try Data("JAVA_VERSION=\"\(version)\"\n".utf8).write(to: home.appendingPathComponent("release"))
+            for name in ["java", "javac"] {
+                let executable = bin.appendingPathComponent(name)
+                try Data().write(to: executable)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+            }
+        }
+        try FileManager.default.createSymbolicLink(
+            at: brew.appendingPathComponent("openjdk"),
+            withDestinationURL: brew.appendingPathComponent("openjdk@25", isDirectory: true)
+        )
+        let analyzer = ProjectRunWorkerAnalyzer(
+            root: fixture.root,
+            deadlineUnixMilliseconds: Int64((Date().timeIntervalSince1970 + 10) * 1_000)
+        )
+
+        let options = try analyzer.discoverJavaToolchains(
+            registeredRoots: [registered.path], brewRoots: [brew.path], versionManagerRoots: []
+        ).map { try $0.object }
+
+        XCTAssertEqual(options.map { $0["version"] }, [.null, .string("25.0.1"), .string("1.8.0_361")])
+        XCTAssertEqual(options.first?["path"], .string("/usr/bin/java"))
+        let brewOnly = try analyzer.discoverJavaToolchains(
+            registeredRoots: [], brewRoots: [brew.path], versionManagerRoots: []
+        ).map { try $0.object }
+        XCTAssertEqual(brewOnly.map { $0["version"] }, [.string("25.0.1")])
+    }
+
     func testVersionedTaskReadRequiresTheSameFileAndStillEnforcesProjectScope() throws {
         let fixture = try Fixture()
         defer { fixture.dispose() }

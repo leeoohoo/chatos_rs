@@ -190,7 +190,10 @@ async fn persist_transport_phase(
         .record_model_transport_phase_for_host_worker(claim, phase, observed_at)
         .await
     {
-        tracing::warn!(run_id = %claim.run.run_id, %error, "could not persist model transport phase");
+        eprintln!(
+            "Local Agent could not record model transport event run_id={} run_version={}: {error}",
+            claim.run.run_id, claim.run.version
+        );
     }
 }
 

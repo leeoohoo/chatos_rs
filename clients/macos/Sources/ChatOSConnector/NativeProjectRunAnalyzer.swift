@@ -26,13 +26,14 @@ struct NativeProjectRunAnalyzer: Sendable {
         self.codeReadWorker = codeReadWorker
     }
 
-    func analyze(root: URL) async throws -> NativeProjectRunAnalysis {
+    func analyze(root: URL, searchPath: String? = ProcessInfo.processInfo.environment["PATH"]) async throws -> NativeProjectRunAnalysis {
         let value: CodeReadWorkerJSONValue
         do {
             value = try await codeReadWorker.execute(
                 operation: "project_run_analyze_v1",
                 arguments: [
                     "max_children_per_directory": .number(Double(maximumChildrenPerDirectory)),
+                    "search_path": searchPath.map(CodeReadWorkerJSONValue.string) ?? .null,
                 ],
                 projectRoot: root,
                 requestCWD: nil,

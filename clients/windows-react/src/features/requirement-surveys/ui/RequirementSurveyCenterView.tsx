@@ -239,6 +239,7 @@ function ProjectSurveyList({
   const pagedSurveys = surveys.slice(page * pageSize, (page + 1) * pageSize);
   const open = pagedSurveys.filter((survey) => survey.status === "open");
   const resolved = pagedSurveys.filter((survey) => survey.status === "resolved");
+  const expired = pagedSurveys.filter((survey) => survey.status === "expired");
   return (
     <section aria-label={`${project.title}的需求调研`} className="requirement-survey-center">
       <header className="requirement-survey-project-header">
@@ -257,6 +258,7 @@ function ProjectSurveyList({
         <div className="requirement-survey-list-sections">
           {open.length > 0 && <SurveySection title="待填写" surveys={open} onOpen={onOpen} />}
           {resolved.length > 0 && <SurveySection title="已提交" surveys={resolved} onOpen={onOpen} />}
+          {expired.length > 0 && <SurveySection title="已失效" surveys={expired} onOpen={onOpen} />}
           <SurveyPagination
             label="调研"
             page={page}
@@ -281,7 +283,7 @@ function SurveySection({ title, surveys, onOpen }: { title: string; surveys: Req
           <button key={survey.surveyId} onClick={() => onOpen(survey.surveyId)} type="button">
             <span className={`requirement-survey-card-icon is-${survey.status}`} aria-hidden="true">{survey.status === "open" ? <PencilIcon /> : <CheckSealIcon />}</span>
             <span><strong>{survey.title}</strong>{survey.description && <p>{survey.description}</p>}<small>{survey.questions.length} 个问题 · {survey.sourceTaskId ? "任务" : "主聊天"} · {formatSurveyTime(survey.createdAtUnixMs)}</small></span>
-            <em className={`is-${survey.status}`}>{survey.status === "open" ? "待填写" : "已提交"}</em>
+            <em className={`is-${survey.status}`}>{title}</em>
             <b aria-hidden="true">›</b>
           </button>
         ))}
@@ -371,9 +373,9 @@ function RequirementSurveyDetail({
     <section aria-label="需求调研详情" className="requirement-survey-detail">
       <div className="requirement-survey-detail__back"><button onClick={onBack} type="button">‹ 返回调研列表</button></div>
       <div className="requirement-survey-detail__content">
-        <header><span>{survey.sourceTaskId ? "任务需求调研" : "主聊天需求调研"}</span><em className={`is-${survey.status}`}>{survey.status === "open" ? "等待你的输入" : "已提交"}</em><h2>{survey.title}</h2>{survey.description && <p>{survey.description}</p>}</header>
+        <header><span>{survey.sourceTaskId ? "任务需求调研" : "主聊天需求调研"}</span><em className={`is-${survey.status}`}>{survey.status === "open" ? "等待你的输入" : survey.status === "resolved" ? "已提交" : "已失效"}</em><h2>{survey.title}</h2>{survey.description && <p>{survey.description}</p>}</header>
         {survey.questions.map((question, index) => (
-          <fieldset disabled={survey.status === "resolved" || isSubmitting} key={question.questionId}>
+          <fieldset disabled={survey.status !== "open" || isSubmitting} key={question.questionId}>
             <legend>{index + 1}. {question.prompt}{question.required && <em> *</em>}</legend>
             {question.responseKind === "text" ? (
               <textarea
@@ -401,6 +403,8 @@ function RequirementSurveyDetail({
         ))}
         {survey.status === "open" ? (
           <footer><span>{!canSubmit && "请完成所有必填题"}</span><button className="primary-button" disabled={!canSubmit || isSubmitting} onClick={() => void onSubmit(answers)} type="button">{isSubmitting ? "提交中…" : "提交并继续"}</button></footer>
+        ) : survey.status === "expired" ? (
+          <p>原对话或任务已结束，这份调研无法提交。你可以回到原对话继续说明需求。</p>
         ) : (
           <>
             <div className="requirement-survey-detail__resolved">✓ 你的回答已提交。下方可查看方案或后续回复。</div>

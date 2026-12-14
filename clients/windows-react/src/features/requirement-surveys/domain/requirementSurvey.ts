@@ -27,7 +27,7 @@ export const requirementSurveySchema = z.object({
     options: z.array(z.string().trim().min(1).max(4_000)).max(50),
   }).strict()).min(1).max(50),
   answers: z.record(z.string(), requirementSurveyAnswerSchema).nullable(),
-  status: z.enum(["open", "resolved"]),
+  status: z.enum(["open", "resolved", "expired"]),
   version: z.number().int().positive(),
   createdAtUnixMs: z.number().int().nonnegative(),
   updatedAtUnixMs: z.number().int().nonnegative(),
@@ -181,7 +181,7 @@ export function toggleRequirementSurveyChoice(
 }
 
 export function compareRequirementSurveys(left: RequirementSurvey, right: RequirementSurvey) {
-  if (left.status !== right.status) return left.status === "open" ? -1 : 1;
-  return right.updatedAtUnixMs - left.updatedAtUnixMs
+  const byOpen = Number(right.status === "open") - Number(left.status === "open");
+  return byOpen || right.updatedAtUnixMs - left.updatedAtUnixMs
     || left.surveyId.localeCompare(right.surveyId);
 }

@@ -1227,6 +1227,53 @@ async fn guidance_interrupts_an_active_claim_and_is_delivered_once() {
 }
 
 #[tokio::test]
+async fn legacy_open_survey_with_finished_source_is_read_as_expired() {
+    use chatos_local_agent_ports::LocalRequirementSurveyStore;
+    use chatos_local_agent_protocol::LocalRequirementSurveyStatus;
+
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    create(&storage, "conversation-expired-survey").await;
+    let initial = turn("conversation-expired-survey", 1, "expired-survey");
+    start(&storage, &initial, 2_000).await.unwrap();
+    sqlx::query("UPDATE local_agent_runs SET status = 'succeeded' WHERE run_id = ?")
+        .bind(&initial.run_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO local_requirement_surveys(\
+         owner_user_id, survey_id, project_resource_id, source_conversation_id, source_run_id, \
+         title, questions_json, status, version, created_at_unix_ms, updated_at_unix_ms) \
+         VALUES('user-1', 'survey-expired', 'project-1', ?, ?, 'Legacy form', '[]', 'open', 1, 2000, 2000)",
+    )
+    .bind(&initial.conversation_id)
+    .bind(&initial.run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+
+    let expired = storage
+        .get_requirement_survey("user-1", "survey-expired")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.status, LocalRequirementSurveyStatus::Expired);
+    assert!(expired.answers.is_none());
+    assert!(storage
+        .list_requirement_surveys("user-1", None, Some(LocalRequirementSurveyStatus::Open), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        storage
+            .list_requirement_surveys("user-1", None, Some(LocalRequirementSurveyStatus::Expired), 10)
+            .await
+            .unwrap(),
+        vec![expired]
+    );
+}
+
+#[tokio::test]
 async fn guidance_rejects_an_iteration_exhausted_run_without_appending_the_message() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     create(&storage, "conversation-exhausted-guidance").await;

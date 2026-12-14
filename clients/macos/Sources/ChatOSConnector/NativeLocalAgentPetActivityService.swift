@@ -126,6 +126,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
 
     static func shouldRefresh(forEventTypes eventTypes: [String]) -> Bool {
         let runProjectionNeutralEvents: Set<String> = [
+            "model_step_diagnostic",
             "task_graph_written_back",
             "task_state_reconciled",
             "tool_invocation_approved",

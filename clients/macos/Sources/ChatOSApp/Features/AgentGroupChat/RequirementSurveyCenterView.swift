@@ -96,6 +96,7 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
     @Published var submittingSurveyIDs: Set<String> = []
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var submissionError: String?
 
     private let ownerUserID: String
     private let client: NativeLocalAgentRequirementSurveyClient
@@ -242,6 +243,7 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
         answers: [String: LocalAgentJSONValue]
     ) async -> Bool {
         guard submittingSurveyIDs.insert(survey.id).inserted else { return false }
+        submissionError = nil
         defer { submittingSurveyIDs.remove(survey.id) }
         do {
             let resolution = try await client.resolve(
@@ -257,7 +259,7 @@ private final class RequirementSurveyCenterViewModel: ObservableObject {
             errorMessage = nil
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            submissionError = error.localizedDescription
             await load(showsProgress: false)
             return false
         }
@@ -388,14 +390,24 @@ struct RequirementSurveyCenterView: View {
         .alert(
             "需求调研错误",
             isPresented: Binding(
-                get: { viewModel.errorMessage != nil || navigationError != nil },
-                set: { if !$0 { viewModel.errorMessage = nil; navigationError = nil } }
+                get: { presentedError != nil },
+                set: { if !$0 { dismissError() } }
             )
         ) {
-            Button("好", role: .cancel) { viewModel.errorMessage = nil; navigationError = nil }
+            Button("好", role: .cancel) { dismissError() }
         } message: {
-            Text(navigationError ?? viewModel.errorMessage ?? "")
+            Text(presentedError ?? "")
         }
+    }
+
+    private var presentedError: String? {
+        navigationError ?? viewModel.submissionError ?? viewModel.errorMessage
+    }
+
+    private func dismissError() {
+        navigationError = nil
+        viewModel.submissionError = nil
+        viewModel.errorMessage = nil
     }
 
     private var overviewHeader: some View {

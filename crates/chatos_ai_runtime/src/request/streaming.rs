@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
-use serde_json::Value;
+use serde_json::{json, Value};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::{AiResponse, StreamCallbacks};
-use crate::stream::consume_sse_stream_with_progress_timeout;
+use crate::stream::{consume_sse_stream_with_end_reason, SseStreamEndError};
 use crate::stream_parse::{
     apply_responses_stream_event, finalize_responses_stream_state, FinalizedStreamState,
     StreamState,
@@ -18,12 +19,17 @@ use crate::stream_parse::{
 const EMPTY_STREAM_RESPONSE_PARSE_ERROR: &str =
     "stream response parse failed: no valid SSE events parsed from provider";
 
+struct ResponseBodyReadError {
+    timed_out: bool,
+    message: String,
+}
+
 pub(super) async fn parse_stream_response(
     response: reqwest::Response,
     callbacks: StreamCallbacks,
     abort_token: Option<CancellationToken>,
     progress_timeout: Option<Duration>,
-    phase: &(impl Fn(&'static str) + Sync),
+    phase: &(impl Fn(&'static str, Option<Value>) + Sync),
 ) -> Result<AiResponse, String> {
     let provider_http_status = response.status().as_u16();
     let provider_request_id = response
@@ -32,9 +38,12 @@ pub(super) async fn parse_stream_response(
         .or_else(|| response.headers().get("openai-request-id"))
         .and_then(|value| value.to_str().ok())
         .map(ToOwned::to_owned);
-    let response_stream = response
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(super::http::format_reqwest_error));
+    let response_stream = response.bytes_stream().map(|chunk| {
+        chunk.map_err(|error| ResponseBodyReadError {
+            timed_out: error.is_timeout(),
+            message: super::http::format_reqwest_error(error),
+        })
+    });
     let diagnostic_request_id = provider_request_id.clone();
     parse_stream_chunks(
         response_stream,
@@ -52,26 +61,26 @@ pub(super) async fn parse_stream_response(
     })
 }
 
-async fn parse_stream_chunks<S, E>(
+async fn parse_stream_chunks<S>(
     response_stream: S,
     callbacks: StreamCallbacks,
     abort_token: Option<CancellationToken>,
     progress_timeout: Option<Duration>,
     provider_http_status: u16,
     provider_request_id: Option<String>,
-    phase: &(impl Fn(&'static str) + Sync),
+    phase: &(impl Fn(&'static str, Option<Value>) + Sync),
 ) -> Result<AiResponse, String>
 where
-    S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
-    E: ToString,
+    S: Stream<Item = Result<bytes::Bytes, ResponseBodyReadError>> + Unpin,
 {
     let mut state = StreamState::default();
     let mut sent_any_thinking = false;
     let mut received_event = false;
     let mut received_output = false;
     let mut received_compaction = false;
+    let mut terminal_at = None;
 
-    let stream_result = consume_sse_stream_with_progress_timeout(
+    let stream_result = consume_sse_stream_with_end_reason(
         response_stream,
         abort_token,
         progress_timeout,
@@ -82,11 +91,11 @@ where
                     || event_type == "error"
                     || event.get("output").is_some())
             {
-                phase("first_response_event");
+                phase("first_response_event", None);
                 received_event = true;
             }
             if !received_compaction && contains_compaction_item(&event, event_type) {
-                phase("compaction_received");
+                phase("compaction_received", None);
                 received_compaction = true;
             }
             let terminal_seen = state.terminal_event_seen;
@@ -94,11 +103,12 @@ where
             if !received_output
                 && (!state.full_content.is_empty() || !state.tool_calls_map.is_empty())
             {
-                phase("first_model_output");
+                phase("first_model_output", None);
                 received_output = true;
             }
             if !terminal_seen && state.terminal_event_seen {
-                phase("response_terminal");
+                terminal_at = Some(Instant::now());
+                phase("response_terminal", None);
             }
             if let Some(chunk) = payload.chunk {
                 if let Some(cb) = &callbacks.on_chunk {
@@ -115,30 +125,49 @@ where
     )
     .await;
 
+    let (end_reason, stats) = match &stream_result {
+        Ok(stats) => ("eof", stats),
+        Err((SseStreamEndError::Aborted, stats)) => ("aborted", stats),
+        Err((SseStreamEndError::ProgressTimeout(_), stats)) => ("progress_timeout", stats),
+        Err((SseStreamEndError::Read(error), stats)) if error.timed_out => ("read_timeout", stats),
+        Err((SseStreamEndError::Read(_), stats)) => ("read_error", stats),
+    };
+    phase(
+        "response_body_ended",
+        Some(json!({
+            "reason": end_reason,
+            "after_terminal_ms": terminal_at.map(|time| time.elapsed().as_millis() as u64),
+            "parsed_event_count": stats.parsed_event_count,
+            "malformed_event_count": stats.malformed_event_count,
+            "buffered_tail_bytes": stats.buffered_tail_bytes,
+        })),
+    );
+
     let stream_stats = match stream_result {
         Ok(stats) => stats,
-        Err(error) => {
-            if error.message == "aborted" {
-                return Err(error.message);
+        Err((error, stats)) => {
+            if matches!(error, SseStreamEndError::Aborted) {
+                return Err("aborted".to_string());
             }
+            let message = error.into_message(|error| error.message);
             if !stream_state_is_safely_completed(&state) {
                 return Err(format!(
                     "stream response body failed after {} valid events (malformed_events={}, buffered_tail_bytes={}): {}",
-                    error.stats.parsed_event_count,
-                    error.stats.malformed_event_count,
-                    error.stats.buffered_tail_bytes,
-                    error.message
+                    stats.parsed_event_count,
+                    stats.malformed_event_count,
+                    stats.buffered_tail_bytes,
+                    message
                 ));
             }
             warn!(
                 transport = "responses",
-                parsed_event_count = error.stats.parsed_event_count,
-                malformed_event_count = error.stats.malformed_event_count,
-                buffered_tail_bytes = error.stats.buffered_tail_bytes,
-                error = error.message.as_str(),
+                parsed_event_count = stats.parsed_event_count,
+                malformed_event_count = stats.malformed_event_count,
+                buffered_tail_bytes = stats.buffered_tail_bytes,
+                error = message.as_str(),
                 "recovered completed AI response after trailing stream body failure"
             );
-            error.stats
+            stats
         }
     };
 
@@ -291,10 +320,11 @@ fn parsed_stream_response_is_empty(parsed_event_count: usize, state: &StreamStat
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use futures::stream;
+    use futures::{stream, StreamExt};
     use serde_json::{json, Value};
+    use std::time::Duration;
 
-    use super::{parse_stream_chunks, StreamCallbacks};
+    use super::{parse_stream_chunks, ResponseBodyReadError, StreamCallbacks};
 
     #[tokio::test]
     async fn stream_milestones_distinguish_response_activity_from_model_output() {
@@ -305,7 +335,7 @@ mod tests {
             json!({"type":"response.output_text.delta","delta":" world"}),
             json!({"type":"response.completed","response":{"id":"resp_trace","status":"completed","output":[{"type":"compaction","encrypted_content":"opaque"}]}}),
         ]
-        .map(|event| Ok::<Bytes, String>(Bytes::from(format!("data: {event}\n\n"))));
+        .map(|event| Ok::<Bytes, ResponseBodyReadError>(Bytes::from(format!("data: {event}\n\n"))));
         let phases = std::sync::Mutex::new(Vec::new());
         parse_stream_chunks(
             stream::iter(chunks),
@@ -314,17 +344,55 @@ mod tests {
             None,
             200,
             None,
-            &|phase| phases.lock().unwrap().push(phase),
+            &|phase, diagnostic| phases.lock().unwrap().push((phase, diagnostic)),
         )
         .await
         .unwrap();
+        let phases = phases.into_inner().unwrap();
         assert_eq!(
-            phases.into_inner().unwrap(),
+            phases.iter().map(|(phase, _)| *phase).collect::<Vec<_>>(),
             [
                 "first_response_event",
                 "compaction_received",
                 "first_model_output",
-                "response_terminal"
+                "response_terminal",
+                "response_body_ended"
+            ]
+        );
+        assert_eq!(phases[4].1.as_ref().unwrap()["reason"], "eof");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completed_response_logs_progress_timeout_while_waiting_for_the_body_to_close() {
+        let completed = json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "output_text": "ready", "output": []}
+        });
+        let chunks = stream::iter([Ok(Bytes::from(format!("data: {completed}\n\n")))])
+            .chain(stream::pending());
+        let diagnostics = std::sync::Mutex::new(Vec::new());
+        let response = parse_stream_chunks(
+            chunks,
+            StreamCallbacks::default(),
+            None,
+            Some(Duration::from_secs(3)),
+            200,
+            None,
+            &|_, diagnostic| {
+                if let Some(diagnostic) = diagnostic {
+                    diagnostics.lock().unwrap().push(diagnostic);
+                }
+            },
+        )
+        .await
+        .expect("completed response should be recovered");
+
+        assert_eq!(response.content, "ready");
+        assert_eq!(
+            diagnostics.into_inner().unwrap(),
+            [
+                json!({"reason":"progress_timeout", "after_terminal_ms":3000,
+                "parsed_event_count":1, "malformed_event_count":0, "buffered_tail_bytes":0})
             ]
         );
     }
@@ -341,10 +409,14 @@ mod tests {
             }
         });
         let chunks = vec![
-            Ok::<Bytes, String>(Bytes::from(format!("data: {completed}\n\n"))),
-            Err("AI transport error (kind=body): operation timed out".to_string()),
+            Ok::<Bytes, ResponseBodyReadError>(Bytes::from(format!("data: {completed}\n\n"))),
+            Err(ResponseBodyReadError {
+                timed_out: true,
+                message: "AI transport error (kind=timeout): operation timed out".to_string(),
+            }),
         ];
 
+        let reason = std::sync::Mutex::new(None);
         let response = parse_stream_chunks(
             stream::iter(chunks),
             StreamCallbacks::default(),
@@ -352,7 +424,11 @@ mod tests {
             None,
             200,
             None,
-            &|_| {},
+            &|_, diagnostic| {
+                if let Some(diagnostic) = diagnostic {
+                    *reason.lock().unwrap() = Some(diagnostic["reason"].clone());
+                }
+            },
         )
         .await
         .expect("completed response should be recovered");
@@ -360,6 +436,7 @@ mod tests {
         assert_eq!(response.content, "finished safely");
         assert_eq!(response.finish_reason.as_deref(), Some("completed"));
         assert_eq!(response.response_id.as_deref(), Some("resp_complete"));
+        assert_eq!(reason.into_inner().unwrap(), Some(json!("read_timeout")));
     }
 
     #[tokio::test]
@@ -378,8 +455,11 @@ mod tests {
             }
         });
         let chunks = vec![
-            Ok::<Bytes, String>(Bytes::from(format!("data: {completed}\n\n"))),
-            Err("AI transport error (kind=body): unexpected eof".to_string()),
+            Ok::<Bytes, ResponseBodyReadError>(Bytes::from(format!("data: {completed}\n\n"))),
+            Err(ResponseBodyReadError {
+                timed_out: false,
+                message: "AI transport error (kind=body): unexpected eof".to_string(),
+            }),
         ];
 
         let error = parse_stream_chunks(
@@ -389,7 +469,7 @@ mod tests {
             None,
             200,
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .await
         .expect_err("incomplete tool arguments must remain a failure");
@@ -399,7 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_sse_packets_are_reported_instead_of_silently_dropped() {
-        let chunks = vec![Ok::<Bytes, String>(Bytes::from(concat!(
+        let chunks = vec![Ok::<Bytes, ResponseBodyReadError>(Bytes::from(concat!(
             "data: {bad json}\n\n",
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
         )))];
@@ -411,7 +491,7 @@ mod tests {
             None,
             200,
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .await
         .expect_err("malformed packet should be diagnostic");
@@ -422,7 +502,7 @@ mod tests {
 
     #[tokio::test]
     async fn trailing_plain_json_non_stream_response_still_parses() {
-        let chunks = vec![Ok::<Bytes, String>(Bytes::from(
+        let chunks = vec![Ok::<Bytes, ResponseBodyReadError>(Bytes::from(
             json!({
                 "id": "resp_json",
                 "status": "completed",
@@ -439,7 +519,7 @@ mod tests {
             None,
             200,
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .await
         .expect("plain JSON response should parse");
@@ -459,7 +539,7 @@ mod tests {
                 "output": []
             }
         });
-        let chunks = vec![Ok::<Bytes, String>(Bytes::from(format!(
+        let chunks = vec![Ok::<Bytes, ResponseBodyReadError>(Bytes::from(format!(
             "data: {incomplete}\n\n"
         )))];
 
@@ -470,7 +550,7 @@ mod tests {
             None,
             200,
             Some("req_123".to_string()),
-            &|_| {},
+            &|_, _| {},
         )
         .await
         .expect("incomplete is a parsed provider terminal response");
@@ -502,7 +582,7 @@ mod tests {
                 "output": []
             }
         });
-        let chunks = vec![Ok::<Bytes, String>(Bytes::from(format!(
+        let chunks = vec![Ok::<Bytes, ResponseBodyReadError>(Bytes::from(format!(
             "data: {created}\n\n"
         )))];
 
@@ -513,7 +593,7 @@ mod tests {
             None,
             200,
             None,
-            &|_| {},
+            &|_, _| {},
         )
         .await
         .expect_err("a Responses stream must have a terminal event");

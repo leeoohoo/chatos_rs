@@ -99,6 +99,7 @@ struct ProjectRunEnvironmentSection: View {
 
     private func toolchainRow(_ kind: String, environment: ProjectRunEnvironment) -> some View {
         let options = environment.toolchainOptions[kind] ?? []
+        let choices = options.filter { kind != "java" || !$0.isDefault || $0.id == viewModel.selectedToolchains[kind] }
         let selectedOption = resolvedOption(kind, environment: environment)
 
         return HStack(alignment: .top, spacing: 12) {
@@ -138,14 +139,17 @@ struct ProjectRunEnvironmentSection: View {
                 selection: toolchainBinding(kind)
             ) {
                 if let automatic = options.first {
+                    let label = kind == "java" && automatic.isDefault
+                        ? model.localized("系统默认", english: "System Default")
+                        : optionLabel(automatic)
                     Text(model.localized(
-                        "自动 · \(automatic.label)",
-                        english: "Automatic · \(automatic.label)"
+                        "自动 · \(label)",
+                        english: "Automatic · \(label)"
                     )).tag("")
                 } else {
                     Text("未找到可用程序").tag("")
                 }
-                ForEach(options) { option in
+                ForEach(choices) { option in
                     Text(optionLabel(option)).tag(option.id)
                 }
                 if let selected = viewModel.selectedToolchains[kind],
@@ -242,7 +246,12 @@ struct ProjectRunEnvironmentSection: View {
     }
 
     private func optionLabel(_ option: ProjectRunToolchainOption) -> String {
-        [option.label, option.version].compactMap { $0 }.joined(separator: " · ")
+        let version = [option.label, option.version].compactMap { $0 }.joined(separator: " · ")
+        guard option.kind != "java" else { return version }
+        if option.source == "PATH" {
+            return "\(version) · \(URL(fileURLWithPath: option.path).deletingLastPathComponent().path)"
+        }
+        return "\(version) · \(option.source)"
     }
 
     private func toolchainTitle(_ kind: String) -> String {

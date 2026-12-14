@@ -21,7 +21,8 @@ const OWNER: &str = "image-owner";
 const REFERENCE: &str = "local-attachment:screenshot";
 const USER_MESSAGE: &str = "Review the navigation design.";
 const TASK_PROMPT: &str = "Check the complete messaging workflow.";
-const READ_PROMPT: &str = "The messages entry moved in the previous step. Which item does the arrow point to now?";
+const READ_PROMPT: &str =
+    "The messages entry moved in the previous step. Which item does the arrow point to now?";
 const DESCRIPTION: &str = "The arrow points to the messages entry.";
 const IMAGE: &str = "data:image/png;base64,AA==";
 
@@ -125,12 +126,23 @@ async fn receive_vision_request(listener: TcpListener) -> Value {
 
 #[tokio::test]
 async fn image_tools_use_the_frozen_model_without_conversation_history() {
-    for (task, history_mode) in [
-        (false, None),
-        (true, None),
-        (false, Some("project-1")),
-        (true, Some("project-1")),
-        (true, Some("other-project")),
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Lookup {
+        Reference,
+        AttachedId,
+        SearchedId,
+        UnsearchedId,
+        ForeignProjectId,
+    }
+
+    for (task, lookup) in [
+        (false, Lookup::Reference),
+        (true, Lookup::Reference),
+        (false, Lookup::AttachedId),
+        (true, Lookup::AttachedId),
+        (true, Lookup::SearchedId),
+        (true, Lookup::UnsearchedId),
+        (true, Lookup::ForeignProjectId),
     ] {
         let store = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
         store
@@ -138,6 +150,20 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
             .await
             .unwrap();
         let runtime = Arc::new(LocalAgentRuntime::new(store.clone()));
+        let project_id = match lookup {
+            Lookup::Reference => None,
+            Lookup::ForeignProjectId => Some("other-project"),
+            _ => Some("project-1"),
+        };
+        let attachment = LocalConversationAttachmentSpec {
+            attachment_id: "image-1".into(),
+            display_name: "screenshot.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 1,
+            sha256: "a".repeat(64),
+            authorized_local_ref: REFERENCE.into(),
+            metadata: json!({}),
+        };
         send(
             &runtime,
             HostCommand::StartConversationTurn(StartConversationTurnCommand {
@@ -149,24 +175,16 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                     owner_user_id: OWNER.into(),
                     title: "Image test".into(),
                     resource: Some(LocalConversationResourceBinding {
-                        kind: if history_mode.is_some() { LocalConversationResourceKind::Project } else { LocalConversationResourceKind::Contact },
-                        resource_id: if history_mode.is_some() { "project-1" } else { "test-agent" }.into(),
+                        kind: if project_id.is_some() { LocalConversationResourceKind::Project } else { LocalConversationResourceKind::Contact },
+                        resource_id: if project_id.is_some() { "project-1" } else { "test-agent" }.into(),
                     }),
                 }),
                 turn_id: "turn-1".into(),
                 message_id: "message-1".into(),
                 run_id: "main-run".into(),
                 message: USER_MESSAGE.into(),
-                message_metadata: json!({"agent_id":if history_mode.is_some() { "jiguli" } else { "test-agent" },"agent_name":"Test agent"}),
-                attachments: vec![LocalConversationAttachmentSpec {
-                    attachment_id: "image-1".into(),
-                    display_name: "screenshot.png".into(),
-                    media_type: "image/png".into(),
-                    byte_size: 1,
-                    sha256: "a".repeat(64),
-                    authorized_local_ref: REFERENCE.into(),
-                    metadata: json!({}),
-                }],
+                message_metadata: json!({"agent_id":if project_id.is_some() { "jiguli" } else { "test-agent" },"agent_name":"Test agent"}),
+                attachments: vec![attachment.clone()],
                 model_config_ref: "selected".into(),
                 model_config_revision: "frozen".into(),
                 capability_policy_revision: "policy-1".into(),
@@ -198,7 +216,8 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                     input: json!({
                         "source_conversation_id":"conversation-1",
                         "source_user_message":USER_MESSAGE,
-                        "project_id": history_mode,
+                        "project_id": project_id,
+                        "attachments": if lookup == Lookup::AttachedId { vec![attachment] } else { vec![] },
                         "agent_id": "jiguli",
                         "prompt":TASK_PROMPT
                     }),
@@ -207,7 +226,7 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
             )
             .await;
         }
-        if history_mode.is_some() {
+        if matches!(lookup, Lookup::SearchedId | Lookup::ForeignProjectId) {
             let run = claim_run(&runtime).await;
             commit_step(
                 &runtime,
@@ -247,7 +266,7 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
             else {
                 panic!("expected a search claim")
             };
-            let outcome = if history_mode == Some("project-1") {
+            let outcome = if lookup == Lookup::SearchedId {
                 let legacy_record = json!({
                     "conversation_id":"older-task", "conversation_turn_id":"older-run", "message_id":"older-worker-message",
                     "role":"user", "message_source":"conversation_continuation", "content":"只在旧任务里出现的截图标出了消息入口。",
@@ -316,7 +335,7 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
             tool_calls: vec![LocalAgentToolCall {
                 call_id: "read-call".into(),
                 tool_name: READ_IMAGE_TOOL_NAME.into(),
-                arguments: if history_mode.is_some() { json!({"attachment_id":"image-1","prompt":READ_PROMPT}) }
+                arguments: if lookup != Lookup::Reference { json!({"attachment_id":"image-1","prompt":READ_PROMPT}) }
                     else { json!({"authorized_local_ref":REFERENCE,"prompt":READ_PROMPT}) },
                 side_effecting: false,
                 requires_approval: false,
@@ -338,7 +357,8 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
         else {
             panic!("expected a read_image call")
         };
-        if let Some(project) = history_mode {
+        let unauthorized = matches!(lookup, Lookup::UnsearchedId | Lookup::ForeignProjectId);
+        if lookup != Lookup::Reference {
             let response = runtime
                 .try_handle(HostRequestEnvelope {
                     protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
@@ -351,18 +371,18 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
                     }),
                 })
                 .await;
-            if project == "other-project" {
+            if unauthorized {
                 assert!(response.is_err());
-                continue;
+            } else {
+                let HostResult::ConversationAttachment {
+                    attachment: Some(attachment),
+                } = response.unwrap()
+                else {
+                    panic!("expected the source attachment");
+                };
+                assert_eq!(attachment.conversation_id, "conversation-1");
+                assert_eq!(attachment.authorized_local_ref, REFERENCE);
             }
-            let HostResult::ConversationAttachment {
-                attachment: Some(attachment),
-            } = response.unwrap()
-            else {
-                panic!("expected the source attachment");
-            };
-            assert_eq!(attachment.conversation_id, "conversation-1");
-            assert_eq!(attachment.authorized_local_ref, REFERENCE);
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let vision = AttachmentVision::new(
@@ -381,6 +401,11 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
         };
         assert!(vision.interpret(&command).await.is_err());
         command.claim_token = claim.claim_token;
+        if unauthorized {
+            let error = vision.interpret(&command).await.unwrap_err();
+            assert!(error.contains("not authorized for this Run"), "{error}");
+            continue;
+        }
         let mock = tokio::spawn(receive_vision_request(listener));
         let description = vision.interpret(&command).await.unwrap();
         let payload = mock.await.unwrap();
