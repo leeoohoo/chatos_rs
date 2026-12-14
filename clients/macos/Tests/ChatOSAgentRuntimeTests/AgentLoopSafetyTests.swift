@@ -192,6 +192,27 @@ final class AgentLoopSafetyTests: XCTestCase {
         XCTAssertEqual(recordedDelays, [.seconds(1)])
     }
 
+    func testUnknownResponsesErrorRetriesOnlyThatRequestOnce() async throws {
+        for failsAgain in [false, true] {
+            let model = InterruptedResponseModel(failsAgain: failsAgain)
+            let delays = DelayRecorder()
+            let result = try await AgentRuntime(retrySleeper: { await delays.append($0) }).run(
+                checkpoint: base, scope: base.scope, policy: .init(), model: model, tools: runtimeTestTools,
+                execute: { call in
+                    XCTAssertNotEqual(call.id, "uncommitted-tool")
+                    return .init(call.id)
+                }
+            )
+            XCTAssertEqual(result.status, failsAgain ? .failed : .completed)
+            XCTAssertEqual(result.modelCalls, 3)
+            XCTAssertEqual(result.receipts["prior-tool"]?.content, "prior-tool")
+            XCTAssertNil(result.receipts["uncommitted-tool"])
+            XCTAssertEqual(result.receipts["finish"]?.content, failsAgain ? nil : "finish")
+            let recordedDelays = await delays.values
+            XCTAssertEqual(recordedDelays, [.seconds(1)])
+        }
+    }
+
     func testSettingsPersistAndValidateOverrides() throws {
         let name = "AgentSettingsTests.\(UUID())"
         defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
@@ -487,6 +508,38 @@ private actor TimeoutThenSuccessModel: AgentModelClient {
         )
     }
 }
+
+private actor InterruptedResponseModel: AgentModelClient {
+    let failsAgain: Bool
+    private var requestCount = 0
+
+    init(failsAgain: Bool) {
+        self.failsAgain = failsAgain
+    }
+
+    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
+        try await stream(messages: messages, tools: tools, timeout: timeout, onEvent: { _ in })
+    }
+
+    func stream(
+        messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
+        onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void
+    ) async throws -> AgentMessage {
+        requestCount += 1
+        await onEvent(.responseCreated)
+        if requestCount == 1 {
+            return .init(role: .assistant, toolCalls: [
+                .init(id: "prior-tool", name: "work", arguments: #"{"step":1}"#),
+            ])
+        }
+        if requestCount == 2 || failsAgain {
+            await onEvent(.toolCallDelta(index: 0, id: "uncommitted-tool", name: "work", argumentsDelta: #"{"step":2}"#))
+            throw AgentRuntimeError.responsesStreamError("unknown")
+        }
+        return .init(role: .assistant, toolCalls: [.init(id: "finish", name: "finish", arguments: "{}")])
+    }
+}
+
 private actor DelayRecorder {
     var values: [Duration] = []
     func append(_ value: Duration) { values.append(value) }

@@ -325,10 +325,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
             )
         }
         if status == "failed" {
-            let error = root["error"] as? [String: Any]
-            throw AgentRuntimeError.responsesFailed(
-                safeProtocolToken(error?["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesFailed(responseErrorCode(root))
         }
         guard let id = root["id"] as? String, !id.isEmpty,
               (status ?? "completed") == "completed",
@@ -372,6 +369,13 @@ public actor AgentResponsesModelClient: AgentModelClient {
                   CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-")).contains($0)
               }) else { return fallback }
         return value
+    }
+
+    fileprivate static func responseErrorCode(_ event: [String: Any]) -> String {
+        let error = event["error"] as? [String: Any]
+        return [event["code"], error?["code"], error?["type"]].lazy
+            .map { safeProtocolToken($0, fallback: "unknown") }
+            .first { $0.lowercased() != "unknown" } ?? "unknown"
     }
 
     private func validate(status: Int, errorBody data: Data) throws {
@@ -490,14 +494,9 @@ private struct ResponsesSSEParser {
             )
         case "response.failed":
             let response = root["response"] as? [String: Any]
-            let error = response?["error"] as? [String: Any]
-            throw AgentRuntimeError.responsesFailed(
-                AgentResponsesModelClient.safeProtocolToken(error?["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesFailed(AgentResponsesModelClient.responseErrorCode(response ?? root))
         case "error":
-            throw AgentRuntimeError.responsesStreamError(
-                AgentResponsesModelClient.safeProtocolToken(root["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesStreamError(AgentResponsesModelClient.responseErrorCode(root))
         default:
             return []
         }

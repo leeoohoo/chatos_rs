@@ -336,7 +336,14 @@ public struct AgentRuntime: Sendable {
                         break
                     } catch {
                         let telemetryDetail = telemetry.detail
-                        guard attempt < policy.maximumRequestRetries, AgentRuntimeError.isTransient(error) else {
+                        let transient = AgentRuntimeError.isTransient(error)
+                        let retryUnknownStreamError: Bool
+                        if case .responsesStreamError("unknown") = error as? AgentRuntimeError {
+                            retryUnknownStreamError = attempt == 0
+                        } else {
+                            retryUnknownStreamError = false
+                        }
+                        guard attempt < policy.maximumRequestRetries, transient || retryUnknownStreamError else {
                             try await emit(
                                 "model_request_failed",
                                 "模型请求失败（\(telemetryDetail)）：\(error.localizedDescription)"
@@ -346,9 +353,10 @@ public struct AgentRuntime: Sendable {
                         let retryNumber = attempt + 1
                         let delaySeconds = Self.retryDelaySeconds(forRetry: retryNumber)
                         guard remainingTime() > Double(delaySeconds) else { throw AgentRuntimeError.timeout }
+                        let reason = transient ? "暂时性模型请求失败" : "模型响应流返回未分类错误"
                         try await emit(
                             "model_retry",
-                            "暂时性模型请求失败（\(telemetryDetail)）；第 \(retryNumber) / \(policy.maximumRequestRetries) 次重试将在 \(delaySeconds) 秒后开始"
+                            "\(reason)（\(telemetryDetail)）；第 \(retryNumber) / \(policy.maximumRequestRetries) 次重试将在 \(delaySeconds) 秒后开始"
                         )
                         try await retrySleeper(.seconds(delaySeconds))
                     }

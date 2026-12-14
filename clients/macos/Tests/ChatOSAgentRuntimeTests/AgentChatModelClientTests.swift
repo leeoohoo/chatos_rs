@@ -289,21 +289,29 @@ final class AgentChatModelClientTests: XCTestCase {
     }
 
     func testResponsesStreamingReportsOfficialTerminalFailuresPrecisely() async throws {
-        let cases: [(String, String)] = [
+        let cases: [(String, String, Bool)] = [
             (
                 #"data: {"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"# + "\n\n",
-                "OpenAI Responses 明确返回 response.incomplete（原因：max_output_tokens）"
+                "OpenAI Responses 明确返回 response.incomplete（原因：max_output_tokens）", false
             ),
             (
                 #"data: {"type":"response.failed","response":{"id":"resp_2","status":"failed","error":{"code":"server_error","message":"do-not-display-this-value"}}}"# + "\n\n",
-                "OpenAI Responses 明确返回 response.failed（代码：server_error）"
+                "OpenAI Responses 明确返回 response.failed（代码：server_error）", true
             ),
             (
                 #"data: {"type":"error","code":"rate_limit_exceeded","message":"do-not-display-this-value","param":null,"sequence_number":1}"# + "\n\n",
-                "OpenAI Responses 数据流返回 error 事件（代码：rate_limit_exceeded）"
+                "OpenAI Responses 数据流返回 error 事件（代码：rate_limit_exceeded）", true
+            ),
+            (
+                #"data: {"type":"error","error":{"type":"engine_overloaded_error","message":"do-not-display-this-value"}}"# + "\n\n",
+                "OpenAI Responses 数据流返回 error 事件（代码：engine_overloaded_error）", true
+            ),
+            (
+                #"data: {"type":"error","error":{"code":"invalid_api_key","type":"server_error","message":"do-not-display-this-value"}}"# + "\n\n",
+                "OpenAI Responses 数据流返回 error 事件（代码：invalid_api_key）", false
             ),
         ]
-        for (sse, expectedPrefix) in cases {
+        for (sse, expectedPrefix, transient) in cases {
             let client = try responsesStreamingClient(sse: sse)
             do {
                 _ = try await client.stream(
@@ -315,7 +323,9 @@ final class AgentChatModelClientTests: XCTestCase {
                 XCTFail("Official failure terminal must stop the run")
             } catch {
                 XCTAssertTrue(error.localizedDescription.hasPrefix(expectedPrefix))
+                XCTAssertTrue(error.localizedDescription.contains("该次模型响应中的工具调用未执行"))
                 XCTAssertFalse(error.localizedDescription.contains("do-not-display-this-value"))
+                XCTAssertEqual(AgentRuntimeError.isTransient(error), transient)
             }
         }
     }

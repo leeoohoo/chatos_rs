@@ -384,13 +384,13 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
         case .responsesStreamUnexpectedContentType:
             "模型端点没有返回 OpenAI Responses 规范的 SSE 数据流，本轮已停止。"
         case .responsesStreamMissingCompletion:
-            "OpenAI Responses 数据流在 response.completed 之前结束，本轮未执行任何工具。"
+            "OpenAI Responses 数据流在 response.completed 之前结束，该次模型响应中的工具调用未执行。"
         case .responsesIncomplete(let reason):
-            "OpenAI Responses 明确返回 response.incomplete（原因：\(reason)），本轮未执行任何工具。"
+            "OpenAI Responses 明确返回 response.incomplete（原因：\(reason)），该次模型响应中的工具调用未执行。"
         case .responsesFailed(let code):
-            "OpenAI Responses 明确返回 response.failed（代码：\(code)），本轮未执行任何工具。"
+            "OpenAI Responses 明确返回 response.failed（代码：\(code)），该次模型响应中的工具调用未执行。"
         case .responsesStreamError(let code):
-            "OpenAI Responses 数据流返回 error 事件（代码：\(code)），本轮未执行任何工具。"
+            "OpenAI Responses 数据流返回 error 事件（代码：\(code)），该次模型响应中的工具调用未执行。"
         case .invalidResponsesEnvelope:
             "模型返回的 OpenAI Responses 终态缺少必需字段，本轮已按协议错误停止。"
         case .invalidResponsesFunctionCall:
@@ -404,6 +404,17 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
         if case .timeout = error as? AgentRuntimeError { return true }
         if case .provider(let code) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
         if case .providerDetail(let code, _) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
+        if let error = error as? AgentRuntimeError {
+            switch error {
+            case .responsesFailed(let code), .responsesStreamError(let code):
+                return [
+                    "server_error", "internal_server_error", "engine_overloaded_error",
+                    "server_is_overloaded", "rate_limit_exceeded", "temporarily_unavailable",
+                ].contains(code.lowercased())
+            default:
+                break
+            }
+        }
         guard let error = error as? URLError else { return false }
         return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet].contains(error.code)
     }
