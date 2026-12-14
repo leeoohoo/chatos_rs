@@ -11,11 +11,18 @@ use chatos_local_agent_protocol::{
 };
 use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
 
-// Older Hosts could finish a Run while its survey was still open. Project those
-// forms as expired while retaining their questions and completed Run history.
+// Older Hosts could finish a Run while it was waiting for survey answers. An
+// explicitly publish-only survey can still accept answers after its Run ends.
 const SURVEY_SELECT: &str =
     "SELECT survey.*, CASE WHEN survey.status = 'open' \
-     AND run.status IN ('succeeded', 'failed', 'cancelled') THEN 'expired' \
+     AND run.status IN ('succeeded', 'failed', 'cancelled') \
+     AND (run.status = 'cancelled' OR NOT EXISTS ( \
+         SELECT 1 FROM local_agent_tool_invocations invocation \
+         WHERE invocation.run_id = survey.source_run_id \
+           AND 'local-survey-' || invocation.invocation_id = survey.survey_id \
+           AND invocation.tool_name = 'requirement_survey_create' AND invocation.status = 'succeeded' \
+           AND json_extract(invocation.result_json, '$.run_state') = 'continuation_ready' \
+     )) THEN 'expired' \
      ELSE survey.status END AS effective_status \
      FROM local_requirement_surveys survey JOIN local_agent_runs run \
        ON run.run_id = survey.source_run_id AND run.owner_user_id = survey.owner_user_id";

@@ -1260,13 +1260,17 @@ async fn legacy_open_survey_with_finished_source_is_read_as_expired() {
     assert_eq!(expired.status, LocalRequirementSurveyStatus::Expired);
     assert!(expired.answers.is_none());
     assert!(storage
-        .list_requirement_surveys("user-1", None, Some(LocalRequirementSurveyStatus::Open), 10)
+        .list_requirement_surveys(
+            "user-1", None, None, Some(LocalRequirementSurveyStatus::Open), false, 10,
+        )
         .await
         .unwrap()
         .is_empty());
     assert_eq!(
         storage
-            .list_requirement_surveys("user-1", None, Some(LocalRequirementSurveyStatus::Expired), 10)
+            .list_requirement_surveys(
+                "user-1", None, None, Some(LocalRequirementSurveyStatus::Expired), false, 10,
+            )
             .await
             .unwrap(),
         vec![expired]
