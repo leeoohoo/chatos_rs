@@ -56,7 +56,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
             return checkpoint.status == .paused && checkpoint.inFlightCallID == nil
         }
         guard checkpoint.isBeforeFirstModelCall else { return false }
-        if checkpoint.contextFailure == .transientCompose {
+        if checkpoint.hasTransientContextFailure {
             return checkpoint.status == .paused
                 || (checkpoint.status == .failed
                     && events.last?.kind == LocalAgentGroupChatScheduler.automaticRecoveryCircuitOpenEventKind)
@@ -253,7 +253,7 @@ actor LocalAgentGroupChatRunSession {
         }
         run.checkpoint = checkpoint
         run.updatedAtUnixMs = max(now(), run.updatedAtUnixMs)
-        if checkpoint.status != .paused || checkpoint.contextFailure != .transientCompose {
+        if !checkpoint.isRetryableContextPause {
             run.contextRetryAtUnixMs = nil
         } else if run.contextRetryAtUnixMs == nil {
             scheduleContextRetry()
@@ -277,7 +277,11 @@ extension AgentRunCheckpoint {
         modelCalls == 0 && pendingCalls.isEmpty && inFlightCallID == nil && receipts.isEmpty
     }
 
+    var hasTransientContextFailure: Bool {
+        contextFailure == .transientConnection || contextFailure == .transientCompose
+    }
+
     var isRetryableContextPause: Bool {
-        status == .paused && contextFailure == .transientCompose && isBeforeFirstModelCall
+        status == .paused && hasTransientContextFailure && isBeforeFirstModelCall
     }
 }

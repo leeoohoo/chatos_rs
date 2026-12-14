@@ -14,108 +14,48 @@ enum AgentProfileEditorTarget: Identifiable {
         }
     }
 }
-struct AgentManagementView: View {
+struct AgentManagementView<Chat: View>: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
+    let agent: LocalAgentProfile
     let ownerUserID: String
     let skillLibrary: LocalAgentSkillLibrary
-    let openDirect: (LocalAgentProfile) -> Void
+    @ViewBuilder let chat: () -> Chat
+
+    private enum Tab: Hashable {
+        case chat, activity, details
+    }
+
+    @State private var selectedTab = Tab.chat
     @State private var editorTarget: AgentProfileEditorTarget?
     @State private var preparingEditorTargetID: String?
-    @State private var showsSkillManager = false
     @State private var skillRevision = 0
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
     @State private var agentPendingDeletion: LocalAgentProfile?
-    @State private var runPage = 0
-    @State private var runPageSize = 20
     @State private var expandedRunIDs: Set<UUID> = []
 
-    private var pagedTriggerRuns: [AgentGroupChatWorkspaceViewModel.TriggerRunPresentation] {
-        viewModel.triggerRuns.agentPage(index: runPage, size: runPageSize)
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Agent 管理")
-                        .font(.title3.weight(.semibold))
-                    Text("管理 Agent、模型和权限。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Skill 管理", systemImage: "books.vertical") {
-                    showsSkillManager = true
-                }
-                .buttonStyle(.bordered)
-                Button {
-                    openEditor(.create)
-                } label: {
-                    Label("创建 Agent", systemImage: "person.badge.plus")
-                        .opacity(preparingEditorTargetID == AgentProfileEditorTarget.create.id ? 0 : 1)
-                        .overlay {
-                            if preparingEditorTargetID == AgentProfileEditorTarget.create.id {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(preparingEditorTargetID == AgentProfileEditorTarget.create.id)
+        TabView(selection: $selectedTab) {
+            chat()
+                .tabItem { Text("聊天") }
+                .tag(Tab.chat)
+
+            triggerRunsPanel
+                .task { await viewModel.selectAgent(agent.id) }
+                .tabItem { Text("运行状态") }
+                .tag(Tab.activity)
+
+            ScrollView {
+                agentDetails
+                    .frame(maxWidth: 650)
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(18)
-
-            Divider()
-
-            if viewModel.agents.isEmpty {
-                ContentUnavailableView {
-                    Label("还没有 Agent", systemImage: "person.crop.rectangle.stack")
-                } description: {
-                    Text("创建后可以直接私聊，也可以加入项目团队。")
-                } actions: {
-                    Button {
-                        openEditor(.create)
-                    } label: {
-                        Text("创建 Agent")
-                            .opacity(
-                                preparingEditorTargetID == AgentProfileEditorTarget.create.id
-                                    ? 0 : 1
-                            )
-                            .overlay {
-                                if preparingEditorTargetID == AgentProfileEditorTarget.create.id {
-                                    ProgressView().controlSize(.small)
-                                }
-                            }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(preparingEditorTargetID == AgentProfileEditorTarget.create.id)
-                }
-            } else {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 280, maximum: 420), spacing: 14)],
-                            alignment: .leading,
-                            spacing: 14
-                        ) {
-                            ForEach(viewModel.agents) { agent in
-                                agentCard(agent)
-                            }
-                        }
-                        .padding(18)
-                    }
-                    .frame(maxHeight: .infinity)
-
-                    if viewModel.selectedAgentID != nil {
-                        Divider()
-                        triggerRunsPanel
-                            .frame(height: 340)
-                    }
-                }
-            }
+            .task { await viewModel.loadModelCatalogIfNeeded() }
+            .tabItem { Text("详情") }
+            .tag(Tab.details)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task { await viewModel.loadModelCatalogIfNeeded() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
@@ -123,23 +63,8 @@ struct AgentManagementView: View {
                 professions: professions
             )
         }
-        .sheet(isPresented: $showsSkillManager) {
-            AgentSkillManagementSheet(
-                ownerUserID: ownerUserID,
-                skillLibrary: skillLibrary,
-                initialLanguage: model.contextLanguage,
-                onLanguageChange: { model.contextLanguage = $0 }
-            )
-        }
         .onReceive(NotificationCenter.default.publisher(for: .agentSkillLibraryDidChange)) { _ in
             skillRevision += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .agentGroupChatRoomsDidChange)) { _ in
-            Task { await viewModel.loadTriggerRuns() }
-        }
-        .onChange(of: viewModel.selectedAgentID) { _, _ in
-            runPage = 0
-            expandedRunIDs = []
         }
         .confirmationDialog(
             "删除这个 Agent？",
@@ -186,8 +111,8 @@ struct AgentManagementView: View {
         }
     }
 
-    private func agentCard(_ agent: LocalAgentProfile) -> some View {
-        AgentManagementCard(
+    private var agentDetails: some View {
+        AgentProfileDetails(
             agent: agent,
             modelAvailability: .resolve(
                 id: agent.draft.modelConfigID, models: viewModel.availableModels,
@@ -195,29 +120,20 @@ struct AgentManagementView: View {
             ),
             professionLabel: professions.first(where: { $0.key == agent.draft.professionKey })?.label
                 ?? agent.draft.professionKey,
-            isSelected: viewModel.selectedAgentID == agent.id,
             isPreparingEditor: preparingEditorTargetID == agent.id,
             isDeleting: viewModel.deletingAgentIDs.contains(agent.id),
-            onOpenDirect: { openDirect(agent) },
             onEdit: { openEditor(.edit(agent)) },
-            onDelete: { agentPendingDeletion = agent },
-            onSelect: { Task { await viewModel.selectAgent(agent.id) } }
+            onDelete: { agentPendingDeletion = agent }
         )
         .equatable()
     }
     @ViewBuilder
     private var triggerRunsPanel: some View {
-        if let selectedAgentID = viewModel.selectedAgentID,
-           let agent = viewModel.agents.first(where: { $0.id == selectedAgentID }) {
+        if viewModel.selectedAgentID == agent.id {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(agent.draft.name) · 运行动态")
-                            .font(.headline)
-                        Text("最近的消息处理、主动巡检和任务执行")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(agent.draft.name)
+                        .font(.headline)
                     Spacer()
                     if viewModel.isLoadingTriggerRuns {
                         ProgressView().controlSize(.small)
@@ -253,14 +169,9 @@ struct AgentManagementView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 10) {
-                            ForEach(pagedTriggerRuns) { item in
+                            ForEach(viewModel.triggerRuns) { item in
                                 triggerRunCard(item)
                             }
-                            AgentListPaginationBar(
-                                totalCount: viewModel.triggerRuns.count,
-                                page: $runPage,
-                                pageSize: $runPageSize
-                            )
                         }
                     }
                 }
@@ -268,12 +179,8 @@ struct AgentManagementView: View {
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
-            ContentUnavailableView(
-                "选择一个 Agent",
-                systemImage: "person.crop.circle.badge.questionmark",
-                description: Text("点击上方 Agent 卡片查看它的运行动态。")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

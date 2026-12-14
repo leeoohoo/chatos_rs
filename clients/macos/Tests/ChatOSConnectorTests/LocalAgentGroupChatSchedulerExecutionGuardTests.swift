@@ -342,6 +342,7 @@ extension LocalAgentGroupChatSchedulerTests {
         )
 
         XCTAssertEqual(results.first?.outcome, .suspended)
+        XCTAssertEqual(results.first?.automaticallyRetrying, true)
         XCTAssertTrue(results.first?.detail?.contains("连续 Memory") == true)
         let storedDelivery = try await store.delivery(
             ownerUserID: "alice",
@@ -354,6 +355,9 @@ extension LocalAgentGroupChatSchedulerTests {
         )
         let run = try XCTUnwrap(storedRun)
         XCTAssertEqual(run.checkpoint.status, .paused)
+        XCTAssertEqual(run.checkpoint.contextFailure, .transientConnection)
+        XCTAssertEqual(run.contextRetryAtUnixMs, run.updatedAtUnixMs + 5_000)
+        XCTAssertEqual(run.checkpoint.modelCalls, 0)
         XCTAssertEqual(run.checkpoint.stopReason, AgentContextError.unavailable.localizedDescription)
         XCTAssertTrue(run.events.contains { $0.kind == "memory_unavailable" })
         let messages = try await store.listMessages(

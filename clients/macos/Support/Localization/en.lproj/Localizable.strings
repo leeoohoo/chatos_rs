@@ -899,3 +899,9 @@
 "重试唤醒" = "Retry wake-up";
 "尚未指定项目经理，可用 @ 唤醒指定成员…" = "Assign a project manager or mention a team member to wake them up…";
 "选择要 @ 的 Agent" = "Choose an agent to mention";
+"聊天" = "Chat";
+"运行状态" = "Activity";
+"Agent 操作" = "Agent Actions";
+"正在自动重试读取聊天历史" = "Retrying conversation history";
+"重试打开聊天" = "Retry Opening Chat";
+"无法打开聊天" = "Unable to Open Chat";

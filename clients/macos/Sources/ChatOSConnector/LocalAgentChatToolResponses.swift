@@ -118,9 +118,11 @@ extension LocalAgentChatToolProvider {
         let messageCount: Int
         let markedRead: Bool
         let hasMore: Bool?
+        let recentContext: [LocalAgentDirectHistoryMessage]?
 
         enum CodingKeys: String, CodingKey {
             case conversations
+            case recentContext = "recent_context"
             case messageCount = "message_count"
             case markedRead = "marked_read"
             case hasMore = "has_more"

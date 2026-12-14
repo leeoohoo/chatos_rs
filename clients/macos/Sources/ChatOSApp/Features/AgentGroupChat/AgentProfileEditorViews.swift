@@ -10,6 +10,7 @@ struct AgentProfileEditorSheet: View {
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
     let target: AgentProfileEditorTarget
     let professions: [LocalAgentProfessionDefinition]
+    let onSaved: (LocalAgentProfile) -> Void
 
     @State private var name: String
     @State private var avatarData: Data?
@@ -27,11 +28,13 @@ struct AgentProfileEditorSheet: View {
     init(
         viewModel: AgentGroupChatWorkspaceViewModel,
         target: AgentProfileEditorTarget,
-        professions: [LocalAgentProfessionDefinition]
+        professions: [LocalAgentProfessionDefinition],
+        onSaved: @escaping (LocalAgentProfile) -> Void = { _ in }
     ) {
         self.viewModel = viewModel
         self.target = target
         self.professions = professions
+        self.onSaved = onSaved
         let profile: LocalAgentProfile?
         switch target {
         case .create:
@@ -208,7 +211,7 @@ struct AgentProfileEditorSheet: View {
                 Button("取消") { dismiss() }
                 Button(existing == nil ? "创建" : "保存") {
                     Task {
-                        if await viewModel.saveAgent(
+                        if let profile = await viewModel.saveAgent(
                             existing: existing,
                             name: name,
                             avatarData: avatarData,
@@ -222,7 +225,10 @@ struct AgentProfileEditorSheet: View {
                             heartbeatEnabled: heartbeatEnabled,
                             heartbeatIntervalSeconds: heartbeatIntervalSeconds,
                             heartbeatPrompt: heartbeatPrompt
-                        ) { dismiss() }
+                        ) {
+                            onSaved(profile)
+                            dismiss()
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)

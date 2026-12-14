@@ -242,7 +242,7 @@ final class AgentModelSelectionTests: XCTestCase {
             professionKey: agent.draft.professionKey, canManageStaff: false,
             canAccessLocalProjects: false, heartbeatEnabled: false,
             heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
-        )
+        ) != nil
     }
 
     private struct Fixture {

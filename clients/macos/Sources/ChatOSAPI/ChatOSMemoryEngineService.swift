@@ -140,7 +140,9 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
             "labels": .array(labels),
             "metadata": .object(metadata),
         ]
-        let result: MemoryThreadDTO = try await request(threadPath, method: "PUT", body: body)
+        let result: MemoryThreadDTO = try await memoryStep("连接 Memory") {
+            try await request(threadPath, method: "PUT", body: body)
+        }
         try validate(tenant: result.tenant_id, source: result.source_id, thread: result.id)
         guard result.subject_id == scope.subjectID else { throw AgentRuntimeError.scopeMismatch }
     }
@@ -213,7 +215,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
     }
 
     public func compose(_ composeRequest: AgentMemoryComposeRequest) async throws -> AgentMemoryContext {
-        let assertion = try await composeStep("Memory 上下文凭证") {
+        let assertion = try await memoryStep("Memory 上下文凭证") {
             try await runtimeAssertion(operation: "compose")
         }
         var body: [String: JSONValue] = [
@@ -234,7 +236,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
         if let projectSubjectID = scope.projectSubjectID {
             body["context_project_subject_id"] = .string(projectSubjectID)
         }
-        let result: MemoryComposeDTO = try await composeStep("Memory 上下文组合") {
+        let result: MemoryComposeDTO = try await memoryStep("Memory 上下文组合") {
             try await request("/context/compose", method: "POST", body: body)
         }
         guard result.thread_id == scope.threadID, result.meta.recent_record_count == result.recent_records.count else {
@@ -252,7 +254,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
         )
     }
 
-    private func composeStep<T>(_ stage: String, request: () async throws -> T) async throws -> T {
+    private func memoryStep<T>(_ stage: String, request: () async throws -> T) async throws -> T {
         do {
             return try await request()
         } catch {

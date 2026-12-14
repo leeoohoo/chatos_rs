@@ -265,17 +265,20 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         public let agentID: String
         public let outcome: DeliveryAttemptOutcome
         public let detail: String?
+        public let automaticallyRetrying: Bool
 
         public init(
             deliveryID: String,
             agentID: String,
             outcome: DeliveryAttemptOutcome,
-            detail: String?
+            detail: String?,
+            automaticallyRetrying: Bool = false
         ) {
             self.deliveryID = deliveryID
             self.agentID = agentID
             self.outcome = outcome
             self.detail = detail
+            self.automaticallyRetrying = automaticallyRetrying
         }
     }
 

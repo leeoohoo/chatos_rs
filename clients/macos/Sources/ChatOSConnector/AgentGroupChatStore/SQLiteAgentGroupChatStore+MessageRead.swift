@@ -4,6 +4,18 @@ import CryptoKit
 import Foundation
 import SQLite3
 
+struct LocalAgentDirectHistoryMessage: Codable {
+    let sender: String
+    let content: String
+    let createdAtUnixMs: Int64
+    let conversation: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sender, content, conversation
+        case createdAtUnixMs = "created_at_unix_ms"
+    }
+}
+
 struct ProjectAgentConversationListSnapshot: Sendable, Equatable {
     let activeMemberCountByRoomID: [String: Int]
     let latestMessageByRoomID: [String: ProjectAgentMessage]
@@ -74,6 +86,98 @@ extension SQLiteAgentGroupChatStore {
                 uniqueKeysWithValues: latestMessages.map { ($0.roomID, $0) }
             )
         )
+    }
+
+    /// The send receipt already links every Agent message to the Run and the exact message
+    /// that triggered it. Use that provenance for existing and new handoffs without copying
+    /// the sender's project permissions to the recipient.
+    func recentDirectContext(
+        context: LocalAgentChatRunContext,
+        trigger: ProjectAgentMessage
+    ) throws -> [LocalAgentDirectHistoryMessage] {
+        guard let projects = context.selectedProjects else { return [] }
+        let selectedProjectIDs = try encodeStrings(projects.map(\.id))
+        return try query(
+            """
+            WITH requested(project_id) AS (
+                SELECT value FROM json_each(?1)
+            ), personal AS (
+                SELECT msg.id, msg.created_at_unix_ms, msg.content, msg.sender_kind, msg.sender_id, NULL AS conversation
+                FROM project_agent_messages msg
+                WHERE msg.owner_user_id = ?2 AND msg.room_id = ?3
+                  AND (msg.created_at_unix_ms, msg.id) < (?4, ?5)
+                  AND msg.sender_kind IN ('human', 'agent')
+                  AND msg.project_selection_json IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM json_each(msg.project_selection_json) project
+                      WHERE json_extract(project.value, '$.id') NOT IN (SELECT project_id FROM requested)
+                  )
+                ORDER BY msg.created_at_unix_ms DESC, msg.id DESC
+                LIMIT 6
+            ), handoffs AS (
+                SELECT msg.id, msg.created_at_unix_ms, msg.content, msg.sender_kind, msg.sender_id,
+                       room.name AS conversation
+                FROM project_agent_room_members member
+                JOIN project_agent_rooms room
+                  ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
+                JOIN project_agent_messages msg
+                  ON msg.owner_user_id = room.owner_user_id AND msg.room_id = room.id
+                JOIN project_agent_deliveries sent_from
+                  ON sent_from.owner_user_id = msg.owner_user_id AND sent_from.id = msg.causation_id
+                 AND sent_from.target_agent_id = msg.sender_id
+                JOIN local_agent_group_chat_runs sending_run
+                  ON sending_run.owner_user_id = msg.owner_user_id AND sending_run.id = msg.source_run_id
+                 AND sending_run.delivery_id = sent_from.id AND sending_run.agent_id = msg.sender_id
+                JOIN project_agent_messages cause
+                  ON cause.owner_user_id = sent_from.owner_user_id AND cause.id = sent_from.message_id
+                LEFT JOIN project_agent_messages root
+                  ON root.owner_user_id = msg.owner_user_id AND root.id = msg.root_message_id
+                 AND root.room_id = msg.room_id AND root.sender_kind = 'agent' AND root.id <> msg.id
+                LEFT JOIN project_agent_deliveries forwarded_from
+                  ON forwarded_from.owner_user_id = root.owner_user_id AND forwarded_from.id = root.causation_id
+                 AND forwarded_from.target_agent_id = root.sender_id
+                LEFT JOIN local_agent_group_chat_runs forwarding_run
+                  ON forwarding_run.owner_user_id = root.owner_user_id AND forwarding_run.id = root.source_run_id
+                 AND forwarding_run.delivery_id = forwarded_from.id AND forwarding_run.agent_id = root.sender_id
+                JOIN project_agent_messages origin
+                  ON origin.owner_user_id = cause.owner_user_id
+                 AND origin.id = CASE WHEN forwarding_run.id IS NOT NULL THEN forwarded_from.message_id ELSE cause.id END
+                JOIN project_agent_rooms origin_room
+                  ON origin_room.owner_user_id = origin.owner_user_id AND origin_room.id = origin.room_id
+                WHERE EXISTS (SELECT 1 FROM requested)
+                  AND member.owner_user_id = ?2 AND member.agent_id = ?6 AND member.status = 'active'
+                  AND room.status = 'active' AND room.conversation_kind = 'agent_agent_direct'
+                  AND msg.sender_kind = 'agent' AND msg.created_at_unix_ms <= ?4
+                  AND origin.sender_kind = 'human' AND origin.sender_id = ?2
+                  AND origin_room.conversation_kind = 'human_agent_direct'
+                  AND origin_room.default_agent_id = COALESCE(forwarding_run.agent_id, sending_run.agent_id)
+                  AND json_array_length(origin.project_selection_json) > 0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM json_each(origin.project_selection_json) project
+                      WHERE json_extract(project.value, '$.id') NOT IN (SELECT project_id FROM requested)
+                  )
+                ORDER BY (msg.sender_id <> ?6) DESC, msg.created_at_unix_ms DESC, msg.id DESC
+                LIMIT 6
+            ), history AS (
+                SELECT * FROM personal
+                UNION ALL SELECT * FROM handoffs
+            )
+            SELECT CASE history.sender_kind WHEN 'human' THEN 'Human' ELSE COALESCE(profile.name, 'Agent') END,
+                   SUBSTR(history.content, 1, 1800), history.created_at_unix_ms, history.conversation
+            FROM history
+            LEFT JOIN local_agent_profiles profile ON profile.owner_user_id = ?2 AND profile.id = history.sender_id
+            ORDER BY history.created_at_unix_ms, history.id
+            """,
+            [.text(selectedProjectIDs), .text(context.ownerUserID), .text(context.roomID),
+             .integer(trigger.createdAtUnixMs), .text(trigger.id), .text(context.agentID)]
+        ) { statement in
+            .init(
+                sender: Self.string(statement, 0),
+                content: Self.string(statement, 1),
+                createdAtUnixMs: sqlite3_column_int64(statement, 2),
+                conversation: Self.optionalString(statement, 3)
+            )
+        }
     }
 
     public func listMessages(

@@ -242,15 +242,15 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         heartbeatEnabled: Bool,
         heartbeatIntervalSeconds: Int,
         heartbeatPrompt: String
-    ) async -> Bool {
-        guard !isSavingAgent else { return false }
+    ) async -> LocalAgentProfile? {
+        guard !isSavingAgent else { return nil }
         isSavingAgent = true
         defer { isSavingAgent = false }
-        guard await refreshModelCatalog(reportErrors: true) else { return false }
+        guard await refreshModelCatalog(reportErrors: true) else { return nil }
         let modelConfigID = modelConfigID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let selectedModel = availableModels.first(where: { $0.id == modelConfigID }) else {
             errorMessage = LocalAgentBuilderError.modelUnavailable.localizedDescription
-            return false
+            return nil
         }
         let normalizedThinkingLevel = LocalAgentThinkingLevelCatalog.normalized(
             thinkingLevel,
@@ -259,7 +259,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         if let thinkingLevel = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines),
            !thinkingLevel.isEmpty, normalizedThinkingLevel == nil {
             errorMessage = AgentGroupChatError.invalidField("thinkingLevel").localizedDescription
-            return false
+            return nil
         }
         let permissions = LocalAgentPermission.normalized(
             preserving: existing?.draft.defaultSkillIDs ?? [],
@@ -274,7 +274,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             modelConfigID: modelConfigID,
             thinkingLevel: normalizedThinkingLevel,
             professionKey: professionKey,
-            defaultPluginIDs: [],
+            defaultPluginIDs: existing?.draft.defaultPluginIDs ?? [],
             defaultSkillIDs: permissions,
             heartbeatEnabled: heartbeatEnabled,
             heartbeatIntervalSeconds: heartbeatIntervalSeconds,
@@ -282,21 +282,29 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         )
         do {
             let store = try await resolveStore()
+            let profile: LocalAgentProfile
             if let existing {
-                _ = try await store.updateAgentProfile(
+                profile = try await store.updateAgentProfile(
                     ownerUserID: ownerUserID,
                     agentID: existing.id,
                     draft: draft
                 )
             } else {
-                _ = try await store.createAgent(ownerUserID: ownerUserID, draft: draft)
+                profile = try await store.createAgent(ownerUserID: ownerUserID, draft: draft)
             }
             await load()
+            if let room = directConversations.first(where: {
+                $0.conversationKind == .humanAgentDirect && $0.defaultAgentID == profile.id
+            }) {
+                await service.publishChange(.init(
+                    ownerUserID: ownerUserID, roomID: room.id, agentID: profile.id, kind: .roomUpdated
+                ))
+            }
             NotificationCenter.default.post(name: .agentHeartbeatConfigurationDidChange, object: nil)
-            return true
+            return profile
         } catch {
             errorMessage = error.localizedDescription
-            return false
+            return nil
         }
     }
 
@@ -345,6 +353,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         if selectedAgentID != agentID {
             triggerRunDetailsByID = [:]
             requestedTriggerRunDetailIDs = []
+            triggerRuns = []
         }
         selectedAgentID = agentID
         await loadTriggerRuns()

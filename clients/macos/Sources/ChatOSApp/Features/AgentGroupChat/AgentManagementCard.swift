@@ -2,21 +2,18 @@ import ChatOSCore
 import SwiftUI
 
 /// Immutable card inputs isolate editor preparation and unrelated workspace updates.
-struct AgentManagementCard: View, Equatable {
+struct AgentProfileDetails: View, Equatable {
     let agent: LocalAgentProfile
     let modelAvailability: AgentModelAvailability
     let professionLabel: String
-    let isSelected: Bool
     let isPreparingEditor: Bool
     let isDeleting: Bool
-    let onOpenDirect: @MainActor () -> Void
     let onEdit: @MainActor () -> Void
     let onDelete: @MainActor () -> Void
-    let onSelect: @MainActor () -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.agent == rhs.agent && lhs.modelAvailability == rhs.modelAvailability
-            && lhs.professionLabel == rhs.professionLabel && lhs.isSelected == rhs.isSelected
+            && lhs.professionLabel == rhs.professionLabel
             && lhs.isPreparingEditor == rhs.isPreparingEditor && lhs.isDeleting == rhs.isDeleting
     }
 
@@ -46,15 +43,9 @@ struct AgentManagementCard: View, Equatable {
                 Text(agent.draft.description)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .textSelection(.enabled)
             }
             HStack(spacing: 10) {
-                Button("私聊", systemImage: "bubble.left.and.bubble.right") {
-                    onOpenDirect()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .fixedSize()
                 Spacer(minLength: 0)
                 Button(role: .destructive) {
                     onDelete()
@@ -108,6 +99,15 @@ struct AgentManagementCard: View, Equatable {
                 )
             }
             .font(.caption)
+            if !agent.draft.rolePrompt.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("角色 Prompt").font(.caption.weight(.semibold))
+                    Text(agent.draft.rolePrompt)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
             if canManageStaff || canAccessLocalProjects {
                 HStack(spacing: 6) {
                     if canManageStaff {
@@ -126,15 +126,7 @@ struct AgentManagementCard: View, Equatable {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    isSelected
-                        ? Color.accentColor : Color.primary.opacity(0.08),
-                    lineWidth: isSelected ? 2 : 1
-                )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onTapGesture {
-            onSelect()
+                .stroke(Color.primary.opacity(0.08))
         }
     }
 

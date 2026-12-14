@@ -405,12 +405,16 @@ extension LocalAgentGroupChatScheduler {
             )
             checkpoint.status = .paused
             checkpoint.stopReason = AgentContextError.unavailable.localizedDescription
-            _ = try await session.finish(checkpoint: checkpoint)
+            if AgentRuntimeError.isTransient(error) {
+                checkpoint.contextFailure = .transientConnection
+            }
+            let pausedRun = try await session.finish(checkpoint: checkpoint)
             return .init(
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,
                 outcome: .suspended,
-                detail: "当前 Agent 的连续 Memory 暂时不可用，已安全暂停并等待自动重试。"
+                detail: "当前 Agent 的连续 Memory 暂时不可用。",
+                automaticallyRetrying: pausedRun.contextRetryAtUnixMs != nil
             )
         }
 
@@ -569,7 +573,7 @@ extension LocalAgentGroupChatScheduler {
             return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .suspended,
                          detail: recovered.events.last?.detail)
         }
-        _ = try await session.finish(checkpoint: finalCheckpoint)
+        let finishedRun = try await session.finish(checkpoint: finalCheckpoint)
         if currentDelivery?.status == .running {
             if finalCheckpoint.status == .needsReview, delivery.lane == .executor {
                 try await suspendTodoForReview(
@@ -605,7 +609,8 @@ extension LocalAgentGroupChatScheduler {
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,
                 outcome: .suspended,
-                detail: finalCheckpoint.stopReason
+                detail: finalCheckpoint.stopReason,
+                automaticallyRetrying: finishedRun.contextRetryAtUnixMs != nil
             )
         case .ready, .running, .failed:
             let detail = finalCheckpoint.stopReason ?? "Agent 运行未完成。"

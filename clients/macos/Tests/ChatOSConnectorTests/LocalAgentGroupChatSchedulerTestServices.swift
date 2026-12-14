@@ -36,7 +36,7 @@ struct MemoryOfflineSchedulerServices: AgentServiceProviding {
 }
 
 struct SchedulerOfflineMemory: AgentMemoryServicing {
-    func ensureThread() async throws { throw SchedulerTestError.memoryOffline }
+    func ensureThread() async throws { throw URLError(.timedOut) }
     func sync(_ entries: [AgentMemoryEntry], reconciling: Bool) async throws {
         throw SchedulerTestError.memoryOffline
     }

@@ -40,6 +40,17 @@ struct AgentDirectChatView: View {
             if let errorMessage = viewModel.presentedErrorMessage {
                 Divider()
                 errorBanner(errorMessage)
+            } else if viewModel.isRetryingHistory {
+                Divider()
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在自动重试读取聊天历史")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
             if viewModel.isHumanDirect {
                 Divider()

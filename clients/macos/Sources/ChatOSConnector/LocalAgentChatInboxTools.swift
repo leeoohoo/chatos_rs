@@ -292,6 +292,7 @@ extension LocalAgentChatToolProvider {
         let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 200
         let receipt = await managerInboxSession.completionReceipt()
         let conversations: [LocalAgentUnreadConversation]
+        var recentContext: [LocalAgentDirectHistoryMessage]?
         if context.selectedProjects != nil {
             if receipt.didRead {
                 conversations = []
@@ -304,6 +305,10 @@ extension LocalAgentChatToolProvider {
                     throw AgentGroupChatError.conflict
                 }
                 conversations = [.init(room: room, messages: [trigger])]
+                if let durableStore = store as? SQLiteAgentGroupChatStore {
+                    let history = try await durableStore.recentDirectContext(context: context, trigger: trigger)
+                    recentContext = history.isEmpty ? nil : history
+                }
             }
         } else {
             conversations = try await store.listInboxMessagesAfter(
@@ -375,7 +380,7 @@ extension LocalAgentChatToolProvider {
         }
         return try Self.outcome(InboxResponse(
             conversations: response, messageCount: response.reduce(0) { $0 + $1.messages.count },
-            markedRead: false, hasMore: hasMore
+            markedRead: false, hasMore: hasMore, recentContext: recentContext
         ))
     }
 

@@ -664,7 +664,9 @@ extension LocalAgentGroupChatScheduler {
 
         let automaticRecoveryCount = Self.consecutiveAutomaticRecoveryCount(currentRun.events)
         if automaticRecoveryCount >= Self.maximumConsecutiveAutomaticRecoveries {
-            let detail = "该任务连续 \(automaticRecoveryCount) 次在自动恢复期间中断，已只终止本任务，避免反复拉起影响其他会话。"
+            let detail = currentRun.checkpoint.hasTransientContextFailure
+                ? "多次重试后仍无法读取这条消息的历史上下文，这轮消息已停止处理。"
+                : "该任务连续 \(automaticRecoveryCount) 次在自动恢复期间中断，已只终止本任务，避免反复拉起影响其他会话。"
             var failedRun = currentRun
             failedRun.checkpoint.status = .failed
             failedRun.checkpoint.stopReason = detail

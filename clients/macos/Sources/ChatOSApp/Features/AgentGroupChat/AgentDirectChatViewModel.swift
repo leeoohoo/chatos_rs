@@ -126,13 +126,21 @@ final class AgentDirectChatViewModel: ObservableObject {
         Dictionary(uniqueKeysWithValues: teams.map { ($0.id, $0) })
     }
 
-    var title: String { conversation?.draft.name ?? "私聊" }
+    var title: String {
+        if isHumanDirect, let agentID = conversation?.defaultAgentID,
+           let profile = profilesByID[agentID] {
+            return profile.draft.name
+        }
+        return conversation?.draft.name ?? "私聊"
+    }
 
     var isHumanDirect: Bool { conversation?.conversationKind == .humanAgentDirect }
 
     var presentedErrorMessage: String? {
-        errorMessage ?? schedulerIssue?.message
+        errorMessage ?? (isRetryingHistory ? nil : schedulerIssue?.message)
     }
+
+    var isRetryingHistory: Bool { schedulerIssue?.automaticallyRetrying == true }
 
     private func rebuildTimeline() {
         let items = messages.map(AgentDirectTimelineItem.message)
@@ -171,13 +179,22 @@ final class AgentDirectChatViewModel: ObservableObject {
             let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 await self?.load()
             }
-            defer { refreshCoalescer.cancel() }
+            let issueCoalescer = AgentChangeRefreshCoalescer { [weak self] in
+                guard let self, self.schedulerIssue != nil,
+                      let store = try? await self.resolveStore() else { return }
+                try? await self.reconcilePersistedSchedulerIssue(store: store)
+            }
+            defer {
+                refreshCoalescer.cancel()
+                issueCoalescer.cancel()
+            }
             for await change in changes {
                 guard !Task.isCancelled else { break }
-                guard AgentDirectChatRefreshPolicy.shouldReloadTimeline(
-                    for: change.kind
-                ) else { continue }
-                refreshCoalescer.signal()
+                if AgentDirectChatRefreshPolicy.shouldReloadTimeline(for: change.kind) {
+                    refreshCoalescer.signal()
+                } else if change.kind == .runUpdated, self?.schedulerIssue != nil {
+                    issueCoalescer.signal()
+                }
             }
         }
     }
@@ -319,18 +336,23 @@ final class AgentDirectChatViewModel: ObservableObject {
         store: SQLiteAgentGroupChatStore
     ) async throws {
         guard let issue = schedulerIssue else { return }
-        guard let delivery = try await store.delivery(
-            ownerUserID: ownerUserID,
-            deliveryID: issue.deliveryID
-        ), delivery.roomID == conversationID else {
+        let delivery = try await store.delivery(ownerUserID: ownerUserID, deliveryID: issue.deliveryID)
+        guard schedulerIssue == issue else { return }
+        guard let delivery, delivery.roomID == conversationID else {
             schedulerIssue = nil
             return
         }
-        guard let run = try await store.run(
-                ownerUserID: ownerUserID,
-                deliveryID: issue.deliveryID
-              ), run.checkpoint.status == .completed else { return }
-        schedulerIssue = nil
+        switch delivery.status {
+        case .completed, .cancelled:
+            schedulerIssue = nil
+        case .failed where issue.automaticallyRetrying:
+            schedulerIssue = .init(.init(
+                deliveryID: delivery.id, agentID: delivery.targetAgentID,
+                outcome: .failed, detail: delivery.lastError
+            ))
+        default:
+            break
+        }
     }
 
     private func applySchedulerResults(

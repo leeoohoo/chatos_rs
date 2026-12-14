@@ -295,7 +295,7 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var waitingForUser: Bool?
 
     public enum ContextFailure: String, Codable, Sendable {
-        case transientCompose, requiredTool, other
+        case transientConnection, transientCompose, requiredTool, other
     }
     public var memory: AgentMemoryCheckpoint?
     public var usage: AgentUsage?

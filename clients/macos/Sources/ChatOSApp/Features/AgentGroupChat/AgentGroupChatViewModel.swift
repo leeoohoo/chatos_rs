@@ -7,10 +7,12 @@ struct AgentSchedulerIssue: Equatable {
     let deliveryID: String
     let outcome: LocalAgentGroupChatScheduler.DeliveryAttemptOutcome
     let message: String
+    let automaticallyRetrying: Bool
 
     init(_ receipt: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt) {
         deliveryID = receipt.deliveryID
         outcome = receipt.outcome
+        automaticallyRetrying = receipt.automaticallyRetrying
         let fallback = switch receipt.outcome {
         case .failed: "Agent 运行失败。"
         case .suspended: "Agent 已暂停，运行检查点已保存。"

@@ -59,6 +59,86 @@ final class LocalAgentInboxSignalTests: XCTestCase {
         XCTAssertTrue(redundant.isEmpty)
     }
 
+    func testScopedInboxRecallsPeerHandoffAndReplyForTheSelectedProject() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-inbox-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
+        let store = try await service.store()
+        let relay = LocalAgentRelayMCPServer(service: service)
+        let alice = "alice"
+        let sender = try await store.createAgent(
+            ownerUserID: alice, draft: .init(name: "Sender", rolePrompt: "Handoff", modelConfigID: "model")
+        )
+        let recipient = try await store.createAgent(
+            ownerUserID: alice, draft: .init(name: "Recipient", rolePrompt: "Follow up", modelConfigID: "model")
+        )
+        let senderRoom = try await store.openHumanAgentDirect(ownerUserID: alice, agentID: sender.id)
+        let recipientRoom = try await store.openHumanAgentDirect(ownerUserID: alice, agentID: recipient.id)
+        let peerRoom = try await store.openAgentDirect(
+            ownerUserID: alice, initiatingAgentID: sender.id, targetAgentID: recipient.id
+        )
+        let project = ProjectAgentMessageProject(id: "project-1", name: "Selected project")
+        let other = ProjectAgentMessageProject(id: "project-2", name: "Other project")
+
+        func run(for post: AgentGroupChatPostResult, in room: ProjectAgentRoom) async throws -> LocalAgentChatRunContext {
+            let delivery = try XCTUnwrap(post.deliveries.first)
+            let runID = UUID()
+            let context = try LocalAgentChatRunContext(
+                ownerUserID: alice, projectID: room.projectID, roomID: room.id, agentID: delivery.targetAgentID,
+                deliveryID: delivery.id, triggerMessageID: post.message.id, rootMessageID: post.message.rootMessageID,
+                runID: runID.uuidString.lowercased(), hopCount: delivery.hopCount,
+                selectedProjects: post.message.selectedProjects
+            )
+            var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
+            checkpoint.id = runID
+            try await store.saveRun(.init(
+                id: runID, context: context, modelConfigID: "model", policy: .init(), checkpoint: checkpoint,
+                createdAtUnixMs: post.message.createdAtUnixMs, updatedAtUnixMs: post.message.createdAtUnixMs
+            ))
+            return context
+        }
+
+        let source = try await store.postMessage(ownerUserID: alice, roomID: senderRoom.id, draft: .init(
+            senderKind: .human, senderID: alice, content: "User source in another personal chat", selectedProjects: [project]
+        ))
+        let sourceRun = try await run(for: source, in: senderRoom)
+        let handoff = try await store.postMessage(ownerUserID: alice, roomID: peerRoom.id, draft: .init(
+            senderKind: .agent, senderID: sender.id, content: "Handoff: change the Discover page",
+            sourceRunID: sourceRun.runID, causationID: sourceRun.deliveryID
+        ))
+        let replyRun = try await run(for: handoff, in: peerRoom)
+        _ = try await store.postMessage(ownerUserID: alice, roomID: peerRoom.id, draft: .init(
+            senderKind: .agent, senderID: recipient.id, content: "Reply: confirmed the scope",
+            replyToMessageID: handoff.message.id, sourceRunID: replyRun.runID, causationID: replyRun.deliveryID,
+            rootMessageID: handoff.message.rootMessageID
+        ))
+        _ = try await store.postMessage(ownerUserID: alice, roomID: peerRoom.id, draft: .init(
+            senderKind: .agent, senderID: sender.id, content: "Unrelated peer conversation"
+        ))
+        _ = try await store.postMessage(ownerUserID: alice, roomID: recipientRoom.id, draft: .init(
+            senderKind: .human, senderID: alice, content: "Earlier personal message", selectedProjects: [project]
+        ))
+
+        for (scope, expectedHistory) in [
+            ([project], Set(["Handoff: change the Discover page", "Reply: confirmed the scope", "Earlier personal message"])),
+            ([other], Set<String>()),
+            ([], Set<String>()),
+        ] {
+            let followUp = try await store.postMessage(ownerUserID: alice, roomID: recipientRoom.id, draft: .init(
+                senderKind: .human, senderID: alice, content: "Any update?", selectedProjects: scope
+            ))
+            let context = try await run(for: followUp, in: recipientRoom)
+            let provider = try await relay.connect(context: context, progressiveCommunication: true)
+            let result = try await provider.execute(.init(id: "inbox", name: LocalAgentChatToolProvider.inboxToolName, arguments: "{}"))
+            XCTAssertFalse(result.isError, result.content)
+            let inbox = try JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(result.content.utf8))
+            XCTAssertEqual(inbox.conversations.flatMap(\.messages).map(\.content), ["Any update?"])
+            XCTAssertEqual(Set(inbox.recentContext?.map(\.content) ?? []), expectedHistory)
+            let receipt = await provider.managerInboxSession.completionReceipt()
+            XCTAssertEqual(receipt.readThrough, [recipientRoom.id: followUp.message.id])
+        }
+    }
+
     func testInboxPagingResetsSignalWithoutAcknowledgingLaterMessages() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-pages-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
