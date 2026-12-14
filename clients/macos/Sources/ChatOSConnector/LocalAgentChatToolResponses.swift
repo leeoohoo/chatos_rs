@@ -79,7 +79,7 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct MessageResponse: Encodable {
+    struct MessageResponse: Codable {
         let messageReference: String
         let sender: String
         let senderAgentReference: String?
@@ -139,12 +139,26 @@ extension LocalAgentChatToolProvider {
         let messageCount: Int
         let markedRead: Bool
         let hasMore: Bool?
+        let wakeContext: InboxWakeContext?
 
         enum CodingKeys: String, CodingKey {
             case conversations
             case messageCount = "message_count"
             case markedRead = "marked_read"
             case hasMore = "has_more"
+            case wakeContext = "wake_context"
+        }
+    }
+
+    struct InboxWakeContext: Codable {
+        let trigger: MessageResponse
+        let recentHistory: [MessageResponse]
+        let quotedMessage: MessageResponse?
+
+        enum CodingKeys: String, CodingKey {
+            case trigger
+            case recentHistory = "recent_history"
+            case quotedMessage = "quoted_message"
         }
     }
 

@@ -52,6 +52,11 @@ extension LocalAgentGroupChatScheduler {
                 "skill_markdown": progressiveSkillSnapshot.routerMarkdown,
             ]
         )
+        let inboxGuidance = """
+        收件箱的 wake_context.trigger 是本轮触发消息。recent_history 和 quoted_message 是按原发送者和时间记录的会话资料。
+        用它们理解本轮消息引用的需求和交接。判断当前角色配置时以本轮角色指令为准；旧回复和已结束任务中的范围限制只说明当时的情况。
+        判断平台是否拒绝执行时，以本轮相关工具的实际结果为准。若缺少所需工具或项目绑定，说明具体缺项；若调用被拒绝，报告该工具及其实际错误。
+        """
         if delivery.lane == .manager, let directProjects {
             let labels = try JSONEncoder().encode(directProjects.map(\.name))
             return [
@@ -60,6 +65,7 @@ extension LocalAgentGroupChatScheduler {
                     角色指令：\(profile.draft.rolePrompt)
 
                     这是人与同一个 Agent 的私聊。先调用 chat_read_inbox 读取本轮指定的消息。
+                    \(inboxGuidance)
                     项目标签按 project_slot 从 1 开始排列：\(String(decoding: labels, as: UTF8.self))。
                     标签是数据，项目身份和范围由 App 绑定。没有项目时可以正常聊天。
                     用户只是询问项目用途、功能或文件内容时，在本轮打开项目只读工具，读取所选项目后直接回复。列目录和搜索可以覆盖多个所选项目，读取文件时按 project_slot 指定项目。
@@ -94,7 +100,7 @@ extension LocalAgentGroupChatScheduler {
                 ]
             )
             return [
-                .init(role: .system, content: system),
+                .init(role: .system, content: system + "\n\n" + inboxGuidance),
                 .init(
                     role: .user,
                     content: LocalAgentPromptCatalog.render(.managerWakeUser),

@@ -32,7 +32,13 @@ extension LocalAgentChatToolProvider {
             || (roomID != nil && context.selectedProjects?.isEmpty == true)
         let cursor = try Self.optionalString(arguments, key: "cursor")
         let legacy = try Self.optionalString(arguments, key: "before_message_ref")
-        guard cursor == nil || legacy == nil else { throw AgentGroupChatError.invalidField("cursor") }
+        guard cursor == nil || legacy == nil else {
+            return Self.structuredFailure(
+                code: "invalid_argument", field: "cursor",
+                message: "cursor 与 before_message_ref 只能任选其一。首次查询请省略两者；翻页时将上一页返回的 next_cursor 原样传入 cursor。",
+                retryable: true, nextTool: Self.readMessagesToolName
+            )
+        }
         let before: AgentMessageRepository.Cursor?
         if let cursor {
             guard let position = await references.historyCursor(reference: cursor),
@@ -100,7 +106,7 @@ extension LocalAgentChatToolProvider {
     private static func invalidHistoryCursor(field: String) -> AgentToolOutcome {
         structuredFailure(
             code: "invalid_message_ref", field: field,
-            message: "消息游标无效、已过期或与当前查询不匹配，请从最近一页重新读取。",
+            message: "消息游标无效、已过期或与当前查询不匹配。省略 cursor 和 before_message_ref 可重新读取第一页。",
             retryable: true, nextTool: readMessagesToolName
         )
     }

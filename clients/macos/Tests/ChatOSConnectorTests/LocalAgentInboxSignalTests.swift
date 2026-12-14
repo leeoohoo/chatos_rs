@@ -133,6 +133,9 @@ final class LocalAgentInboxSignalTests: XCTestCase {
             XCTAssertFalse(result.isError, result.content)
             let inbox = try JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(result.content.utf8))
             XCTAssertEqual(inbox.conversations.flatMap(\.messages).map(\.content), ["Any update?"])
+            XCTAssertEqual(inbox.wakeContext?.trigger.content, "Any update?")
+            XCTAssertEqual(inbox.wakeContext?.recentHistory.map(\.content),
+                           scope == [project] ? ["Earlier personal message"] : [])
             XCTAssertFalse(result.content.contains("Handoff:"))
             let registry = try await AgentToolProviderRegistry(providers: [provider])
             _ = try await registry.execute(.init(
@@ -168,6 +171,12 @@ final class LocalAgentInboxSignalTests: XCTestCase {
                 let invalid = try await registry.execute(.init(id: "wrong-query", name: LocalAgentChatToolProvider.readMessagesToolName,
                     arguments: different))
                 XCTAssertTrue(invalid.isError)
+                let conflicting = try await registry.execute(.init(
+                    id: "conflicting-cursors", name: LocalAgentChatToolProvider.readMessagesToolName,
+                    arguments: #"{"cursor":"invalid","before_message_ref":"invalid"}"#
+                ))
+                XCTAssertTrue(conflicting.isError)
+                XCTAssertTrue(conflicting.content.contains("首次查询请省略两者"))
 
                 let conversations = try XCTUnwrap(payload["conversations"] as? [[String: Any]])
                 let peer = try XCTUnwrap(conversations.first { $0["name"] as? String == peerRoom.draft.name })

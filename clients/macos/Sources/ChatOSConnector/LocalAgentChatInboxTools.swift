@@ -224,7 +224,8 @@ extension LocalAgentChatToolProvider {
     func messageResponse(
         _ message: ProjectAgentMessage,
         profiles: [String: LocalAgentProfile],
-        history: LocalAgentHistoryEntry? = nil
+        history: LocalAgentHistoryEntry? = nil,
+        contentLimit: Int? = nil
     ) async -> MessageResponse {
         let senderName: String
         let senderAgentReference: String?
@@ -267,7 +268,7 @@ extension LocalAgentChatToolProvider {
             ),
             sender: senderName,
             senderAgentReference: senderAgentReference,
-            content: message.content,
+            content: contentLimit.map { String(message.content.prefix($0)) } ?? message.content,
             replyToMessageReference: replyToReference,
             attachments: attachments,
             createdAtUnixMs: message.createdAtUnixMs,
@@ -296,16 +297,16 @@ extension LocalAgentChatToolProvider {
         let arguments = try Self.arguments(call)
         let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 200
         let receipt = await managerInboxSession.completionReceipt()
+        let trigger = try await store.message(
+            ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
+        )
         let conversations: [LocalAgentUnreadConversation]
         if context.selectedProjects != nil {
             if receipt.didRead {
                 conversations = []
             } else {
                 guard let room = try await store.room(ownerUserID: context.ownerUserID, roomID: context.roomID),
-                      let trigger = try await store.message(
-                        ownerUserID: context.ownerUserID, roomID: context.roomID,
-                        messageID: context.triggerMessageID
-                      ), trigger.selectedProjects == context.selectedProjects else {
+                      let trigger, trigger.selectedProjects == context.selectedProjects else {
                     throw AgentGroupChatError.conflict
                 }
                 conversations = [.init(room: room, messages: [trigger])]
@@ -322,7 +323,12 @@ extension LocalAgentChatToolProvider {
             ownerUserID: context.ownerUserID,
             includeArchived: true
         )
-        let names = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.draft.name) })
+        let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let wakeContext = if context.lane == .manager, let trigger {
+            try await inboxWakeContext(trigger: trigger, profiles: profilesByID)
+        } else {
+            nil as InboxWakeContext?
+        }
         var response: [InboxConversationResponse] = []
         for conversation in conversations {
             var messages: [InboxMessageResponse] = []
@@ -333,7 +339,7 @@ extension LocalAgentChatToolProvider {
                 )
                 let sender = switch message.senderKind {
                 case .human: "Human"
-                case .agent: names[message.senderID] ?? "Agent"
+                case .agent: profilesByID[message.senderID]?.draft.name ?? "Agent"
                 case .system: "System"
                 }
                 var attachments: [AttachmentResponse] = []
@@ -380,8 +386,44 @@ extension LocalAgentChatToolProvider {
         }
         return try Self.outcome(InboxResponse(
             conversations: response, messageCount: response.reduce(0) { $0 + $1.messages.count },
-            markedRead: false, hasMore: hasMore
+            markedRead: false, hasMore: hasMore, wakeContext: wakeContext
         ))
+    }
+
+    private func inboxWakeContext(
+        trigger: ProjectAgentMessage,
+        profiles: [String: LocalAgentProfile]
+    ) async throws -> InboxWakeContext? {
+        guard let store = store as? SQLiteAgentGroupChatStore,
+              try await store.canReadAgentHistory(context: context, roomID: trigger.roomID) else { return nil }
+        let before = AgentMessageRepository.Cursor(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id)
+        let includeUnassigned = context.selectedProjects?.isEmpty != false
+        let history = try await store.agentHistory(
+            context: context, roomID: trigger.roomID, before: before,
+            includeUnassigned: includeUnassigned, limit: 8
+        )
+        var recent: [MessageResponse] = []
+        var quote: MessageResponse?
+        for entry in history.reversed() {
+            let message = await messageResponse(entry.message, profiles: profiles, history: entry, contentLimit: 600)
+            if entry.message.id == trigger.replyToMessageID {
+                quote = message
+            } else {
+                recent.append(message)
+            }
+        }
+        if quote == nil, let quotedID = trigger.replyToMessageID,
+           let entry = try await store.agentHistory(
+               context: context, roomID: trigger.roomID, before: before,
+               includeUnassigned: includeUnassigned, onlyMessageID: quotedID, limit: 1
+           ).first {
+            quote = await messageResponse(entry.message, profiles: profiles, history: entry, contentLimit: 600)
+        }
+        return .init(
+            trigger: await messageResponse(trigger, profiles: profiles),
+            recentHistory: recent,
+            quotedMessage: quote
+        )
     }
 
 }

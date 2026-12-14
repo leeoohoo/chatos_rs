@@ -258,6 +258,10 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertTrue(outside.content.contains("error"))
         let invalid = try await registry.execute(.init(id: "forged", name: "list_dir", arguments: #"{"project_id":"raw-id"}"#))
         XCTAssertTrue(invalid.isError)
+        let rejected = try await registry.execute(.init(id: "outside-task", name: LocalAgentDirectProjectTools.startTaskName,
+            arguments: #"{"project_slot":3,"title":"Verify another project","objective":"Verify another project","capabilities":["project_read"]}"#))
+        XCTAssertTrue(rejected.isError)
+        XCTAssertTrue(rejected.content.contains("项目编号不在本轮选择范围内"))
         let call = AgentToolCall(id: "delegate", name: LocalAgentDirectProjectTools.startTaskName,
             arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","capabilities":["project_read"]}"#)
         let submitted = try await registry.execute(call)

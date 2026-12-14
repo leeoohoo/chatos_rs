@@ -171,7 +171,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             definitions.removeAll { [Self.completeHeartbeatToolName, Self.todoScheduleStateToolName].contains($0.name) }
             if let index = definitions.firstIndex(where: { $0.name == Self.readAllUnreadToolName }) {
                 definitions[index].name = Self.inboxToolName
-                definitions[index].description = "分页读取本轮待处理收件箱。处理当前私聊消息时，范围由客户端绑定；团队通讯时，返回本轮可处理的未读。"
+                definitions[index].description = "分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。分页读完后仍可通过 wake_context 查看本轮触发消息。"
             }
             if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
                 definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
@@ -179,7 +179,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             }
             definitions.append(.init(
                 name: Self.readMessagesToolName,
-                description: "读取聊天历史，包括已读消息。默认当前会话。scope=accessible 可发现和搜索自己有权读取的会话，包括 Agent 私聊。可用 conversation_ref 打开具体会话。query 只用于搜索消息正文。首次省略 cursor，翻页使用返回的 next_cursor。",
+                description: "读取聊天历史，包括已读消息。默认当前会话。scope=accessible 可发现和搜索自己有权读取的会话，包括 Agent 私聊。可用 conversation_ref 打开具体会话。query 只用于搜索消息正文。首次省略 cursor 和 before_message_ref。翻页时只传上一页返回的 next_cursor 作为 cursor，并保持同一查询。",
                 schema: Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500},"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
             ))
         }
