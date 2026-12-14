@@ -24,10 +24,6 @@ struct AgentGroupChatWorkspaceView: View {
     @State private var showsCreateTeam = false
     @State private var destination: AgentGroupChatWorkspaceDestination = .agents
     @State private var roomPendingDeletion: ProjectAgentRoom?
-    @State private var teamPage = 0
-    @State private var teamPageSize = 10
-    @State private var directPage = 0
-    @State private var directPageSize = 10
     @State private var activityNavigation: AgentTeamNavigationTarget?
 
     private let ownerUserID: String
@@ -216,7 +212,7 @@ struct AgentGroupChatWorkspaceView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(viewModel.rooms.agentPage(index: teamPage, size: teamPageSize)) { room in
+                            ForEach(viewModel.rooms) { room in
                                 navigationRow(.room(room.id)) {
                                     HStack(spacing: 8) {
                                         Label {
@@ -251,13 +247,6 @@ struct AgentGroupChatWorkspaceView: View {
                                     }
                                 }
                             }
-                            AgentListPaginationBar(
-                                totalCount: viewModel.rooms.count,
-                                page: $teamPage,
-                                pageSize: $teamPageSize,
-                                compact: true
-                            )
-                            .padding(.horizontal, 4)
                         }
 
                         sidebarSectionTitle("私聊")
@@ -268,12 +257,7 @@ struct AgentGroupChatWorkspaceView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(
-                                viewModel.directConversations.agentPage(
-                                    index: directPage,
-                                    size: directPageSize
-                                )
-                            ) { conversation in
+                            ForEach(viewModel.directConversations) { conversation in
                                 navigationRow(.direct(conversation.id)) {
                                     HStack(spacing: 12) {
                                         if conversation.conversationKind == .humanAgentDirect,
@@ -313,13 +297,6 @@ struct AgentGroupChatWorkspaceView: View {
                                     .frame(minHeight: AgentAvatarMetrics.navigation + 8)
                                 }
                             }
-                            AgentListPaginationBar(
-                                totalCount: viewModel.directConversations.count,
-                                page: $directPage,
-                                pageSize: $directPageSize,
-                                compact: true
-                            )
-                            .padding(.horizontal, 4)
                         }
                     }
                     .padding(8)
