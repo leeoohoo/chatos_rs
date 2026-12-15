@@ -46,6 +46,7 @@ pub(super) fn transition_for_outcome(
         LocalAgentStepOutcome::Retry {
             next_model_attempt, ..
         } => *next_model_attempt,
+        LocalAgentStepOutcome::RetryMemoryContext { .. } => run.model_attempt,
         _ => 1,
     };
     // A continuation is consumed only after the model produced a new durable result.
@@ -121,6 +122,24 @@ pub(super) fn transition_for_outcome(
                     "resume_at_unix_ms": resume_at_unix_ms,
                     "next_model_attempt": next_model_attempt,
                     "reason": reason
+                }),
+            ),
+            LocalAgentStepOutcome::RetryMemoryContext {
+                resume_at_unix_ms,
+                deadline_unix_ms,
+            } => (
+                LocalAgentRunStatus::RetryScheduled,
+                Some(resume_at_unix_ms),
+                None,
+                None,
+                "retry_scheduled",
+                json!({
+                    "resume_at_unix_ms": resume_at_unix_ms,
+                    "next_model_attempt": next_model_attempt,
+                    "reason": "Memory 上下文在读取期间更新，等待后重新读取。",
+                    "phase": "memory_context",
+                    "memory_context_deadline_unix_ms": deadline_unix_ms,
+                    "scheduled_run_version": expected_version + 1
                 }),
             ),
             LocalAgentStepOutcome::Pause { reason } => (

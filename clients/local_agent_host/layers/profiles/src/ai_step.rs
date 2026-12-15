@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use chatos_ai_runtime::{
     message_item,
     tool_call::{clone_tool_call_arguments, extract_tool_call_id, extract_tool_call_name},
-    AiRuntimeResult, AiSingleStepOutcome, ContextualTurnRequest, ContextualTurnRunner,
+    AiRuntimeResult, AiSingleStepOutcome, ContextualTurnError, ContextualTurnRequest,
+    ContextualTurnRunner, MEMORY_RECALL_CHANGED_CODE,
 };
 use chatos_local_agent_protocol::{
     incomplete_task_acceptance_checks, task_acceptance_report_for_run,
@@ -23,12 +24,15 @@ use std::{
 use tracing::Instrument;
 use uuid::Uuid;
 
+const MEMORY_CONTEXT_RETRY_WINDOW_MS: i64 = 90_000;
+const MEMORY_CONTEXT_RETRY_DELAY_MS: i64 = 5_000;
+
 #[async_trait]
 pub trait LocalAiStepExecutor: Send + Sync {
     async fn execute_ai_step(
         &self,
         claim: &LocalAgentRunClaim,
-    ) -> Result<ExecutedLocalAiStep, String>;
+    ) -> Result<ExecutedLocalAiStep, ContextualTurnError>;
 }
 
 pub struct ExecutedLocalAiStep {
@@ -108,10 +112,10 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
     async fn execute_ai_step(
         &self,
         claim: &LocalAgentRunClaim,
-    ) -> Result<ExecutedLocalAiStep, String> {
+    ) -> Result<ExecutedLocalAiStep, ContextualTurnError> {
         let mut prepared = self.planner.prepare_ai_step(claim).await?;
         if prepared.reason.trim().is_empty() {
-            return Err("Local AI step reason must not be empty".to_string());
+            return Err("Local AI step reason must not be empty".to_string().into());
         }
         prepared
             .runner
@@ -316,7 +320,18 @@ impl LocalAgentProfile for DurableAiProfile {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<LocalAgentStepOutcome, String> {
-        let executed = self.executor.execute_ai_step(claim).await?;
+        if let Some(deadline) = claim.memory_context_deadline_unix_ms {
+            if (self.clock)()? >= deadline {
+                return Ok(memory_context_retry_exhausted());
+            }
+        }
+        let executed = match self.executor.execute_ai_step(claim).await {
+            Ok(executed) => executed,
+            Err(ContextualTurnError::MemoryRecallChanged) => {
+                return Ok(retry_memory_context(claim, (self.clock)()?));
+            }
+            Err(ContextualTurnError::Other(error)) => return Err(error),
+        };
         let outcome = reduce_ai_step_outcome_for_claim(
             executed.outcome,
             claim,
@@ -339,6 +354,32 @@ impl LocalAgentProfile for DurableAiProfile {
             },
             None => Ok(outcome),
         }
+    }
+}
+
+fn retry_memory_context(claim: &LocalAgentRunClaim, now: i64) -> LocalAgentStepOutcome {
+    let deadline = claim
+        .memory_context_deadline_unix_ms
+        .unwrap_or_else(|| now.saturating_add(MEMORY_CONTEXT_RETRY_WINDOW_MS));
+    let resume_at = now.saturating_add(MEMORY_CONTEXT_RETRY_DELAY_MS);
+    if resume_at >= deadline {
+        memory_context_retry_exhausted()
+    } else {
+        LocalAgentStepOutcome::RetryMemoryContext {
+            resume_at_unix_ms: resume_at,
+            deadline_unix_ms: deadline,
+        }
+    }
+}
+
+fn memory_context_retry_exhausted() -> LocalAgentStepOutcome {
+    LocalAgentStepOutcome::Fail {
+        error: "Memory 持续更新，未能在等待时间内读到一致的上下文。".to_string(),
+        detail: json!({
+            "phase": "memory_context",
+            "reason_code": MEMORY_RECALL_CHANGED_CODE,
+            "retry_window_ms": MEMORY_CONTEXT_RETRY_WINDOW_MS,
+        }),
     }
 }
 

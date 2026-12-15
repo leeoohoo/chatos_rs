@@ -98,6 +98,9 @@ pub struct LocalAgentRunClaim {
     pub worker_id: String,
     pub claim_token: String,
     pub run: LocalAgentRunRecord,
+    /// Deadline carried by the retry event that made this claim eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_context_deadline_unix_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -170,6 +170,13 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .db()?;
             let candidate = sqlx::query(
                 "SELECT run_id, status, \
+                   CASE WHEN status = 'retry_scheduled' THEN (\
+                     SELECT CASE WHEN json_extract(e.payload_json, '$.scheduled_run_version') = local_agent_runs.version \
+                                 THEN json_extract(e.payload_json, '$.memory_context_deadline_unix_ms') END \
+                     FROM local_agent_events e \
+                     WHERE e.run_id = local_agent_runs.run_id AND e.event_type = 'retry_scheduled' \
+                     ORDER BY e.cursor DESC LIMIT 1\
+                   ) END AS memory_context_deadline_unix_ms, \
                    json_extract(input_json, '$.task_graph_recovery.type') AS recovery_type, \
                    (SELECT recovery_turn.status FROM local_conversation_turns recovery_turn \
                      WHERE recovery_turn.run_id = local_agent_runs.run_id \
@@ -208,6 +215,8 @@ impl LocalAgentRunStore for SqliteClientStorage {
             };
             let run_id: String = candidate.try_get("run_id").db()?;
             let candidate_status: String = candidate.try_get("status").db()?;
+            let memory_context_deadline_unix_ms =
+                candidate.try_get("memory_context_deadline_unix_ms").db()?;
             let recovery_type: Option<String> = candidate.try_get("recovery_type").db()?;
             let recovery_turn_status: Option<String> =
                 candidate.try_get("recovery_turn_status").db()?;
@@ -332,6 +341,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 worker_id: worker_id.to_string(),
                 claim_token: claim_token.to_string(),
                 run,
+                memory_context_deadline_unix_ms,
             });
             Self::record_receipt(&mut connection, command, &response, now_unix_ms)
                 .await
@@ -479,8 +489,12 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 transition.occurred_at_unix_ms,
             )
             .await?;
+            // A claim reserves a model iteration. A Memory conflict happens before
+            // model I/O, so give the iteration back while atomically scheduling the retry.
+            let refund_model_iteration = transition.next_status == LocalAgentRunStatus::RetryScheduled
+                && transition.event_payload["memory_context_deadline_unix_ms"].is_i64();
             let updated = sqlx::query(
-                "UPDATE local_agent_runs SET status = ?, model_attempt = ?, version = version + 1, \
+                "UPDATE local_agent_runs SET status = ?, model_attempt = ?, iteration = iteration - ?, version = version + 1, \
                  claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = ?, \
                  pending_tool_batch_json = ?, terminal_outcome_json = ?, \
                  checkpoint_json = COALESCE(?, checkpoint_json), \
@@ -491,6 +505,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
             )
             .bind(transition.next_status.as_str())
             .bind(i64::from(transition.next_model_attempt))
+            .bind(refund_model_iteration)
             .bind(transition.next_attempt_at_unix_ms)
             .bind(json_option(&transition.pending_tool_batch)?)
             .bind(json_option(&transition.terminal_outcome)?)

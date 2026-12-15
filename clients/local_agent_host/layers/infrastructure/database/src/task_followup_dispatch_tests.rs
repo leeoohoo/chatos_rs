@@ -12,6 +12,7 @@ async fn resume_message_surfaces_candidates_and_an_explicit_replacement_cannot_b
         worker_id: "worker".into(),
         claim_token: main.claim_token.clone().unwrap(),
         run: main,
+        memory_context_deadline_unix_ms: None,
     };
     let mut wait = transition(&main, LocalAgentRunStatus::WaitingUser, "wait-main");
     wait.terminal_outcome = None;

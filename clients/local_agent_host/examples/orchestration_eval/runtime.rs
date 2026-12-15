@@ -1,5 +1,7 @@
 use async_trait::async_trait;
-use chatos_ai_runtime::{AiRuntime, AiRuntimeResult, AiSingleStepOutcome, ModelRuntimeConfig};
+use chatos_ai_runtime::{
+    AiRuntime, AiRuntimeResult, AiSingleStepOutcome, ContextualTurnError, ModelRuntimeConfig,
+};
 use chatos_local_agent_host::{
     application::{skill_model_tools, task_model_tools, LocalAgentRuntime},
     infrastructure::SqliteClientStorage,
@@ -123,7 +125,7 @@ impl LocalAiStepExecutor for ReplayExecutor {
     async fn execute_ai_step(
         &self,
         claim: &LocalAgentRunClaim,
-    ) -> Result<ExecutedLocalAiStep, String> {
+    ) -> Result<ExecutedLocalAiStep, ContextualTurnError> {
         let prepared = self.planner.prepare_ai_step(claim).await?;
         let tool_definitions = prepared.request.model_request.tools.clone();
         let step = self
@@ -131,9 +133,9 @@ impl LocalAiStepExecutor for ReplayExecutor {
             .lock()
             .await
             .pop_front()
-            .ok_or("replay_exhausted")?;
+            .ok_or_else(|| "replay_exhausted".to_string())?;
         if step.calls.is_empty() == step.final_text.is_none() {
-            return Err("replay_step_requires_calls_or_final".into());
+            return Err("replay_step_requires_calls_or_final".to_string().into());
         }
         for call in &step.calls {
             if !prepared
@@ -143,7 +145,7 @@ impl LocalAiStepExecutor for ReplayExecutor {
                 .iter()
                 .any(|tool| tool["name"] == call.name)
             {
-                return Err("replay_called_unavailable_tool".into());
+                return Err("replay_called_unavailable_tool".to_string().into());
             }
         }
         let calls: Vec<Value> = step

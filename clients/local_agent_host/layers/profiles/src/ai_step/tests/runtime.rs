@@ -101,6 +101,60 @@ fn retry_is_scheduled_without_sleeping() {
     ));
 }
 
+#[tokio::test]
+async fn slow_memory_retries_keep_the_first_deadline_and_expire_without_another_read() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct Conflict(Arc<AtomicI64>);
+
+    #[async_trait]
+    impl LocalAiStepExecutor for Conflict {
+        async fn execute_ai_step(
+            &self,
+            claim: &LocalAgentRunClaim,
+        ) -> Result<ExecutedLocalAiStep, ContextualTurnError> {
+            if let Some(deadline) = claim.memory_context_deadline_unix_ms {
+                assert!(self.0.load(Ordering::Acquire) < deadline);
+            }
+            Err(ContextualTurnError::MemoryRecallChanged)
+        }
+    }
+
+    let mut claim = task_claim();
+    let clock = Arc::new(AtomicI64::new(10_000));
+    let now = Arc::clone(&clock);
+    let profile = DurableAiProfile::with_clock(
+        Conflict(Arc::clone(&clock)),
+        ConservativeToolSafetyPolicy,
+        Arc::new(move || Ok(now.load(Ordering::Acquire))),
+    );
+    let first = profile.execute_step(&claim).await.unwrap();
+    assert_eq!(
+        first,
+        LocalAgentStepOutcome::RetryMemoryContext {
+            resume_at_unix_ms: 15_000,
+            deadline_unix_ms: 100_000,
+        }
+    );
+
+    claim.memory_context_deadline_unix_ms = Some(100_000);
+    clock.store(63_000, Ordering::Release);
+    assert_eq!(
+        profile.execute_step(&claim).await.unwrap(),
+        LocalAgentStepOutcome::RetryMemoryContext {
+            resume_at_unix_ms: 68_000,
+            deadline_unix_ms: 100_000,
+        }
+    );
+
+    clock.store(100_000, Ordering::Release);
+    let expired = profile.execute_step(&claim).await.unwrap();
+    let LocalAgentStepOutcome::Fail { detail, .. } = expired else {
+        panic!("expected Memory preparation failure");
+    };
+    assert_eq!(detail["phase"], "memory_context");
+}
+
 #[test]
 fn final_response_keeps_provider_output_for_terminal_audit() {
     let outcome = reduce_ai_step_outcome(

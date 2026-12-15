@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use memory_engine_sdk::{ComposeContextError, MEMORY_RECALL_CHANGED_CODE};
+use memory_engine_sdk::ComposeContextError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::memory_context::{MemoryContextComposer, MemoryScope};
 use crate::runtime::{AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleStepRequest};
-use crate::traits::{
-    ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput,
-    DEFAULT_MODEL_REQUEST_MAX_RETRIES,
-};
+use crate::traits::{ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput};
 
 #[path = "turn_budget.rs"]
 mod budget;
@@ -19,6 +16,18 @@ use budget::validate_complete_request_budget;
 pub struct ContextualTurnRunner {
     runtime: AiRuntime,
     memory_composer: Option<MemoryContextComposer>,
+}
+
+#[derive(Debug)]
+pub enum ContextualTurnError {
+    MemoryRecallChanged,
+    Other(String),
+}
+
+impl From<String> for ContextualTurnError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
 }
 
 #[derive(Clone)]
@@ -85,7 +94,7 @@ impl ContextualTurnRunner {
         iteration: usize,
         reason: impl Into<String>,
         model_attempt: usize,
-    ) -> Result<AiSingleStepOutcome, String> {
+    ) -> Result<AiSingleStepOutcome, ContextualTurnError> {
         let ContextualTurnRequest {
             mut model_request,
             runtime_options,
@@ -125,24 +134,9 @@ impl ContextualTurnRunner {
         {
             Ok(input) => input,
             Err(ComposeContextError::RecallChanged) => {
-                let retries = model_request
-                    .max_transient_retries
-                    .unwrap_or(DEFAULT_MODEL_REQUEST_MAX_RETRIES);
-                let error = "Memory 上下文在读取期间更新，需要重新读取。".to_string();
-                return Ok(if model_attempt.saturating_sub(1) < retries {
-                    AiSingleStepOutcome::Retry {
-                        error,
-                        retry_kind: MEMORY_RECALL_CHANGED_CODE.to_string(),
-                        next_model_attempt: model_attempt.saturating_add(1),
-                        backoff_ms: crate::error_policy::transient_retry_backoff_ms(
-                            MEMORY_RECALL_CHANGED_CODE, model_attempt,
-                        ),
-                    }
-                } else {
-                    AiSingleStepOutcome::Failed { error }
-                });
+                return Err(ContextualTurnError::MemoryRecallChanged);
             }
-            Err(ComposeContextError::Other(error)) => return Err(error),
+            Err(ComposeContextError::Other(error)) => return Err(error.into()),
         };
         if let Some(user_record) = user_record {
             self.runtime.save_record(user_record).await?;
@@ -157,7 +151,7 @@ impl ContextualTurnRunner {
             model_attempt,
             force_identity_encoding: false,
         };
-        self.runtime.execute_once(single_step).await
+        Ok(self.runtime.execute_once(single_step).await?)
     }
 
     async fn restrict_memory_budget(

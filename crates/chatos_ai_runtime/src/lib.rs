@@ -49,7 +49,7 @@ pub use memory_context::{
     MemoryContextCache, MemoryContextComposer, MemoryEngineRecordWriter, MemoryRecordScope,
     MemoryScope, RuntimeContextAssertionProvider, RuntimeContextAssertionRequest,
 };
-pub use memory_engine_sdk::ComposeContextPolicy;
+pub use memory_engine_sdk::{ComposeContextPolicy, MEMORY_RECALL_CHANGED_CODE};
 pub use request::{AiRequestHandler, AiRequestOptions, AiResponse, StreamCallbacks};
 pub use runtime::{
     AiRuntime, AiRuntimeOptions, AiRuntimeResult, AiSingleStepOutcome, AiSingleStepRequest,
@@ -80,5 +80,5 @@ pub use traits::{
 };
 pub use turn::{
     build_contextual_input, input_value_to_items, message_item, user_text_item,
-    ContextualTurnRequest, ContextualTurnRunner, RuntimeTurnSpec,
+    ContextualTurnError, ContextualTurnRequest, ContextualTurnRunner, RuntimeTurnSpec,
 };

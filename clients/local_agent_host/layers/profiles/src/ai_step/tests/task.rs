@@ -2,6 +2,7 @@ fn task_claim() -> LocalAgentRunClaim {
     LocalAgentRunClaim {
         worker_id: "worker".to_string(),
         claim_token: "token".to_string(),
+        memory_context_deadline_unix_ms: None,
         run: chatos_local_agent_protocol::LocalAgentRunRecord {
             run_id: "run-1".to_string(),
             owner_user_id: "user-1".to_string(),

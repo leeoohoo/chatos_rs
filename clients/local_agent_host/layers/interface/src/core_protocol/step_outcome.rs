@@ -23,6 +23,10 @@ pub enum LocalAgentStepOutcome {
         next_model_attempt: u32,
         reason: String,
     },
+    RetryMemoryContext {
+        resume_at_unix_ms: i64,
+        deadline_unix_ms: i64,
+    },
     Pause {
         reason: String,
     },
@@ -74,6 +78,15 @@ impl LocalAgentStepOutcome {
                     return Err("next_model_attempt must be at least 2".to_string());
                 }
                 validate_text("reason", reason, 4_000)
+            }
+            Self::RetryMemoryContext {
+                resume_at_unix_ms,
+                deadline_unix_ms,
+            } => {
+                if *resume_at_unix_ms <= 0 || resume_at_unix_ms >= deadline_unix_ms {
+                    return Err("Memory retry must be scheduled before its deadline".to_string());
+                }
+                Ok(())
             }
             Self::Pause { reason } | Self::NeedsReview { reason, .. } => {
                 validate_text("reason", reason, 4_000)

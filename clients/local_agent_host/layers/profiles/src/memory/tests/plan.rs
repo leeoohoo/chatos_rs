@@ -12,6 +12,7 @@ fn claim(profile_key: &str, mut input: Value) -> LocalAgentRunClaim {
     LocalAgentRunClaim {
         worker_id: "worker-1".to_string(),
         claim_token: "claim-1".to_string(),
+        memory_context_deadline_unix_ms: None,
         run: LocalAgentRunRecord {
             run_id: "run-1".to_string(),
             owner_user_id: "user-1".to_string(),

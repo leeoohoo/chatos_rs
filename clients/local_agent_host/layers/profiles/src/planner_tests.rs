@@ -296,6 +296,7 @@ fn claim(checkpoint: Value, continuation_input: Option<Value>) -> LocalAgentRunC
     LocalAgentRunClaim {
         worker_id: "worker".to_string(),
         claim_token: "token".to_string(),
+        memory_context_deadline_unix_ms: None,
         run: LocalAgentRunRecord {
             run_id: "run-1".to_string(),
             owner_user_id: "user-1".to_string(),

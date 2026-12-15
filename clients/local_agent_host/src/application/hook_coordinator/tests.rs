@@ -453,6 +453,7 @@ fn claim(run: LocalAgentRunRecord) -> LocalAgentRunClaim {
         worker_id: "worker-1".to_string(),
         claim_token: "token-1".to_string(),
         run,
+        memory_context_deadline_unix_ms: None,
     }
 }
 

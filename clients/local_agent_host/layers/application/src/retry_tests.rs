@@ -4,7 +4,7 @@
 use super::*;
 use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_protocol::{
-    ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, ResumeRunCommand,
+    ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, LocalAgentRunClaim, ResumeRunCommand,
     LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use serde_json::json;
@@ -154,4 +154,128 @@ async fn retry_preserves_the_next_model_attempt_across_claims() {
     };
     assert_eq!(claim.run.model_attempt, 2);
     assert_eq!(claim.run.continuation_input, Some(expected_continuation));
+}
+
+#[tokio::test]
+async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_available() {
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let clock = Arc::new(AtomicI64::new(10_000));
+    let runtime_clock = Arc::clone(&clock);
+    let runtime = LocalAgentRuntime::with_clock(
+        storage,
+        Arc::new(move || Ok(runtime_clock.load(Ordering::Acquire))),
+    );
+    runtime.initialize("user-1").await.unwrap();
+    runtime
+        .try_handle(envelope(
+            "create",
+            HostCommand::CreateRun(CreateRunCommand {
+                run_id: "run-memory-retry".into(),
+                owner_user_id: "user-1".into(),
+                owner_entity_type: "conversation".into(),
+                owner_entity_id: "conversation-1".into(),
+                profile_key: "main_chat".into(),
+                model_config_ref: "model-1".into(),
+                model_config_revision: "revision-1".into(),
+                capability_policy_revision: "policy-1".into(),
+                input: json!({"message": "hello"}),
+                max_iterations: 2,
+            }),
+        ))
+        .await
+        .unwrap();
+    let claim = |index: u32| {
+        runtime.try_handle(envelope(
+            &format!("claim-{index}"),
+            HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "worker-1".into(),
+                lease_duration_ms: 30_000,
+            }),
+        ))
+    };
+    let commit = |index: u32, claim: LocalAgentRunClaim, outcome| {
+        runtime.try_handle(envelope(
+            &format!("commit-{index}"),
+            HostCommand::CommitStep(CommitStepCommand {
+                owner_user_id: "user-1".into(),
+                run_id: claim.run.run_id,
+                claim_token: claim.claim_token,
+                expected_version: claim.run.version,
+                outcome,
+            }),
+        ))
+    };
+
+    for index in 0..7 {
+        let HostResult::Claim { claim: Some(next) } = claim(index).await.unwrap() else {
+            panic!("expected a Memory retry claim");
+        };
+        assert_eq!(next.run.iteration, 1);
+        assert_eq!(next.run.model_attempt, 1);
+        assert_eq!(
+            next.memory_context_deadline_unix_ms,
+            (index != 0).then_some(100_000)
+        );
+        let resume_at = clock.load(Ordering::Acquire) + 5_000;
+        let HostResult::Run { run } = commit(
+            index,
+            next,
+            LocalAgentStepOutcome::RetryMemoryContext {
+                resume_at_unix_ms: resume_at,
+                deadline_unix_ms: 100_000,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a scheduled retry");
+        };
+        assert_eq!(run.status, LocalAgentRunStatus::RetryScheduled);
+        assert_eq!(run.iteration, 0);
+        assert_eq!(run.model_attempt, 1);
+        clock.store(resume_at, Ordering::Release);
+    }
+
+    let HostResult::Claim { claim: Some(next) } = claim(7).await.unwrap() else {
+        panic!("expected the first model attempt");
+    };
+    assert_eq!(next.memory_context_deadline_unix_ms, Some(100_000));
+    assert_eq!(next.run.iteration, 1);
+    assert_eq!(next.run.model_attempt, 1);
+    let resume_at = clock.load(Ordering::Acquire) + 1_000;
+    commit(
+        7,
+        next,
+        LocalAgentStepOutcome::Retry {
+            resume_at_unix_ms: resume_at,
+            next_model_attempt: 2,
+            reason: "provider busy".into(),
+        },
+    )
+    .await
+    .unwrap();
+    clock.store(resume_at, Ordering::Release);
+    let HostResult::Claim { claim: Some(next) } = claim(8).await.unwrap() else {
+        panic!("expected the provider retry");
+    };
+    assert_eq!(next.memory_context_deadline_unix_ms, None);
+    assert_eq!(next.run.iteration, 2);
+    assert_eq!(next.run.model_attempt, 2);
+
+    let resume_at = clock.load(Ordering::Acquire) + 5_000;
+    let HostResult::Run { run } = commit(
+        8,
+        next,
+        LocalAgentStepOutcome::RetryMemoryContext {
+            resume_at_unix_ms: resume_at,
+            deadline_unix_ms: resume_at + 85_000,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a Memory retry on the last permitted model iteration");
+    };
+    assert_eq!(run.status, LocalAgentRunStatus::RetryScheduled);
+    assert_eq!(run.iteration, 1);
+    assert_eq!(run.model_attempt, 2);
 }
