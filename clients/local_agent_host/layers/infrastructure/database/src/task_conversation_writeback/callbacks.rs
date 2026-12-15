@@ -212,26 +212,17 @@ async fn write_callback(
         "callback_at_unix_ms": callback_at_unix_ms,
         "callback_at": unix_ms_rfc3339(callback_at_unix_ms),
     });
-    if let Some((detail_source, detail)) = user_visible_callback_detail(
-        &source.task_objective,
-        event,
-        terminal_outcome,
-        source.prefers_english,
-    ) {
-        let preview = truncate_chars(&detail, 420);
-        task_runner_async["detail_source"] = json!(detail_source);
-        task_runner_async["detail_preview"] = json!(preview);
-        match event {
-            "task.completed" => {
-                task_runner_async["result_summary"] = json!(detail);
-                if detail_source == "report" {
-                    task_runner_async["report_excerpt"] = json!(preview);
-                }
-            }
-            "task.failed" | "task.blocked" => {
-                task_runner_async["error_message"] = json!(preview);
-            }
-            _ => {}
+    if matches!(event, "task.failed" | "task.blocked") {
+        if let Some((detail_source, detail)) = user_visible_callback_detail(
+            &source.task_objective,
+            event,
+            terminal_outcome,
+            source.prefers_english,
+        ) {
+            let preview = truncate_chars(&detail, 420);
+            task_runner_async["detail_source"] = json!(detail_source);
+            task_runner_async["detail_preview"] = json!(preview);
+            task_runner_async["error_message"] = json!(preview);
         }
     }
     if event == "task.run.started" {

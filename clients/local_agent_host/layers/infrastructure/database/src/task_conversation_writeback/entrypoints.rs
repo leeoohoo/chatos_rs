@@ -360,14 +360,28 @@ pub(super) async fn write_back_graph(
     .await
     .db()?;
     let message_id = format!("task-graph:{graph_id}:{generation}");
-    let tasks = graph_task_summaries(connection, graph_id, english).await?;
+    let mut tasks = graph_task_summaries(connection, graph_id, english).await?;
+    if notification_policy == LocalTaskGraphNotificationPolicy::Milestones {
+        let delivered_task_ids: std::collections::HashSet<_> = graph
+            .tasks
+            .iter()
+            .filter(|task| task.input["notification_milestone"] == true)
+            .map(|task| task.task_id.as_str())
+            .collect();
+        for task in &mut tasks {
+            if task["task_id"]
+                .as_str()
+                .is_some_and(|id| delivered_task_ids.contains(id))
+            {
+                task["delivery"] = Value::Null;
+            }
+        }
+    }
     let summary = graph_summary_text(graph.status, &tasks, english);
-    let delivery_text = if notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary
-    {
-        Some(graph_delivery_text(graph.status, &tasks, english))
-    } else {
-        None
-    };
+    let has_delivery = tasks.iter().any(|task| task["delivery"].is_string());
+    let delivery_text = (notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary
+        || has_delivery)
+        .then(|| graph_delivery_text(graph.status, &tasks, english));
     let content = json!({
         "type": "task_graph_terminal",
         "graph_id": graph_id,

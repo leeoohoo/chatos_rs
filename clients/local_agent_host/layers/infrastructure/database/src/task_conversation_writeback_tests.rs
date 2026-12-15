@@ -104,7 +104,7 @@ fn completed_callback_keeps_managed_artifact_markdown_link_clickable() {
 }
 
 #[test]
-fn completed_callback_finds_managed_artifact_link_after_preview_limit() {
+fn completed_callback_keeps_the_artifact_link_in_the_original_report() {
     let artifact_link = "[下载 IAM 完整实施方案](chatos-plugin-artifacts/agent-iam/pa_solution/IAM-%E5%AE%8C%E6%95%B4%E5%AE%9E%E6%96%BD%E6%96%B9%E6%A1%88.md)";
     let content = super::callback_content(
         "Deliver IAM solution",
@@ -119,8 +119,8 @@ fn completed_callback_finds_managed_artifact_link_after_preview_limit() {
     );
 
     assert!(
-        content.starts_with(artifact_link),
-        "managed delivery must be prioritized even when it appears after three preview lines: {content}"
+        content.contains(artifact_link),
+        "managed delivery must retain the link in the original report: {content}"
     );
     assert!(
         content.contains("]("),
@@ -850,8 +850,16 @@ fn completed_callback_keeps_success_report_that_discusses_runtime_errors() {
 }
 
 #[tokio::test]
-async fn succeeded_writeback_preserves_report_that_mentions_5xx_and_timeouts() {
+async fn succeeded_writeback_sends_the_full_report_to_chat_and_memory() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .configure_memory_projection("user-1", "chatos", 1_000)
+        .await
+        .unwrap();
+    let report = format!(
+        "# 本地全链路验收\n\n已完成。\n\n| 场景 | 结果 |\n| --- | --- |\n| 500 | 404 |\n| timeout | recovered |\n\n{}\n\n```sh\ncargo test\n```\n\n[来源](https://example.com/report)",
+        "验证证据和计费条件。".repeat(65),
+    );
     let turn = create_callback_conversation(
         &storage,
         "successful-error-discussion",
@@ -882,7 +890,10 @@ async fn succeeded_writeback_preserves_report_that_mentions_5xx_and_timeouts() {
         LocalAgentRunStatus::Succeeded,
         5_000,
         json!({
-            "content": "已跑通 IAM 本地全链路，所有验收项通过。\n\n- 修复：未知路由由错误的 500 改为 RFC 9457 404。\n- 验证：timeout、service unavailable 与 connection refused 场景均有覆盖。"
+            "report": report,
+            "content": "另有简短说明。",
+            "result_summary": "短摘要。",
+            "reasoning": "internal reasoning must not be displayed",
         }),
     )
     .await;
@@ -899,11 +910,7 @@ async fn succeeded_writeback_preserves_report_that_mentions_5xx_and_timeouts() {
             message.metadata["task_runner_async"]["task_id"] == "successful-error-discussion-task"
         })
         .expect("completed Task callback");
-    let content = callback.content.as_str().expect("callback text");
-    let result_summary = callback.metadata["task_runner_async"]["result_summary"]
-        .as_str()
-        .expect("result summary");
-
+    assert_eq!(callback.content.as_str(), Some(report.as_str()));
     assert_eq!(
         callback.metadata["task_runner_async"]["event"],
         "task.completed"
@@ -912,10 +919,18 @@ async fn succeeded_writeback_preserves_report_that_mentions_5xx_and_timeouts() {
         callback.metadata["task_runner_async"]["status"],
         "succeeded"
     );
-    assert!(content.contains("已跑通 IAM 本地全链路"));
-    assert!(content.contains("错误的 500 改为 RFC 9457 404"));
-    assert_eq!(content, result_summary);
-    assert_ne!(content, "服务暂时不可用，请稍后重试。");
+    let (thread_id, status, payload): (String, String, String) = sqlx::query_as(
+        "SELECT thread_id, status, payload_json FROM local_memory_outbox WHERE record_id = ?",
+    )
+    .bind(&callback.message_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(thread_id, "client-agent:agent:jiguli");
+    assert_eq!(status, "pending");
+    assert_eq!(payload["content"].as_str(), Some(report.as_str()));
+    assert_eq!(payload["metadata"]["conversation_id"], turn.conversation_id);
 }
 
 async fn finish_task_run(
@@ -2379,10 +2394,6 @@ async fn task_runs_write_back_original_task_callback_protocol() {
         "task.completed"
     );
     assert_eq!(
-        conversation.messages[2].metadata["task_runner_async"]["result_summary"],
-        "Result from task-run-succeeded"
-    );
-    assert_eq!(
         conversation.messages[2].content,
         "Result from task-run-succeeded"
     );
@@ -2721,6 +2732,11 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
     assert!(summary_text.contains("Result from summary-run-a"));
     assert!(summary_text.contains("Result from summary-run-b"));
     assert!(!summary_text.contains("internal reasoning"));
+    let delivery = summary.content["delivery_text"]
+        .as_str()
+        .expect("graph delivery");
+    assert!(delivery.contains("Result from summary-run-a"));
+    assert!(delivery.contains("Result from summary-run-b"));
 
     let writebacks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_task_graph_writebacks WHERE graph_id = 'graph-summary'",
@@ -2815,6 +2831,16 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
         milestone_conversation.messages[3].metadata["notification_policy"],
         "milestones"
     );
+    let graph = &milestone_conversation.messages[3].content;
+    assert!(graph["delivery_text"]
+        .as_str()
+        .unwrap()
+        .contains("Result from quiet-run"));
+    assert!(graph["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| { task["task_id"] == "milestone-task" && task["delivery"].is_null() }));
     assert!(milestone_conversation
         .messages
         .iter()

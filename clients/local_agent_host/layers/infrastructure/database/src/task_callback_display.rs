@@ -29,11 +29,14 @@ pub(super) fn callback_content_with_status(
     english: bool,
     display_status: &str,
 ) -> String {
+    if event == "task.completed" {
+        return terminal_outcome
+            .and_then(|outcome| full_delivery_detail(outcome, english))
+            .or_else(|| sanitize_visible_detail(objective, english))
+            .unwrap_or_else(|| completion_receipt(english));
+    }
     let detail = user_visible_callback_detail(objective, event, terminal_outcome, english)
         .map(|(_, detail)| detail);
-    if event == "task.completed" {
-        return detail.unwrap_or_else(|| completion_receipt(english));
-    }
     let headline = if english {
         match event {
             "task.run.started" => "I've started working on it.".to_string(),
@@ -150,21 +153,12 @@ fn visible_detail_with_source(value: &Value) -> Option<(&'static str, String)> {
 // Unlike a lifecycle preview this retains Markdown, code and the complete report.
 pub(super) fn full_delivery_detail(value: &Value, english: bool) -> Option<String> {
     let object = value.as_object()?;
-    let report = object.get("report").and_then(|value| {
-        value
-            .as_str()
-            .or_else(|| value.get("content").and_then(Value::as_str))
-    });
-    let detail = ["content", "answer", "text"]
+    let detail = ["report", "content", "answer", "text", "output"]
         .iter()
-        .find_map(|key| {
-            object
-                .get(*key)
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or(report.filter(|s| !s.trim().is_empty()))
-        .or_else(|| object.get("result_summary").and_then(Value::as_str))?;
+        .filter_map(|key| object.get(*key).and_then(Value::as_str))
+        .chain(value.pointer("/report/content").and_then(Value::as_str))
+        .chain(object.get("result_summary").and_then(Value::as_str))
+        .find(|text| !text.trim().is_empty())?;
     let lines = detail
         .lines()
         .filter_map(|line| {
