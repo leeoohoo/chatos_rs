@@ -124,7 +124,7 @@ impl SqliteClientStorage {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(ClientStorageError::database)?;
         Ok(WriteConnection {
-            connection: Some(self.pool.acquire().await.db()?),
+            connection: Some(self.write_pool.acquire().await.db()?),
             needs_rollback: false,
             runtime,
             memory_outbox_activity: self.memory_outbox_activity.clone(),

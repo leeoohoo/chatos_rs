@@ -117,6 +117,7 @@ use schema::RUN_SELECT;
 
 const FILE_DATABASE_MAX_CONNECTIONS: u32 = 4;
 const MEMORY_DATABASE_MAX_CONNECTIONS: u32 = 1;
+const FILE_DATABASE_WRITE_QUEUE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Converts SQLx failures inside the SQLite adapter without leaking SQLx into
 /// the application-facing storage ports. The identity implementation keeps
@@ -140,6 +141,7 @@ impl<T> SqliteResultExt<T> for Result<T, ClientStorageError> {
 #[derive(Debug, Clone)]
 pub struct SqliteClientStorage {
     pub(crate) pool: SqlitePool,
+    write_pool: SqlitePool,
     pub(crate) artifact_root: std::path::PathBuf,
     pub(crate) artifact_staging_root: std::path::PathBuf,
     pub(crate) hook_output_root: std::path::PathBuf,
@@ -206,14 +208,12 @@ impl SqliteClientStorage {
         temporary_root: Option<std::sync::Arc<tempfile::TempDir>>,
         max_connections: u32,
     ) -> Result<Self, ClientStorageError> {
-        // BEGIN IMMEDIATE still serializes writers. A small file-backed pool
-        // lets WAL readers serve foreground IPC while a background scheduler
-        // or memory-sync transaction is active. In-memory SQLite remains on a
-        // single connection because separate connections have separate stores.
+        // A small file-backed pool lets WAL readers serve foreground IPC while
+        // a background scheduler or memory-sync transaction is active.
         let pool = SqlitePoolOptions::new()
             .min_connections(1)
             .max_connections(max_connections)
-            .connect_with(options)
+            .connect_with(options.clone())
             .await
             .db()?;
         maintenance::create_private_directory(&artifact_root)?;
@@ -223,7 +223,8 @@ impl SqliteClientStorage {
         maintenance::remove_stale_artifact_staging_files(&artifact_staging_root)?;
         let (memory_outbox_activity, _) = watch::channel(0);
         let memory_outbox_revision_tracking = Arc::new(AtomicBool::new(false));
-        let storage = Self {
+        let mut storage = Self {
+            write_pool: pool.clone(),
             pool,
             artifact_root,
             artifact_staging_root,
@@ -288,6 +289,16 @@ impl SqliteClientStorage {
             if let (Some((path, _)), Some(backup)) = (file_context, migration_backup.as_deref()) {
                 maintenance::prune_superseded_migration_backups(path, backup);
             }
+        }
+        if max_connections > 1 {
+            // SQLite accepts one writer. Queue Host writes before they reach
+            // SQLite, so a contending write never occupies a reader connection
+            // or burns the database's busy timeout against another Host write.
+            // Startup and in-memory storage use a shared pool.
+            storage.write_pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(FILE_DATABASE_WRITE_QUEUE_TIMEOUT)
+                .connect_lazy_with(options);
         }
         Ok(storage)
     }

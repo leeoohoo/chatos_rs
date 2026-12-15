@@ -377,6 +377,7 @@ impl LocalAgentToolStore for SqliteClientStorage {
         now_unix_ms: i64,
         claim_until_unix_ms: i64,
     ) -> Result<bool, ClientStorageError> {
+        let mut connection = self.acquire_write().await?;
         let updated = sqlx::query(
             "UPDATE local_agent_tool_invocations SET \
              claim_until_unix_ms = MAX(claim_until_unix_ms, ?) \
@@ -391,7 +392,7 @@ impl LocalAgentToolStore for SqliteClientStorage {
         .bind(claim_token)
         .bind(now_unix_ms)
         .bind(owner_user_id)
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await
         .db()?;
         Ok(updated.rows_affected() == 1)

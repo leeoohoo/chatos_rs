@@ -30,6 +30,7 @@ pub(super) async fn renew_claim(
     now_unix_ms: i64,
     claim_until_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
+    let mut connection = storage.acquire_write().await?;
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET claim_until_unix_ms = MAX(claim_until_unix_ms, ?) \
          WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
@@ -41,7 +42,7 @@ pub(super) async fn renew_claim(
     .bind(expected_version as i64)
     .bind(claim_token)
     .bind(now_unix_ms)
-    .execute(&storage.pool)
+    .execute(&mut *connection)
     .await
     .db()?;
     Ok(updated.rows_affected() == 1)

@@ -20,7 +20,7 @@ impl LocalMemoryContextCacheStore for SqliteClientStorage {
         refreshed_at_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         validate(cache_key, tenant_id, source_id, thread_id, response)?;
-        let mut connection = self.pool.acquire().await.db()?;
+        let mut connection = self.acquire_write().await?;
         let message_high_water =
             conversation_message_high_water(&mut connection, thread_id).await?;
         let payload = serde_json::json!({

@@ -10,6 +10,60 @@ use std::sync::{
 
 const DEADLINE: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+async fn file_writes_queue_before_sqlite_and_leave_reads_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = SqliteClientStorage::connect_file(&directory.path().join("client.sqlite"))
+        .await
+        .unwrap();
+    storage
+        .create_run(&command("baseline"), &tests::run(1000), "baseline-event")
+        .await
+        .unwrap();
+
+    let mut first = storage.acquire_write().await.unwrap();
+    SqliteClientStorage::begin_immediate(&mut first)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_agent_runs SET version = 2 WHERE run_id = 'run-1'")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+
+    let other = storage.clone();
+    let mut next = std::pin::pin!(other.acquire_write());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut next)
+            .await
+            .is_err(),
+        "another writer must wait for the first handle before issuing SQL"
+    );
+    let run = tokio::time::timeout(DEADLINE, storage.get_run("run-1"))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.version, 1);
+
+    SqliteClientStorage::finish_write(&mut first, Ok(()))
+        .await
+        .unwrap();
+    drop(first);
+    let mut next = tokio::time::timeout(DEADLINE, next).await.unwrap().unwrap();
+    SqliteClientStorage::begin_immediate(&mut next)
+        .await
+        .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT version FROM local_agent_runs WHERE run_id = 'run-1'")
+            .fetch_one(&mut *next)
+            .await
+            .unwrap();
+    assert_eq!(version, 2);
+    SqliteClientStorage::finish_write(&mut next, Ok(()))
+        .await
+        .unwrap();
+}
+
 pub(super) async fn file_storage() -> (tempfile::TempDir, SqliteClientStorage) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("client.sqlite");
