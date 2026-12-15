@@ -203,7 +203,11 @@ impl LocalAgentHostCoordinator {
             return response;
         };
         let invocation = match response.result.as_ref() {
-            Some(HostResult::ToolClaim { claim: Some(claim) }) => claim.invocation.clone(),
+            Some(HostResult::ToolClaim { claim: Some(claim) })
+                if claim.preflight_outcome.is_none() =>
+            {
+                claim.invocation.clone()
+            }
             _ => return response,
         };
         let hook_preflight = match hooks.tool_preflight_outcome(&invocation).await {

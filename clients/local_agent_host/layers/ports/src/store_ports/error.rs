@@ -4,6 +4,8 @@ use super::*;
 pub enum ClientStorageError {
     #[error("client storage database error: {0}")]
     Database(String),
+    #[error("client storage write could not start: {0}")]
+    WriteUnavailable(String),
     #[error("client storage serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("record not found: {0}")]
@@ -32,7 +34,7 @@ impl ClientStorageError {
 
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Database(_) => "storage_unavailable",
+            Self::Database(_) | Self::WriteUnavailable(_) => "storage_unavailable",
             Self::Serialization(_) | Self::InvalidState(_) => "storage_corrupt",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
@@ -43,6 +45,6 @@ impl ClientStorageError {
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Database(_))
+        matches!(self, Self::Database(_) | Self::WriteUnavailable(_))
     }
 }

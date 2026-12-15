@@ -21,7 +21,6 @@ pub(super) fn transition_for_outcome(
         LocalAgentStepOutcome::Continue { .. }
             | LocalAgentStepOutcome::WaitForTool { .. }
             | LocalAgentStepOutcome::WaitForUser { .. }
-            | LocalAgentStepOutcome::Retry { .. }
             | LocalAgentStepOutcome::Pause { .. }
     );
     let iteration_exhausted = needs_another_model_step && run.iteration >= run.max_iterations;
@@ -263,11 +262,6 @@ mod tests {
     fn failures_pauses_and_retries_keep_unconsumed_tool_results() {
         let run = run_with_tool_results();
         let outcomes = [
-            LocalAgentStepOutcome::Retry {
-                resume_at_unix_ms: 4_000,
-                next_model_attempt: 2,
-                reason: "provider busy".into(),
-            },
             LocalAgentStepOutcome::Pause {
                 reason: "cancelled before commit".into(),
             },
@@ -340,11 +334,6 @@ mod tests {
                 prompt: json!({"question":"continue?"}),
                 checkpoint: json!({}),
             },
-            LocalAgentStepOutcome::Retry {
-                resume_at_unix_ms: 4_000,
-                next_model_attempt: 2,
-                reason: "provider busy".into(),
-            },
             LocalAgentStepOutcome::Pause {
                 reason: "interrupted".into(),
             },
@@ -359,5 +348,25 @@ mod tests {
             assert!(transition.tool_batch.is_none());
             assert_eq!(transition.event_type, "iteration_limit_reached");
         }
+    }
+
+    #[test]
+    fn provider_retry_is_allowed_within_the_final_logical_iteration() {
+        let mut run = run_with_tool_results();
+        run.iteration = run.max_iterations;
+        let transition = transition_for_outcome(
+            &run,
+            "claim-1".into(),
+            run.version,
+            LocalAgentStepOutcome::Retry {
+                resume_at_unix_ms: 4_000,
+                next_model_attempt: 2,
+                reason: "provider busy".into(),
+            },
+            3_000,
+        )
+        .expect("transition");
+        assert_eq!(transition.next_status, LocalAgentRunStatus::RetryScheduled);
+        assert_eq!(transition.next_model_attempt, 2);
     }
 }

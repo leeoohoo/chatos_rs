@@ -140,19 +140,22 @@ impl MemoryRecordWriter for LocalMemoryOutboxWriter {
         let payload = serde_json::to_value(input)
             .map_err(|error| format!("serialize Memory outbox record failed: {error}"))?;
         if let Some(claim) = step_claim {
-            return self
-                .store
-                .stage_step_memory_record(
+            let stage = |now| {
+                self.store.stage_step_memory_record(
                     &claim,
                     &record_id,
                     &tenant_id,
                     &self.source_id,
                     &thread_id,
                     &payload,
-                    now_unix_ms,
+                    now,
                 )
-                .await
-                .map_err(|error| error.to_string());
+            };
+            let result = match stage(now_unix_ms).await {
+                Err(ClientStorageError::WriteUnavailable(_)) => stage((self.clock)()?).await,
+                result => result,
+            };
+            return result.map_err(|error| error.to_string());
         }
         self.store
             .enqueue_memory_record(

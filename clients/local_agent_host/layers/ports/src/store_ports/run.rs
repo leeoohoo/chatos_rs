@@ -1,5 +1,28 @@
 use super::*;
 
+#[derive(Clone)]
+pub struct ModelTransportClaim {
+    pub run_id: String,
+    pub owner_user_id: String,
+    pub claim_token: String,
+    pub run_version: u64,
+    pub iteration: u32,
+    pub model_attempt: u32,
+}
+
+impl From<&LocalAgentRunClaim> for ModelTransportClaim {
+    fn from(claim: &LocalAgentRunClaim) -> Self {
+        Self {
+            run_id: claim.run.run_id.clone(),
+            owner_user_id: claim.run.owner_user_id.clone(),
+            claim_token: claim.claim_token.clone(),
+            run_version: claim.run.version,
+            iteration: claim.run.iteration,
+            model_attempt: claim.run.model_attempt,
+        }
+    }
+}
+
 #[async_trait]
 pub trait LocalAgentRunStore: Send + Sync {
     async fn create_run(
@@ -137,11 +160,39 @@ pub trait LocalAgentRunStore: Send + Sync {
 
     async fn record_model_transport_phase(
         &self,
-        claim: &LocalAgentRunClaim,
+        claim: &ModelTransportClaim,
         event_id: &str,
         payload: &Value,
         observed_at_unix_ms: i64,
     ) -> Result<(), ClientStorageError>;
+
+    /// Returns false if the configured model attempt budget has been exhausted.
+    async fn register_model_dispatch(
+        &self,
+        claim: &LocalAgentRunClaim,
+        attempt_limit: u32,
+        now: i64,
+    ) -> Result<bool, ClientStorageError>;
+
+    async fn save_model_step(
+        &self,
+        claim: &LocalAgentRunClaim,
+        step: &Value,
+        now: i64,
+    ) -> Result<(), ClientStorageError>;
+
+    async fn load_model_step(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<Value>, ClientStorageError>;
+
+    async fn model_attempt_limit(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<u32>, ClientStorageError>;
+
+    async fn has_run_event(&self, run_id: &str, event_id: &str)
+        -> Result<bool, ClientStorageError>;
 
     async fn list_events_for_owner(
         &self,

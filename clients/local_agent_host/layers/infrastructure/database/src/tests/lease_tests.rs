@@ -2,6 +2,182 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
+use chatos_local_agent_protocol::{
+    LocalAgentToolExecutionRoute, LocalAgentToolOutcome, LocalAgentToolStatus,
+};
+
+#[tokio::test]
+async fn saved_side_effecting_tool_result_is_reclaimed_as_a_result() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.sqlite");
+    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let mut initial = run(1_000);
+    initial.status = LocalAgentRunStatus::WaitingToolResult;
+    storage
+        .create_run(&command("create", "create"), &initial, "created")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(invocation_id, run_id, batch_id, call_id, \
+         tool_name, arguments_json, side_effecting, requires_approval, approval_status, status, \
+         version, created_at_unix_ms, updated_at_unix_ms) \
+         VALUES('saved-write','run-1','batch','call','write_file','{}',1,0,'not_required','pending',1,1000,1000)",
+    ).execute(&storage.pool).await.unwrap();
+    let claim = storage
+        .claim_next_tool(
+            &command("tool-claim-1", "claim"),
+            "user-1",
+            "worker-1",
+            "token-1",
+            2_000,
+            3_000,
+            "tool-claimed-1",
+            None,
+            &[],
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = chatos_local_agent_protocol::LocalAgentToolOutcome::Succeeded {
+        output: serde_json::json!({"content":"written once"}),
+    };
+    storage
+        .save_tool_outcome(&claim, &outcome, 2_001)
+        .await
+        .unwrap();
+    drop(storage);
+
+    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let recovered = storage
+        .claim_next_tool(
+            &command("tool-claim-2", "claim"),
+            "user-1",
+            "worker-2",
+            "token-2",
+            4_000,
+            5_000,
+            "tool-claimed-2",
+            None,
+            &[],
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        recovered.invocation.invocation_id,
+        claim.invocation.invocation_id
+    );
+    assert_eq!(
+        storage.load_tool_outcome(&recovered).await.unwrap(),
+        Some(outcome)
+    );
+    assert!(storage.load_tool_outcome(&claim).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn platform_result_received_over_ipc_survives_a_failed_commit() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut initial = run(1_000);
+    initial.status = LocalAgentRunStatus::WaitingToolResult;
+    storage
+        .create_run(&command("create", "create"), &initial, "created")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(invocation_id, run_id, batch_id, call_id, \
+         tool_name, execution_route, arguments_json, side_effecting, requires_approval, approval_status, \
+         status, version, created_at_unix_ms, updated_at_unix_ms) \
+         VALUES('platform-write','run-1','batch','call','write_file','platform','{}',1,0, \
+                'not_required','pending',1,1000,1000)",
+    ).execute(&storage.pool).await.unwrap();
+    let claim = storage
+        .claim_next_tool(
+            &command("claim-platform", "claim"),
+            "user-1",
+            "worker-1",
+            "token-1",
+            2_000,
+            3_000,
+            "platform-claimed",
+            None,
+            &[],
+            Some(LocalAgentToolExecutionRoute::Platform),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = LocalAgentToolOutcome::Succeeded {
+        output: serde_json::json!({"content": "written once"}),
+    };
+    sqlx::query(
+        "CREATE TRIGGER simulate_platform_commit_failure BEFORE UPDATE ON local_agent_tool_invocations \
+         WHEN NEW.status = 'succeeded' BEGIN SELECT RAISE(ABORT, 'simulated commit failure'); END",
+    ).execute(&storage.pool).await.unwrap();
+    assert!(storage
+        .commit_tool(
+            &command("first-commit", "commit"),
+            "user-1",
+            "platform-write",
+            "token-1",
+            claim.invocation.version,
+            &outcome,
+            "first-commit-event",
+            "first-batch-event",
+            2_001,
+        )
+        .await
+        .is_err());
+    sqlx::query("DROP TRIGGER simulate_platform_commit_failure")
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+
+    let recovered = storage
+        .claim_next_tool(
+            &command("reclaim-platform", "claim"),
+            "user-1",
+            "worker-2",
+            "token-2",
+            4_000,
+            5_000,
+            "platform-reclaimed",
+            None,
+            &[],
+            Some(LocalAgentToolExecutionRoute::Platform),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.preflight_outcome.as_ref(), Some(&outcome));
+    let commit = command("retry-commit", "commit");
+    for event_id in ["retry-commit-event", "duplicate-commit-event"] {
+        let result = storage
+            .commit_tool(
+                &commit,
+                "user-1",
+                "platform-write",
+                "token-2",
+                recovered.invocation.version,
+                &outcome,
+                event_id,
+                "retry-batch-event",
+                4_001,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.invocation.status, LocalAgentToolStatus::Succeeded);
+    }
+    let events = storage.list_events(0, 100, Some("run-1")).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == "tool_invocation_completed")
+            .count(),
+        1
+    );
+}
 
 #[tokio::test]
 async fn returned_tool_errors_are_not_durable_success_facts() {

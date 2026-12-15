@@ -5,11 +5,12 @@ use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use sqlx::{pool::PoolConnection, Sqlite, SqliteConnection};
 use std::{
     ops::{Deref, DerefMut},
+    panic::Location,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -17,6 +18,7 @@ const SQLITE_BUSY: i32 = 5;
 const SQLITE_PRIMARY_RESULT_CODE_MASK: i32 = 0xff;
 const WRITE_LOCK_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(50), Duration::from_millis(200)];
+const SLOW_WRITE: Duration = Duration::from_secs(1);
 
 /// Owns the pool permit throughout BEGIN, the business body and completion.
 /// Raw SQL transactions are not tracked by SQLx's Transaction RAII machinery.
@@ -27,6 +29,9 @@ pub(crate) struct WriteConnection {
     memory_outbox_activity: watch::Sender<u64>,
     memory_outbox_revision_tracking: Arc<AtomicBool>,
     memory_outbox_revision_before: Option<i64>,
+    operation: &'static Location<'static>,
+    writer_acquired: Instant,
+    transaction_started: Option<Instant>,
 }
 
 impl Deref for WriteConnection {
@@ -76,6 +81,16 @@ impl Drop for PendingRollback {
 
 impl Drop for WriteConnection {
     fn drop(&mut self) {
+        let held = self.writer_acquired.elapsed();
+        if held >= SLOW_WRITE {
+            eprintln!(
+                "Local Agent SQLite writer held operation={} writer_ms={} transaction_ms={:?}",
+                self.operation,
+                held.as_millis(),
+                self.transaction_started
+                    .map(|started| started.elapsed().as_millis()),
+            );
+        }
         let Some(connection) = self.connection.take() else {
             return;
         };
@@ -120,17 +135,41 @@ impl Drop for WriteCompletion<'_> {
 }
 
 impl SqliteClientStorage {
-    pub(crate) async fn acquire_write(&self) -> Result<WriteConnection, ClientStorageError> {
-        let runtime =
-            tokio::runtime::Handle::try_current().map_err(ClientStorageError::database)?;
-        Ok(WriteConnection {
-            connection: Some(self.write_pool.acquire().await.db()?),
-            needs_rollback: false,
-            runtime,
-            memory_outbox_activity: self.memory_outbox_activity.clone(),
-            memory_outbox_revision_tracking: Arc::clone(&self.memory_outbox_revision_tracking),
-            memory_outbox_revision_before: None,
-        })
+    #[track_caller]
+    pub(crate) fn acquire_write(
+        &self,
+    ) -> impl std::future::Future<Output = Result<WriteConnection, ClientStorageError>> + '_ {
+        let operation = Location::caller();
+        async move {
+            let runtime =
+                tokio::runtime::Handle::try_current().map_err(ClientStorageError::database)?;
+            let started = Instant::now();
+            let connection = self.write_pool.acquire().await;
+            if started.elapsed() >= SLOW_WRITE {
+                eprintln!(
+                    "Local Agent SQLite write queue operation={operation} wait_ms={} acquired={}",
+                    started.elapsed().as_millis(),
+                    connection.is_ok(),
+                );
+            }
+            let connection = connection.map_err(|error| match error {
+                sqlx::Error::PoolTimedOut => {
+                    ClientStorageError::WriteUnavailable(error.to_string())
+                }
+                error => ClientStorageError::database(error),
+            })?;
+            Ok(WriteConnection {
+                connection: Some(connection),
+                needs_rollback: false,
+                runtime,
+                memory_outbox_activity: self.memory_outbox_activity.clone(),
+                memory_outbox_revision_tracking: Arc::clone(&self.memory_outbox_revision_tracking),
+                memory_outbox_revision_before: None,
+                operation,
+                writer_acquired: Instant::now(),
+                transaction_started: None,
+            })
+        }
     }
 
     pub(crate) async fn begin_immediate(
@@ -145,6 +184,7 @@ impl SqliteClientStorage {
                 .execute(&mut **connection)
                 .await
             else {
+                connection.transaction_started = Some(Instant::now());
                 break;
             };
             let is_busy = error
@@ -160,7 +200,7 @@ impl SqliteClientStorage {
             // repeat a write, and cancellation during the delay needs no rollback.
             connection.needs_rollback = false;
             let Some(delay) = retry_delays.next() else {
-                return Err(ClientStorageError::database(format_args!(
+                return Err(ClientStorageError::WriteUnavailable(format!(
                     "BEGIN IMMEDIATE failed: {error}"
                 )));
             };

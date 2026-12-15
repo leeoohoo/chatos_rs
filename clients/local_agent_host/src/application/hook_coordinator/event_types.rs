@@ -13,7 +13,6 @@ impl LocalHookContextProvider for LocalHookCoordinator {
     async fn prefixed_context(&self, claim: &LocalAgentRunClaim) -> Result<Vec<Value>, String> {
         self.contexts_for_claim(claim).await
     }
-
 }
 
 #[async_trait]
@@ -25,6 +24,16 @@ impl LocalToolHookGate for LocalHookCoordinator {
         tool_definitions: &[Value],
     ) -> Result<LocalAgentStepOutcome, String> {
         LocalHookCoordinator::gate_tool_outcome(self, claim, outcome, tool_definitions).await
+    }
+
+    async fn recover_tool_outcome(
+        &self,
+        claim: &LocalAgentRunClaim,
+        outcome: LocalAgentStepOutcome,
+        tool_definitions: &[Value],
+    ) -> Result<LocalAgentStepOutcome, String> {
+        self.gate_tool_outcome_with_recovery(claim, outcome, tool_definitions, true)
+            .await
     }
 }
 

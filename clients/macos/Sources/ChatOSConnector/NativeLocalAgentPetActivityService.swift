@@ -146,9 +146,9 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         guard let page = try? await taskClient.events(
             ownerUserID: run.ownerUserID,
             runID: run.runID,
-            limit: 8,
-            eventType: "model_transport_phase",
-            newestFirst: true
+            limit: 24,
+            newestFirst: true,
+            payloadMode: .process
         ) else { return nil }
         return Self.modelPhase(events: page.events, version: run.version)
     }
@@ -160,9 +160,25 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         let current = events.compactMap { event -> (phase: String, since: Date)? in
             guard case let .object(payload)? = event.payload,
                   case let .number(runVersion)? = payload["run_version"],
-                  runVersion == Double(version),
-                  case let .string(phase)? = payload["phase"] else { return nil }
+                  runVersion == Double(version) else { return nil }
+            let phase: String
+            switch event.eventType {
+            case "model_response_saved":
+                phase = "response_saved"
+            case "run_claimed" where payload["resume_saved_response"] == .bool(true):
+                phase = "response_saved"
+            case "model_request_dispatched":
+                phase = "request_started"
+            case "model_transport_phase":
+                guard case let .string(value)? = payload["phase"] else { return nil }
+                phase = value
+            default:
+                return nil
+            }
             return (phase, date(event.createdAtUnixMs))
+        }
+        if let saved = current.first(where: { $0.phase == "response_saved" }) {
+            return ("模型响应已保存，正在处理", saved.since)
         }
         guard let latest = current.first else { return nil }
         switch latest.phase {

@@ -6,9 +6,63 @@ use sqlx::{QueryBuilder, Sqlite};
 
 #[async_trait]
 impl LocalAgentRunStore for SqliteClientStorage {
-    async fn record_model_transport_phase(
+    async fn register_model_dispatch(
         &self,
         claim: &LocalAgentRunClaim,
+        attempt_limit: u32,
+        now: i64,
+    ) -> Result<bool, ClientStorageError> {
+        super::model_step_store::register_dispatch(self, claim, attempt_limit, now).await
+    }
+
+    async fn save_model_step(
+        &self,
+        claim: &LocalAgentRunClaim,
+        step: &Value,
+        now: i64,
+    ) -> Result<(), ClientStorageError> {
+        super::model_step_store::save(self, claim, step, now).await
+    }
+
+    async fn load_model_step(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<Value>, ClientStorageError> {
+        super::model_step_store::load(self, claim).await
+    }
+
+    async fn model_attempt_limit(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<u32>, ClientStorageError> {
+        sqlx::query_scalar(
+            "SELECT attempt_limit FROM local_agent_model_steps WHERE run_id = ? AND run_version = ?",
+        )
+        .bind(&claim.run.run_id)
+        .bind(claim.run.version as i64)
+        .fetch_optional(&self.pool)
+        .await
+        .db()
+    }
+
+    async fn has_run_event(
+        &self,
+        run_id: &str,
+        event_id: &str,
+    ) -> Result<bool, ClientStorageError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM local_agent_events WHERE run_id = ? AND event_id = ?)",
+        )
+        .bind(run_id)
+        .bind(event_id)
+        .fetch_one(&self.pool)
+        .await
+        .db()
+    }
+
+    async fn record_model_transport_phase(
+        &self,
+        claim: &chatos_local_agent_ports::ModelTransportClaim,
         event_id: &str,
         payload: &Value,
         observed_at_unix_ms: i64,
@@ -29,10 +83,10 @@ impl LocalAgentRunStore for SqliteClientStorage {
         .bind(event_type)
         .bind(serde_json::to_string(payload)?)
         .bind(observed_at_unix_ms)
-        .bind(&claim.run.run_id)
-        .bind(&claim.run.owner_user_id)
+        .bind(&claim.run_id)
+        .bind(&claim.owner_user_id)
         .bind(&claim.claim_token)
-        .bind(claim.run.version as i64)
+        .bind(claim.run_version as i64)
         .bind(observed_at_unix_ms)
         .execute(&mut *connection)
         .await
@@ -169,12 +223,18 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await
                 .db()?;
             let candidate = sqlx::query(
-                "SELECT run_id, status, \
+                "SELECT run_id, status, version, \
                    CASE WHEN status = 'retry_scheduled' THEN (\
                      SELECT CASE WHEN json_extract(e.payload_json, '$.scheduled_run_version') = local_agent_runs.version \
                                  THEN json_extract(e.payload_json, '$.memory_context_deadline_unix_ms') END \
                      FROM local_agent_events e \
                      WHERE e.run_id = local_agent_runs.run_id AND e.event_type = 'retry_scheduled' \
+                     ORDER BY e.cursor DESC LIMIT 1\
+                   ) WHEN status IN ('model_ready', 'continuation_ready') THEN (\
+                     SELECT CASE WHEN json_extract(e.payload_json, '$.requeued_run_version') = local_agent_runs.version \
+                                 THEN json_extract(e.payload_json, '$.memory_context_deadline_unix_ms') END \
+                     FROM local_agent_events e \
+                     WHERE e.run_id = local_agent_runs.run_id AND e.event_type = 'claim_expired_requeued' \
                      ORDER BY e.cursor DESC LIMIT 1\
                    ) END AS memory_context_deadline_unix_ms, \
                    json_extract(input_json, '$.task_graph_recovery.type') AS recovery_type, \
@@ -215,6 +275,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
             };
             let run_id: String = candidate.try_get("run_id").db()?;
             let candidate_status: String = candidate.try_get("status").db()?;
+            let previous_version: i64 = candidate.try_get("version").db()?;
             let memory_context_deadline_unix_ms =
                 candidate.try_get("memory_context_deadline_unix_ms").db()?;
             let recovery_type: Option<String> = candidate.try_get("recovery_type").db()?;
@@ -253,6 +314,8 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await
                 .db()?;
             }
+            super::model_step_store::advance(&mut connection, &run_id, previous_version, false)
+                .await?;
             let updated = sqlx::query(
                 "UPDATE local_agent_runs SET status = 'model_running', iteration = iteration + 1, \
                  version = version + 1, claim_token = ?, claim_until_unix_ms = ?, \
@@ -278,13 +341,24 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await?
                 .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?
                 .version;
-            conversation_guidance::attach_pending_guidance_to_claim(
+            if conversation_guidance::attach_pending_guidance_to_claim(
                 &mut connection,
                 &run_id,
                 claimed_version,
                 now_unix_ms,
             )
-            .await?;
+            .await?
+            {
+                sqlx::query("DELETE FROM local_agent_model_steps WHERE run_id = ? AND run_version = ?")
+                    .bind(&run_id)
+                    .bind(claimed_version as i64)
+                    .execute(&mut *connection)
+                    .await
+                    .db()?;
+            }
+            let model_response_saved = super::model_step_store::has_response(
+                &mut connection, &run_id, claimed_version,
+            ).await?;
             Self::insert_event(
                 &mut connection,
                 event_id,
@@ -292,7 +366,10 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 "run_claimed",
                 &serde_json::json!({
                     "worker_id": worker_id,
-                    "claim_until_unix_ms": claim_until_unix_ms
+                    "claim_until_unix_ms": claim_until_unix_ms,
+                    "run_version": claimed_version,
+                    "resume_saved_response": model_response_saved,
+                    "memory_context_deadline_unix_ms": memory_context_deadline_unix_ms
                 }),
                 now_unix_ms,
             )
@@ -302,6 +379,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await
                 .db()?
                 .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+            super::model_step_store::restore_memory(&mut connection, &run, claim_token).await?;
             super::run_continuation::bind_memory_records(&mut connection, &mut run).await?;
             super::task_followup_gate::attach_context(&mut connection, &mut run).await?;
             if candidate_status == "queued" && run.owner_entity_type == "task" {
@@ -472,6 +550,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         command: &IdempotentCommand,
         transition: &RunTransition,
     ) -> Result<LocalAgentRunRecord, ClientStorageError> {
+        let started = std::time::Instant::now();
         let mut connection = self.acquire_write().await.db()?;
         Self::begin_immediate(&mut connection).await.db()?;
         let result = async {
@@ -489,10 +568,17 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 transition.occurred_at_unix_ms,
             )
             .await?;
-            // A claim reserves a model iteration. A Memory conflict happens before
-            // model I/O, so give the iteration back while atomically scheduling the retry.
-            let refund_model_iteration = transition.next_status == LocalAgentRunStatus::RetryScheduled
-                && transition.event_payload["memory_context_deadline_unix_ms"].is_i64();
+            // A retry repeats the same logical iteration.
+            let refund_model_iteration = transition.next_status == LocalAgentRunStatus::RetryScheduled;
+            if transition.next_status == LocalAgentRunStatus::RetryScheduled {
+                super::model_step_store::advance(
+                    &mut connection,
+                    &transition.run_id,
+                    transition.expected_version as i64,
+                    true,
+                )
+                .await?;
+            }
             let updated = sqlx::query(
                 "UPDATE local_agent_runs SET status = ?, model_attempt = ?, iteration = iteration - ?, version = version + 1, \
                  claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = ?, \
@@ -516,7 +602,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
             .bind(transition.expected_status.as_str())
             .bind(transition.expected_version as i64)
             .bind(&transition.claim_token)
-            .bind(transition.occurred_at_unix_ms)
+            .bind(transition.occurred_at_unix_ms.saturating_add(started.elapsed().as_millis() as i64))
             .execute(&mut *connection)
             .await.db()?;
             if updated.rows_affected() != 1 {

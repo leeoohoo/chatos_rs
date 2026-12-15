@@ -6,15 +6,18 @@ use chatos_ai_runtime::{
     message_item,
     tool_call::{clone_tool_call_arguments, extract_tool_call_id, extract_tool_call_name},
     AiRuntimeResult, AiSingleStepOutcome, ContextualTurnError, ContextualTurnRequest,
-    ContextualTurnRunner, MEMORY_RECALL_CHANGED_CODE,
+    ContextualTurnRunner, DEFAULT_MODEL_REQUEST_MAX_RETRIES, MEMORY_RECALL_CHANGED_CODE,
 };
 use chatos_local_agent_protocol::{
     incomplete_task_acceptance_checks, task_acceptance_report_for_run,
     task_acceptance_report_is_terminal, validate_task_acceptance_report, LocalAgentRunClaim,
     LocalAgentStepOutcome, LocalAgentToolCall,
 };
-use chatos_local_agent_runtime::{LocalAgentProfile, LocalAgentRuntime};
+use chatos_local_agent_runtime::{
+    LocalAgentProfile, LocalAgentRuntime, ModelTransportClaim, SavedModelStep,
+};
 use chatos_mcp_runtime::ToolResult;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -29,12 +32,17 @@ const MEMORY_CONTEXT_RETRY_DELAY_MS: i64 = 5_000;
 
 #[async_trait]
 pub trait LocalAiStepExecutor: Send + Sync {
+    fn model_step_runtime(&self) -> Option<&LocalAgentRuntime> {
+        None
+    }
+
     async fn execute_ai_step(
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<ExecutedLocalAiStep, ContextualTurnError>;
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct ExecutedLocalAiStep {
     pub outcome: AiSingleStepOutcome,
     pub tool_definitions: Vec<Value>,
@@ -48,6 +56,15 @@ pub trait LocalToolHookGate: Send + Sync {
         outcome: LocalAgentStepOutcome,
         tool_definitions: &[Value],
     ) -> Result<LocalAgentStepOutcome, String>;
+
+    async fn recover_tool_outcome(
+        &self,
+        _claim: &LocalAgentRunClaim,
+        _outcome: LocalAgentStepOutcome,
+        _tool_definitions: &[Value],
+    ) -> Result<LocalAgentStepOutcome, String> {
+        Err("Hook execution could not be confirmed".into())
+    }
 }
 
 #[async_trait]
@@ -63,6 +80,17 @@ where
     ) -> Result<LocalAgentStepOutcome, String> {
         (**self)
             .gate_tool_outcome(claim, outcome, tool_definitions)
+            .await
+    }
+
+    async fn recover_tool_outcome(
+        &self,
+        claim: &LocalAgentRunClaim,
+        outcome: LocalAgentStepOutcome,
+        tool_definitions: &[Value],
+    ) -> Result<LocalAgentStepOutcome, String> {
+        (**self)
+            .recover_tool_outcome(claim, outcome, tool_definitions)
             .await
     }
 }
@@ -87,7 +115,7 @@ pub trait LocalAiStepPlanner: Send + Sync {
 
 pub struct ChatosAiRuntimeStepExecutor {
     planner: Arc<dyn LocalAiStepPlanner>,
-    transport_event_runtime: Option<Arc<LocalAgentRuntime>>,
+    durable_step_runtime: Option<Arc<LocalAgentRuntime>>,
 }
 
 impl ChatosAiRuntimeStepExecutor {
@@ -97,22 +125,37 @@ impl ChatosAiRuntimeStepExecutor {
     {
         Self {
             planner: Arc::new(planner),
-            transport_event_runtime: None,
+            durable_step_runtime: None,
         }
     }
 
-    pub fn with_transport_events(mut self, runtime: Arc<LocalAgentRuntime>) -> Self {
-        self.transport_event_runtime = Some(runtime);
+    pub fn with_durable_step_runtime(mut self, runtime: Arc<LocalAgentRuntime>) -> Self {
+        self.durable_step_runtime = Some(runtime);
         self
     }
 }
 
 #[async_trait]
 impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
+    fn model_step_runtime(&self) -> Option<&LocalAgentRuntime> {
+        self.durable_step_runtime.as_deref()
+    }
+
     async fn execute_ai_step(
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<ExecutedLocalAiStep, ContextualTurnError> {
+        if let Some(runtime) = self.model_step_runtime() {
+            if let Some(
+                SavedModelStep::Response(response) | SavedModelStep::ToolHooksPending(response),
+            ) = runtime
+                .load_model_step_for_host_worker(claim)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return serde_json::from_value(response).map_err(|error| error.to_string().into());
+            }
+        }
         let mut prepared = self.planner.prepare_ai_step(claim).await?;
         if prepared.reason.trim().is_empty() {
             return Err("Local AI step reason must not be empty".to_string().into());
@@ -128,15 +171,22 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
             .map_err(|_| "Local Agent iteration exceeds usize".to_string())?;
         let model_attempt = usize::try_from(claim.run.model_attempt)
             .map_err(|_| "model attempt exceeds usize".to_string())?;
+        let attempt_limit = prepared
+            .request
+            .model_request
+            .max_transient_retries
+            .unwrap_or(DEFAULT_MODEL_REQUEST_MAX_RETRIES)
+            .saturating_add(1);
+        let attempt_limit = u32::try_from(attempt_limit).unwrap_or(u32::MAX);
         let tool_definitions = prepared.request.model_request.tools.clone();
-        let (send_phase, mut phases) = tokio::sync::mpsc::channel(16);
         let prior_observer = prepared
             .request
             .runtime_options
             .callbacks
             .on_model_transport_phase
             .take();
-        let records_phases = self.transport_event_runtime.is_some();
+        let telemetry = self.durable_step_runtime.clone();
+        let telemetry_claim = ModelTransportClaim::from(claim);
         prepared
             .request
             .runtime_options
@@ -145,59 +195,63 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
             if let Some(observer) = &prior_observer {
                 observer(phase.clone());
             }
-            if records_phases {
+            if let Some(runtime) = &telemetry {
                 if let Ok(observed_at) = system_now_unix_ms() {
-                    let _ = send_phase.try_send((phase, observed_at));
+                    runtime.queue_model_transport_for_host_worker(
+                        telemetry_claim.clone(),
+                        phase,
+                        observed_at,
+                    );
                 }
             }
         }));
-        let model_step = prepared
+        let outcome = prepared
             .runner
-            .execute_once(prepared.request, iteration, prepared.reason, model_attempt)
+            .execute_once_before_dispatch(
+                prepared.request,
+                iteration,
+                prepared.reason,
+                model_attempt,
+                || async {
+                    if let Some(runtime) = self.model_step_runtime() {
+                        let admitted = runtime
+                            .register_model_dispatch_for_host_worker(claim, attempt_limit)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        if !admitted {
+                            return Err(ContextualTurnError::ModelAttemptsExhausted);
+                        }
+                    }
+                    Ok(())
+                },
+            )
             .instrument(tracing::info_span!(
                 "local_model_step",
                 run_id = %claim.run.run_id,
                 iteration,
                 model_attempt
-            ));
-        let outcome = if let Some(runtime) = &self.transport_event_runtime {
-            tokio::pin!(model_step);
-            let result = loop {
-                tokio::select! {
-                    result = &mut model_step => break result,
-                    Some((phase, observed_at)) = phases.recv() => {
-                        persist_transport_phase(runtime, claim, phase, observed_at).await;
-                    }
-                }
-            };
-            while let Ok((phase, observed_at)) = phases.try_recv() {
-                persist_transport_phase(runtime, claim, phase, observed_at).await;
-            }
-            result?
-        } else {
-            model_step.await?
-        };
-        Ok(ExecutedLocalAiStep {
+            ))
+            .await?;
+        let executed = ExecutedLocalAiStep {
             outcome,
             tool_definitions,
-        })
-    }
-}
-
-async fn persist_transport_phase(
-    runtime: &LocalAgentRuntime,
-    claim: &LocalAgentRunClaim,
-    phase: Value,
-    observed_at: i64,
-) {
-    if let Err(error) = runtime
-        .record_model_transport_phase_for_host_worker(claim, phase, observed_at)
-        .await
-    {
-        eprintln!(
-            "Local Agent could not record model transport event run_id={} run_version={}: {error}",
-            claim.run.run_id, claim.run.version
-        );
+        };
+        if let Some(runtime) = self.model_step_runtime() {
+            if matches!(
+                executed.outcome,
+                AiSingleStepOutcome::Final(_)
+                    | AiSingleStepOutcome::ToolCommand { .. }
+                    | AiSingleStepOutcome::Continue { .. }
+            ) {
+                let response =
+                    serde_json::to_value(&executed).map_err(|error| error.to_string())?;
+                runtime
+                    .save_model_step_for_host_worker(claim, &SavedModelStep::Response(response))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(executed)
     }
 }
 
@@ -325,12 +379,50 @@ impl LocalAgentProfile for DurableAiProfile {
                 return Ok(memory_context_retry_exhausted());
             }
         }
+        let recovering_hooks = if let Some(runtime) = self.executor.model_step_runtime() {
+            matches!(
+                runtime
+                    .load_model_step_for_host_worker(claim)
+                    .await
+                    .map_err(|error| error.to_string())?,
+                Some(SavedModelStep::ToolHooksPending(_))
+            )
+        } else {
+            false
+        };
+        if recovering_hooks && self.tool_hook_gate.is_none() {
+            return Ok(LocalAgentStepOutcome::NeedsReview {
+                reason: "已保存模型结果，Hook 执行结果需要确认。".into(),
+                detail: json!({"phase":"trusted_plugin_hook", "reason_code":"hook_result_unconfirmed"}),
+            });
+        }
         let executed = match self.executor.execute_ai_step(claim).await {
             Ok(executed) => executed,
             Err(ContextualTurnError::MemoryRecallChanged) => {
                 return Ok(retry_memory_context(claim, (self.clock)()?));
             }
+            Err(ContextualTurnError::ModelAttemptsExhausted) => {
+                return Ok(LocalAgentStepOutcome::Fail {
+                    error: "模型请求已用完本轮的自动重试次数。".into(),
+                    detail: json!({"phase": "model_request", "reason_code": "model_attempts_exhausted"}),
+                });
+            }
             Err(ContextualTurnError::Other(error)) => return Err(error),
+        };
+        let has_response = matches!(
+            executed.outcome,
+            AiSingleStepOutcome::Final(_)
+                | AiSingleStepOutcome::ToolCommand { .. }
+                | AiSingleStepOutcome::Continue { .. }
+        );
+        let storage = self.executor.model_step_runtime().filter(|_| has_response);
+        let hook_response = if storage.is_some()
+            && self.tool_hook_gate.is_some()
+            && matches!(executed.outcome, AiSingleStepOutcome::ToolCommand { .. })
+        {
+            Some(serde_json::to_value(&executed).map_err(|error| error.to_string())?)
+        } else {
+            None
         };
         let outcome = reduce_ai_step_outcome_for_claim(
             executed.outcome,
@@ -338,22 +430,43 @@ impl LocalAgentProfile for DurableAiProfile {
             (self.clock)()?,
             self.tool_safety.as_ref(),
         )?;
-        match self.tool_hook_gate.as_ref() {
-            Some(gate) => match gate
-                .gate_tool_outcome(claim, outcome, &executed.tool_definitions)
-                .await
-            {
-                Ok(outcome) => Ok(outcome),
-                Err(error) => Ok(LocalAgentStepOutcome::NeedsReview {
+        let outcome = match self.tool_hook_gate.as_ref() {
+            Some(gate) => {
+                if let (Some(storage), Some(response), LocalAgentStepOutcome::WaitForTool { .. }) =
+                    (storage, hook_response, &outcome)
+                {
+                    storage
+                        .save_model_step_for_host_worker(
+                            claim,
+                            &SavedModelStep::ToolHooksPending(response),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                let result = if recovering_hooks {
+                    gate.recover_tool_outcome(claim, outcome, &executed.tool_definitions)
+                        .await
+                } else {
+                    gate.gate_tool_outcome(claim, outcome, &executed.tool_definitions)
+                        .await
+                };
+                result.unwrap_or_else(|error| LocalAgentStepOutcome::NeedsReview {
                     reason: "trusted tool Hook gate failed closed".to_string(),
                     detail: json!({
                         "phase": "trusted_plugin_hook",
                         "error": error,
                     }),
-                }),
-            },
-            None => Ok(outcome),
+                })
+            }
+            None => outcome,
+        };
+        if let Some(storage) = storage {
+            storage
+                .save_model_step_for_host_worker(claim, &SavedModelStep::Outcome(outcome.clone()))
+                .await
+                .map_err(|error| error.to_string())?;
         }
+        Ok(outcome)
     }
 }
 

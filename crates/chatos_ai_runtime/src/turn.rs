@@ -21,6 +21,7 @@ pub struct ContextualTurnRunner {
 #[derive(Debug)]
 pub enum ContextualTurnError {
     MemoryRecallChanged,
+    ModelAttemptsExhausted,
     Other(String),
 }
 
@@ -95,6 +96,23 @@ impl ContextualTurnRunner {
         reason: impl Into<String>,
         model_attempt: usize,
     ) -> Result<AiSingleStepOutcome, ContextualTurnError> {
+        self.execute_once_before_dispatch(request, iteration, reason, model_attempt, || async {
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn execute_once_before_dispatch<F>(
+        &self,
+        request: ContextualTurnRequest,
+        iteration: usize,
+        reason: impl Into<String>,
+        model_attempt: usize,
+        before_dispatch: impl FnOnce() -> F,
+    ) -> Result<AiSingleStepOutcome, ContextualTurnError>
+    where
+        F: std::future::Future<Output = Result<(), ContextualTurnError>>,
+    {
         let ContextualTurnRequest {
             mut model_request,
             runtime_options,
@@ -151,7 +169,9 @@ impl ContextualTurnRunner {
             model_attempt,
             force_identity_encoding: false,
         };
-        Ok(self.runtime.execute_once(single_step).await?)
+        self.runtime
+            .execute_once_before_dispatch(single_step, before_dispatch)
+            .await
     }
 
     async fn restrict_memory_budget(

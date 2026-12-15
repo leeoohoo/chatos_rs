@@ -2,6 +2,18 @@ use super::*;
 
 #[async_trait]
 pub trait LocalAgentToolStore: Send + Sync {
+    async fn save_tool_outcome(
+        &self,
+        claim: &LocalAgentToolClaim,
+        outcome: &LocalAgentToolOutcome,
+        now: i64,
+    ) -> Result<(), ClientStorageError>;
+
+    async fn load_tool_outcome(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<Option<LocalAgentToolOutcome>, ClientStorageError>;
+
     async fn get_tool_invocation(
         &self,
         invocation_id: &str,

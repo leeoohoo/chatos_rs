@@ -2,28 +2,199 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use crate::{LocalAgentRuntime, LocalAgentRuntimeError};
-use chatos_local_agent_ports::IdempotentCommand;
+use chatos_local_agent_ports::{ClientStorageError, IdempotentCommand, ModelTransportClaim};
+pub use chatos_local_agent_protocol::SavedModelStep;
 use chatos_local_agent_protocol::{
-    LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
+    LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentToolClaim, LocalAgentToolInvocationRecord,
+    LocalAgentToolOutcome,
 };
 use serde_json::Value;
+use std::sync::Arc;
+
+pub(super) struct ModelTransportEvent {
+    claim: ModelTransportClaim,
+    phase: Value,
+    observed_at: i64,
+}
+
+pub(super) fn model_commit_event_id(run_id: &str, version: u64) -> String {
+    format!("model-commit:{run_id}:{version}")
+}
+
+pub(super) fn tool_commit_event_id(invocation_id: &str, version: u64) -> String {
+    format!("tool-commit:{invocation_id}:{version}")
+}
 
 impl LocalAgentRuntime {
+    pub fn queue_model_transport_for_host_worker(
+        self: &Arc<Self>,
+        claim: ModelTransportClaim,
+        phase: Value,
+        observed_at: i64,
+    ) {
+        let sender = self.model_transport_queue.get_or_init(|| {
+            // The Host admits at most 16 concurrent steps. Keep telemetry bounded
+            // across the whole Host, including while SQLite is busy.
+            let (send, mut receive) = tokio::sync::mpsc::channel::<ModelTransportEvent>(16 * 16);
+            let runtime = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while let Some(event) = receive.recv().await {
+                    let Some(runtime) = runtime.upgrade() else {
+                        break;
+                    };
+                    if let Err(error) = runtime
+                        .record_model_transport_phase_for_host_worker(
+                            &event.claim,
+                            event.phase,
+                            event.observed_at,
+                        )
+                        .await
+                    {
+                        eprintln!("Local Agent model telemetry write failed: {error}");
+                    }
+                }
+            });
+            send
+        });
+        let _ = sender.try_send(ModelTransportEvent {
+            claim,
+            phase,
+            observed_at,
+        });
+    }
+
+    pub async fn register_model_dispatch_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+        attempt_limit: u32,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        let attempt = || async {
+            Ok::<_, LocalAgentRuntimeError>(
+                self.store
+                    .register_model_dispatch(claim, attempt_limit, self.now()?)
+                    .await?,
+            )
+        };
+        let admitted = match attempt().await {
+            Err(LocalAgentRuntimeError::Storage(ClientStorageError::WriteUnavailable(_))) => {
+                attempt().await?
+            }
+            result => result?,
+        };
+        if admitted {
+            self.model_transport_activity.send_replace(());
+        }
+        Ok(admitted)
+    }
+
+    pub async fn save_model_step_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+        step: &SavedModelStep,
+    ) -> Result<(), LocalAgentRuntimeError> {
+        let received_response = matches!(step, SavedModelStep::Response(_));
+        let step = serde_json::to_value(step)
+            .map_err(chatos_local_agent_ports::ClientStorageError::from)?;
+        let result = self.store.save_model_step(claim, &step, self.now()?).await;
+        if matches!(result, Err(ClientStorageError::WriteUnavailable(_))) {
+            self.store
+                .save_model_step(claim, &step, self.now()?)
+                .await?;
+        } else {
+            result?;
+        }
+        if received_response {
+            self.model_transport_activity.send_replace(());
+        }
+        Ok(())
+    }
+
+    pub async fn load_model_step_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<SavedModelStep>, LocalAgentRuntimeError> {
+        Ok(self
+            .store
+            .load_model_step(claim)
+            .await?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(chatos_local_agent_ports::ClientStorageError::from)?)
+    }
+
+    pub async fn has_model_commit_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        Ok(self
+            .store
+            .has_run_event(
+                &claim.run.run_id,
+                &model_commit_event_id(&claim.run.run_id, claim.run.version),
+            )
+            .await?)
+    }
+
+    pub async fn model_attempt_limit_for_host_worker(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<Option<u32>, LocalAgentRuntimeError> {
+        Ok(self.store.model_attempt_limit(claim).await?)
+    }
+
+    pub async fn has_tool_commit_for_host_worker(
+        &self,
+        invocation: &LocalAgentToolInvocationRecord,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        Ok(self
+            .store
+            .has_run_event(
+                &invocation.run_id,
+                &tool_commit_event_id(&invocation.invocation_id, invocation.version),
+            )
+            .await?)
+    }
+
+    pub async fn save_tool_outcome_for_host_worker(
+        &self,
+        claim: &LocalAgentToolClaim,
+        outcome: &LocalAgentToolOutcome,
+    ) -> Result<(), LocalAgentRuntimeError> {
+        let result = self
+            .store
+            .save_tool_outcome(claim, outcome, self.now()?)
+            .await;
+        if matches!(result, Err(ClientStorageError::WriteUnavailable(_))) {
+            self.store
+                .save_tool_outcome(claim, outcome, self.now()?)
+                .await?;
+        } else {
+            result?;
+        }
+        Ok(())
+    }
+
+    pub async fn load_tool_outcome_for_host_worker(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<Option<LocalAgentToolOutcome>, LocalAgentRuntimeError> {
+        Ok(self.store.load_tool_outcome(claim).await?)
+    }
+
     #[doc(hidden)]
     pub fn watch_model_transport_for_host_worker(&self) -> tokio::sync::watch::Receiver<()> {
         self.model_transport_activity.subscribe()
     }
 
-    #[doc(hidden)]
-    pub async fn record_model_transport_phase_for_host_worker(
+    async fn record_model_transport_phase_for_host_worker(
         &self,
-        claim: &LocalAgentRunClaim,
+        claim: &ModelTransportClaim,
         mut phase: Value,
         observed_at_unix_ms: i64,
     ) -> Result<(), LocalAgentRuntimeError> {
-        phase["iteration"] = claim.run.iteration.into();
-        phase["model_attempt"] = claim.run.model_attempt.into();
-        phase["run_version"] = claim.run.version.into();
+        phase["iteration"] = claim.iteration.into();
+        phase["model_attempt"] = claim.model_attempt.into();
+        phase["run_version"] = claim.run_version.into();
         self.store
             .record_model_transport_phase(
                 claim,

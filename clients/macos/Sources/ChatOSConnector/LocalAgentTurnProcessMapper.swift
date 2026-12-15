@@ -5,7 +5,15 @@ enum LocalAgentTurnProcessMapper {
     static func map(_ events: [LocalAgentEventRecord]) -> [TurnProcessNode] {
         var nodes: [TurnProcessNode] = []
         var toolNodeByCallID: [String: Int] = [:]
+        let dispatched = Set(events.compactMap { event in
+            event.eventType == "model_request_dispatched" ? modelClaimKey(event) : nil
+        })
         for event in events.sorted(by: { $0.cursor < $1.cursor }) {
+            if event.eventType == "model_transport_phase",
+               event.payload?.object?["phase"]?.string == "request_started",
+               let key = modelClaimKey(event), dispatched.contains(key) {
+                continue
+            }
             if event.eventType == "tool_batch_requested" {
                 appendToolCalls(event, nodes: &nodes, indexes: &toolNodeByCallID)
                 continue
@@ -19,6 +27,11 @@ enum LocalAgentTurnProcessMapper {
             }
         }
         return nodes
+    }
+
+    private static func modelClaimKey(_ event: LocalAgentEventRecord) -> [String]? {
+        guard case let .number(version)? = event.payload?.object?["run_version"] else { return nil }
+        return [event.runID, String(version)]
     }
 
     private static func appendToolCalls(
@@ -62,7 +75,18 @@ enum LocalAgentTurnProcessMapper {
         let payload = event.payload?.object ?? [:]
         let mapped: (String, String?, TurnStatus, TurnProcessNode.Kind)? = switch event.eventType {
         case "conversation_turn_started": ("开始处理", nil, .queued, .update)
-        case "run_claimed": ("模型开始推理", nil, .streaming, .reasoning)
+        case "run_claimed" where payload["resume_saved_response"] == .bool(true):
+            ("正在恢复已保存的模型响应", nil, .streaming, .update)
+        case "run_claimed": ("开始准备模型请求", nil, .streaming, .update)
+        case "model_request_dispatched": ("已请求模型，等待响应", nil, .streaming, .update)
+        case "model_response_saved": ("模型响应已保存，正在处理", nil, .streaming, .update)
+        case "model_transport_phase" where payload["phase"]?.string == "request_started":
+            ("已请求模型，等待响应", nil, .streaming, .update)
+        case "model_transport_phase" where payload["phase"]?.string == "first_model_output":
+            ("模型开始返回内容", nil, .streaming, .reasoning)
+        case "claim_expired_requeued" where payload["resume_saved_response"] == .bool(true):
+            ("已排队恢复模型响应", nil, .queued, .update)
+        case "claim_expired_requeued": ("执行租约已过期，重新排队", nil, .queued, .update)
         case "continuation_requested": ("继续推理", nil, .streaming, .reasoning)
         case "retry_scheduled": (
             "等待重试",

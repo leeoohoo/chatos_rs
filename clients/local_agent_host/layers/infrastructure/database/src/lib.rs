@@ -47,6 +47,7 @@ mod migration_crash_tests;
 #[cfg(test)]
 mod migration_tests;
 mod model_snapshot_store;
+mod model_step_store;
 mod notepad_store;
 mod notepad_support;
 mod plugin_hook_store;

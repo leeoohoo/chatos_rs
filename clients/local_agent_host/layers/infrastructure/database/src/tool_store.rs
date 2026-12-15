@@ -2,7 +2,9 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    tool_store_execution::{advance_run_after_tool, json_encoded_size, recover_expired_on},
+    tool_store_execution::{
+        advance_run_after_tool, advance_saved_tool_outcome, json_encoded_size, recover_expired_on,
+    },
     tool_store_record::{
         decode_invocation, fetch_invocation, outcome_fields, tool_execution_route,
     },
@@ -86,6 +88,67 @@ pub(crate) async fn fail_open_invocations_for_cancelled_run(
 
 #[async_trait]
 impl LocalAgentToolStore for SqliteClientStorage {
+    async fn save_tool_outcome(
+        &self,
+        claim: &LocalAgentToolClaim,
+        outcome: &LocalAgentToolOutcome,
+        now: i64,
+    ) -> Result<(), ClientStorageError> {
+        let outcome = serde_json::to_string(outcome)?;
+        let started = std::time::Instant::now();
+        let mut connection = self.acquire_write().await?;
+        Self::begin_immediate(&mut connection).await?;
+        let result = async {
+            let updated = sqlx::query(
+            "INSERT INTO local_agent_tool_results(invocation_id, invocation_version, outcome_json) \
+             SELECT invocation_id, version, ? FROM local_agent_tool_invocations \
+             WHERE invocation_id = ? AND version = ? AND claim_token = ? \
+             AND status = 'running' AND claim_until_unix_ms > ? \
+             ON CONFLICT(invocation_id) DO UPDATE SET outcome_json = excluded.outcome_json \
+             WHERE local_agent_tool_results.outcome_json = excluded.outcome_json",
+        )
+        .bind(outcome)
+        .bind(&claim.invocation.invocation_id)
+        .bind(claim.invocation.version as i64)
+        .bind(&claim.claim_token)
+        .bind(now.saturating_add(started.elapsed().as_millis() as i64))
+        .execute(&mut *connection)
+        .await
+        .db()?;
+            if updated.rows_affected() != 1 {
+                return Err(ClientStorageError::Conflict(format!(
+                    "Tool result differs or claim is no longer current: {}",
+                    claim.invocation.invocation_id
+                )));
+            }
+            Ok(())
+        }
+        .await;
+        Self::finish_write(&mut connection, result).await
+    }
+
+    async fn load_tool_outcome(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<Option<LocalAgentToolOutcome>, ClientStorageError> {
+        let outcome = sqlx::query_scalar::<_, String>(
+            "SELECT result.outcome_json FROM local_agent_tool_results result \
+             JOIN local_agent_tool_invocations i USING(invocation_id) \
+             WHERE i.invocation_id = ? AND i.version = ? AND i.claim_token = ? \
+             AND i.status = 'running' AND i.version = result.invocation_version",
+        )
+        .bind(&claim.invocation.invocation_id)
+        .bind(claim.invocation.version as i64)
+        .bind(&claim.claim_token)
+        .fetch_optional(&self.pool)
+        .await
+        .db()?;
+        outcome
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(Into::into)
+    }
+
     async fn get_tool_invocation(
         &self,
         invocation_id: &str,
@@ -377,7 +440,9 @@ impl LocalAgentToolStore for SqliteClientStorage {
         now_unix_ms: i64,
         claim_until_unix_ms: i64,
     ) -> Result<bool, ClientStorageError> {
+        let queued = std::time::Instant::now();
         let mut connection = self.acquire_write().await?;
+        let elapsed = queued.elapsed().as_millis() as i64;
         let updated = sqlx::query(
             "UPDATE local_agent_tool_invocations SET \
              claim_until_unix_ms = MAX(claim_until_unix_ms, ?) \
@@ -386,11 +451,11 @@ impl LocalAgentToolStore for SqliteClientStorage {
                SELECT run_id FROM local_agent_runs WHERE owner_user_id = ?\
              )",
         )
-        .bind(claim_until_unix_ms)
+        .bind(claim_until_unix_ms.saturating_add(elapsed))
         .bind(invocation_id)
         .bind(expected_version as i64)
         .bind(claim_token)
-        .bind(now_unix_ms)
+        .bind(now_unix_ms.saturating_add(elapsed))
         .bind(owner_user_id)
         .execute(&mut *connection)
         .await
@@ -421,7 +486,7 @@ impl LocalAgentToolStore for SqliteClientStorage {
                 .await
                 .db()?;
             let mut candidate_query = QueryBuilder::<Sqlite>::new(
-                "SELECT invocation_id FROM local_agent_tool_invocations \
+                "SELECT invocation_id, version FROM local_agent_tool_invocations \
                  WHERE status = 'pending' \
                  AND approval_status IN ('not_required','approved') AND run_id IN (\
                    SELECT run_id FROM local_agent_runs \
@@ -465,6 +530,8 @@ impl LocalAgentToolStore for SqliteClientStorage {
                 return Ok(None);
             };
             let invocation_id: String = candidate.try_get("invocation_id").db()?;
+            let version: i64 = candidate.try_get("version").db()?;
+            advance_saved_tool_outcome(&mut connection, &invocation_id, version).await?;
             let updated = sqlx::query(
                 "UPDATE local_agent_tool_invocations SET status = 'running', \
                  version = version + 1, claim_token = ?, claim_until_unix_ms = ?, \
@@ -501,11 +568,28 @@ impl LocalAgentToolStore for SqliteClientStorage {
             )
             .await
             .db()?;
+            let preflight_outcome =
+                if invocation.execution_route == LocalAgentToolExecutionRoute::Platform {
+                    let outcome = sqlx::query_scalar::<_, String>(
+                        "SELECT outcome_json FROM local_agent_tool_results \
+                     WHERE invocation_id = ? AND invocation_version = ?",
+                    )
+                    .bind(&invocation.invocation_id)
+                    .bind(invocation.version as i64)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .db()?;
+                    outcome
+                        .map(|encoded| serde_json::from_str(&encoded))
+                        .transpose()?
+                } else {
+                    None
+                };
             let response = Some(LocalAgentToolClaim {
                 worker_id: worker_id.to_string(),
                 claim_token: claim_token.to_string(),
                 invocation,
-                preflight_outcome: None,
+                preflight_outcome,
             });
             Self::record_receipt(&mut connection, command, &response, now_unix_ms)
                 .await
@@ -528,8 +612,43 @@ impl LocalAgentToolStore for SqliteClientStorage {
         batch_event_id: &str,
         now_unix_ms: i64,
     ) -> Result<LocalAgentToolCommitResult, ClientStorageError> {
-        let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        let started = std::time::Instant::now();
+        let encoded_outcome = serde_json::to_string(outcome)?;
+        let mut connection = self.acquire_write().await?;
+        if command.persist_receipt {
+            // IPC platform workers deliver their result with CommitTool. Retain that
+            // result before the business transaction so lease recovery can finish it.
+            Self::begin_immediate(&mut connection).await?;
+            let staged = async {
+                let replay = Self::replay(&mut connection, command).await?;
+                if replay.is_some() {
+                    return Ok(replay);
+                }
+                sqlx::query(
+                    "INSERT INTO local_agent_tool_results(invocation_id, invocation_version, outcome_json) \
+                     SELECT i.invocation_id, i.version, ? FROM local_agent_tool_invocations i \
+                     JOIN local_agent_runs r ON r.run_id = i.run_id \
+                     WHERE r.owner_user_id = ? AND i.execution_route = 'platform' \
+                       AND i.invocation_id = ? AND i.version = ? AND i.claim_token = ? \
+                       AND i.status = 'running' AND i.claim_until_unix_ms > ? \
+                     ON CONFLICT(invocation_id) DO NOTHING",
+                )
+                .bind(&encoded_outcome)
+                .bind(owner_user_id)
+                .bind(invocation_id)
+                .bind(expected_version as i64)
+                .bind(claim_token)
+                .bind(now_unix_ms.saturating_add(started.elapsed().as_millis() as i64))
+                .execute(&mut *connection)
+                .await
+                .db()?;
+                Ok(None)
+            }.await;
+            if let Some(replay) = Self::finish_write(&mut connection, staged).await? {
+                return Ok(replay);
+            }
+        }
+        Self::begin_immediate(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -549,7 +668,11 @@ impl LocalAgentToolStore for SqliteClientStorage {
                  error_text = ?, version = version + 1, claim_token = NULL, \
                  claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
                  WHERE invocation_id = ? AND status = 'running' AND version = ? \
-                 AND claim_token = ? AND claim_until_unix_ms > ?",
+                 AND claim_token = ? AND claim_until_unix_ms > ? \
+                 AND NOT EXISTS (SELECT 1 FROM local_agent_tool_results saved \
+                   WHERE saved.invocation_id = local_agent_tool_invocations.invocation_id \
+                   AND saved.invocation_version = local_agent_tool_invocations.version \
+                   AND saved.outcome_json <> ?)",
             )
             .bind(status.as_str())
             .bind(result.as_ref().map(serde_json::to_string).transpose()?)
@@ -558,7 +681,8 @@ impl LocalAgentToolStore for SqliteClientStorage {
             .bind(invocation_id)
             .bind(expected_version as i64)
             .bind(claim_token)
-            .bind(now_unix_ms)
+            .bind(now_unix_ms.saturating_add(started.elapsed().as_millis() as i64))
+            .bind(&encoded_outcome)
             .execute(&mut *connection)
             .await
             .db()?;

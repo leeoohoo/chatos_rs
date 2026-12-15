@@ -2,6 +2,123 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
+use chatos_local_agent_ports::LocalMemoryRunClaim;
+
+#[tokio::test]
+async fn dispatched_model_attempts_do_not_reset_when_ownership_expires() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .create_run(&command("create", "create"), &run(1_000), "created")
+        .await
+        .unwrap();
+    for (attempt, start) in [(1, 2_000), (2, 4_000)] {
+        let key = format!("claim-{attempt}");
+        let claim = storage
+            .claim_next_run(
+                &command(&key, "claim"),
+                "user-1",
+                "worker-1",
+                &key,
+                start,
+                start + 1_000,
+                &format!("claimed-{attempt}"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.run.iteration, 1);
+        assert_eq!(claim.run.model_attempt, attempt);
+        assert!(storage
+            .register_model_dispatch(&claim, 2, start)
+            .await
+            .unwrap());
+        storage
+            .recover_expired_claims("user-1", start + 1_001)
+            .await
+            .unwrap();
+    }
+    let failed = storage.get_run("run-1").await.unwrap().unwrap();
+    assert_eq!(failed.status, LocalAgentRunStatus::Failed);
+    assert_eq!(
+        failed.terminal_outcome.unwrap()["detail"]["reason_code"],
+        "model_attempts_exhausted"
+    );
+}
+
+#[tokio::test]
+async fn saved_model_step_and_its_memory_survive_expiry_and_database_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("client.sqlite");
+    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    storage
+        .create_run(&command("create", "create"), &run(1_000), "created")
+        .await
+        .unwrap();
+    let claim = storage
+        .claim_next_run(
+            &command("claim-1", "claim"),
+            "user-1",
+            "worker-1",
+            "token-1",
+            2_000,
+            3_000,
+            "claimed-1",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(storage
+        .register_model_dispatch(&claim, 1, 2_001)
+        .await
+        .unwrap());
+    storage
+        .stage_step_memory_record(
+            &LocalMemoryRunClaim {
+                run_id: claim.run.run_id.clone(),
+                claim_token: claim.claim_token.clone(),
+                version: claim.run.version,
+            },
+            "model-reply",
+            "user-1",
+            "source",
+            "thread",
+            &serde_json::json!({"content":"saved"}),
+            2_002,
+        )
+        .await
+        .unwrap();
+    let expected = serde_json::json!({"stage":"response", "data":{"content":"saved"}});
+    storage
+        .save_model_step(&claim, &expected, 2_003)
+        .await
+        .unwrap();
+    drop(storage);
+
+    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let recovered = storage
+        .claim_next_run(
+            &command("claim-2", "claim"),
+            "user-1",
+            "worker-2",
+            "token-2",
+            4_000,
+            5_000,
+            "claimed-2",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.run.model_attempt, 1);
+    assert_eq!(
+        storage.load_model_step(&recovered).await.unwrap(),
+        Some(expected)
+    );
+    assert!(storage.load_model_step(&claim).await.unwrap().is_none());
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM local_agent_step_memory WHERE claim_token = 'token-2' AND record_id = 'model-reply'",
+    ).fetch_one(&storage.pool).await.unwrap();
+    assert_eq!(count, 1);
+}
 
 #[tokio::test]
 async fn large_checkpoint_is_compressed_at_rest_and_loaded_losslessly() {
@@ -489,24 +606,24 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
         .unwrap();
     let phase = serde_json::json!({"phase":"response_headers","elapsed_ms":6});
     storage
-        .record_model_transport_phase(&claim, "headers", &phase, 2_006)
+        .record_model_transport_phase(&(&claim).into(), "headers", &phase, 2_006)
         .await
         .unwrap();
     let body_ended = serde_json::json!({
         "phase": "response_body_ended", "diagnostic": {"reason":"eof"}
     });
     storage
-        .record_model_transport_phase(&claim, "body-ended", &body_ended, 2_007)
+        .record_model_transport_phase(&(&claim).into(), "body-ended", &body_ended, 2_007)
         .await
         .unwrap();
     let mut stale = claim.clone();
     stale.claim_token = "old-token".to_string();
     storage
-        .record_model_transport_phase(&stale, "stale", &phase, 2_007)
+        .record_model_transport_phase(&(&stale).into(), "stale", &phase, 2_007)
         .await
         .unwrap();
     storage
-        .record_model_transport_phase(&claim, "expired", &phase, 12_000)
+        .record_model_transport_phase(&(&claim).into(), "expired", &phase, 12_000)
         .await
         .unwrap();
 

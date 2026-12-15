@@ -458,6 +458,32 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
     sqlx::query(
         "UPDATE local_agent_events SET event_type = ?, payload_json = ? WHERE event_id = ?",
     )
+    .bind("model_transport_phase")
+    .bind(r#"{"phase":"first_model_output","provider_request_id":"omitted"}"#)
+    .bind("event-payload-projection")
+    .execute(&storage.pool)
+    .await
+    .expect("replace event with model transport phase");
+    for run_id in [Some("run-1"), None] {
+        let process = storage
+            .list_events_for_owner(
+                "user-1",
+                0,
+                10,
+                run_id,
+                None,
+                false,
+                chatos_local_agent_protocol::LocalAgentEventPayloadMode::Process,
+            )
+            .await
+            .expect("process payload");
+        assert_eq!(process[0].payload["phase"], "first_model_output");
+        assert!(process[0].payload.get("provider_request_id").is_none());
+    }
+
+    sqlx::query(
+        "UPDATE local_agent_events SET event_type = ?, payload_json = ? WHERE event_id = ?",
+    )
     .bind("run_created")
     .bind(r#"{"conversation_id":"conversation-1","large":"do-not-copy"}"#)
     .bind("event-payload-projection")

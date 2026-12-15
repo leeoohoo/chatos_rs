@@ -237,12 +237,12 @@ impl LocalAgentHostAssembly {
         }
         let mut main_profile = DurableAiProfile::new(
             ChatosAiRuntimeStepExecutor::new(main_chat_planner)
-                .with_transport_events(Arc::clone(&runtime)),
+                .with_durable_step_runtime(Arc::clone(&runtime)),
             safety.clone(),
         );
         let mut task_profile = DurableAiProfile::new(
             ChatosAiRuntimeStepExecutor::new(task_execution_planner)
-                .with_transport_events(Arc::clone(&runtime)),
+                .with_durable_step_runtime(Arc::clone(&runtime)),
             safety,
         );
         if let Some(hooks) = hook_context_provider.as_ref() {

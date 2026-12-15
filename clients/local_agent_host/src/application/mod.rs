@@ -21,6 +21,8 @@ mod notepad_tools;
 mod project_history;
 mod requirement_survey_tools;
 mod scheduler;
+#[cfg(test)]
+mod scheduler_model_write_tests;
 mod skill_tools;
 mod task_contract;
 mod task_followup_tool;

@@ -387,14 +387,18 @@ pub(super) async fn recover_expired_claims(
     // for the conservative needs_review path below. Tool recovery separately handles
     // the important case where a side-effecting invocation has an unknown result.
     let replayable_rows = sqlx::query(
-        "SELECT run_id, version, claim_until_unix_ms FROM local_agent_runs run \
+        "SELECT run.run_id, run.version, claim_until_unix_ms, run.model_attempt, \
+                COALESCE(step.dispatched, 0) AS dispatched, step.attempt_limit, \
+                step.step_json IS NOT NULL AS has_response \
+         FROM local_agent_runs run LEFT JOIN local_agent_model_steps step \
+           ON step.run_id = run.run_id AND step.run_version = run.version \
          WHERE owner_user_id = ? AND status = 'model_running' \
          AND claim_until_unix_ms IS NOT NULL \
          AND claim_until_unix_ms <= ? \
          AND NOT EXISTS (SELECT 1 FROM local_agent_tool_invocations invocation \
            WHERE invocation.run_id = run.run_id \
            AND invocation.status IN ('pending','running','needs_review')) \
-         ORDER BY run_id",
+         ORDER BY run.run_id",
     )
     .bind(owner_user_id)
     .bind(now_unix_ms)
@@ -405,15 +409,64 @@ pub(super) async fn recover_expired_claims(
         let run_id: String = row.try_get("run_id").db()?;
         let version: i64 = row.try_get("version").db()?;
         let claim_until_unix_ms: i64 = row.try_get("claim_until_unix_ms").db()?;
+        let attempt: i64 = row.try_get("model_attempt").db()?;
+        let limit: Option<i64> = row.try_get("attempt_limit").db()?;
+        let has_response: bool = row.try_get("has_response").db()?;
+        let dispatched: bool = row.try_get("dispatched").db()?;
+        let needs_new_attempt = dispatched && !has_response;
+        if needs_new_attempt && limit.is_some_and(|limit| attempt >= limit) {
+            let failure = serde_json::json!({
+                "error": "模型请求中断，已用完本轮的自动重试次数。",
+                "detail": {"phase": "model_request", "reason_code": "model_attempts_exhausted"}
+            });
+            sqlx::query(
+                "UPDATE local_agent_runs SET status = 'failed', version = version + 1, \
+                 claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, \
+                 terminal_outcome_json = ?, updated_at_unix_ms = ? \
+                 WHERE run_id = ? AND version = ? AND status = 'model_running'",
+            )
+            .bind(failure.to_string())
+            .bind(now_unix_ms)
+            .bind(&run_id)
+            .bind(version)
+            .execute(&mut *connection)
+            .await
+            .db()?;
+            SqliteClientStorage::insert_event(
+                connection,
+                &format!("recovery-exhausted:{run_id}:{}", version + 1),
+                &run_id,
+                "run_failed",
+                &failure,
+                now_unix_ms,
+            )
+            .await?;
+            let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+                .await?
+                .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+            task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
+            task_conversation_writeback::write_back_terminal_task_run(
+                connection,
+                &run,
+                now_unix_ms,
+            )
+            .await?;
+            conversation_lifecycle::reconcile_conversation_after_run(connection, &run, now_unix_ms)
+                .await?;
+            continue;
+        }
+        super::model_step_store::advance(connection, &run_id, version, !has_response).await?;
         sqlx::query(
             "UPDATE local_agent_runs SET \
              status = CASE WHEN continuation_input_json IS NULL \
                THEN 'model_ready' ELSE 'continuation_ready' END, \
-             iteration = MAX(iteration - 1, 0), version = version + 1, \
+             iteration = MAX(iteration - 1, 0), model_attempt = model_attempt + ?, \
+             version = version + 1, \
              claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
              WHERE run_id = ? AND owner_user_id = ? AND version = ? \
              AND status = 'model_running'",
         )
+        .bind(needs_new_attempt)
         .bind(now_unix_ms)
         .bind(&run_id)
         .bind(owner_user_id)
@@ -421,6 +474,22 @@ pub(super) async fn recover_expired_claims(
         .execute(&mut *connection)
         .await
         .db()?;
+        let memory_context_deadline_unix_ms = if dispatched {
+            None
+        } else {
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT CASE WHEN json_extract(payload_json, '$.run_version') = ? \
+                     THEN json_extract(payload_json, '$.memory_context_deadline_unix_ms') END \
+                 FROM local_agent_events WHERE run_id = ? AND event_type = 'run_claimed' \
+                 ORDER BY cursor DESC LIMIT 1",
+            )
+            .bind(version)
+            .bind(&run_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .db()?
+            .flatten()
+        };
         let event_id = format!("recovery-requeued:{run_id}:{}", version + 1);
         SqliteClientStorage::insert_event(
             connection,
@@ -428,8 +497,11 @@ pub(super) async fn recover_expired_claims(
             &run_id,
             "claim_expired_requeued",
             &serde_json::json!({
-                "reason": "the host stopped during model response generation",
+                "reason": if has_response { "恢复已保存的模型结果" } else { "模型步骤租约已过期" },
+                "resume_saved_response": has_response,
                 "run_version": version,
+                "requeued_run_version": version + 1,
+                "memory_context_deadline_unix_ms": memory_context_deadline_unix_ms,
                 "claim_until_unix_ms": claim_until_unix_ms,
                 "expired_for_ms": now_unix_ms.saturating_sub(claim_until_unix_ms),
             }),

@@ -30,18 +30,20 @@ pub(super) async fn renew_claim(
     now_unix_ms: i64,
     claim_until_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
+    let queued = std::time::Instant::now();
     let mut connection = storage.acquire_write().await?;
+    let elapsed = queued.elapsed().as_millis() as i64;
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET claim_until_unix_ms = MAX(claim_until_unix_ms, ?) \
          WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
          AND version = ? AND claim_token = ? AND claim_until_unix_ms > ?",
     )
-    .bind(claim_until_unix_ms)
+    .bind(claim_until_unix_ms.saturating_add(elapsed))
     .bind(run_id)
     .bind(owner_user_id)
     .bind(expected_version as i64)
     .bind(claim_token)
-    .bind(now_unix_ms)
+    .bind(now_unix_ms.saturating_add(elapsed))
     .execute(&mut *connection)
     .await
     .db()?;
@@ -229,6 +231,13 @@ pub(super) async fn list_events(
                ELSE json_object(\
                  'call_id', substr(json_extract(e.payload_json, '$.call_id'), 1, 128), \
                  'status', substr(json_extract(e.payload_json, '$.status'), 1, 64), \
+                 'phase', CASE WHEN e.event_type = 'model_transport_phase' \
+                   THEN substr(json_extract(e.payload_json, '$.phase'), 1, 64) ELSE NULL END, \
+                 'run_version', CASE WHEN e.event_type IN (\
+                   'model_request_dispatched', 'model_response_saved', 'model_transport_phase', 'run_claimed') \
+                   THEN json_extract(e.payload_json, '$.run_version') ELSE NULL END, \
+                 'resume_saved_response', CASE WHEN e.event_type IN ('run_claimed', 'claim_expired_requeued') \
+                   THEN json(COALESCE(e.payload_json -> '$.resume_saved_response', 'false')) ELSE NULL END, \
                  'reason', CASE WHEN json_type(e.payload_json, '$.reason') = 'text' \
                    THEN substr(json_extract(e.payload_json, '$.reason'), 1, 4000) ELSE NULL END, \
                  'error', CASE WHEN json_type(e.payload_json, '$.error') = 'text' \
@@ -284,6 +293,13 @@ pub(super) async fn list_events(
                ELSE json_object(\
                  'call_id', substr(json_extract(e.payload_json, '$.call_id'), 1, 128), \
                  'status', substr(json_extract(e.payload_json, '$.status'), 1, 64), \
+                 'phase', CASE WHEN e.event_type = 'model_transport_phase' \
+                   THEN substr(json_extract(e.payload_json, '$.phase'), 1, 64) ELSE NULL END, \
+                 'run_version', CASE WHEN e.event_type IN (\
+                   'model_request_dispatched', 'model_response_saved', 'model_transport_phase', 'run_claimed') \
+                   THEN json_extract(e.payload_json, '$.run_version') ELSE NULL END, \
+                 'resume_saved_response', CASE WHEN e.event_type IN ('run_claimed', 'claim_expired_requeued') \
+                   THEN json(COALESCE(e.payload_json -> '$.resume_saved_response', 'false')) ELSE NULL END, \
                  'reason', CASE WHEN json_type(e.payload_json, '$.reason') = 'text' \
                    THEN substr(json_extract(e.payload_json, '$.reason'), 1, 4000) ELSE NULL END, \
                  'error', CASE WHEN json_type(e.payload_json, '$.error') = 'text' \

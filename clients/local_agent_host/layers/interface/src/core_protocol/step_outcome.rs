@@ -46,6 +46,16 @@ pub enum LocalAgentStepOutcome {
     },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "stage", content = "data", rename_all = "snake_case")]
+pub enum SavedModelStep {
+    Response(Value),
+    ToolHooksPending(Value),
+    Outcome(LocalAgentStepOutcome),
+    CompletionHookPending(LocalAgentStepOutcome),
+    ReadyToCommit(LocalAgentStepOutcome),
+}
+
 impl LocalAgentStepOutcome {
     pub fn validate(&self) -> Result<(), String> {
         match self {

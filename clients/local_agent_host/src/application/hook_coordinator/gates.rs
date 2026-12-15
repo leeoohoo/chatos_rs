@@ -208,6 +208,17 @@ impl LocalHookCoordinator {
         outcome: LocalAgentStepOutcome,
         tool_definitions: &[Value],
     ) -> Result<LocalAgentStepOutcome, String> {
+        self.gate_tool_outcome_with_recovery(claim, outcome, tool_definitions, false)
+            .await
+    }
+
+    pub(crate) async fn gate_tool_outcome_with_recovery(
+        &self,
+        claim: &LocalAgentRunClaim,
+        outcome: LocalAgentStepOutcome,
+        tool_definitions: &[Value],
+        recovering: bool,
+    ) -> Result<LocalAgentStepOutcome, String> {
         let LocalAgentStepOutcome::WaitForTool {
             batch_id,
             tool_calls,
@@ -219,7 +230,7 @@ impl LocalHookCoordinator {
         let tool_calls = join_all(
             tool_calls
                 .into_iter()
-                .map(|call| self.gate_tool_call(claim, call, tool_definitions)),
+                .map(|call| self.gate_tool_call(claim, call, tool_definitions, recovering)),
         )
         .await
         .into_iter()
@@ -235,6 +246,16 @@ impl LocalHookCoordinator {
         &self,
         claim: &LocalAgentRunClaim,
         outcome: LocalAgentStepOutcome,
+    ) -> Result<LocalAgentStepOutcome, String> {
+        self.gate_success_outcome_with_recovery(claim, outcome, false)
+            .await
+    }
+
+    pub(crate) async fn gate_success_outcome_with_recovery(
+        &self,
+        claim: &LocalAgentRunClaim,
+        outcome: LocalAgentStepOutcome,
+        recovering: bool,
     ) -> Result<LocalAgentStepOutcome, String> {
         let LocalAgentStepOutcome::Succeed { output } = outcome else {
             return Ok(outcome);
@@ -280,7 +301,7 @@ impl LocalHookCoordinator {
             matcher,
             payload,
         )?;
-        let decision = self.execute_event(event).await?;
+        let decision = self.execute_gate(event, recovering).await?;
         if !decision.blocked {
             return Ok(LocalAgentStepOutcome::Succeed { output });
         }
@@ -338,29 +359,66 @@ impl LocalHookCoordinator {
         })
     }
 
+    async fn execute_gate(
+        &self,
+        event: HookEvent,
+        recovering: bool,
+    ) -> Result<PersistedEventOutcome, String> {
+        if recovering {
+            let existing = self
+                .runtime
+                .get_hook_event_for_host_worker(
+                    &event.spec.owner_user_id,
+                    &event.event_type,
+                    &event.spec.subject_id,
+                    event.spec.sequence,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(existing) = existing {
+                if existing.status == "completed" {
+                    return decode_persisted_outcome(
+                        &event.event_type,
+                        existing.additional_context,
+                    );
+                }
+                // A persisted but incomplete gate may have dispatched a Hook.
+                return Err(format!(
+                    "Hook execution could not be confirmed: {}",
+                    event.event_type
+                ));
+            }
+        }
+        self.execute_event(event).await
+    }
+
     async fn gate_tool_call(
         &self,
         claim: &LocalAgentRunClaim,
         mut call: LocalAgentToolCall,
         tool_definitions: &[Value],
+        recovering: bool,
     ) -> Result<LocalAgentToolCall, String> {
         let subject_id = tool_hook_subject(&claim.run.run_id, &call.call_id);
         let pre = self
-            .execute_event(HookEvent::new(
-                &claim.run,
-                "PreToolUse",
-                &subject_id,
-                &call.tool_name,
-                tool_hook_payload(
+            .execute_gate(
+                HookEvent::new(
                     &claim.run,
                     "PreToolUse",
-                    &call.call_id,
+                    &subject_id,
                     &call.tool_name,
-                    &call.arguments,
-                    None,
-                    self.workspace_display(),
-                ),
-            )?)
+                    tool_hook_payload(
+                        &claim.run,
+                        "PreToolUse",
+                        &call.call_id,
+                        &call.tool_name,
+                        &call.arguments,
+                        None,
+                        self.workspace_display(),
+                    ),
+                )?,
+                recovering,
+            )
             .await?;
         apply_updated_input(&mut call, &pre, tool_definitions)?;
         if tool_event_denied(&pre) {
@@ -372,21 +430,24 @@ impl LocalHookCoordinator {
         }
         if call.requires_approval {
             let permission = self
-                .execute_event(HookEvent::new(
-                    &claim.run,
-                    "PermissionRequest",
-                    &subject_id,
-                    &call.tool_name,
-                    tool_hook_payload(
+                .execute_gate(
+                    HookEvent::new(
                         &claim.run,
                         "PermissionRequest",
-                        &call.call_id,
+                        &subject_id,
                         &call.tool_name,
-                        &call.arguments,
-                        None,
-                        self.workspace_display(),
-                    ),
-                )?)
+                        tool_hook_payload(
+                            &claim.run,
+                            "PermissionRequest",
+                            &call.call_id,
+                            &call.tool_name,
+                            &call.arguments,
+                            None,
+                            self.workspace_display(),
+                        ),
+                    )?,
+                    recovering,
+                )
                 .await?;
             apply_updated_input(&mut call, &permission, tool_definitions)?;
             if tool_event_denied(&permission) {

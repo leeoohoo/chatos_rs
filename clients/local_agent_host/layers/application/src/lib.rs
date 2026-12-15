@@ -35,6 +35,8 @@ mod conversation_runtime;
 mod conversation_settings_runtime;
 mod hook_runtime;
 mod host_worker;
+pub use chatos_local_agent_ports::ModelTransportClaim;
+pub use host_worker::SavedModelStep;
 mod message_task_graph;
 #[cfg(test)]
 mod message_task_graph_tests;
@@ -97,6 +99,8 @@ pub struct LocalAgentRuntime {
     clock: RuntimeClock,
     recovered_claims: AtomicU64,
     model_transport_activity: tokio::sync::watch::Sender<()>,
+    model_transport_queue:
+        std::sync::OnceLock<tokio::sync::mpsc::Sender<host_worker::ModelTransportEvent>>,
 }
 
 impl LocalAgentRuntime {
@@ -111,6 +115,7 @@ impl LocalAgentRuntime {
             clock,
             recovered_claims: AtomicU64::new(0),
             model_transport_activity: tokio::sync::watch::channel(()).0,
+            model_transport_queue: std::sync::OnceLock::new(),
         }
     }
 
@@ -448,13 +453,19 @@ impl LocalAgentRuntime {
                     }
                 }
                 let now = self.now()?;
-                let transition = transition_for_outcome(
+                let mut transition = transition_for_outcome(
                     &current,
                     command.claim_token,
                     command.expected_version,
                     command.outcome,
                     now,
                 )?;
+                if mode == CommandExecutionMode::TrustedOneShot {
+                    transition.event_id = host_worker::model_commit_event_id(
+                        &current.run_id,
+                        command.expected_version,
+                    );
+                }
                 let run = self
                     .store
                     .apply_transition(&idempotency, &transition)
@@ -486,7 +497,10 @@ impl LocalAgentRuntime {
                         command.execution_route,
                     )
                     .await?;
-                if let Some(claim) = claim.as_mut() {
+                if let Some(claim) = claim
+                    .as_mut()
+                    .filter(|claim| claim.preflight_outcome.is_none())
+                {
                     if let Err(denial) = self
                         .authorize_tool_skill_invocation(
                             &claim.invocation.run_id,
@@ -522,6 +536,14 @@ impl LocalAgentRuntime {
                 Ok(HostResult::ToolClaimRenewed { renewed })
             }
             HostCommand::CommitTool(command) => {
+                let event_id = if mode == CommandExecutionMode::TrustedOneShot {
+                    host_worker::tool_commit_event_id(
+                        &command.invocation_id,
+                        command.expected_version,
+                    )
+                } else {
+                    new_event_id()
+                };
                 let result = self
                     .store
                     .commit_tool(
@@ -531,7 +553,7 @@ impl LocalAgentRuntime {
                         &command.claim_token,
                         command.expected_version,
                         &command.outcome,
-                        &new_event_id(),
+                        &event_id,
                         &new_event_id(),
                         self.now()?,
                     )

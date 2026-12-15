@@ -83,7 +83,20 @@ impl AiRuntime {
         &self,
         request: AiSingleStepRequest,
     ) -> Result<AiSingleStepOutcome, String> {
-        single_step::execute_once(self, request).await
+        self.execute_once_before_dispatch(request, || async { Ok(()) })
+            .await
+    }
+
+    pub(crate) async fn execute_once_before_dispatch<E, F>(
+        &self,
+        request: AiSingleStepRequest,
+        before_dispatch: impl FnOnce() -> F,
+    ) -> Result<AiSingleStepOutcome, E>
+    where
+        E: From<String>,
+        F: std::future::Future<Output = Result<(), E>>,
+    {
+        single_step::execute_once(self, request, before_dispatch).await
     }
 
     async fn save_assistant_record(

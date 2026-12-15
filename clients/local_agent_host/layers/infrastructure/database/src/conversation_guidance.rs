@@ -10,7 +10,7 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     run_id: &str,
     run_version: u64,
     now_unix_ms: i64,
-) -> Result<(), ClientStorageError> {
+) -> Result<bool, ClientStorageError> {
     let rows = sqlx::query(
         "SELECT message_id, payload_json FROM local_conversation_guidance \
          WHERE run_id = ? AND delivered_run_version IS NULL \
@@ -21,7 +21,7 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     .await
     .db()?;
     if rows.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut message_ids = Vec::with_capacity(rows.len());
     let mut guidance = Vec::with_capacity(rows.len());
@@ -73,7 +73,7 @@ pub(crate) async fn attach_pending_guidance_to_claim(
             )));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn merge_guidance(

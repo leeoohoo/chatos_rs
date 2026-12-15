@@ -3,10 +3,12 @@
 
 use crate::{application::work_activity::HostWorkActivity, LocalHookCoordinator};
 use async_trait::async_trait;
+use chatos_local_agent_ports::ClientStorageError;
 use chatos_local_agent_protocol::{
     ClaimNextToolCommand, CommitToolCommand, HostCommand, HostRequestEnvelope, HostResult,
-    LocalAgentToolCommitResult, LocalAgentToolExecutionRoute, LocalAgentToolInvocationRecord,
-    LocalAgentToolOutcome, LocalAgentToolStatus, LOCAL_AGENT_PROTOCOL_VERSION,
+    LocalAgentToolClaim, LocalAgentToolCommitResult, LocalAgentToolExecutionRoute,
+    LocalAgentToolInvocationRecord, LocalAgentToolOutcome, LocalAgentToolStatus,
+    LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use chatos_local_agent_runtime::{LocalAgentRuntime, LocalAgentRuntimeError};
 use serde_json::json;
@@ -215,6 +217,76 @@ impl LocalToolScheduler {
             _ => return Err(LocalToolSchedulerError::UnexpectedResult("claim")),
         };
         let _activity = self.work_activity.begin();
+        let heartbeat_interval = claim_heartbeat_interval(self.lease_duration_ms);
+        let keep_claim = async {
+            loop {
+                tokio::time::sleep(heartbeat_interval).await;
+                if !self.renew_claim(&claim).await? {
+                    return Ok::<(), LocalAgentRuntimeError>(());
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            result = self.execute_and_commit(&claim) => result,
+            lost = keep_claim => {
+                lost?;
+                Ok(self.reconcile_commit(&claim).await?.unwrap_or(ToolSchedulerTick::Idle))
+            }
+        }
+    }
+
+    async fn execute_and_commit(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<ToolSchedulerTick, LocalToolSchedulerError> {
+        let outcome = match self
+            .runtime
+            .load_tool_outcome_for_host_worker(claim)
+            .await?
+        {
+            Some(outcome) => outcome,
+            None => {
+                let outcome = self.execute_claimed_tool(claim).await?;
+                self.runtime
+                    .save_tool_outcome_for_host_worker(claim, &outcome)
+                    .await?;
+                outcome
+            }
+        };
+        if !self.renew_claim(claim).await? {
+            return Ok(ToolSchedulerTick::Idle);
+        }
+        let command = envelope(
+            "tool-scheduler-commit",
+            HostCommand::CommitTool(CommitToolCommand {
+                owner_user_id: self.owner_user_id.clone(),
+                invocation_id: claim.invocation.invocation_id.clone(),
+                claim_token: claim.claim_token.clone(),
+                expected_version: claim.invocation.version,
+                outcome,
+            }),
+        );
+        let committed = match self.runtime.try_handle_ephemeral(command.clone()).await {
+            Err(LocalAgentRuntimeError::Storage(ClientStorageError::WriteUnavailable(_))) => {
+                self.runtime.try_handle_ephemeral(command).await
+            }
+            result => result,
+        };
+        match committed {
+            Ok(HostResult::ToolCommit { result }) => Ok(ToolSchedulerTick::Committed(result)),
+            Ok(_) => Err(LocalToolSchedulerError::UnexpectedResult("commit")),
+            Err(error) => self
+                .reconcile_commit(claim)
+                .await?
+                .ok_or_else(|| error.into()),
+        }
+    }
+
+    async fn execute_claimed_tool(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<LocalAgentToolOutcome, LocalAgentRuntimeError> {
         let hook_preflight = match self.hook_coordinator.as_ref() {
             Some(hooks) => match hooks.tool_preflight_outcome(&claim.invocation).await {
                 Ok(outcome) => outcome,
@@ -225,22 +297,21 @@ impl LocalToolScheduler {
             },
             None => None,
         };
-        let outcome = match claim.preflight_outcome.clone().or(hook_preflight) {
+        Ok(match claim.preflight_outcome.clone().or(hook_preflight) {
             Some(outcome) => outcome,
             None => match self.reused_outcome(&claim.invocation).await? {
                 Some(outcome) => outcome,
                 None => match self.tools.executor_for(&claim.invocation.tool_name) {
-                    Some(executor) => match self.execute_with_heartbeat(executor, &claim).await? {
-                        None => return Ok(ToolSchedulerTick::Idle),
-                        Some(Ok(outcome)) => outcome,
-                        Some(Err(error)) if claim.invocation.side_effecting => {
+                    Some(executor) => match executor.execute_tool(&claim.invocation).await {
+                        Ok(outcome) => outcome,
+                        Err(error) if claim.invocation.side_effecting => {
                             LocalAgentToolOutcome::NeedsReview {
                                 reason: "side-effecting tool returned an unknown result"
                                     .to_string(),
                                 detail: json!({"error": error}),
                             }
                         }
-                        Some(Err(error)) => LocalAgentToolOutcome::Failed {
+                        Err(error) => LocalAgentToolOutcome::Failed {
                             error,
                             detail: json!({"phase": "local_tool_execution"}),
                         },
@@ -251,24 +322,37 @@ impl LocalToolScheduler {
                     },
                 },
             },
-        };
-        let committed = self
+        })
+    }
+
+    async fn reconcile_commit(
+        &self,
+        claim: &LocalAgentToolClaim,
+    ) -> Result<Option<ToolSchedulerTick>, LocalAgentRuntimeError> {
+        if !self
             .runtime
-            .try_handle_ephemeral(envelope(
-                "tool-scheduler-commit",
-                HostCommand::CommitTool(CommitToolCommand {
-                    owner_user_id: self.owner_user_id.clone(),
-                    invocation_id: claim.invocation.invocation_id,
-                    claim_token: claim.claim_token,
-                    expected_version: claim.invocation.version,
-                    outcome,
-                }),
-            ))
-            .await?;
-        match committed {
-            HostResult::ToolCommit { result } => Ok(ToolSchedulerTick::Committed(result)),
-            _ => Err(LocalToolSchedulerError::UnexpectedResult("commit")),
+            .has_tool_commit_for_host_worker(&claim.invocation)
+            .await?
+        {
+            return Ok(None);
         }
+        let invocation = self
+            .runtime
+            .get_tool_invocation_for_host_worker(&claim.invocation.invocation_id)
+            .await?
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRunState("Committed tool disappeared".into())
+            })?;
+        let run = self
+            .runtime
+            .get_run_for_host_worker(&invocation.run_id)
+            .await?
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRunState("Committed tool Run disappeared".into())
+            })?;
+        Ok(Some(ToolSchedulerTick::Committed(Box::new(
+            LocalAgentToolCommitResult { invocation, run },
+        ))))
     }
 
     async fn reused_outcome(
@@ -325,43 +409,19 @@ impl LocalToolScheduler {
         }
     }
 
-    async fn execute_with_heartbeat(
+    async fn renew_claim(
         &self,
-        executor: Arc<dyn LocalToolExecutor>,
-        claim: &chatos_local_agent_protocol::LocalAgentToolClaim,
-    ) -> Result<Option<Result<LocalAgentToolOutcome, String>>, LocalAgentRuntimeError> {
-        let execution = executor.execute_tool(&claim.invocation);
-        tokio::pin!(execution);
-        let heartbeat_interval = claim_heartbeat_interval(self.lease_duration_ms);
-        loop {
-            tokio::select! {
-                outcome = &mut execution => {
-                    // Re-check the wall-clock lease after wake from system sleep. Committing an
-                    // outcome under an expired claim is a normal lost-ownership condition, not a
-                    // fatal coordinator error.
-                    let renewed = self.runtime.renew_tool_claim(
-                        &self.owner_user_id,
-                        &claim.invocation.invocation_id,
-                        &claim.claim_token,
-                        claim.invocation.version,
-                        self.lease_duration_ms,
-                    ).await?;
-                    return Ok(renewed.then_some(outcome));
-                },
-                _ = tokio::time::sleep(heartbeat_interval) => {
-                    let renewed = self.runtime.renew_tool_claim(
-                        &self.owner_user_id,
-                        &claim.invocation.invocation_id,
-                        &claim.claim_token,
-                        claim.invocation.version,
-                        self.lease_duration_ms,
-                    ).await?;
-                    if !renewed {
-                        return Ok(None);
-                    }
-                }
-            }
-        }
+        claim: &LocalAgentToolClaim,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        self.runtime
+            .renew_tool_claim(
+                &self.owner_user_id,
+                &claim.invocation.invocation_id,
+                &claim.claim_token,
+                claim.invocation.version,
+                self.lease_duration_ms,
+            )
+            .await
     }
 }
 

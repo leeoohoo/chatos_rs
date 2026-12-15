@@ -991,3 +991,26 @@ pub(super) const SCHEMA_V55: &[&str] = &["CREATE TABLE local_project_history_bac
 
 pub(super) const SCHEMA_V56: &[&str] =
     &["ALTER TABLE local_requirement_surveys ADD COLUMN removed_at_unix_ms INTEGER"];
+
+pub(super) const SCHEMA_V57: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS local_agent_model_steps (\
+       run_id TEXT PRIMARY KEY NOT NULL REFERENCES local_agent_runs(run_id) ON DELETE CASCADE, \
+       run_version INTEGER NOT NULL, attempt_limit INTEGER NOT NULL CHECK(attempt_limit > 0), \
+       dispatched INTEGER NOT NULL CHECK(dispatched IN (0, 1)), \
+       step_json TEXT, memory_json TEXT NOT NULL DEFAULT '[]'\
+     )",
+    "CREATE TRIGGER IF NOT EXISTS local_agent_model_step_discard AFTER UPDATE OF version ON local_agent_runs \
+     WHEN NEW.version <> OLD.version BEGIN \
+       DELETE FROM local_agent_model_steps \
+       WHERE run_id = NEW.run_id AND run_version <> NEW.version; \
+     END",
+    "CREATE TABLE IF NOT EXISTS local_agent_tool_results (\
+       invocation_id TEXT PRIMARY KEY NOT NULL REFERENCES local_agent_tool_invocations(invocation_id) ON DELETE CASCADE, \
+       invocation_version INTEGER NOT NULL, outcome_json TEXT NOT NULL\
+     )",
+    "CREATE TRIGGER IF NOT EXISTS local_agent_tool_result_discard AFTER UPDATE OF version ON local_agent_tool_invocations \
+     WHEN NEW.version <> OLD.version BEGIN \
+       DELETE FROM local_agent_tool_results \
+       WHERE invocation_id = NEW.invocation_id AND invocation_version <> NEW.version; \
+     END",
+];

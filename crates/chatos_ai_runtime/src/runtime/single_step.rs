@@ -51,7 +51,7 @@ impl AiSingleStepRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum AiSingleStepOutcome {
     Final(AiRuntimeResult),
     ToolCommand {
@@ -75,10 +75,15 @@ pub enum AiSingleStepOutcome {
     Cancelled,
 }
 
-pub(super) async fn execute_once(
+pub(super) async fn execute_once<E, F>(
     runtime: &AiRuntime,
     request: AiSingleStepRequest,
-) -> Result<AiSingleStepOutcome, String> {
+    before_dispatch: impl FnOnce() -> F,
+) -> Result<AiSingleStepOutcome, E>
+where
+    E: From<String>,
+    F: std::future::Future<Output = Result<(), E>>,
+{
     request.validate()?;
     if request.runtime_options.is_aborted() {
         return Ok(AiSingleStepOutcome::Cancelled);
@@ -104,6 +109,7 @@ pub(super) async fn execute_once(
             .await?;
     iteration_request.previous_response_id = None;
     let request_input_items = crate::turn::input_value_to_items(iteration_request.input.clone());
+    before_dispatch().await?;
     let response = dispatch_model_request(
         &runtime.request_handler,
         &iteration_request,
@@ -178,6 +184,7 @@ pub(super) async fn execute_once(
         request_input_items,
     )
     .await
+    .map_err(E::from)
 }
 
 async fn finish_final_response(

@@ -39,7 +39,10 @@ pub(super) async fn recover_expired_on(
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
     let rows = sqlx::query(
-        "SELECT invocation_id, run_id, batch_id, call_id, side_effecting, version \
+        "SELECT invocation_id, run_id, batch_id, call_id, side_effecting, version, \
+           EXISTS (SELECT 1 FROM local_agent_tool_results saved \
+             WHERE saved.invocation_id = local_agent_tool_invocations.invocation_id \
+             AND saved.invocation_version = local_agent_tool_invocations.version) AS has_result \
          FROM local_agent_tool_invocations WHERE status = 'running' \
          AND claim_until_unix_ms IS NOT NULL AND claim_until_unix_ms <= ? \
          AND run_id IN (SELECT run_id FROM local_agent_runs WHERE owner_user_id = ?) \
@@ -57,7 +60,12 @@ pub(super) async fn recover_expired_on(
         let call_id: String = row.try_get("call_id").db()?;
         let side_effecting: bool = row.try_get("side_effecting").db()?;
         let version: i64 = row.try_get("version").db()?;
-        let next_status = if side_effecting {
+        let has_result: bool = row.try_get("has_result").db()?;
+        let unconfirmed = side_effecting && !has_result;
+        if has_result {
+            advance_saved_tool_outcome(connection, &invocation_id, version).await?;
+        }
+        let next_status = if unconfirmed {
             LocalAgentToolStatus::NeedsReview
         } else {
             LocalAgentToolStatus::Pending
@@ -71,7 +79,7 @@ pub(super) async fn recover_expired_on(
              )",
         )
         .bind(next_status.as_str())
-        .bind(side_effecting.then_some("tool result was unknown when its claim expired"))
+        .bind(unconfirmed.then_some("tool result was unknown when its claim expired"))
         .bind(now_unix_ms)
         .bind(&invocation_id)
         .bind(version)
@@ -79,7 +87,7 @@ pub(super) async fn recover_expired_on(
         .execute(&mut *connection)
         .await
         .db()?;
-        let event_type = if side_effecting {
+        let event_type = if unconfirmed {
             let continuation = tool_batch_continuation(connection, &run_id, &batch_id).await?;
             let outcome = json!({
                 "status": "needs_review",
@@ -115,7 +123,8 @@ pub(super) async fn recover_expired_on(
             &json!({
                 "invocation_id": invocation_id,
                 "call_id": call_id,
-                "side_effecting": side_effecting
+                "side_effecting": side_effecting,
+                "resume_saved_result": has_result
             }),
             now_unix_ms,
         )
@@ -123,6 +132,23 @@ pub(super) async fn recover_expired_on(
         .db()?;
     }
     Ok(rows.len() as u64)
+}
+
+pub(super) async fn advance_saved_tool_outcome(
+    connection: &mut SqliteConnection,
+    invocation_id: &str,
+    version: i64,
+) -> Result<(), ClientStorageError> {
+    sqlx::query(
+        "UPDATE local_agent_tool_results SET invocation_version = invocation_version + 1 \
+         WHERE invocation_id = ? AND invocation_version = ?",
+    )
+    .bind(invocation_id)
+    .bind(version)
+    .execute(connection)
+    .await
+    .db()?;
+    Ok(())
 }
 
 async fn reconcile_needs_review_run(

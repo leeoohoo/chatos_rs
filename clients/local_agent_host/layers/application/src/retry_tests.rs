@@ -179,7 +179,7 @@ async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_avail
                 model_config_revision: "revision-1".into(),
                 capability_policy_revision: "policy-1".into(),
                 input: json!({"message": "hello"}),
-                max_iterations: 2,
+                max_iterations: 1,
             }),
         ))
         .await
@@ -236,8 +236,19 @@ async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_avail
         clock.store(resume_at, Ordering::Release);
     }
 
-    let HostResult::Claim { claim: Some(next) } = claim(7).await.unwrap() else {
-        panic!("expected the first model attempt");
+    let HostResult::Claim {
+        claim: Some(interrupted),
+    } = claim(7).await.unwrap()
+    else {
+        panic!("expected an interrupted Memory retry claim");
+    };
+    assert_eq!(interrupted.memory_context_deadline_unix_ms, Some(100_000));
+    clock.store(
+        interrupted.run.claim_until_unix_ms.unwrap() + 1,
+        Ordering::Release,
+    );
+    let HostResult::Claim { claim: Some(next) } = claim(9).await.unwrap() else {
+        panic!("expected the still-available first model attempt");
     };
     assert_eq!(next.memory_context_deadline_unix_ms, Some(100_000));
     assert_eq!(next.run.iteration, 1);
@@ -259,7 +270,7 @@ async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_avail
         panic!("expected the provider retry");
     };
     assert_eq!(next.memory_context_deadline_unix_ms, None);
-    assert_eq!(next.run.iteration, 2);
+    assert_eq!(next.run.iteration, 1);
     assert_eq!(next.run.model_attempt, 2);
 
     let resume_at = clock.load(Ordering::Acquire) + 5_000;
@@ -276,6 +287,6 @@ async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_avail
         panic!("expected a Memory retry on the last permitted model iteration");
     };
     assert_eq!(run.status, LocalAgentRunStatus::RetryScheduled);
-    assert_eq!(run.iteration, 1);
+    assert_eq!(run.iteration, 0);
     assert_eq!(run.model_attempt, 2);
 }

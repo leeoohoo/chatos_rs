@@ -53,7 +53,8 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         validate_enqueue(record_id, tenant_id, source_id, thread_id, payload)?;
-        let mut connection = self.acquire_write().await.db()?;
+        let started = std::time::Instant::now();
+        let mut connection = self.acquire_write().await?;
         Self::begin_immediate(&mut connection).await?;
         let result = async {
             let owned: bool = sqlx::query_scalar(
@@ -65,7 +66,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             .bind(tenant_id)
             .bind(claim.version as i64)
             .bind(&claim.claim_token)
-            .bind(now_unix_ms)
+            .bind(now_unix_ms.saturating_add(started.elapsed().as_millis() as i64))
             .fetch_one(&mut *connection)
             .await
             .db()?;
