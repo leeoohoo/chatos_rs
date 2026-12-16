@@ -31,133 +31,17 @@ enum VisualSessionPollingPolicy {
 @MainActor
 extension AppModel {
     func startVisualSessionMonitoring() {
-        guard visualSessionMonitorTask == nil,
-              NSApplication.shared.isActive else { return }
-        let service = localConnectorService
-        visualSessionMonitorGeneration &+= 1
-        let generation = visualSessionMonitorGeneration
-        visualSessionMonitorTask = Task { [weak self] in
-            // Register the invalidation observer before the first snapshot so a session created
-            // during startup cannot fall into the consistency-polling window.
-            let changes = await service.pluginVisualSessionChanges()
-            guard !Task.isCancelled,
-                  self?.visualSessionMonitorGeneration == generation else { return }
-            let changeTask = Task { [weak self] in
-                for await _ in changes {
-                    guard !Task.isCancelled else { return }
-                    self?.wakeVisualSessionMonitoring(generation: generation)
-                }
-            }
-            self?.setVisualSessionChangeTask(changeTask, generation: generation)
-            defer {
-                changeTask.cancel()
-                self?.clearVisualSessionChangeTask(generation: generation)
-            }
-            while !Task.isCancelled {
-                let hasSelectedConversation = self?.currentConversationID != nil
-                let selectedPresentation = hasSelectedConversation
-                    ? self?.visualSessionStore.selectedPresentation
-                    : nil
-                let isSelectedSessionExpanded = selectedPresentation?.isExpanded == true
-                let selectedAdapterSessionID = VisualSessionPollingPolicy.shouldLoadFrameData(
-                    hasSelectedConversation: hasSelectedConversation,
-                    isSelectedSessionExpanded: isSelectedSessionExpanded
-                ) ? selectedPresentation?.session.adapterSessionID : nil
-                let preferredAdapterSessionIDs = selectedAdapterSessionID.map { Set([$0]) } ?? []
-                let existingFrames = Dictionary(uniqueKeysWithValues:
-                    (self?.visualSessionStore.presentations ?? []).compactMap { presentation in
-                        presentation.frameImage.map {
-                            (VisualSessionFrameIdentity(
-                                adapterSessionID: presentation.session.adapterSessionID,
-                                frameSequence: presentation.session.frameSequence
-                            ), $0)
-                        }
-                    }
-                )
-                let knownFrameSequences = Dictionary(uniqueKeysWithValues:
-                    existingFrames.keys.map { ($0.adapterSessionID, $0.frameSequence) }
-                )
-                let sessions = await service.fetchPluginVisualSessions(
-                    loadFrameDataForAdapterSessionIDs: preferredAdapterSessionIDs,
-                    knownFrameSequencesByAdapterSessionID: knownFrameSequences
-                )
-                guard !Task.isCancelled else { return }
-                let preparedSessions = await VisualSessionFrameDecoder.prepare(
-                    sessions,
-                    reusing: existingFrames
-                )
-                guard !Task.isCancelled else { return }
-                self?.applyPluginVisualSessions(preparedSessions)
-                let nextHasSelectedConversation = self?.currentConversationID != nil
-                let nextIsSelectedSessionExpanded = nextHasSelectedConversation
-                    && self?.visualSessionStore.selectedPresentation?.isExpanded == true
-                let interval = VisualSessionPollingPolicy.interval(
-                    hasSessions: !sessions.isEmpty,
-                    hasSelectedConversation: nextHasSelectedConversation,
-                    isSelectedSessionExpanded: nextIsSelectedSessionExpanded
-                )
-                let sleepTask = Task {
-                    do {
-                        try await Task.sleep(for: interval)
-                    } catch {}
-                }
-                self?.setVisualSessionSleepTask(sleepTask, generation: generation)
-                await withTaskCancellationHandler {
-                    await sleepTask.value
-                } onCancel: {
-                    sleepTask.cancel()
-                }
-                self?.clearVisualSessionSleepTask(generation: generation)
-                guard !Task.isCancelled else { return }
-            }
-        }
+        guard NSApplication.shared.isActive else { return }
+        visualSessionMonitor.start(
+            service: localConnectorService,
+            store: visualSessionStore,
+            hasSelection: { [weak self] in self?.currentConversationID != nil },
+            publish: { [weak self] in self?.applyPluginVisualSessions($0) }
+        )
     }
 
     func stopVisualSessionMonitoring() {
-        visualSessionMonitorGeneration &+= 1
-        visualSessionMonitorTask?.cancel()
-        visualSessionMonitorTask = nil
-        visualSessionChangeTask?.cancel()
-        visualSessionChangeTask = nil
-        visualSessionSleepTask?.cancel()
-        visualSessionSleepTask = nil
-    }
-
-    private func setVisualSessionSleepTask(
-        _ task: Task<Void, Never>,
-        generation: UInt64
-    ) {
-        guard visualSessionMonitorGeneration == generation else {
-            task.cancel()
-            return
-        }
-        visualSessionSleepTask = task
-    }
-
-    private func setVisualSessionChangeTask(
-        _ task: Task<Void, Never>,
-        generation: UInt64
-    ) {
-        guard visualSessionMonitorGeneration == generation else {
-            task.cancel()
-            return
-        }
-        visualSessionChangeTask = task
-    }
-
-    private func clearVisualSessionChangeTask(generation: UInt64) {
-        guard visualSessionMonitorGeneration == generation else { return }
-        visualSessionChangeTask = nil
-    }
-
-    private func clearVisualSessionSleepTask(generation: UInt64) {
-        guard visualSessionMonitorGeneration == generation else { return }
-        visualSessionSleepTask = nil
-    }
-
-    private func wakeVisualSessionMonitoring(generation: UInt64) {
-        guard visualSessionMonitorGeneration == generation else { return }
-        visualSessionSleepTask?.cancel()
+        visualSessionMonitor.stop()
     }
 
     var interfaceDynamicTypeSize: DynamicTypeSize {

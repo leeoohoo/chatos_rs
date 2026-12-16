@@ -346,7 +346,7 @@ extension AppModel {
             sessionID: prompt.sessionID,
             submission: submission
         )
-        conversationCache[prompt.sessionID]?
+        conversations.sessions[prompt.sessionID]?
             .applyExternalAskUserPromptResolution(resolvedPrompt)
     }
 
@@ -358,7 +358,7 @@ extension AppModel {
             promptID: prompt.id,
             sessionID: prompt.sessionID
         )
-        conversationCache[prompt.sessionID]?
+        conversations.sessions[prompt.sessionID]?
             .applyExternalAskUserPromptResolution(resolvedPrompt)
     }
 

@@ -113,9 +113,7 @@ extension AppModel {
 
         // A workspace refresh may already be in flight. Invalidate it so an
         // older response cannot resurrect the project after deletion.
-        workspaceLoadState.reset()
-        workspaceLoadTask?.cancel()
-        workspaceLoadTask = nil
+        workspaceLoad.stop()
         isWorkspaceLoading = false
 
         let conversationIDs = Set(
@@ -128,8 +126,7 @@ extension AppModel {
         cancelProjectConversationPreparation(projectID: id, ownerUserID: owner)
         petPreferences.setFavorite(false, projectID: id)
         for conversationID in conversationIDs {
-            conversationCache.removeValue(forKey: conversationID)?.deactivate()
-            conversationCacheRecency.remove(conversationID)
+            conversations.remove(conversationID)
         }
 
         if selection == .project(id) {
@@ -157,41 +154,21 @@ extension AppModel {
     }
 
     func refreshRemoteConnections() {
-        guard let expectedOwnerUserID = authenticatedUserID else { return }
-        remoteConnectionsLoadTask?.cancel()
-        let accountGeneration = workspaceAccountGeneration
-        let token = remoteConnectionsLoadState.begin(
-            ownerUserID: expectedOwnerUserID,
-            accountGeneration: accountGeneration
-        )
+        guard let owner = authenticatedUserID else { return }
         let useCase = remoteConnectionListUseCase
         isRemoteConnectionsLoading = true
         remoteConnectionsError = nil
-        remoteConnectionsLoadTask = Task { [weak self] in
-            let result: Result<[RemoteConnection], Error>
-            do {
-                result = .success(try await useCase.load())
-            } catch is CancellationError {
-                return
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.remoteConnectionsLoadState.accepts(
-                    token,
-                    ownerUserID: self.authenticatedUserID,
-                    accountGeneration: self.workspaceAccountGeneration
-                  ) else { return }
+        remoteConnectionsLoad.load(ownerUserID: owner, accountGeneration: workspaceAccountGeneration) { _ in
+            try await useCase.load()
+        } completion: { [weak self] result in
+            guard let self else { return }
+            isRemoteConnectionsLoading = false
             switch result {
             case let .success(connections):
-                self.remoteConnections = connections
+                remoteConnections = connections
             case let .failure(error):
-                self.remoteConnectionsError = error.localizedDescription
+                if !(error is CancellationError) { remoteConnectionsError = error.localizedDescription }
             }
-            guard self.remoteConnectionsLoadState.finish(token) else { return }
-            self.isRemoteConnectionsLoading = false
-            self.remoteConnectionsLoadTask = nil
         }
     }
 
@@ -301,7 +278,7 @@ extension AppModel {
             accountGeneration: accountGeneration
         )
         let existingConversationID = projects.first(where: { $0.id == projectID })?.conversationID
-        projectConversationPreparationTasks[projectID] = Task { [weak self] in
+        conversations.prepare(projectID: projectID) { [weak self] in
             let result: Result<(conversationID: String, shouldApply: Bool), Error>
             do {
                 if let existingConversationID {
@@ -343,7 +320,6 @@ extension AppModel {
                     errorMessage: errorMessage
                 ) else { return }
             }
-            self.projectConversationPreparationTasks[projectID] = nil
         }
     }
 
@@ -358,8 +334,7 @@ extension AppModel {
             )
         }
         projectConversationPreparationState.cancel(projectID: projectID)
-        projectConversationPreparationTasks[projectID]?.cancel()
-        projectConversationPreparationTasks[projectID] = nil
+        conversations.cancelPreparation(projectID: projectID)
     }
 
     func ensureProjectConversation(
@@ -433,74 +408,12 @@ extension AppModel {
     func conversation(
         for sessionID: String
     ) -> ConversationSessionViewModel {
-        if let cached = conversationCache[sessionID] {
-            touchConversationRecency(sessionID)
-            return cached
+        conversations.session(sessionID, protecting: [projectConversation?.sessionID, contactConversation?.sessionID]) {
+            conversationSessionFactory.makeSession(
+                sessionID: sessionID,
+                initialTurns: [],
+                localAgentRuntimeReady: localAgentRuntimeState.isReady(for: authenticatedUserID)
+            )
         }
-        let created = conversationSessionFactory.makeSession(
-            sessionID: sessionID,
-            initialTurns: [],
-            localAgentRuntimeReady: localAgentRuntimeState.isReady(for: authenticatedUserID)
-        )
-        conversationCache[sessionID] = created
-        touchConversationRecency(sessionID)
-        return created
-    }
-
-    private func touchConversationRecency(_ sessionID: String) {
-        let protected = Set([
-            sessionID,
-            projectConversation?.sessionID,
-            contactConversation?.sessionID,
-        ].compactMap { $0 }).union(
-            conversationCache.values.lazy
-                .filter(\.isSending)
-                .map(\.sessionID)
-        )
-        evictConversations(conversationCacheRecency.touch(
-            sessionID,
-            protected: protected
-        ))
-    }
-
-    private func evictConversations(_ sessionIDs: [String]) {
-        let protected = Set([
-            projectConversation?.sessionID,
-            contactConversation?.sessionID,
-        ].compactMap { $0 })
-        for sessionID in sessionIDs where !protected.contains(sessionID) {
-            conversationCache.removeValue(forKey: sessionID)?.deactivate()
-        }
-    }
-}
-
-struct ConversationCacheRecency: Equatable {
-    let capacity: Int
-    private(set) var sessionIDs: [String] = []
-
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
-    }
-
-    mutating func touch(
-        _ sessionID: String,
-        protected: Set<String> = []
-    ) -> [String] {
-        sessionIDs.removeAll { $0 == sessionID }
-        sessionIDs.append(sessionID)
-        var evicted: [String] = []
-        while sessionIDs.count > capacity,
-              let index = sessionIDs.firstIndex(where: { !protected.contains($0) }) {
-            evicted.append(sessionIDs.remove(at: index))
-        }
-        return evicted
-    }
-
-    mutating func remove(_ sessionID: String) {
-        sessionIDs.removeAll { $0 == sessionID }
-    }
-
-    mutating func removeAll() {
-        sessionIDs.removeAll()
     }
 }

@@ -148,60 +148,28 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let agentGroupChatBuilderService: LocalAgentBuilderService
     let notepadService: NativeLocalAgentNotepadService
     let wechatCompanionService: ChatOSWeChatCompanionService
-    let userLanguagePreferencesService: LocalUserLanguagePreferencesService
-    var conversationCache: [String: ConversationSessionViewModel] = [:]
-    var conversationCacheRecency = ConversationCacheRecency(capacity: 8)
+    let languagePreferencesCoordinator = LanguagePreferencesCoordinator()
+    let conversations = ConversationCoordinator()
     var agentWorkspaceViewModels: [String: AgentGroupChatWorkspaceViewModel] = [:]
-    var projectConversationPreparationTasks: [String: Task<Void, Never>] = [:]
-    var workspaceLoadState = WorkspaceLoadState()
-    var workspaceLoadTask: Task<Void, Never>?
-    var remoteConnectionsLoadState = RemoteConnectionsLoadState()
-    var remoteConnectionsLoadTask: Task<Void, Never>?
-    var pluginApplicationsLoadState = PluginApplicationsLoadState()
-    var pluginApplicationsLoadTask: Task<Void, Never>?
+    let workspaceLoad = AccountLoadCoordinator(WorkspaceLoadState())
+    let remoteConnectionsLoad = AccountLoadCoordinator(RemoteConnectionsLoadState())
+    let pluginApplicationsLoad = AccountLoadCoordinator(PluginApplicationsLoadState())
     var visualSessionExpansion: [String: Bool] = [:]
     var visualSessionSelection: [String: String] = [:]
-    var visualSessionMonitorTask: Task<Void, Never>?
-    var visualSessionChangeTask: Task<Void, Never>?
-    var visualSessionSleepTask: Task<Void, Never>?
-    var visualSessionMonitorGeneration: UInt64 = 0
+    let visualSessionMonitor = VisualSessionMonitor()
     var petOverlayCoordinator: PetOverlayCoordinator?
     let idleSleepController = AppIdleSleepController()
     var cancellables = Set<AnyCancellable>()
     var authenticatedUserID: String?
     var workspaceAccountGeneration: UInt64 = 0
     var isApplyingLanguagePreferences = false
-    var languagePreferencesLoadTask: Task<Void, Never>?
-    var languagePreferencesLoadGeneration: UInt64 = 0
-    var languagePreferencesSaveTask: Task<Void, Never>?
-    var languagePreferencesSaveGeneration: UInt64 = 0
-    var agentHeartbeatTask: Task<Void, Never>?
-    var agentCommunicationTask: Task<Void, Never>?
-    var agentExecutorRecoveryTask: Task<Void, Never>?
-    var agentDirectProjectTaskRecovery: Task<Void, Never>?
+    let agentRuntimeCoordinator = AgentRuntimeCoordinator()
+    let artifactStorageCoordinator = AgentArtifactStorageCoordinator()
+    let temporaryFileCoordinator = TemporaryFileMaintenanceCoordinator()
     let directProjectTasks: NativeLocalAgentDirectProjectTasks?
-    var agentRuntimeCoordinatorGeneration: UInt64 = 0
-    var agentArtifactStorageTask: Task<Void, Never>?
-    var temporaryFileMaintenanceTask: Task<Void, Never>?
-    var agentArtifactStorageOwnerUserID: String?
-    var agentArtifactStorageGeneration: UInt64 = 0
-    var localConnectorRecoveryTask: Task<Void, Never>?
-    var localConnectorSleepPreparationTask: Task<Void, Never>?
-    var localConnectorSleepPreparationGeneration: UInt64 = 0
-    var localAgentHostLifecycleTask: Task<Void, Never>?
-    var localAgentHostLifecycleGeneration: UInt64 = 0
-    var localAgentHostHealthCheckTask: Task<Void, Never>?
-    var localAgentHostRecoveryState = LocalAgentHostRecoveryState()
-    var localAgentHostShutdownTask: Task<Void, Never>?
-    var localAgentHostShutdownGeneration: UInt64 = 0
-    var localAgentCrashRecoveryTask: Task<Void, Never>?
-    var localAgentBootstrapTask: Task<Void, Never>?
-    var localAgentControlPlaneBootstrapState = LocalAgentControlPlaneBootstrapState()
+    let connectorLifecycle = ConnectorLifecycleCoordinator()
+    let hostLifecycle = AgentHostLifecycleCoordinator()
     var localAgentWorkspaceOwnerUserID: String?
-    var localAgentServicesOwnerUserID: String?
-    var localAgentControlPlaneOwnerUserID: String?
-    var localConnectorRecoveryGeneration: UInt64 = 0
-    var lastLocalConnectorRecoveryDate: Date?
     var mainWindowPresentationHandler: (() -> Void)?
     var settingsWindowPresentationHandler: (() -> Void)?
 
@@ -340,7 +308,13 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         self.conversationService = localAgentConversationService
         self.petActivityService = localAgentHost.flatMap { host in
             localAgentEventHub.map {
-                NativeLocalAgentPetActivityService(host: host, eventHub: $0)
+                NativeLocalAgentPetActivityService(
+                    host: host,
+                    eventHub: $0,
+                    terminalActivities: { runIDs in
+                        await localAgentPlatformToolWorker?.terminalActivities(runIDs: runIDs) ?? [:]
+                    }
+                )
             }
         }
         let localMessageTaskGraphService = localAgentHost.map {
@@ -357,6 +331,9 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 },
                 pluginActivities: { runIDs in
                     await localConnectorService.agentPluginActivities(runIDs: runIDs)
+                },
+                terminalActivities: { runIDs in
+                    await localAgentPlatformToolWorker?.terminalActivities(runIDs: runIDs) ?? [:]
                 }
             )
         }
@@ -588,7 +565,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         self.projectGitService = NativeProjectGitService(connector: localConnectorService)
         self.notepadService = NativeLocalAgentNotepadService(host: localAgentHost)
         self.wechatCompanionService = ChatOSWeChatCompanionService(client: apiClient)
-        self.userLanguagePreferencesService = LocalUserLanguagePreferencesService()
         self.projectRunService = NativeProjectRunService(
             connector: localConnectorService,
             preferencesURL: RuntimeConfiguration.nativeConnectorStateURL
@@ -704,12 +680,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             }
             .store(in: &cancellables)
         startVisualSessionMonitoring()
-        let temporaryFileMaintenance = NativeLocalTemporaryFileMaintenanceService(
-            rootURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-        )
-        temporaryFileMaintenanceTask = Task(priority: .utility) {
-            _ = try? await temporaryFileMaintenance.cleanupStaleFiles()
-        }
+        restartTemporaryFileMaintenance()
         let connectorServicePreparationTask = Task { [weak self, localConnectorService] in
             await localConnectorService.setLocalAgentCompanionServices(
                 host: localAgentHost,

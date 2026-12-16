@@ -11,75 +11,65 @@ import SwiftUI
 extension AppModel {
     func refreshWorkspace() {
         guard let ownerUserID = authenticatedUserID else { return }
-        workspaceLoadTask?.cancel()
-        let accountGeneration = workspaceAccountGeneration
-        let token = workspaceLoadState.begin(
-            ownerUserID: ownerUserID,
-            accountGeneration: accountGeneration
-        )
         isWorkspaceLoading = true
         workspaceError = nil
 
         let localProjectsService = localProjectsService
         let workspaceService = workspaceService
         let projectRunService = projectRunService
-        workspaceLoadTask = Task { [weak self] in
-            do {
-                guard let workspaceService else {
-                    throw LocalConnectorCompanionResourceError.unavailable
-                }
-                let registry = try await localProjectsService.registry()
-                try Task.checkCancellation()
-                let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: workspaceService, ownerUserID: ownerUserID)
-                // Publish the SQLite registry before asking the Connector actor for pairing
-                // metadata. Its network connection or reconnect work must never block the
-                // client-owned project list.
-                let local = try await loader.loadLocal(deviceID: nil)
-                try Task.checkCancellation()
-                // This first registry-only snapshot intentionally has no device metadata yet.
-                // Keep any values already resolved by project creation or a previous refresh so
-                // the UI does not briefly lose its directory/conversation while pairing loads.
-                guard let localSnapshot = self?.prepareLocalWorkspaceSnapshot(
-                    local,
-                    token: token
-                ) else { return }
-                await projectRunService.updateProjects(localSnapshot.projects)
-                try Task.checkCancellation()
-                guard self?.applyWorkspaceSnapshot(localSnapshot, token: token) == true else { return }
-                guard self?.workspaceLoadCanRefreshRemote(token) == true else {
-                    self?.finishWorkspaceLoad(token)
-                    return
-                }
-                let deviceID = try? await localProjectsService.deviceID(ownerUserID: ownerUserID)
-                try Task.checkCancellation()
-                guard self?.workspaceLoadAccepts(token) == true else { return }
-                // Never hide durable projects behind filesystem/grant repair. A stale or
-                // unavailable workspace can make path reauthorization slow, while the registry
-                // itself remains immediately useful for navigation and project management.
-                try? await localProjectsService.repairRootWorkspaceBindings(ownerUserID: ownerUserID)
-                try Task.checkCancellation()
-                guard self?.workspaceLoadAccepts(token) == true else { return }
-                let result = try await loader.refresh(deviceID: deviceID)
-                try Task.checkCancellation()
-                guard let snapshot = self?.prepareRemoteWorkspaceSnapshot(
-                    result.snapshot,
-                    preservingRelations: result.remoteError != nil,
-                    token: token
-                ) else { return }
-                await projectRunService.updateProjects(snapshot.projects)
-                try Task.checkCancellation()
-                guard self?.applyWorkspaceSnapshot(snapshot, token: token) == true else { return }
-                self?.finishWorkspaceLoad(token, error: result.remoteError)
-            } catch is CancellationError {
-                self?.finishWorkspaceLoad(token)
-            } catch {
-                self?.finishWorkspaceLoad(token, error: error.localizedDescription)
+        workspaceLoad.load(ownerUserID: ownerUserID, accountGeneration: workspaceAccountGeneration) { [weak self] token in
+            guard let workspaceService else {
+                throw LocalConnectorCompanionResourceError.unavailable
             }
+            let registry = try await localProjectsService.registry()
+            try Task.checkCancellation()
+            let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: workspaceService, ownerUserID: ownerUserID)
+            // Publish the SQLite registry before asking the Connector actor for pairing
+            // metadata. Its network connection or reconnect work must never block the
+            // client-owned project list.
+            let local = try await loader.loadLocal(deviceID: nil)
+            try Task.checkCancellation()
+            // This first registry-only snapshot intentionally has no device metadata yet.
+            // Keep any values already resolved by project creation or a previous refresh so
+            // the UI does not briefly lose its directory/conversation while pairing loads.
+            guard let localSnapshot = self?.prepareLocalWorkspaceSnapshot(
+                local,
+                token: token
+            ) else { return }
+            await projectRunService.updateProjects(localSnapshot.projects)
+            try Task.checkCancellation()
+            guard self?.applyWorkspaceSnapshot(localSnapshot, token: token) == true else { return }
+            guard self?.workspaceLoadCanRefreshRemote(token) == true else { return }
+            let deviceID = try? await localProjectsService.deviceID(ownerUserID: ownerUserID)
+            try Task.checkCancellation()
+            guard self?.workspaceLoadAccepts(token) == true else { return }
+            // Never hide durable projects behind filesystem/grant repair. A stale or
+            // unavailable workspace can make path reauthorization slow, while the registry
+            // itself remains immediately useful for navigation and project management.
+            try? await localProjectsService.repairRootWorkspaceBindings(ownerUserID: ownerUserID)
+            try Task.checkCancellation()
+            guard self?.workspaceLoadAccepts(token) == true else { return }
+            let result = try await loader.refresh(deviceID: deviceID)
+            try Task.checkCancellation()
+            guard let snapshot = self?.prepareRemoteWorkspaceSnapshot(
+                result.snapshot,
+                preservingRelations: result.remoteError != nil,
+                token: token
+            ) else { return }
+            await projectRunService.updateProjects(snapshot.projects)
+            try Task.checkCancellation()
+            guard self?.applyWorkspaceSnapshot(snapshot, token: token) == true else { return }
+            self?.workspaceError = result.remoteError
+        } completion: { [weak self] result in
+            if case let .failure(error) = result, !(error is CancellationError) {
+                self?.workspaceError = error.localizedDescription
+            }
+            self?.isWorkspaceLoading = false
         }
     }
 
     private func workspaceLoadAccepts(_ token: WorkspaceLoadToken) -> Bool {
-        workspaceLoadState.accepts(
+        workspaceLoad.accepts(
             token,
             ownerUserID: authenticatedUserID,
             accountGeneration: workspaceAccountGeneration
@@ -133,16 +123,6 @@ extension AppModel {
         return true
     }
 
-    private func finishWorkspaceLoad(
-        _ token: WorkspaceLoadToken,
-        error: String? = nil
-    ) {
-        guard workspaceLoadAccepts(token), workspaceLoadState.finish(token) else { return }
-        workspaceError = error
-        isWorkspaceLoading = false
-        workspaceLoadTask = nil
-    }
-
     private func attachSelectedConversationIfNeeded() {
         // A valid selection does not emit a new Combine value. Attach a conversation that only
         // became available in the authoritative snapshot, without reactivating an unchanged
@@ -191,48 +171,26 @@ extension AppModel {
     }
 
     func refreshPluginApplications() {
-        guard let expectedOwnerUserID = authenticatedUserID else {
-            pluginApplicationsLoadState.reset()
-            pluginApplicationsLoadTask?.cancel()
-            pluginApplicationsLoadTask = nil
+        guard let owner = authenticatedUserID else {
+            pluginApplicationsLoad.stop()
             isPluginApplicationsLoading = false
             return
         }
-        pluginApplicationsLoadTask?.cancel()
-        let accountGeneration = workspaceAccountGeneration
-        let token = pluginApplicationsLoadState.begin(
-            ownerUserID: expectedOwnerUserID,
-            accountGeneration: accountGeneration
-        )
         isPluginApplicationsLoading = true
         pluginApplicationsError = nil
         let useCase = pluginApplicationListUseCase
-        pluginApplicationsLoadTask = Task { [weak self] in
-            let result: Result<[LocalConnectorPluginApplication], Error>
-            do {
-                result = .success(try await useCase.load())
-            } catch is CancellationError {
-                return
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.pluginApplicationsLoadState.accepts(
-                    token,
-                    ownerUserID: self.authenticatedUserID,
-                    accountGeneration: self.workspaceAccountGeneration
-                  ) else { return }
+        pluginApplicationsLoad.load(ownerUserID: owner, accountGeneration: workspaceAccountGeneration) { _ in
+            try await useCase.load()
+        } completion: { [weak self] result in
+            guard let self else { return }
+            isPluginApplicationsLoading = false
             switch result {
             case let .success(applications):
-                self.pluginApplications = applications
-                self.reconcilePluginApplicationSelection()
+                pluginApplications = applications
+                reconcilePluginApplicationSelection()
             case let .failure(error):
-                self.pluginApplicationsError = error.localizedDescription
+                if !(error is CancellationError) { pluginApplicationsError = error.localizedDescription }
             }
-            guard self.pluginApplicationsLoadState.finish(token) else { return }
-            self.isPluginApplicationsLoading = false
-            self.pluginApplicationsLoadTask = nil
         }
     }
 
@@ -265,53 +223,13 @@ extension AppModel {
     }
 
     func recoverLocalConnector(forceReconnect: Bool) {
-        localConnectorSleepPreparationGeneration &+= 1
-        localConnectorSleepPreparationTask?.cancel()
-        localConnectorSleepPreparationTask = nil
-        let now = Date()
-        let secondsSinceLastRecovery = lastLocalConnectorRecoveryDate.map {
-            now.timeIntervalSince($0)
-        }
-        let hasLiveTask = localConnectorRecoveryTask.map { !$0.isCancelled } ?? false
-        guard LocalConnectorRecoveryPolicy.shouldStart(
-            forceReconnect: forceReconnect,
-            hasLiveTask: hasLiveTask,
-            secondsSinceLastRecovery: secondsSinceLastRecovery
-        ) else { return }
-
-        localConnectorRecoveryTask?.cancel()
-        localConnectorRecoveryGeneration += 1
-        let generation = localConnectorRecoveryGeneration
-        lastLocalConnectorRecoveryDate = now
-        let service = localConnectorService
-        localConnectorRecoveryTask = Task { [weak self] in
-            await service.recoverGatewayConnection(forceReconnect: forceReconnect)
-            do {
-                try await Task.sleep(for: .milliseconds(500))
-            } catch {
-                guard self?.localConnectorRecoveryGeneration == generation else { return }
-                self?.localConnectorRecoveryTask = nil
-                return
-            }
-            guard !Task.isCancelled,
-                  self?.localConnectorRecoveryGeneration == generation else { return }
+        connectorLifecycle.recover(service: localConnectorService, forceReconnect: forceReconnect) { [weak self] in
             self?.localConnectorControl.refreshStatus()
-            self?.localConnectorRecoveryTask = nil
         }
     }
 
     func prepareLocalConnectorForSystemSleep() {
-        localConnectorSleepPreparationTask?.cancel()
-        localConnectorSleepPreparationGeneration &+= 1
-        let generation = localConnectorSleepPreparationGeneration
-        let service = localConnectorService
-        localConnectorSleepPreparationTask = Task { [weak self] in
-            await service.prepareForSystemSleep()
-            guard !Task.isCancelled,
-                  let self,
-                  localConnectorSleepPreparationGeneration == generation else { return }
-            localConnectorSleepPreparationTask = nil
-        }
+        connectorLifecycle.prepareForSleep(service: localConnectorService)
     }
 
 }

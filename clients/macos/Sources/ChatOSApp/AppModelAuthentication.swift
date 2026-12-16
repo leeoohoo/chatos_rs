@@ -22,26 +22,18 @@ extension AppModel {
         case let .authenticated(session):
             workspaceAccountGeneration += 1
             cancelAccountScopedBackgroundTasks()
-            if authenticatedUserID != session.user.id {
-                agentWorkspaceViewModels.removeAll()
-                workspaceConversations = []
-                workspaceContacts = []
-                workspaceProjects = []
-                contacts = []
-                projects = []
-                deactivateAllConversations()
-                projectConversation = nil
-                contactConversation = nil
+            if let previous = authenticatedUserID, previous != session.user.id {
+                stopLocalAgentHost()
+                clearAccountResources()
             }
             authenticatedUserID = session.user.id
+            hostLifecycle.bind(ownerUserID: session.user.id, accountGeneration: workspaceAccountGeneration)
+            restartTemporaryFileMaintenance(ownerUserID: session.user.id)
             // Authentication and Local Connector pairing can be restored in either order.
             // Always bootstrap the local control plane after the Host starts so a connector
             // status value emitted before `authenticatedUserID` was installed cannot leave
             // conversation settings permanently unconfigured.
-            startLocalAgentHost(
-                ownerUserID: session.user.id,
-                refreshControlPlaneAfterStart: true
-            )
+            startLocalAgentHost(ownerUserID: session.user.id)
             restartAgentHeartbeatCoordinator()
             restartAgentArtifactStorageCoordinator()
             mediaStudio.bindAccount(userID: session.user.id)
@@ -54,75 +46,46 @@ extension AppModel {
         case .signedOut:
             workspaceAccountGeneration += 1
             cancelAccountScopedBackgroundTasks()
-            agentHeartbeatTask?.cancel()
-            agentHeartbeatTask = nil
-            agentCommunicationTask?.cancel()
-            agentCommunicationTask = nil
-            agentExecutorRecoveryTask?.cancel()
-            agentExecutorRecoveryTask = nil
-            agentDirectProjectTaskRecovery?.cancel()
-            agentDirectProjectTaskRecovery = nil
-            agentArtifactStorageTask?.cancel()
-            agentArtifactStorageTask = nil
-            agentArtifactStorageOwnerUserID = nil
             authenticatedUserID = nil
-            localAgentBootstrapTask?.cancel()
-            localAgentBootstrapTask = nil
+            restartTemporaryFileMaintenance()
             stopLocalAgentHost()
-            languagePreferencesSaveTask?.cancel()
-            languagePreferencesSaveTask = nil
-            languagePreferencesSaveGeneration &+= 1
-            languagePreferencesLoadTask?.cancel()
-            languagePreferencesLoadTask = nil
-            languagePreferencesLoadGeneration &+= 1
-            isLanguagePreferencesLoading = false
-            isLanguagePreferencesSaving = false
-            languagePreferencesError = nil
             localConnectorControl.resetForSignedOut()
             mediaStudio.resetForSignedOut()
-            contacts = []
-            projects = []
-            workspaceProjects = []
-            workspaceContacts = []
-            workspaceConversations = []
-            remoteConnectionsLoadState.reset()
-            remoteConnections = []
-            isRemoteConnectionsLoading = false
-            remoteConnectionsError = nil
-            terminalWorkspace.closeAllTerminals()
-            remoteConnectionWorkspaceStore.removeAllWorkspaces()
-            pluginApplicationsLoadState.reset()
-            pluginApplications = []
-            isPluginApplicationsLoading = false
-            pluginApplicationsError = nil
-            agentWorkspaceViewModels.removeAll()
-            deactivateAllConversations()
-            projectConversation = nil
-            contactConversation = nil
+            clearAccountResources()
         case .restoring, .authenticating:
             break
         }
+    }
+
+    private func clearAccountResources() {
+        contacts = []
+        projects = []
+        workspaceProjects = []
+        workspaceContacts = []
+        workspaceConversations = []
+        remoteConnections = []
+        remoteConnectionsError = nil
+        terminalWorkspace.closeAllTerminals()
+        remoteConnectionWorkspaceStore.removeAllWorkspaces()
+        pluginApplications = []
+        pluginApplicationsError = nil
+        agentWorkspaceViewModels.removeAll()
+        conversations.deactivateAll()
+        projectConversation = nil
+        contactConversation = nil
+    }
+
+    func restartTemporaryFileMaintenance(ownerUserID: String? = nil) {
+        temporaryFileCoordinator.restart(ownerUserID: ownerUserID, projects: localProjectsService)
     }
 
     func prepareForApplicationTermination() {
         machineResourcePressureMonitor.stop()
         Task { await machineConcurrencyAllocator.stop() }
         cancelAccountScopedBackgroundTasks()
-        languagePreferencesLoadTask?.cancel()
-        languagePreferencesLoadTask = nil
-        languagePreferencesSaveTask?.cancel()
-        languagePreferencesSaveTask = nil
-        agentArtifactStorageTask?.cancel()
-        agentArtifactStorageOwnerUserID = nil
-        localConnectorRecoveryTask?.cancel()
-        localConnectorRecoveryTask = nil
-        localAgentBootstrapTask?.cancel()
-        localAgentBootstrapTask = nil
-        localAgentCrashRecoveryTask?.cancel()
-        localAgentCrashRecoveryTask = nil
-        localAgentHostRecoveryState.reset()
+        temporaryFileCoordinator.stop()
         stopLocalAgentHost()
-        deactivateAllConversations()
+        conversations.deactivateAll()
         stopVisualSessionMonitoring()
         globalUtilityCoordinator.stop()
         localConnectorService.terminatePluginApplicationsForHostExit()
@@ -130,39 +93,16 @@ extension AppModel {
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
     }
 
-    private func startLocalAgentHost(
-        ownerUserID: String,
-        refreshControlPlaneAfterStart: Bool = false
-    ) {
-        // Authentication restoration, wake recovery and request-driven recovery can all arrive
-        // while the same account is still launching. Cancelling that task used to abandon the
-        // caller while the detached Host was copying a multi-gigabyte migration backup, then
-        // immediately launch a competing Host. Let the existing same-owner launch finish.
-        if localAgentHostLifecycleTask != nil,
-           localAgentRuntimeState.ownerUserID == ownerUserID {
-            return
-        }
-        if localAgentHostRecoveryState.activeRestart != nil {
-            localAgentCrashRecoveryTask?.cancel()
-            localAgentCrashRecoveryTask = nil
-            localAgentHostRecoveryState.cancelRestart()
-        }
-        localAgentHostLifecycleTask?.cancel()
-        localAgentHostLifecycleGeneration &+= 1
-        let generation = localAgentHostLifecycleGeneration
+    private func startLocalAgentHost(ownerUserID: String) {
+        guard let generation = hostLifecycle.beginLaunch(ownerUserID: ownerUserID) else { return }
         localAgentRuntimeState.beginLaunch(
             ownerUserID: ownerUserID,
             generation: generation
         )
         localAgentWorkspaceOwnerUserID = nil
-        localAgentServicesOwnerUserID = nil
-        localAgentControlPlaneOwnerUserID = nil
-        localAgentControlPlaneBootstrapState.reset()
-        localAgentBootstrapTask?.cancel()
-        localAgentBootstrapTask = nil
         localAgentHostError = nil
         workspaceError = nil
-        conversationCache.values.forEach {
+        conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeUnavailable()
         }
         guard let localAgentHost else {
@@ -174,7 +114,6 @@ extension AppModel {
             )
             return
         }
-        let pendingShutdown = localAgentHostShutdownTask
         let serviceConfigurationFactory = makeLocalAgentServiceConfigurationFactory()
         let launchPort = AppLocalAgentHostLaunchAdapter(
             host: localAgentHost,
@@ -187,36 +126,21 @@ extension AppModel {
             notepadService: notepadService,
             remoteConnectionMetadataService: remoteConnectionMetadataService,
             isCurrent: { [weak self] in
-                !Task.isCancelled && self?.localAgentLifecycleAccepts(
-                    ownerUserID: ownerUserID,
-                    generation: generation
-                ) == true
+                !Task.isCancelled && self?.hostLifecycle.accepts(ownerUserID, generation: generation) == true
             }
         )
         let launchUseCase = LocalAgentHostLaunchUseCase()
-        localAgentHostLifecycleTask = Task { [weak self] in
-            defer {
-                if self?.localAgentHostLifecycleGeneration == generation {
-                    self?.localAgentHostLifecycleTask = nil
-                }
-            }
+        hostLifecycle.launch(generation: generation) { [weak self] in
             do {
-                await pendingShutdown?.value
                 try await launchUseCase.execute(
                     ownerUserID: ownerUserID,
                     port: launchPort,
                     isCurrent: { [weak self] in
-                        !Task.isCancelled && self?.localAgentLifecycleAccepts(
-                            ownerUserID: ownerUserID,
-                            generation: generation
-                        ) == true
+                        !Task.isCancelled && self?.hostLifecycle.accepts(ownerUserID, generation: generation) == true
                     },
                     onTransition: { [weak self] transition in
                         guard let self,
-                              localAgentLifecycleAccepts(
-                                  ownerUserID: ownerUserID,
-                                  generation: generation
-                              ) else { throw CancellationError() }
+                              hostLifecycle.accepts(ownerUserID, generation: generation) else { throw CancellationError() }
                         switch transition {
                         case .handshaking:
                             localAgentRuntimeState.beginHandshake(
@@ -238,285 +162,143 @@ extension AppModel {
                         }
                     }
                 )
+                guard self?.hostLifecycle.accepts(ownerUserID, generation: generation) == true else { return }
                 self?.refreshWorkspace()
                 self?.refreshRemoteConnections()
-                if refreshControlPlaneAfterStart {
-                    self?.refreshLocalAgentControlPlane(ownerUserID: ownerUserID)
-                }
+                self?.refreshLocalAgentControlPlane(ownerUserID: ownerUserID)
             } catch is CancellationError {
-                guard self?.localAgentHostLifecycleGeneration == generation else { return }
+                guard self?.hostLifecycle.generation == generation else { return }
                 await localAgentHost.stop()
             } catch {
                 guard self?.authenticatedUserID == ownerUserID,
-                      self?.localAgentHostLifecycleGeneration == generation else { return }
+                      self?.hostLifecycle.generation == generation else { return }
                 self?.localAgentHostError = error.localizedDescription
                 self?.localAgentRuntimeState.becomeDegraded(
                     ownerUserID: ownerUserID,
                     generation: generation,
                     errorMessage: error.localizedDescription
                 )
-                if refreshControlPlaneAfterStart {
-                    self?.recoverLocalAgentHostAfterUnexpectedExit()
-                }
+                self?.recoverLocalAgentHostAfterUnexpectedExit()
             }
         }
     }
 
     func recoverLocalAgentHostAfterSystemWake() {
         guard let ownerUserID = authenticatedUserID else { return }
-        // A delayed crash retry scheduled before sleep must not restart the freshly recovered
-        // process a second time after wake.
-        localAgentCrashRecoveryTask?.cancel()
-        localAgentCrashRecoveryTask = nil
-        localAgentHostRecoveryState.resetRestarts()
-        // A child process or its stdio pipes may not survive system sleep even
-        // though the SwiftUI application does. Re-run the complete bootstrap so
-        // credentials are sourced again instead of being retained in memory.
-        startLocalAgentHost(
-            ownerUserID: ownerUserID,
-            refreshControlPlaneAfterStart: true
-        )
+        hostLifecycle.resetRestarts()
+        startLocalAgentHost(ownerUserID: ownerUserID)
     }
 
     func recoverLocalAgentHostIfNeeded() {
-        guard localAgentHostHealthCheckTask == nil,
-              localAgentHostLifecycleTask == nil,
-              let ownerUserID = authenticatedUserID,
-              let host = localAgentHost as? NativeLocalAgentHostLifecycle else { return }
-        let token = localAgentHostRecoveryState.beginHealthCheck(
-            ownerUserID: ownerUserID,
-            accountGeneration: workspaceAccountGeneration,
-            lifecycleGeneration: localAgentHostLifecycleGeneration
-        )
-        localAgentHostHealthCheckTask = Task { [weak self] in
-            defer {
-                if self?.localAgentHostRecoveryState.finishHealthCheck(token) == true {
-                    self?.localAgentHostHealthCheckTask = nil
-                }
-            }
-            let isRunning = await host.isRunning
-            guard !Task.isCancelled,
-                  let self,
-                  localAgentHostRecoveryState.acceptsHealthCheck(
-                      token,
-                      ownerUserID: authenticatedUserID,
-                      accountGeneration: workspaceAccountGeneration,
-                      lifecycleGeneration: localAgentHostLifecycleGeneration
-                  ),
-                  localAgentHostLifecycleTask == nil else { return }
-            if !isRunning {
-                localAgentCrashRecoveryTask?.cancel()
-                localAgentCrashRecoveryTask = nil
-                localAgentHostRecoveryState.resetRestarts()
-                startLocalAgentHost(
-                    ownerUserID: ownerUserID,
-                    refreshControlPlaneAfterStart: true
-                )
-            }
+        guard let host = localAgentHost as? NativeLocalAgentHostLifecycle else { return }
+        hostLifecycle.checkHealth(probe: { await host.isRunning }) { [weak self] owner in
+            self?.startLocalAgentHost(ownerUserID: owner)
         }
     }
 
     private func cancelAccountScopedBackgroundTasks() {
-        workspaceLoadState.reset()
-        workspaceLoadTask?.cancel()
-        workspaceLoadTask = nil
+        workspaceLoad.stop()
         isWorkspaceLoading = false
-        remoteConnectionsLoadState.reset()
-        remoteConnectionsLoadTask?.cancel()
-        remoteConnectionsLoadTask = nil
+        remoteConnectionsLoad.stop()
         isRemoteConnectionsLoading = false
-        pluginApplicationsLoadState.reset()
-        pluginApplicationsLoadTask?.cancel()
-        pluginApplicationsLoadTask = nil
+        pluginApplicationsLoad.stop()
         isPluginApplicationsLoading = false
-        localAgentControlPlaneBootstrapState.reset()
-        localAgentBootstrapTask?.cancel()
-        localAgentBootstrapTask = nil
-        localConnectorSleepPreparationGeneration &+= 1
-        localConnectorSleepPreparationTask?.cancel()
-        localConnectorSleepPreparationTask = nil
+        connectorLifecycle.stop()
         prepareProjectConversationUseCase?.cancelAll()
         projectConversationPreparationState.reset()
-        projectConversationPreparationTasks.values.forEach { $0.cancel() }
-        projectConversationPreparationTasks.removeAll()
-        localAgentHostRecoveryState.cancelHealthCheck()
-        localAgentHostHealthCheckTask?.cancel()
-        localAgentHostHealthCheckTask = nil
-        agentRuntimeCoordinatorGeneration &+= 1
-        agentHeartbeatTask?.cancel()
-        agentHeartbeatTask = nil
-        agentCommunicationTask?.cancel()
-        agentCommunicationTask = nil
-        agentExecutorRecoveryTask?.cancel()
-        agentExecutorRecoveryTask = nil
-        agentDirectProjectTaskRecovery?.cancel()
-        agentDirectProjectTaskRecovery = nil
+        conversations.cancelPreparations()
+        languagePreferencesCoordinator.stop()
+        isLanguagePreferencesLoading = false
+        isLanguagePreferencesSaving = false
+        languagePreferencesError = nil
+        agentRuntimeCoordinator.stop()
+        artifactStorageCoordinator.stop()
     }
 
     func recoverLocalAgentHostAfterUnexpectedExit() {
-        guard localAgentCrashRecoveryTask == nil,
-              let ownerUserID = authenticatedUserID else {
-            if localAgentHostRecoveryState.hasExhaustedRestarts {
-                localAgentHostError = NSLocalizedString("任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。", comment: "Local task service failed to recover")
-                localAgentRuntimeState.becomeDegraded(
-                    ownerUserID: authenticatedUserID,
-                    generation: localAgentHostLifecycleGeneration,
-                    errorMessage: localAgentHostError ?? "Local Agent Host recovery failed."
-                )
-            }
-            return
+        let result = hostLifecycle.scheduleRestart { [weak self] owner in
+            self?.startLocalAgentHost(ownerUserID: owner)
         }
-        guard let plan = localAgentHostRecoveryState.scheduleRestart(
-            ownerUserID: ownerUserID,
-            accountGeneration: workspaceAccountGeneration,
-            lifecycleGeneration: localAgentHostLifecycleGeneration
-        ) else {
-            if localAgentHostRecoveryState.hasExhaustedRestarts {
-                localAgentHostError = NSLocalizedString("任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。", comment: "Local task service failed to recover")
-                localAgentRuntimeState.becomeDegraded(
-                    ownerUserID: authenticatedUserID,
-                    generation: localAgentHostLifecycleGeneration,
-                    errorMessage: localAgentHostError ?? "Local Agent Host recovery failed."
-                )
-            }
+        switch result {
+        case .ignored:
             return
-        }
-        localAgentRuntimeState.scheduleRestart(
-            ownerUserID: ownerUserID,
-            generation: localAgentHostLifecycleGeneration,
-            attempt: plan.token.attempt,
-            errorMessage: localAgentHostError
-        )
-        localAgentCrashRecoveryTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: plan.delay)
-            } catch {
-                return
-            }
-            guard let self,
-                  localAgentHostRecoveryState.acceptsRestart(
-                      plan.token,
-                      ownerUserID: authenticatedUserID,
-                      accountGeneration: workspaceAccountGeneration,
-                      lifecycleGeneration: localAgentHostLifecycleGeneration
-                  ),
-                  localAgentHostRecoveryState.finishRestart(plan.token) else { return }
-            localAgentCrashRecoveryTask = nil
-            startLocalAgentHost(
-                ownerUserID: ownerUserID,
-                refreshControlPlaneAfterStart: true
+        case .exhausted:
+            let message = NSLocalizedString("任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。", comment: "Local task service failed to recover")
+            localAgentHostError = message
+            localAgentRuntimeState.becomeDegraded(
+                ownerUserID: authenticatedUserID, generation: hostLifecycle.generation, errorMessage: message
+            )
+        case .scheduled(let attempt):
+            guard let authenticatedUserID else { return }
+            localAgentRuntimeState.scheduleRestart(
+                ownerUserID: authenticatedUserID, generation: hostLifecycle.generation,
+                attempt: attempt, errorMessage: localAgentHostError
             )
         }
     }
 
     private func stopLocalAgentHost() {
-        localAgentCrashRecoveryTask?.cancel()
-        localAgentCrashRecoveryTask = nil
-        localAgentHostRecoveryState.reset()
-        localAgentHostLifecycleGeneration &+= 1
-        localAgentRuntimeState.stop(generation: localAgentHostLifecycleGeneration)
-        localAgentHostLifecycleTask?.cancel()
-        localAgentHostLifecycleTask = nil
+        let port = localAgentHost.map { host in
+            NativeLocalAgentServiceShutdownAdapter(
+                commandService: commandService,
+                petActivityService: petActivityService,
+                messageTaskGraphService: messageTaskGraphService,
+                askUserPromptService: askUserPromptService,
+                turnProcessService: turnProcessService,
+                runtimeSettingsService: runtimeSettingsService,
+                platformToolWorker: platformToolWorker,
+                workspaceService: workspaceService,
+                projectConversationService: projectConversationService,
+                notepadService: notepadService,
+                remoteConnectionMetadataService: remoteConnectionMetadataService,
+                host: host,
+                teamExecutor: localAgentTeamExecutor
+            )
+        }
+        hostLifecycle.stop {
+            if let port { await LocalAgentServiceShutdownUseCase().execute(port: port) }
+        }
+        localAgentRuntimeState.stop(generation: hostLifecycle.generation)
         localAgentHostError = nil
         localAgentWorkspaceOwnerUserID = nil
-        localAgentServicesOwnerUserID = nil
-        localAgentControlPlaneOwnerUserID = nil
-        localAgentControlPlaneBootstrapState.reset()
-        localAgentBootstrapTask?.cancel()
-        localAgentBootstrapTask = nil
         workspaceError = nil
-        conversationCache.values.forEach {
+        conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeUnavailable()
-        }
-        guard let localAgentHost else { return }
-        let shutdownPort = NativeLocalAgentServiceShutdownAdapter(
-            commandService: commandService,
-            petActivityService: petActivityService,
-            messageTaskGraphService: messageTaskGraphService,
-            askUserPromptService: askUserPromptService,
-            turnProcessService: turnProcessService,
-            runtimeSettingsService: runtimeSettingsService,
-            platformToolWorker: platformToolWorker,
-            workspaceService: workspaceService,
-            projectConversationService: projectConversationService,
-            notepadService: notepadService,
-            remoteConnectionMetadataService: remoteConnectionMetadataService,
-            host: localAgentHost,
-            teamExecutor: localAgentTeamExecutor
-        )
-        let shutdownUseCase = LocalAgentServiceShutdownUseCase()
-        let previousShutdown = localAgentHostShutdownTask
-        localAgentHostShutdownGeneration &+= 1
-        let shutdownGeneration = localAgentHostShutdownGeneration
-        localAgentHostShutdownTask = Task { [weak self] in
-            await previousShutdown?.value
-            await shutdownUseCase.execute(port: shutdownPort)
-            guard let self,
-                  localAgentHostShutdownGeneration == shutdownGeneration else { return }
-            localAgentHostShutdownTask = nil
         }
     }
 
     func refreshLocalAgentControlPlane(ownerUserID: String, force: Bool = false) {
-        if force {
-            localAgentControlPlaneOwnerUserID = nil
-            localAgentControlPlaneBootstrapState.reset()
-            localAgentBootstrapTask?.cancel()
-            localAgentBootstrapTask = nil
-        }
-        guard localAgentControlPlaneOwnerUserID != ownerUserID,
-              localAgentControlPlaneBootstrapState.activeToken?.ownerUserID != ownerUserID else { return }
-        localAgentBootstrapTask?.cancel()
-        localAgentControlPlaneBootstrapState.reset()
         guard let host = localAgentHost as? NativeLocalAgentHostLifecycle else { return }
-        let expectedLifecycleGeneration = localAgentHostLifecycleGeneration
-        let token = localAgentControlPlaneBootstrapState.begin(
-            ownerUserID: ownerUserID,
-            accountGeneration: workspaceAccountGeneration,
-            lifecycleGeneration: expectedLifecycleGeneration
-        )
-        let serviceConfigurationFactory = makeLocalAgentServiceConfigurationFactory()
-        let bootstrapPort = AppLocalAgentControlPlaneBootstrapAdapter(
-            host: host,
-            apiClient: apiClient,
-            localConnectorService: localConnectorService,
-            serviceConfigurationFactory: serviceConfigurationFactory,
-            isCurrent: { [weak self] in
-                !Task.isCancelled
-                    && self?.localAgentControlPlaneBootstrapAccepts(token) == true
-            },
-            shouldStopInvalidatedHost: { [weak self] in
-                self?.localAgentHostLifecycleGeneration == expectedLifecycleGeneration
-            }
-        )
-        let bootstrapUseCase = LocalAgentControlPlaneBootstrapUseCase()
-        localAgentBootstrapTask = Task { [weak self] in
-            do {
-                try await bootstrapUseCase.execute(
-                    ownerUserID: ownerUserID,
-                    port: bootstrapPort,
-                    isCurrent: { [weak self] in
-                        !Task.isCancelled
-                            && self?.localAgentControlPlaneBootstrapAccepts(token) == true
-                    }
-                )
-                guard self?.completeLocalAgentControlPlaneBootstrap(token) == true else { return }
-            } catch is CancellationError {
-                self?.finishCancelledLocalAgentControlPlaneBootstrap(token)
-            } catch {
-                guard !Task.isCancelled,
-                      self?.localAgentControlPlaneBootstrapAccepts(token) == true else { return }
-                self?.failLocalAgentControlPlaneBootstrap(token, error: error)
+        let factory = makeLocalAgentServiceConfigurationFactory()
+        hostLifecycle.configure(ownerUserID: ownerUserID, force: force) {
+            [weak hostLifecycle, apiClient, localConnectorService] token in
+            let isCurrent = { !Task.isCancelled && hostLifecycle?.accepts(token) == true }
+            let port = AppLocalAgentControlPlaneBootstrapAdapter(
+                host: host, apiClient: apiClient, localConnectorService: localConnectorService,
+                serviceConfigurationFactory: factory, isCurrent: isCurrent,
+                shouldStopInvalidatedHost: {
+                    hostLifecycle?.accepts(token) == true
+                }
+            )
+            try await LocalAgentControlPlaneBootstrapUseCase().execute(
+                ownerUserID: ownerUserID, port: port, isCurrent: isCurrent
+            )
+        } completion: { [weak self] token, error in
+            guard let self else { return }
+            if let error {
+                localAgentHostError = error.localizedDescription
+                if !localAgentRuntimeState.isReady(for: token.ownerUserID) {
+                    localAgentRuntimeState.becomeDegraded(
+                        ownerUserID: token.ownerUserID, generation: token.lifecycleGeneration,
+                        errorMessage: error.localizedDescription
+                    )
+                }
+            } else if applyConfiguredLocalAgentServices(
+                ownerUserID: token.ownerUserID, lifecycleGeneration: token.lifecycleGeneration
+            ) {
+                localAgentHostError = nil
             }
         }
-    }
-
-    private func localAgentLifecycleAccepts(
-        ownerUserID: String,
-        generation: UInt64
-    ) -> Bool {
-        authenticatedUserID == ownerUserID
-            && localAgentHostLifecycleGeneration == generation
     }
 
     private func makeLocalAgentServiceConfigurationFactory() -> NativeLocalAgentServiceConfigurationFactory {
@@ -533,171 +315,52 @@ extension AppModel {
         )
     }
 
-    private func localAgentControlPlaneBootstrapAccepts(
-        _ token: LocalAgentControlPlaneBootstrapToken
-    ) -> Bool {
-        localAgentControlPlaneBootstrapState.accepts(
-            token,
-            ownerUserID: authenticatedUserID,
-            accountGeneration: workspaceAccountGeneration,
-            lifecycleGeneration: localAgentHostLifecycleGeneration
-        )
-    }
-
     @discardableResult
     private func applyConfiguredLocalAgentServices(
         ownerUserID: String,
         lifecycleGeneration: UInt64
     ) -> Bool {
         guard !Task.isCancelled,
-              localAgentLifecycleAccepts(
-                  ownerUserID: ownerUserID,
-                  generation: lifecycleGeneration
-              ) else { return false }
-        localAgentServicesOwnerUserID = ownerUserID
+              hostLifecycle.accepts(ownerUserID, generation: lifecycleGeneration) else { return false }
         localAgentRuntimeState.becomeReady(
             ownerUserID: ownerUserID,
             generation: lifecycleGeneration
         )
-        conversationCache.values.forEach {
+        conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeReady()
         }
         return true
     }
 
-    private func completeLocalAgentControlPlaneBootstrap(
-        _ token: LocalAgentControlPlaneBootstrapToken
-    ) -> Bool {
-        guard localAgentControlPlaneBootstrapAccepts(token),
-              applyConfiguredLocalAgentServices(
-                  ownerUserID: token.ownerUserID,
-                  lifecycleGeneration: token.lifecycleGeneration
-              ),
-              localAgentControlPlaneBootstrapState.finish(token) else { return false }
-        localAgentControlPlaneOwnerUserID = token.ownerUserID
-        localAgentCrashRecoveryTask?.cancel()
-        localAgentCrashRecoveryTask = nil
-        localAgentHostRecoveryState.resetRestarts()
-        localAgentHostError = nil
-        localAgentBootstrapTask = nil
-        return true
-    }
-
-    private func finishCancelledLocalAgentControlPlaneBootstrap(
-        _ token: LocalAgentControlPlaneBootstrapToken
-    ) {
-        guard localAgentControlPlaneBootstrapAccepts(token),
-              localAgentControlPlaneBootstrapState.finish(token) else { return }
-        localAgentBootstrapTask = nil
-    }
-
-    private func failLocalAgentControlPlaneBootstrap(
-        _ token: LocalAgentControlPlaneBootstrapToken,
-        error: Error
-    ) {
-        guard localAgentControlPlaneBootstrapAccepts(token),
-              localAgentControlPlaneBootstrapState.finish(token) else { return }
-        localAgentBootstrapTask = nil
-        localAgentHostError = error.localizedDescription
-        if !localAgentRuntimeState.isReady(for: token.ownerUserID) {
-            localAgentRuntimeState.becomeDegraded(
-                ownerUserID: token.ownerUserID,
-                generation: token.lifecycleGeneration,
-                errorMessage: error.localizedDescription
-            )
-        }
-    }
-
-    private func deactivateAllConversations() {
-        conversationCache.values.forEach { $0.deactivate() }
-        conversationCache.removeAll()
-        conversationCacheRecency.removeAll()
-    }
-
     func loadLanguagePreferences() {
-        guard let expectedUserID = authenticatedUserID else { return }
-        languagePreferencesLoadTask?.cancel()
-        languagePreferencesLoadGeneration &+= 1
-        let generation = languagePreferencesLoadGeneration
-        let accountGeneration = workspaceAccountGeneration
-        isLanguagePreferencesLoading = true
-        languagePreferencesError = nil
-        let service = userLanguagePreferencesService
-        languagePreferencesLoadTask = Task { [weak self] in
-            do {
-                let preferences = try await service.fetch(userID: expectedUserID)
-                try Task.checkCancellation()
-                guard let self,
-                      authenticatedUserID == expectedUserID,
-                      workspaceAccountGeneration == accountGeneration,
-                      languagePreferencesLoadGeneration == generation else { return }
-                applyLanguagePreferences(preferences)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard let self,
-                      authenticatedUserID == expectedUserID,
-                      workspaceAccountGeneration == accountGeneration,
-                      languagePreferencesLoadGeneration == generation else { return }
-                languagePreferencesError = error.localizedDescription
-            }
-            guard let self,
-                  authenticatedUserID == expectedUserID,
-                  workspaceAccountGeneration == accountGeneration,
-                  languagePreferencesLoadGeneration == generation else { return }
-            isLanguagePreferencesLoading = false
-            languagePreferencesLoadTask = nil
-        }
+        guard let authenticatedUserID else { return }
+        updateLanguagePreferences(owner: authenticatedUserID, edit: nil)
     }
 
     func languagePreferenceDidChange() {
         persistLanguagePreferencesLocally()
-        guard !isApplyingLanguagePreferences,
-              let authenticatedUserID else { return }
-
-        languagePreferencesSaveTask?.cancel()
-        languagePreferencesSaveGeneration &+= 1
-        let generation = languagePreferencesSaveGeneration
-        let accountGeneration = workspaceAccountGeneration
-        let preferences = UserLanguagePreferences(
+        guard !isApplyingLanguagePreferences, let authenticatedUserID else { return }
+        updateLanguagePreferences(owner: authenticatedUserID, edit: UserLanguagePreferences(
             interfaceLanguage: interfaceLanguage,
             internalContextLanguage: contextLanguage
-        )
-        let service = userLanguagePreferencesService
-        languagePreferencesSaveTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled,
-                      let self,
-                      self.authenticatedUserID == authenticatedUserID,
-                      workspaceAccountGeneration == accountGeneration,
-                      languagePreferencesSaveGeneration == generation else { return }
-                isLanguagePreferencesSaving = true
-                languagePreferencesError = nil
-                let saved = try await service.update(
-                    userID: authenticatedUserID,
-                    preferences: preferences
-                )
-                try Task.checkCancellation()
-                guard self.authenticatedUserID == authenticatedUserID,
-                      workspaceAccountGeneration == accountGeneration,
-                      languagePreferencesSaveGeneration == generation else { return }
-                applyLanguagePreferences(saved)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard let self,
-                      self.authenticatedUserID == authenticatedUserID,
-                      workspaceAccountGeneration == accountGeneration,
-                      languagePreferencesSaveGeneration == generation else { return }
-                languagePreferencesError = error.localizedDescription
+        ))
+    }
+
+    private func updateLanguagePreferences(owner: String, edit: UserLanguagePreferences?) {
+        let account = workspaceAccountGeneration
+        languagePreferencesCoordinator.perform(owner: owner, edit: edit) { [weak self] state in
+            guard let self, workspaceAccountGeneration == account, authenticatedUserID == owner else { return }
+            isLanguagePreferencesLoading = state == .loading
+            isLanguagePreferencesSaving = state == .saving
+            languagePreferencesError = nil
+            switch state {
+            case .loaded(let preferences):
+                applyLanguagePreferences(preferences)
+            case .failed(let message):
+                languagePreferencesError = message
+            case .loading, .debouncing, .saving, .idle:
+                break
             }
-            guard let self,
-                  self.authenticatedUserID == authenticatedUserID,
-                  workspaceAccountGeneration == accountGeneration,
-                  languagePreferencesSaveGeneration == generation else { return }
-            isLanguagePreferencesSaving = false
-            languagePreferencesSaveTask = nil
         }
     }
 
