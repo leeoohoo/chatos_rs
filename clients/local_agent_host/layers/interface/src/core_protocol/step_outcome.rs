@@ -51,8 +51,8 @@ pub enum LocalAgentStepOutcome {
 pub enum SavedModelStep {
     Response(Value),
     ToolHooksPending(Value),
+    #[serde(alias = "completion_hook_pending")]
     Outcome(LocalAgentStepOutcome),
-    CompletionHookPending(LocalAgentStepOutcome),
     ReadyToCommit(LocalAgentStepOutcome),
 }
 

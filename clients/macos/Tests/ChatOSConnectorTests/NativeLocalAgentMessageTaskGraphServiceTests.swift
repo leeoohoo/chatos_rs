@@ -146,11 +146,11 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
         ))
         let totalRunRequests = await host.totalRunRequests()
         XCTAssertEqual(totalRunRequests, 2,
-                       "Terminal Tasks without a Run must cache the empty lookup across polls")
+                       "Look up the two linked Runs once and skip the unstarted dependent")
     }
 
-    func testTransientRunLookupFailureIsRetriedBeforeCachingAnEmptyResult() async throws {
-        let host = BlockedDependencyTaskHostStub(failFirstMissingRunRequest: true)
+    func testTransientLinkedRunLookupRetriesBeforeCachingTheResult() async throws {
+        let host = BlockedDependencyTaskHostStub(failFirstLinkedRunRequest: true)
         let service = NativeLocalAgentMessageTaskGraphService(host: host)
         await service.configure(ownerUserID: "user-1")
         let lookup = MessageTaskLookup(
@@ -165,7 +165,7 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
 
         let totalRunRequests = await host.totalRunRequests()
         XCTAssertEqual(totalRunRequests, 3,
-                       "A failed lookup must retry once; only a successful empty response is cached")
+                       "A failed lookup retries, then the returned Run is cached")
     }
 
     func testEmbeddedLatestRunsRemoveTaskGraphNPlusOneRequests() async throws {
@@ -411,6 +411,17 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
     }
 
     func testProcessLogHonorsReplaceClearAndSuccessfulInvocationsOnly() throws {
+        let inspection: [String: Any] = [
+            "cursor": 6,
+            "event_id": "event-6",
+            "run_id": "run-task-2",
+            "event_type": "tool_batch_completed",
+            "payload": ["invocations": [[
+                "tool_name": "process_wait", "status": "succeeded",
+                "terminal_inspection": "checkpoint",
+            ]]],
+            "created_at_unix_ms": 6,
+        ]
         let events = try JSONDecoder().decode(
             [LocalAgentEventRecord].self,
             from: JSONSerialization.data(withJSONObject: [
@@ -424,12 +435,16 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
                 ),
                 processEvent(cursor: 4, operation: "clear", content: NSNull()),
                 processEvent(cursor: 5, operation: "append", content: "final milestone"),
+                inspection,
+                processEvent(cursor: 7, operation: "replace", content: "continued verification"),
             ])
         )
 
         let log = NativeLocalAgentMessageTaskGraphService.processLog(from: events)
 
-        XCTAssertTrue(log?.contains("final milestone") == true)
+        XCTAssertTrue(log?.contains("continued verification") == true)
+        XCTAssertTrue(log?.contains("终端状态已交回 Agent") == true)
+        XCTAssertFalse(log?.contains("final milestone") == true)
         XCTAssertFalse(log?.contains("first") == true)
         XCTAssertFalse(log?.contains("replacement") == true)
         XCTAssertFalse(log?.contains("failed entry") == true)
@@ -610,17 +625,17 @@ private actor BlockedDependencyTaskHostStub: LocalAgentHostClientServicing {
     private var activeRunRequests = 0
     private var maximumRunRequests = 0
     private var runRequests = 0
-    private let failFirstMissingRunRequest: Bool
+    private let failFirstLinkedRunRequest: Bool
     private let embedLatestRuns: Bool
     private let embedActiveRuns: Bool
-    private var didFailMissingRunRequest = false
+    private var didFailLinkedRunRequest = false
 
     init(
-        failFirstMissingRunRequest: Bool = false,
+        failFirstLinkedRunRequest: Bool = false,
         embedLatestRuns: Bool = false,
         embedActiveRuns: Bool = false
     ) {
-        self.failFirstMissingRunRequest = failFirstMissingRunRequest
+        self.failFirstLinkedRunRequest = failFirstLinkedRunRequest
         self.embedLatestRuns = embedLatestRuns
         self.embedActiveRuns = embedActiveRuns
     }
@@ -643,7 +658,7 @@ private actor BlockedDependencyTaskHostStub: LocalAgentHostClientServicing {
                         node(
                             task(id: "task-1", status: embedActiveRuns ? "running" : "succeeded"),
                             latestRun: embedActiveRuns
-                                ? activeRun(taskID: "task-1") : blockedRun(),
+                                ? activeRun(taskID: "task-1") : terminalRun(taskID: "task-1"),
                             depth: 0,
                             root: true
                         ),
@@ -653,6 +668,12 @@ private actor BlockedDependencyTaskHostStub: LocalAgentHostClientServicing {
                                 ? activeRun(taskID: "task-2") : nil,
                             depth: 1,
                             root: false
+                        ),
+                        node(
+                            task(id: "task-3", status: "succeeded"),
+                            latestRun: terminalRun(taskID: "task-3"),
+                            depth: 0,
+                            root: true
                         ),
                     ],
                     "edges": [[
@@ -665,22 +686,22 @@ private actor BlockedDependencyTaskHostStub: LocalAgentHostClientServicing {
                     "source_user_message_id": "message-1",
                 ],
             ])
-        case "get_task_runs":
+        case "get_run":
             runRequests += 1
             activeRunRequests += 1
             maximumRunRequests = max(maximumRunRequests, activeRunRequests)
             try await Task.sleep(for: .milliseconds(30))
             activeRunRequests -= 1
-            let taskID = object?["task_id"] as? String ?? ""
-            if taskID == "task-2", failFirstMissingRunRequest, !didFailMissingRunRequest {
-                didFailMissingRunRequest = true
+            let runID = object?["run_id"] as? String ?? ""
+            if runID == "run-task-3", failFirstLinkedRunRequest, !didFailLinkedRunRequest {
+                didFailLinkedRunRequest = true
                 throw URLError(.networkConnectionLost)
             }
-            return try json([
-                "type": "task_runs",
-                "task_id": taskID,
-                "runs": taskID == "task-1" ? [blockedRun()] : [],
-            ])
+            switch runID {
+            case "run-task-1": return try json(["type": "run", "run": terminalRun(taskID: "task-1")])
+            case "run-task-3": return try json(["type": "run", "run": terminalRun(taskID: "task-3")])
+            default: throw CocoaError(.featureUnsupported)
+            }
         default:
             throw CocoaError(.featureUnsupported)
         }
@@ -715,19 +736,20 @@ private actor BlockedDependencyTaskHostStub: LocalAgentHostClientServicing {
             "model_config_ref": "model-1",
             "input": ["objective": "Ship the plan"],
             "status": status,
-            "active_run_id": NSNull(),
+            "active_run_id": status == "running" ? "run-\(id)" : NSNull(),
+            "terminal_run_id": status == "succeeded" ? "run-\(id)" : NSNull(),
             "version": 1,
             "created_at_unix_ms": 1,
             "updated_at_unix_ms": 2,
         ]
     }
 
-    private func blockedRun() -> [String: Any] {
+    private func terminalRun(taskID: String) -> [String: Any] {
         [
-            "run_id": "run-task-1",
+            "run_id": "run-\(taskID)",
             "owner_user_id": "user-1",
             "owner_entity_type": "task",
-            "owner_entity_id": "task-1",
+            "owner_entity_id": taskID,
             "profile_key": "task_execution",
             "capability_policy_revision": "policy-1",
             "input": [:],

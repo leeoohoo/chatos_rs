@@ -64,7 +64,7 @@ pub(super) fn classify_error(error: &str) -> &'static str {
         "timeout"
     } else if error.contains("response frame") || error.contains("early eof") {
         "invalid_transport"
-    } else if error.contains("protocol v52") || error.contains("protocol_version") {
+    } else if error.contains("protocol v") || error.contains("protocol_version") {
         "protocol_mismatch"
     } else {
         "failed"
@@ -116,6 +116,13 @@ mod tests {
     fn diagnostic_errors_are_reduced_to_safe_categories() {
         assert_eq!(classify_error("Host health check timed out."), "timeout");
         assert_eq!(classify_error("token=secret-value"), "failed");
+        assert_eq!(
+            classify_error(&format!(
+                "Host health response does not match protocol v{}.",
+                chatos_local_agent_protocol::LOCAL_AGENT_PROTOCOL_VERSION
+            )),
+            "protocol_mismatch"
+        );
     }
 
     #[test]

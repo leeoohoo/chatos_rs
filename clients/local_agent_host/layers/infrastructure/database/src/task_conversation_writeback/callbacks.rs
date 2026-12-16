@@ -1,15 +1,49 @@
+async fn graph_is_active(
+    connection: &mut SqliteConnection,
+    graph_id: &str,
+) -> Result<bool, ClientStorageError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM local_tasks WHERE graph_id = ? \
+         AND status IN ('pending','ready','running'))",
+    )
+    .bind(graph_id)
+    .fetch_one(&mut *connection)
+    .await
+    .db()
+}
+
+// A failed prerequisite may block several descendants in one transaction.
+// They have no Run of their own, so publish each missing card explicitly.
+async fn write_missing_blocked_callbacks(
+    connection: &mut SqliteConnection,
+    source: &CallbackSource,
+    now_unix_ms: i64,
+) -> Result<bool, ClientStorageError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT task_id FROM local_tasks t WHERE graph_id = ? AND status = 'blocked' \
+         AND terminal_run_id IS NULL AND NOT EXISTS (SELECT 1 FROM local_conversation_messages \
+           WHERE message_id = ? || t.task_id || '::blocked') ORDER BY task_id",
+    )
+    .bind(&source.graph_id)
+    .bind(format!("task_runner_callback::{}::", source.source_user_message_id))
+    .fetch_all(&mut *connection)
+    .await.db()?;
+    let mut changed = false;
+    for id in ids {
+        if let Some(blocked) = callback_source(connection, &id).await? {
+            changed |= write_terminal_callback(connection, &blocked, None, now_unix_ms).await?;
+        }
+    }
+    Ok(changed)
+}
+
 async fn write_back_terminal_task_callbacks(
     connection: &mut SqliteConnection,
     graph_id: &str,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
     let rows = sqlx::query(
-        "SELECT t.task_id, \
-         (SELECT r.run_id FROM local_agent_runs r \
-          WHERE r.owner_entity_type = 'task' AND r.owner_entity_id = t.task_id \
-          AND r.status IN ('succeeded', 'failed', 'cancelled', 'needs_review') \
-          ORDER BY r.updated_at_unix_ms DESC, r.created_at_unix_ms DESC, r.rowid DESC LIMIT 1) \
-          AS terminal_run_id \
+        "SELECT t.task_id, t.terminal_run_id \
          FROM local_tasks t WHERE t.graph_id = ? \
          AND t.status IN ('succeeded', 'failed', 'cancelled', 'blocked') \
          ORDER BY t.task_id",
@@ -30,57 +64,43 @@ async fn write_back_terminal_task_callbacks(
         let Some(source) = callback_source(connection, &task_id).await? else {
             continue;
         };
-        let (event, status) = terminal_event_and_status(&source.task_status)?;
-        if !should_write_task_callback(connection, &source, event).await? {
-            continue;
-        }
-        let reported_outcome = if let Some(run) = run.as_ref() {
-            super::task_lifecycle::reported_task_outcome(connection, &run.run_id).await?
-        } else {
-            None
-        };
-        let reported_detail = reported_outcome.as_ref().map(|outcome| {
-            json!({
-                "result_status": outcome.result_status,
-                "status": outcome.result_status,
-                "reason": outcome.reason,
-            })
-        });
-        let review_detail = if let Some(run) = run
-            .as_ref()
-            .filter(|run| run.status == LocalAgentRunStatus::NeedsReview)
-        {
-            needs_review_tool_detail(connection, &run.run_id).await?
-        } else {
-            None
-        };
-        let terminal_outcome = if run
-            .as_ref()
-            .is_some_and(|run| run.status == LocalAgentRunStatus::NeedsReview)
-        {
-            run.as_ref()
-                .and_then(|run| run.terminal_outcome.as_ref())
-                .or(reported_detail.as_ref())
-                .or(review_detail.as_ref())
-        } else if matches!(event, "task.failed" | "task.blocked") {
-            reported_detail
-                .as_ref()
-                .or_else(|| run.as_ref().and_then(|run| run.terminal_outcome.as_ref()))
-        } else {
-            run.as_ref().and_then(|run| run.terminal_outcome.as_ref())
-        };
-        changed |= write_callback(
-            connection,
-            &source,
-            run.as_ref(),
-            event,
-            status,
-            terminal_outcome,
-            now_unix_ms,
-        )
-        .await?;
+        changed |= write_terminal_callback(connection, &source, run.as_ref(), now_unix_ms).await?;
     }
     Ok(changed)
+}
+
+async fn write_terminal_callback(
+    connection: &mut SqliteConnection,
+    source: &CallbackSource,
+    run: Option<&LocalAgentRunRecord>,
+    now_unix_ms: i64,
+) -> Result<bool, ClientStorageError> {
+    let (event, status) = terminal_event_and_status(&source.task_status)?;
+    let mut fallback = None;
+    if let Some(run) = run {
+        match run.status {
+            LocalAgentRunStatus::Succeeded => {
+                fallback = super::task_lifecycle::reported_task_outcome(connection, &run.run_id)
+                    .await?
+                    .map(|report| json!({"content": report.final_response, "reason": report.reason}));
+            }
+            LocalAgentRunStatus::NeedsReview if run.terminal_outcome.is_none() => {
+                fallback = needs_review_tool_detail(connection, &run.run_id).await?;
+            }
+            _ => {}
+        }
+    }
+    let outcome = run.and_then(|run| run.terminal_outcome.as_ref());
+    let terminal_outcome = outcome
+        .filter(|value| full_delivery_detail(value, source.prefers_english).is_some())
+        .or(fallback.as_ref())
+        .or(outcome);
+    if terminal_outcome.and_then(|value| full_delivery_detail(value, source.prefers_english)).is_none()
+        && !should_write_task_callback(connection, source, event).await?
+    {
+        return Ok(false);
+    }
+    write_callback(connection, source, run, event, status, terminal_outcome, now_unix_ms).await
 }
 
 async fn should_write_task_callback(
@@ -88,25 +108,12 @@ async fn should_write_task_callback(
     source: &CallbackSource,
     event: &str,
 ) -> Result<bool, ClientStorageError> {
-    match source.notification_policy {
-        LocalTaskGraphNotificationPolicy::ProgressSummary => Ok(true),
-        LocalTaskGraphNotificationPolicy::AllTasks => Ok(true),
-        LocalTaskGraphNotificationPolicy::Milestones => {
-            Ok(source.notification_milestone || matches!(event, "task.failed" | "task.blocked"))
-        }
-        LocalTaskGraphNotificationPolicy::GraphSummary => {
-            if event != "task.blocked" {
-                return Ok(false);
-            }
-            let graph_still_active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM local_tasks WHERE graph_id = ? \
-                 AND status IN ('pending','ready','running'))",
-            )
-            .bind(&source.graph_id)
-            .fetch_one(&mut *connection)
-            .await
-            .db()?;
-            Ok(graph_still_active)
+    use chatos_local_agent_domain::{notification, Notification};
+    match notification(source.notification_policy, source.notification_milestone, event) {
+        Notification::Publish => Ok(true),
+        Notification::Suppress => Ok(false),
+        Notification::WhileGraphActive => {
+            graph_is_active(connection, &source.graph_id).await
         }
     }
 }
@@ -167,7 +174,13 @@ async fn write_callback(
         source.prefers_english,
         display_status,
     );
-    if source.notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary {
+    if let Some(delivery) = run
+        .filter(|run| run.status == LocalAgentRunStatus::Succeeded)
+        .and(terminal_outcome)
+        .and_then(|value| full_delivery_detail(value, source.prefers_english))
+    {
+        content = delivery;
+    } else if source.notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary {
         content = progress_callback_content_with_status(
             &source.task_title,
             event,
@@ -388,23 +401,7 @@ fn task_cancellation_is_user_visible(source: &CallbackSource) -> bool {
     if source.cancelled_because_task_id.is_some() || !source.replacement_task_ids.is_empty() {
         return false;
     }
-    let Some(reason) = source
-        .cancel_reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase)
-    else {
-        return true;
-    };
-    !(reason.contains("重新执行前")
-        || reason.contains("重新规划前")
-        || reason.contains("替换旧")
-        || reason.contains("旧执行计划")
-        || reason.contains("replacement")
-        || reason.contains("replan")
-        || reason.contains("rerun")
-        || reason.contains("supersed"))
+    true
 }
 
 fn terminal_event_and_status(

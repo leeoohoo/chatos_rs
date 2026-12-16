@@ -4,7 +4,7 @@
 use crate::LocalToolExecutor;
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
-    validate_task_acceptance_report, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
+    LocalAgentRunRecord, LocalAgentToolInvocationRecord,
     LocalAgentToolOutcome,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
@@ -26,7 +26,6 @@ pub const TASK_PROCESS_TOOL_NAMES: [&str; 3] = [
 ];
 
 const PROCESS_ENTRY_MAX_CHARS: usize = 16_000;
-const OUTCOME_REASON_MAX_CHARS: usize = 2_000;
 
 mod model_tools;
 mod service_registry;

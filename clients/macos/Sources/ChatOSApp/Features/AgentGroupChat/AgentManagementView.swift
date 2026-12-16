@@ -34,8 +34,11 @@ struct AgentManagementView<Chat: View>: View {
     @State private var agentPendingDeletion: LocalAgentProfile?
     @State private var expandedRunIDs: Set<UUID> = []
     @State private var directTasks: [LocalAgentDirectTaskActivity] = []
+    @State private var directTaskPage = 0
+    @State private var triggerRunPage = 0
     @State private var taskStatusUnavailable = false
     @State private var taskRefreshGeneration = 0
+    private let activityPageSize = 10
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -183,16 +186,19 @@ struct AgentManagementView<Chat: View>: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             if !directTasks.isEmpty {
-                                Text("后台任务").font(.headline)
-                                ForEach(directTasks) { task in
+                                activitySectionHeader("后台任务", count: directTasks.count, page: $directTaskPage)
+                                ForEach(directTasks.agentPage(index: directTaskPage, size: activityPageSize)) { task in
                                     AgentDirectTaskActivityCard(task: task)
                                 }
                             }
-                            if !directTasks.isEmpty, !viewModel.triggerRuns.isEmpty {
-                                Text("通讯与团队运行").font(.headline).padding(.top, 8)
-                            }
-                            ForEach(viewModel.triggerRuns) { item in
-                                triggerRunCard(item)
+                            if !viewModel.triggerRuns.isEmpty {
+                                activitySectionHeader(
+                                    "通讯与团队运行", count: viewModel.triggerRuns.count, page: $triggerRunPage
+                                )
+                                .padding(.top, directTasks.isEmpty ? 0 : 8)
+                                ForEach(viewModel.triggerRuns.agentPage(index: triggerRunPage, size: activityPageSize)) { item in
+                                    triggerRunCard(item)
+                                }
                             }
                         }
                     }
@@ -203,6 +209,27 @@ struct AgentManagementView<Chat: View>: View {
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func activitySectionHeader(_ title: LocalizedStringKey, count: Int, page: Binding<Int>) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Spacer()
+            if count > activityPageSize {
+                AgentListPaginationBar(
+                    totalCount: count,
+                    page: page,
+                    pageSize: .constant(activityPageSize),
+                    pageSizeOptions: [activityPageSize]
+                )
+                .fixedSize()
+            }
+        }
+        .onChange(of: count, initial: true) { _, count in
+            if count <= activityPageSize, page.wrappedValue != 0 {
+                page.wrappedValue = 0
+            }
         }
     }
 

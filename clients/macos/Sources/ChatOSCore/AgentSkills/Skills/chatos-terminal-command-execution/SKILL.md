@@ -16,4 +16,6 @@ Always set the required `purpose` argument to a concise, user-facing explanation
 - Do not hide failure with unconditional success operators. Report the actual command, scope, exit status, and the output that supports the conclusion.
 - Do not rerun a side-effecting or expensive command merely because output was delayed. First determine whether the earlier process is still running or completed.
 
+For a generated script that makes significant changes in a batch, give planning, mutation, and verification independently callable entry points. Persist the pre-change evidence needed for verification before mutating. Record each durable batch with its actual changes, and report progress at meaningful boundaries. On recovery, reconcile any incomplete batch and continue at the unfinished stage. If evidence needed to verify an earlier state is unavailable, report the verified facts and the remaining uncertainty.
+
 Read [references/scenarios.md](references/scenarios.md) when choosing a mode for a long-running, interactive, retry-sensitive, or ambiguous command.

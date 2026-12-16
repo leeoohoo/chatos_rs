@@ -461,6 +461,7 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         tasks[0]["status"] = "succeeded"
         tasks[0].removeValue(forKey: "active_run_id")
+        tasks[0]["terminal_run_id"] = "task-run"
         tasks[0]["result_summary"] = summary
         tasks[0]["version"] = version
         graph["status"] = "succeeded"

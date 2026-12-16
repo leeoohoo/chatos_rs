@@ -8,6 +8,7 @@ edition = "2021"
 
 [dependencies]
 async-trait = "0.1"
+chatos_local_agent_domain = { path = "../../domain" }
 chatos_local_agent_ports = { path = "../../ports" }
 chatos_local_agent_protocol = { path = "../../interface" }
 chrono = "0.4"

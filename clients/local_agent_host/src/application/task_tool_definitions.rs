@@ -103,12 +103,13 @@ pub fn task_model_tools() -> Vec<Value> {
                         "description": "For task_kind=planning, use deliver_plan when the user's requested outcome is the plan itself; confirmation then closes the workflow without creating a delivery Task. Use execute_plan only when the user already requested implementation or another durable action after confirmation. Ignored for execution Tasks."
                     },
                     "use_confirmed_plan": use_confirmed_plan_schema(),
+                    "confirmed_plan_ref": confirmed_plan_ref_schema("Select the exact confirmed plan from this conversation when the user requests work from it."),
                     "requirements": task_requirements_schema(),
                     "title": {"type": "string", "minLength": 1, "description": "Optional display title. The Host uses the first line of the objective by default."},
                     "objective": {"type": "string", "minLength": 1},
                     "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes this Task must return."),
                     "acceptance_criteria": task_acceptance_criteria_schema(),
-                    "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
+                    "final_response_max_chars": {"type":"integer", "minimum":1, "description":"Optional user-requested maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
                     "description": task_description_schema(),
                     "context_summary": task_context_summary_schema("Omit when no prior context is needed."),
                     "attachment_refs": task_attachment_refs_schema(),
@@ -120,12 +121,10 @@ pub fn task_model_tools() -> Vec<Value> {
                     "thinking_level": thinking_level_override_schema(),
                     "requires_execution": {
                         "type": "boolean",
-                        "description": "Optional explicit execution mode for specialized work. The Host normally derives it from the selected capabilities and verification needs. Read-only capabilities remain available without execution mode."
+                        "description": "Optional explicit execution mode for specialized work. If omitted, execution mode follows the selected built-in capabilities. Read-only capabilities remain available without execution mode."
                     },
                     "verification_contract": verification_contract_schema(),
-                    "git_evidence": git_evidence_schema(),
                     "enabled_builtin_kinds": builtin_kind_selection_schema(),
-                    "notepad_user_request_quote": notepad_user_request_quote_schema(),
                     "plugin_hints": plugin_hints_schema(),
                     "owned_paths": task_owned_paths_schema(),
                     "prerequisite_task_ids": prerequisite_task_ids_schema(),
@@ -144,6 +143,7 @@ pub fn task_model_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "use_confirmed_plan": use_confirmed_plan_schema(),
+                    "confirmed_plan_ref": confirmed_plan_ref_schema("Default confirmed plan for Tasks that omit their own reference."),
                     "requirements": task_requirements_schema(),
                     "supersedes_task_ids": supersedes_task_ids_schema(),
                     "graph_goal": {"type": "string", "minLength": 1, "maxLength": 8000},
@@ -154,15 +154,11 @@ pub fn task_model_tools() -> Vec<Value> {
                         "description": "Why these Tasks have distinct outputs or ownership and how the graph enables specialization, concurrency, dependencies, or independent acceptance."
                     },
                     "notification_policy": graph_notification_policy_schema(),
-                    "final_delivery_ref": {
-                        "type": "string", "minLength": 1,
-                        "description": "Optional client_ref of the final synthesis/delivery Task. It must depend directly or transitively on every other Task. Its full user-facing result is delivered once to Main Chat instead of excerpts of all reports."
-                    },
                     "tasks": {
                         "type": "array",
                         "minItems": 2,
                         "maxItems": 50,
-                        "description": "Prefix each expected_outputs entry with its requirement markers, such as [R1]. The Host assigns phase ownership from the outputs. Optional acceptance_criteria quote an explicit check of a requirement owned by that phase.",
+                        "description": "Describe the outputs for each Task and use explicit prerequisite_refs for dependent work.",
                         "items": create_task_item_schema()
                     }
                 },
@@ -193,7 +189,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": RETRY_TASK_TOOL,
-            "description": "Retry one failed or blocked Task only during the current program-owned task_graph_recovery. Use it only when the Task contract is unchanged and current evidence identifies a concrete different safe correction. The Host rejects Tasks outside the current recovery context, stale versions, needs_review work, empty corrections, and repeated corrections. Use a replacement Task graph instead when method, capability, scope, ownership, or dependencies must change.",
+            "description": "Retry a failed or blocked Task using its stored capabilities and authorized paths. Read get_task for the current version and enabled_builtin_kinds, and explain the correction. If the Task needs a capability it lacks, create a replacement with that capability. Project writes require CodeMaintainerWrite, including writes through TerminalController. A Run with unconfirmed effects requires review before replay.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -246,28 +242,20 @@ fn task_requirements_schema() -> Value {
             "properties": {
                 "requirement_id": {"type": "string", "minLength": 1, "maxLength": 128},
                 "source_quote": {"type": "string", "minLength": 1, "maxLength": 4000},
-                "interpreted_requirement": {"type": "string", "minLength": 4, "maxLength": 4000, "description": "Observable result, not a referential phrase such as handle it or follow above."},
+                "interpreted_requirement": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "The requested result in the Task planner’s own words."},
                 "requires_change": {"type": "boolean"}
             },
             "required": ["requirement_id", "source_quote", "interpreted_requirement", "requires_change"],
             "additionalProperties": false
         },
-        "description": "Trace every requested outcome to an exact excerpt of an authoritative user message. The Host binds the source message identity. Assign each change requirement to at least one execution Task with write capability."
+        "description": "Describe the outcomes the user requested. The Host supplies the dispatching message identifier."
     })
 }
 
 fn task_acceptance_criteria_schema() -> Value {
-    let mut schema = task_contract_list_schema("Optional. Include only exact bound source_quote text for an acceptance check required by this turn or its selected confirmed plan. Omit or leave empty when the user specified no separate check. The Host drops unsupported text.");
+    let mut schema = task_contract_list_schema("Optional criteria for the worker to consider when assessing its deliverables.");
     schema["minItems"] = json!(0);
     schema
-}
-
-fn git_evidence_schema() -> Value {
-    json!({
-        "type": "string",
-        "enum": ["snapshot", "snapshot_and_all_current_diffs"],
-        "description": "Optional evidence requirement chosen by the Main Chat model. Set snapshot only when the requested outcome depends on current Git repository state, or snapshot_and_all_current_diffs when it requires inspecting every current change. The Host adds CodeMaintainerRead automatically. The Task must collect successful read-only native Git results for the selected mode. Omit for ordinary source investigation, historical Git mentions, and requests that only limit Git use."
-    })
 }
 
 fn verification_contract_schema() -> Value {
@@ -307,6 +295,19 @@ fn use_confirmed_plan_schema() -> Value {
     json!({
         "type": "boolean",
         "description": "Set to true when the user requests execution of the confirmed plan available to this turn. The Host binds its exact revision. Omit for independent work or when resuming after confirmation."
+    })
+}
+
+fn confirmed_plan_ref_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "plan_id": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1}
+        },
+        "required": ["plan_id", "revision"],
+        "additionalProperties": false
     })
 }
 
@@ -364,14 +365,6 @@ fn builtin_kind_selection_schema() -> Value {
     })
 }
 
-fn notepad_user_request_quote_schema() -> Value {
-    json!({
-        "type": "string",
-        "minLength": 2,
-        "maxLength": 500,
-        "description": "Required only when enabled_builtin_kinds contains Notepad and Notepad was not explicitly selected in the UI. Copy an exact phrase from the current user message that asks to record/save something in Notepad or identifies an existing note as input. Do not paraphrase and do not use generic task text as evidence."
-    })
-}
 
 fn plugin_hints_schema() -> Value {
     json!({
@@ -395,7 +388,7 @@ fn graph_notification_policy_schema() -> Value {
         "type": "string",
         "enum": ["progress_summary", "all_tasks", "milestones", "graph_summary"],
         "default": "progress_summary",
-        "description": "progress_summary (default) shows a short per-Run status message at actual execution start, updates it at completion/failure/block/cancel, then delivers one full final result. graph_summary is opt-in quiet mode; milestones emits marked milestones, failures/blockers and a final summary; all_tasks preserves legacy Task callbacks."
+        "description": "Controls status notifications and the graph summary. Each Task delivers its full final response to the source conversation."
     })
 }
 
@@ -404,11 +397,12 @@ fn create_task_item_schema() -> Value {
         "type": "object",
         "properties": {
             "client_ref": {"type": "string", "minLength": 1},
+            "confirmed_plan_ref": confirmed_plan_ref_schema("Select the confirmed plan for this Task. Overrides the batch default."),
             "title": {"type": "string", "minLength": 1},
             "objective": {"type": "string", "minLength": 1},
             "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes owned by this Task."),
             "acceptance_criteria": task_acceptance_criteria_schema(),
-            "final_response_max_chars": {"type":"integer", "minimum":1, "maximum":32000, "description":"Optional explicit maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
+            "final_response_max_chars": {"type":"integer", "minimum":1, "description":"Optional user-requested maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
             "description": task_description_schema(),
             "context_summary": task_context_summary_schema("If no prior context is needed, state that explicitly."),
             "attachment_refs": task_attachment_refs_schema(),
@@ -420,17 +414,21 @@ fn create_task_item_schema() -> Value {
             "thinking_level": thinking_level_override_schema(),
             "requires_execution": {"type": "boolean"},
             "verification_contract": verification_contract_schema(),
-            "git_evidence": git_evidence_schema(),
             "enabled_builtin_kinds": builtin_kind_selection_schema(),
-            "notepad_user_request_quote": notepad_user_request_quote_schema(),
             "plugin_hints": plugin_hints_schema(),
             "owned_paths": task_owned_paths_schema(),
             "notification_milestone": notification_milestone_schema(),
+            "requirement_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "uniqueItems": true,
+                "description": "Optional identifiers of requirements covered by this Task."
+            },
             "prerequisite_refs": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
                 "uniqueItems": true,
-                "description": "Hard scheduling gates. Every referenced Task must finish execution and report result_status=succeeded before this Task may start. Never use for optional planning persistence, status writeback, archival, summaries, or independent review; use context_refs for those relationships."
+                "description": "Each prerequisite must complete before this Task starts. Use context_refs for relationships that can run independently."
             },
             "context_refs": {
                 "type": "array",

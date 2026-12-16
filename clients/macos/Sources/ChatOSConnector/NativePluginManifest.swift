@@ -32,6 +32,7 @@ struct NativePreparedPluginLaunch: Sendable {
     var displayName: String
     var permissionSnapshot: Set<String> = []
     var workspaceRoot: URL? = nil
+    var readOnlyProject = false
 }
 
 enum NativePluginManifestLoader {
@@ -141,7 +142,8 @@ enum NativePluginManifestLoader {
         projectID: String? = nil,
         projectName: String? = nil,
         permissionSnapshot: Set<String>,
-        runtimeRootURL: URL
+        runtimeRootURL: URL,
+        readOnlyProject: Bool = false
     ) throws -> NativePreparedPluginLaunch {
         let installationURL = URL(fileURLWithPath: record.installationPath, isDirectory: true)
             .standardizedFileURL
@@ -158,6 +160,9 @@ enum NativePluginManifestLoader {
         }
         let requiredPermissions = manifest.permissions.filter {
             $0.required && ($0.components.isEmpty || $0.components.contains(componentKey))
+        }
+        if readOnlyProject, requiredPermissions.contains(where: { $0.permission == "workspace.write" }) {
+            throw NativePluginRuntimeError.permissionDenied("此 Plugin 需要项目写权限，当前任务只允许读取项目")
         }
         guard requiredPermissions.allSatisfy({ permissionSnapshot.contains($0.permission) }) else {
             throw NativePluginRuntimeError.permissionDenied("Plugin 必需权限尚未授权")
@@ -288,7 +293,8 @@ enum NativePluginManifestLoader {
                 ?? manifest.interface?.displayName?.nonEmptyTrimmed
                 ?? manifest.name,
             permissionSnapshot: permissionSnapshot,
-            workspaceRoot: workspaceRoot
+            workspaceRoot: workspaceRoot,
+            readOnlyProject: readOnlyProject
         )
     }
 

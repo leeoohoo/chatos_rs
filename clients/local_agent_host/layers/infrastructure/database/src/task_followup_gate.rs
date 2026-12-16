@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{task_commands, ClientStorageError, IdempotentCommand, RunTransition, SqliteResultExt};
+use super::{task_commands, ClientStorageError, IdempotentCommand, SqliteResultExt};
 use chatos_local_agent_protocol::{
-    CreateTaskGraphCommand, LocalAgentRunRecord, LocalAgentRunStatus,
+    CreateTaskGraphCommand, LocalAgentRunRecord,
 };
 use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection};
@@ -129,40 +129,6 @@ pub(super) async fn attach_context(
         "pending": pending, "replacement_pending": replacement_pending, "tasks": tasks,
     });
     Ok(())
-}
-
-pub(super) async fn guard_final(
-    connection: &mut SqliteConnection,
-    transition: &RunTransition,
-) -> Result<RunTransition, ClientStorageError> {
-    let mut effective = transition.clone();
-    if !matches!(
-        transition.next_status,
-        LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::NeedsReview
-    ) {
-        return Ok(effective);
-    }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM local_task_followup_reviews WHERE main_chat_run_id = ? \
-         AND state = 'held' AND decision_action = 'replace'",
-    )
-    .bind(&transition.run_id)
-    .fetch_one(&mut *connection)
-    .await
-    .db()?;
-    if count > 0 {
-        // Fail closed, with a real assistant error bubble rather than a false success.
-        effective.next_status = LocalAgentRunStatus::Failed;
-        effective.terminal_outcome = Some(json!({"error":
-            "本轮已选择替换旧任务，但替换任务尚未创建。"
-        }));
-        effective.event_type = "task_replacement_required".into();
-        effective.event_payload = json!({
-            "pending_replacement_count": count,
-            "attempted_status": transition.next_status.as_str(),
-        });
-    }
-    Ok(effective)
 }
 
 /// Stop only the held Tasks selected by this graph and this review message.

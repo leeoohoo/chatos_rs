@@ -422,7 +422,7 @@ fn print_help() {
         "  --disable-workers    Serve IPC without claiming model or tool work during bootstrap"
     );
     #[cfg(target_os = "macos")]
-    eprintln!("  --isolated-project-terminals  Caller enforces private terminal workspaces for local project readers");
+    eprintln!("  --isolated-project-terminals  Caller enforces read-only terminal access to the source project");
     eprintln!("  --stdio             Serve framed JSON on stdin/stdout");
     #[cfg(unix)]
     eprintln!("  --socket <path>     Serve a permission-restricted Unix socket");

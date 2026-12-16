@@ -44,30 +44,38 @@ pub(super) async fn get_conversation_history(
         fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(conversation_id.to_string()))?;
-    let candidates = fetch_candidate_messages(
-        &mut connection,
-        conversation_id,
-        before_ordinal,
-        i64::from(limit),
+    // Anchor each Turn on its original user message. Late Task deliveries can
+    // have ordinals beyond several newer Turns and must never move the cursor.
+    // The limit is a message budget, with the last Turn returned in full.
+    let anchors = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT m.turn_id, m.ordinal, \
+           (SELECT COUNT(*) FROM local_conversation_messages child WHERE child.turn_id = m.turn_id) \
+         FROM local_conversation_messages m \
+         WHERE m.conversation_id = ? AND m.ordinal <= ? \
+           AND EXISTS (SELECT 1 FROM local_conversation_turns t \
+                       WHERE t.user_message_id = m.message_id AND t.turn_id = m.turn_id) \
+         ORDER BY m.ordinal DESC LIMIT ?",
     )
-    .await?;
-    let mut turn_ids = candidates
-        .iter()
-        .map(|message| message.turn_id.clone())
-        .collect::<Vec<_>>();
-    turn_ids.sort_unstable();
-    turn_ids.dedup();
+    .bind(conversation_id)
+    .bind(before_ordinal.map_or(i64::MAX, |ordinal| ordinal - 1))
+    .bind(i64::from(limit) + 1)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    let mut remaining = i64::from(limit);
+    let mut turn_ids = Vec::new();
+    let mut oldest = None;
+    let mut next_before_cursor = None;
+    for (turn_id, ordinal, count) in anchors {
+        if remaining <= 0 {
+            next_before_cursor = oldest;
+            break;
+        }
+        remaining -= count;
+        oldest = Some(ordinal);
+        turn_ids.push(turn_id);
+    }
     let messages = fetch_messages_for_turns(&mut connection, conversation_id, &turn_ids).await?;
-    let next_before_cursor = if let Some(oldest) = messages.first() {
-        let oldest_ordinal = i64::try_from(oldest.ordinal).map_err(|_| {
-            ClientStorageError::InvalidState("message ordinal exceeds i64".to_string())
-        })?;
-        has_messages_before(&mut connection, conversation_id, oldest_ordinal)
-            .await?
-            .then_some(oldest.ordinal)
-    } else {
-        None
-    };
     let (turns, attachments) = if turn_ids.is_empty() {
         (Vec::new(), Vec::new())
     } else {
@@ -110,30 +118,6 @@ pub(super) async fn get_conversation_turns(
     })
 }
 
-async fn fetch_candidate_messages(
-    connection: &mut SqliteConnection,
-    conversation_id: &str,
-    before_ordinal: Option<i64>,
-    limit: i64,
-) -> Result<Vec<LocalConversationMessageRecord>, ClientStorageError> {
-    sqlx::query(
-        "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json, \
-         metadata_json, created_at_unix_ms FROM local_conversation_messages \
-         WHERE conversation_id = ? AND (? IS NULL OR ordinal < ?) \
-         ORDER BY ordinal DESC LIMIT ?",
-    )
-    .bind(conversation_id)
-    .bind(before_ordinal)
-    .bind(before_ordinal)
-    .bind(limit)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?
-    .into_iter()
-    .map(decode_message)
-    .collect()
-}
-
 async fn fetch_messages_for_turns(
     connection: &mut SqliteConnection,
     conversation_id: &str,
@@ -163,22 +147,6 @@ async fn fetch_messages_for_turns(
         .into_iter()
         .map(decode_message)
         .collect()
-}
-
-async fn has_messages_before(
-    connection: &mut SqliteConnection,
-    conversation_id: &str,
-    ordinal: i64,
-) -> Result<bool, ClientStorageError> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM local_conversation_messages \
-         WHERE conversation_id = ? AND ordinal < ?)",
-    )
-    .bind(conversation_id)
-    .bind(ordinal)
-    .fetch_one(&mut *connection)
-    .await
-    .db()
 }
 
 async fn fetch_turns(

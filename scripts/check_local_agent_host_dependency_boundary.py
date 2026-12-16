@@ -18,6 +18,7 @@ FORBIDDEN_ROOTS = {"chatos", "mcp_management_service", "task_runner_service"}
 LOCAL_AGENT_PACKAGES = {
     "chatos_agent_profiles",
     "chatos_client_storage",
+    "chatos_local_agent_domain",
     "chatos_local_agent_host",
     "chatos_local_agent_ports",
     "chatos_local_agent_protocol",
@@ -80,14 +81,15 @@ def main() -> int:
                 f"{package['name']} ({manifest.relative_to(REPOSITORY_ROOT)})"
             )
 
-    runtime_ids = [
-        package_id
-        for package_id, package in packages.items()
-        if package["name"] == "chatos_local_agent_runtime"
-    ]
-    if len(runtime_ids) != 1:
-        violations.append("expected exactly one chatos_local_agent_runtime package")
-    else:
+    for layer in ("chatos_local_agent_runtime", "chatos_local_agent_domain"):
+        runtime_ids = [
+            package_id
+            for package_id, package in packages.items()
+            if package["name"] == layer
+        ]
+        if len(runtime_ids) != 1:
+            violations.append(f"expected exactly one {layer} package")
+            continue
         runtime_dependencies: set[str] = set()
         runtime_pending = runtime_ids[:]
         runtime_seen: set[str] = set()
@@ -109,7 +111,7 @@ def main() -> int:
         )
         if forbidden_runtime_dependencies:
             violations.append(
-                "application runtime transitively depends on SQLite infrastructure: "
+                f"{layer} transitively depends on SQLite infrastructure: "
                 + ", ".join(sorted(forbidden_runtime_dependencies))
             )
 

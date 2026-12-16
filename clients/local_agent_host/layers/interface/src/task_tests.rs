@@ -20,6 +20,8 @@ fn record(status: LocalTaskStatus) -> LocalTaskRecord {
         max_iterations: 4,
         status,
         active_run_id: None,
+        terminal_run_id: None,
+        terminal_run_status: None,
         cancel_reason: None,
         replacement_task_ids: Vec::new(),
         cancelled_because_task_id: None,
@@ -337,7 +339,7 @@ fn rejects_non_normalized_owned_paths() {
 }
 
 #[test]
-fn notification_policy_defaults_by_graph_shape_and_requires_consistency() {
+fn notification_policy_defaults_when_task_preferences_differ() {
     assert_eq!(
         LocalTaskGraphNotificationPolicy::default(),
         LocalTaskGraphNotificationPolicy::ProgressSummary
@@ -380,19 +382,14 @@ fn notification_policy_defaults_by_graph_shape_and_requires_consistency() {
         LocalTaskGraphNotificationPolicy::Milestones
     );
     multiple[1].input["graph_notification_policy"] = json!("all_tasks");
-    let inconsistent = CreateTaskGraphCommand {
-        graph_id: "graph-notifications".to_string(),
-        owner_user_id: "user-1".to_string(),
-        source_entity_type: "conversation".to_string(),
-        source_entity_id: "conversation-1".to_string(),
-        tasks: multiple,
-        dependencies: Vec::new(),
-    };
-    assert!(inconsistent.validate().is_err());
+    assert_eq!(
+        resolve_local_task_graph_notification_policy(multiple.iter().map(|task| &task.input), multiple.len()).unwrap(),
+        LocalTaskGraphNotificationPolicy::GraphSummary
+    );
 }
 
 #[test]
-fn final_delivery_requires_one_boolean_sink_covering_the_graph() {
+fn legacy_final_delivery_does_not_add_implicit_dependencies() {
     let mut graph = CreateTaskGraphCommand {
         graph_id: "delivery-graph".to_string(),
         owner_user_id: "user-1".to_string(),
@@ -411,13 +408,8 @@ fn final_delivery_requires_one_boolean_sink_covering_the_graph() {
         ],
     };
     graph.tasks[2].input["final_delivery"] = json!(true);
-    assert!(graph.validate().is_ok()); // Transitive coverage counts.
-    graph.dependencies.pop();
-    assert!(graph.validate().unwrap_err().contains("depend on every"));
-    graph.tasks[1].input["final_delivery"] = json!(true);
-    assert!(graph.validate().unwrap_err().contains("only one"));
-    graph.tasks[1].input["final_delivery"] = json!("true");
-    assert!(graph.validate().unwrap_err().contains("boolean"));
+    graph.dependencies.clear();
+    assert!(graph.validate().is_ok());
 }
 
 #[test]

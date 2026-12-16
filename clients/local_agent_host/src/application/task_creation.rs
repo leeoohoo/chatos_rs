@@ -4,7 +4,7 @@
 #[path = "task_graph_builder.rs"]
 pub(super) mod task_graph_builder;
 
-use super::{CreateTaskArgs, CreateTasksArgs};
+use super::{ConfirmedPlanRef, CreateTaskArgs, CreateTasksArgs};
 use crate::application::task_tool_support::validate_nonempty_text;
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalConversationAttachmentSpec};
 use serde::{Deserialize, Serialize};
@@ -140,10 +140,7 @@ impl RequiredTaskPolicy {
                 }]);
                 Ok(())
             }
-            Some("requirement_survey") => Err(
-                "Requirement Survey was selected in the composer; call requirement_survey_create directly instead of creating a Task"
-                    .to_string(),
-            ),
+            Some("requirement_survey") => Ok(()),
             Some(kind) => Err(format!(
                 "unsupported explicit capability selection for Task creation: {kind}"
             )),
@@ -191,12 +188,14 @@ fn extend_required_plugin_hints(target: &mut Vec<TaskPluginHint>, required: &[Ta
 #[serde(deny_unknown_fields)]
 pub(in crate::application) struct CreateTaskItem {
     pub(in crate::application) client_ref: String,
+    #[serde(default)]
+    pub(in crate::application) confirmed_plan_ref: Option<ConfirmedPlanRef>,
     title: String,
     objective: String,
     pub(in crate::application) expected_outputs: Vec<String>,
     #[serde(default)]
     acceptance_criteria: Vec<String>,
-    #[serde(skip)]
+    #[serde(default)]
     pub(in crate::application) requirement_refs: Vec<String>,
     #[serde(default)]
     final_response_max_chars: Option<u64>,
@@ -221,8 +220,8 @@ pub(in crate::application) struct CreateTaskItem {
     #[serde(default)]
     git_evidence: Option<GitEvidenceRequirement>,
     pub(in crate::application) enabled_builtin_kinds: Vec<String>,
-    #[serde(default)]
-    pub(in crate::application) notepad_user_request_quote: Option<String>,
+    #[serde(default, rename = "notepad_user_request_quote", skip_serializing)]
+    _legacy_notepad_user_request_quote: Option<String>,
     #[serde(default)]
     external_mcp_config_ids: Vec<String>,
     #[serde(default)]
@@ -248,17 +247,17 @@ pub(in crate::application) struct CreateTaskItem {
 }
 
 impl CreateTaskItem {
-    pub(super) fn bind_requirement_refs(&mut self, requirements: &[TaskRequirement]) {
-        self.requirement_refs = requirements
-            .iter()
-            .filter(|requirement| {
-                let marker = format!("[{}]", requirement.requirement_id.trim());
-                self.expected_outputs
-                    .iter()
-                    .any(|entry| entry.contains(&marker))
-            })
-            .map(|requirement| requirement.requirement_id.clone())
-            .collect();
+    pub(super) fn validate_requirement_refs(&self, requirements: &[TaskRequirement]) -> Result<(), String> {
+        let mut seen = HashSet::new();
+        for reference in &self.requirement_refs {
+            if !requirements.iter().any(|requirement| requirement.requirement_id == *reference) {
+                return Err(format!("unknown requirement_ref: {reference}"));
+            }
+            if !seen.insert(reference) {
+                return Err(format!("duplicate requirement_ref: {reference}"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -309,27 +308,6 @@ fn validate_task_context_summary(context_summary: &str) -> Result<(), String> {
     {
         return Err(
             "context_summary must not contain raw credentials; pass only an approved opaque credential reference"
-                .to_string(),
-        );
-    }
-    if count < 200
-        && [
-            "seeabove",
-            "asdiscussed",
-            "previouschat",
-            "priorchat",
-            "readmemory",
-            "见上文",
-            "参考上文",
-            "之前的聊天",
-            "读取记忆",
-            "会话授权上下文",
-        ]
-        .into_iter()
-        .any(|marker| compact.contains(marker))
-    {
-        return Err(
-            "context_summary is referential instead of self-contained; rewrite the required facts explicitly"
                 .to_string(),
         );
     }
@@ -424,43 +402,4 @@ fn selected_plugin_release_snapshots(
         (&left.plugin_key, &left.component_key).cmp(&(&right.plugin_key, &right.component_key))
     });
     Ok(Some(selected))
-}
-
-pub(super) fn validate_optional_notepad_selection(
-    enabled_builtin_kinds: &[String],
-    request_quote: Option<&str>,
-    source_user_message: Option<&str>,
-) -> Result<(), String> {
-    let selects_notepad = enabled_builtin_kinds
-        .iter()
-        .any(|kind| kind.trim() == "Notepad");
-    let quote = request_quote
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if !selects_notepad {
-        return if quote.is_none() {
-            Ok(())
-        } else {
-            Err(
-                "notepad_user_request_quote requires enabled_builtin_kinds to contain Notepad"
-                    .to_string(),
-            )
-        };
-    }
-    let quote = quote.ok_or_else(|| {
-        "Selecting optional Notepad requires notepad_user_request_quote copied exactly from the current user message".to_string()
-    })?;
-    if quote.chars().count() < 2 || quote.chars().count() > 500 {
-        return Err("notepad_user_request_quote must contain 2..=500 characters".to_string());
-    }
-    let source = source_user_message.ok_or_else(|| {
-        "Selecting optional Notepad requires an available current user message".to_string()
-    })?;
-    if !source.contains(quote) {
-        return Err(
-            "notepad_user_request_quote must be an exact substring of the current user message"
-                .to_string(),
-        );
-    }
-    Ok(())
 }

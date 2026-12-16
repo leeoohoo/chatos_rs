@@ -253,26 +253,21 @@ impl LocalAgentRuntime {
         let now = self.now()?;
         let existing_conversation = self
             .store
-            .get_conversation(&command.owner_user_id, &command.conversation_id)
+            .get_conversation_record(&command.owner_user_id, &command.conversation_id)
             .await?;
         let conversation = match (
             existing_conversation,
             command.conversation_if_missing.as_ref(),
         ) {
             (Some(conversation), _) => conversation,
-            (None, Some(seed)) => LocalConversationDetail {
-                conversation: LocalConversationRecord {
-                    conversation_id: seed.conversation_id.clone(),
-                    owner_user_id: seed.owner_user_id.clone(),
-                    title: seed.title.trim().to_string(),
-                    resource: seed.resource.clone(),
-                    version: 1,
-                    created_at_unix_ms: now,
-                    updated_at_unix_ms: now,
-                },
-                turns: Vec::new(),
-                messages: Vec::new(),
-                attachments: Vec::new(),
+            (None, Some(seed)) => LocalConversationRecord {
+                conversation_id: seed.conversation_id.clone(),
+                owner_user_id: seed.owner_user_id.clone(),
+                title: seed.title.trim().to_string(),
+                resource: seed.resource.clone(),
+                version: 1,
+                created_at_unix_ms: now,
+                updated_at_unix_ms: now,
             },
             (None, None) => {
                 return Err(ClientStorageError::NotFound(command.conversation_id.clone()).into())
@@ -297,12 +292,12 @@ impl LocalAgentRuntime {
         let team_executor_context = normalized_team_executor_context(
             &command.message_metadata,
             &command.conversation_id,
-            conversation.conversation.resource.as_ref(),
+            conversation.resource.as_ref(),
         )?;
         let agent_execution_context = normalized_agent_execution_context(
             &command.message_metadata,
             &command.conversation_id,
-            conversation.conversation.resource.as_ref(),
+            conversation.resource.as_ref(),
             team_executor_context.as_ref(),
         )?;
         if team_executor_context.is_some() && explicit_capability_selection.is_some() {
@@ -314,15 +309,15 @@ impl LocalAgentRuntime {
             if agent_execution_context.is_none() && team_executor_context.is_none() {
                 Some(normalized_conversation_agent_identity(
                     &command.message_metadata,
-                    conversation.conversation.resource.as_ref(),
+                    conversation.resource.as_ref(),
                 )?)
             } else {
                 None
             };
         let mut input = json!({
             "conversation_id": &command.conversation_id,
-            "conversation_title": &conversation.conversation.title,
-            "conversation_resource": &conversation.conversation.resource,
+            "conversation_title": &conversation.title,
+            "conversation_resource": &conversation.resource,
             "turn_id": &command.turn_id,
             "message_id": &command.message_id,
             "message": &command.message,
@@ -347,7 +342,7 @@ impl LocalAgentRuntime {
         if let Some(LocalConversationResourceBinding {
             kind: LocalConversationResourceKind::Project,
             resource_id,
-        }) = conversation.conversation.resource.as_ref()
+        }) = conversation.resource.as_ref()
         {
             let object = input
                 .as_object_mut()
@@ -412,7 +407,7 @@ impl LocalAgentRuntime {
         };
         let run = LocalAgentRunRecord {
             run_id: command.run_id.clone(),
-            owner_user_id: conversation.conversation.owner_user_id,
+            owner_user_id: conversation.owner_user_id,
             owner_entity_type: "conversation_turn".to_string(),
             owner_entity_id: command.turn_id.clone(),
             profile_key: profile_key.to_string(),

@@ -3,7 +3,6 @@
 
 use super::super::{CreateTaskArgs, CreateTasksArgs};
 use crate::application::{
-    task_contract::freeze_task_acceptance,
     task_tool_source_context::{source_conversation_context, source_user_message},
     task_tool_support::*,
 };
@@ -38,12 +37,10 @@ pub(in crate::application::task_tools) fn create_single_graph(
     let enabled_builtin_kinds = validated_builtin_kinds(
         requires_execution,
         args.enabled_builtin_kinds,
-        args.git_evidence.is_some(),
     )?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
-    let acceptance_criteria =
-        freeze_task_acceptance(parent, &args.requirements, &args.acceptance_criteria);
+    let acceptance_criteria = args.acceptance_criteria;
     let prompt = task_prompt(
         &args.objective,
         &args.description,
@@ -88,7 +85,6 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "objective": args.objective,
                 "expected_outputs": args.expected_outputs,
                 "acceptance_criteria": acceptance_criteria,
-                "acceptance_criteria_grounded": true,
                 "requirements": args.requirements,
                 "requirement_refs": requirement_refs,
                 "unassigned_requirement_refs": [],
@@ -172,11 +168,6 @@ pub(in crate::application::task_tools) fn create_batch_graph(
             }
         }
     }
-    if let Some(final_ref) = args.final_delivery_ref.as_deref() {
-        if !ref_to_id.contains_key(final_ref.trim()) {
-            return Err(format!("unknown final_delivery_ref: {final_ref}"));
-        }
-    }
     let diagnostics = reduce_client_ref_dependencies(&mut items)?;
     let bindings = items
         .iter()
@@ -208,7 +199,6 @@ pub(in crate::application::task_tools) fn create_batch_graph(
         let enabled_builtin_kinds = validated_builtin_kinds(
             item.requires_execution,
             item.enabled_builtin_kinds,
-            item.git_evidence.is_some(),
         )?;
         let external_mcp_config_ids = validate_external_mcp_ids(&item.external_mcp_config_ids)?;
         validate_plugin_hints(&item.plugin_hints)?;
@@ -217,8 +207,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
             item.client_ref.trim(),
             &item.context_refs,
         );
-        let acceptance_criteria =
-            freeze_task_acceptance(parent, &task_requirements, &item.acceptance_criteria);
+        let acceptance_criteria = item.acceptance_criteria;
         let prompt = task_prompt(
             &item.objective,
             &item.description,
@@ -255,7 +244,6 @@ pub(in crate::application::task_tools) fn create_batch_graph(
                 "objective": item.objective,
                 "expected_outputs": item.expected_outputs,
                 "acceptance_criteria": acceptance_criteria,
-                "acceptance_criteria_grounded": true,
                 "requirements": task_requirements,
                 "requirement_refs": item.requirement_refs,
                 "unassigned_requirement_refs": unassigned_requirement_refs,
@@ -265,7 +253,6 @@ pub(in crate::application::task_tools) fn create_batch_graph(
                 "decomposition_rationale": args.decomposition_rationale,
                 "graph_notification_policy": args.notification_policy.as_str(),
                 "notification_milestone": item.notification_milestone,
-                "final_delivery": args.final_delivery_ref.as_deref().is_some_and(|value| value.trim() == item.client_ref.trim()),
                 "description": item.description,
                 "context_summary": item.context_summary,
                 "input_payload": input_payload,
@@ -294,7 +281,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
                 "attachments": item.selected_attachments,
                 "prerequisite_task_ids": item.prerequisite_task_ids,
                 "supersedes_task_ids": args.supersedes_task_ids,
-                "confirmed_plan_ref": args.confirmed_plan_ref,
+                "confirmed_plan_ref": item.confirmed_plan_ref.as_ref().or(args.confirmed_plan_ref.as_ref()),
                 "followup_message_id": parent.input.pointer("/task_followup_review/review_message_id"),
                 "source_task_request_sha256": request_sha256,
                 "schedule": schedule

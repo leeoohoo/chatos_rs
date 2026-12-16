@@ -1,4 +1,10 @@
+import ChatOSCore
 import Foundation
+
+enum NativeTaskProcessWaitResult: String, Sendable {
+    case exited, timeout, checkpoint, interrupted
+    case inspectionRequested = "inspection_requested"
+}
 
 actor NativeMCPTerminalStore {
     private static let maximumLogs = 4_000
@@ -19,15 +25,18 @@ actor NativeMCPTerminalStore {
     private var nextProcessSequence = 0
     private let maximumRetainedExitedProcesses: Int
     private let maximumRetainedExitedLogBytes: Int
+    private let taskReviewInterval: Duration
 
     init(
         maximumRetainedExitedProcesses: Int = NativeMCPTerminalStore
             .defaultMaximumRetainedExitedProcesses,
         maximumRetainedExitedLogBytes: Int = NativeMCPTerminalStore
-            .defaultMaximumRetainedExitedLogBytes
+            .defaultMaximumRetainedExitedLogBytes,
+        taskReviewInterval: Duration = .seconds(MessageTaskRecoveryPolicy.stalledToolInterval)
     ) {
         self.maximumRetainedExitedProcesses = max(1, maximumRetainedExitedProcesses)
         self.maximumRetainedExitedLogBytes = max(1, maximumRetainedExitedLogBytes)
+        self.taskReviewInterval = max(taskReviewInterval, .milliseconds(1))
     }
 
     func execute(
@@ -37,27 +46,36 @@ actor NativeMCPTerminalStore {
         background: Bool,
         timeoutMilliseconds: Int? = nil,
         ownerRunID: String? = nil,
-        readOnlySourceRoot: URL? = nil
+        readOnlyProject: Bool = false,
+        purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let id = UUID().uuidString
         let process = Process()
         let input = Pipe()
         let output = Pipe()
         let error = Pipe()
-        if let readOnlySourceRoot {
+        var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
+        let scratchDirectory: URL?
+        if readOnlyProject {
             let launch = try Self.readOnlySandboxLaunch(
                 command: command,
-                sourceRoot: readOnlySourceRoot,
-                executionRoot: projectRoot
+                projectRoot: projectRoot
             )
             process.executableURL = launch.executableURL
             process.arguments = launch.arguments
+            scratchDirectory = launch.scratchDirectory
+            for name in ["TMPDIR", "TMP", "TEMP"] {
+                environment[name] = launch.scratchDirectory.path
+            }
+            // Git status and similar readers can otherwise try to refresh the index.
+            environment["GIT_OPTIONAL_LOCKS"] = "0"
         } else {
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
             process.arguments = ["-lc", command]
+            scratchDirectory = nil
         }
         process.currentDirectoryURL = cwd
-        process.environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
+        process.environment = environment
         process.standardInput = input
         process.standardOutput = output
         process.standardError = error
@@ -69,6 +87,7 @@ actor NativeMCPTerminalStore {
             id: id,
             sequence: processSequence,
             command: command,
+            purpose: purpose,
             cwd: cwd,
             projectRoot: projectRoot.standardizedFileURL.resolvingSymlinksInPath(),
             ownerRunID: ownerRunID,
@@ -106,6 +125,7 @@ actor NativeMCPTerminalStore {
             onEOF: { managed.stderrDrain.complete() }
         )
         process.terminationHandler = { [weak self] terminated in
+            Self.removeScratchDirectory(scratchDirectory)
             Task { await self?.finish(id: id, exitCode: Int(terminated.terminationStatus)) }
         }
 
@@ -113,6 +133,7 @@ actor NativeMCPTerminalStore {
             try process.run()
         } catch {
             processes.removeValue(forKey: id)
+            Self.removeScratchDirectory(scratchDirectory)
             throw NativeMCPTerminalError.launchFailed(error.localizedDescription)
         }
 
@@ -199,37 +220,57 @@ actor NativeMCPTerminalStore {
 
     private static func readOnlySandboxLaunch(
         command: String,
-        sourceRoot: URL,
-        executionRoot: URL
-    ) throws -> (executableURL: URL, arguments: [String]) {
+        projectRoot: URL
+    ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL) {
         let executable = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw NativeMCPTerminalError.invalidArguments("当前 macOS 无法提供只读项目隔离")
         }
-        let source = NativePluginSandboxProfile.canonicalPath(sourceRoot.path)
-        let execution = NativePluginSandboxProfile.canonicalPath(executionRoot.path)
-        guard source != "/", source != execution else {
+        let project = NativePluginSandboxProfile.canonicalPath(projectRoot.path)
+        guard project != "/" else {
             throw NativeMCPTerminalError.invalidArguments("只读项目隔离目录无效")
         }
-        let escaped = source
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        let temporaryRoot = NativePluginSandboxProfile.canonicalPath(FileManager.default.temporaryDirectory.path)
+        guard temporaryRoot != project, !temporaryRoot.hasPrefix(project + "/") else {
+            throw NativeMCPTerminalError.invalidArguments("只读项目不能包含终端临时目录")
+        }
+        let scratch = URL(fileURLWithPath: temporaryRoot, isDirectory: true)
+            .appendingPathComponent("chatos-terminal-\(UUID().uuidString.lowercased())", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            throw NativeMCPTerminalError.invalidArguments("无法创建只读终端的临时目录")
+        }
         let profile = """
         (version 1)
         (allow default)
-        (deny file-write* (subpath "\(escaped)"))
+        (deny file-write*)
+        (allow file-write* (subpath "\(sandboxPath(scratch.path))") (literal "/dev/null"))
+        (deny file-write* (subpath "\(sandboxPath(project))"))
         """
-        return (
-            executable,
-            ["-p", profile, "/bin/zsh", "-lc", command]
-        )
+        return (executable, ["-p", profile, "/bin/zsh", "-lc", command], scratch)
+    }
+
+    private static func sandboxPath(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    private static func removeScratchDirectory(_ directory: URL?) {
+        guard let directory else { return }
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     func call(
         name: String,
         arguments: [String: NativeJSONValue],
         projectRoot: URL,
-        ownerRunID: String? = nil
+        ownerRunID: String? = nil,
+        allowsTaskInspection: Bool = false
     ) async throws -> NativeJSONValue {
         try validateOwnership(
             name: name,
@@ -286,7 +327,8 @@ actor NativeMCPTerminalStore {
             return try await processWait(
                 id: requiredID(arguments),
                 projectRoot: projectRoot,
-                timeoutMilliseconds: timeoutMilliseconds(arguments)
+                timeoutMilliseconds: timeoutMilliseconds(arguments),
+                allowsTaskInspection: allowsTaskInspection
             )
         case "process_write":
             guard let data = arguments.terminalString("data") else {
@@ -355,7 +397,12 @@ actor NativeMCPTerminalStore {
         case "log":
             result = try await call(name: "process_log", arguments: arguments, projectRoot: projectRoot)
         case "wait":
-            result = try await processWait(id: requiredID(arguments), projectRoot: projectRoot, timeoutMilliseconds: timeoutMilliseconds(arguments))
+            result = try await processWait(
+                id: requiredID(arguments),
+                projectRoot: projectRoot,
+                timeoutMilliseconds: timeoutMilliseconds(arguments),
+                allowsTaskInspection: false
+            )
         case "kill":
             result = try kill(id: requiredID(arguments), projectRoot: projectRoot)
         case "write", "submit", "close":
@@ -478,25 +525,33 @@ actor NativeMCPTerminalStore {
     private func processWait(
         id: String,
         projectRoot: URL,
-        timeoutMilliseconds: Int
+        timeoutMilliseconds: Int,
+        allowsTaskInspection: Bool
     ) async throws -> NativeJSONValue {
-        _ = try requireProcess(id: id, projectRoot: projectRoot)
-        let started = Date()
-        let timedOut = try await waitForExit(id: id, timeoutMilliseconds: timeoutMilliseconds)
         let process = try requireProcess(id: id, projectRoot: projectRoot)
-        let output = combinedOutput(process, kinds: ["stdout", "stderr"])
+        let started = Date()
+        let result: NativeTaskProcessWaitResult
+        if allowsTaskInspection {
+            result = try await waitForTaskProcess(process, timeoutMilliseconds: timeoutMilliseconds)
+        } else {
+            result = try await waitForExit(id: id, timeoutMilliseconds: timeoutMilliseconds)
+                ? .timeout : .exited
+        }
+        let timedOut = result == .timeout
+        let isInspection = result == .checkpoint || result == .inspectionRequested
+        let output = combinedOutput(process, kinds: ["stdout", "stderr"], maximum: isInspection ? 4_096 : nil)
         let waited = Int(Date().timeIntervalSince(started) * 1_000)
-        return .object([
+        var response: [String: NativeJSONValue] = [
             "terminal_id": .string(id),
             "process_id": .string(id),
             "terminal_name": .string(terminalName(process)),
             "status": .string(process.status),
-            "wait_status": .string(timedOut ? "timeout" : "exited"),
+            "wait_status": .string(result.rawValue),
             "busy": .bool(process.status != "exited"),
             "exited": .bool(process.status == "exited"),
-            "completed": .bool(!timedOut),
+            "completed": .bool(result == .exited),
             "timed_out": .bool(timedOut),
-            "finished_by": .string(timedOut ? "timeout" : "exit"),
+            "finished_by": .string(result == .exited ? "exit" : result.rawValue),
             "exit_code": process.exitCode.map { .number(Double($0)) } ?? .null,
             "timeout_ms": .number(Double(timeoutMilliseconds)),
             "waited_ms": .number(Double(waited)),
@@ -504,7 +559,105 @@ actor NativeMCPTerminalStore {
             "output_preview": .string(output.text),
             "output_chars": .number(Double(output.characters)),
             "truncated": .bool(output.truncated),
-        ])
+        ]
+        if allowsTaskInspection {
+            response["purpose"] = process.purpose.map(NativeJSONValue.string) ?? .null
+            response["started_at"] = .string(process.startedAt)
+            response["last_output_at"] = process.lastOutputAt.map {
+                .string(ISO8601DateFormatter().string(from: $0))
+            } ?? .null
+            response["next_offset"] = .number(Double(process.nextLogOffset))
+        }
+        return .object(response)
+    }
+
+    private func waitForTaskProcess(
+        _ process: ManagedTerminalProcess,
+        timeoutMilliseconds: Int
+    ) async throws -> NativeTaskProcessWaitResult {
+        guard process.status != "exited" else { return .exited }
+        let id = UUID()
+        let updates = AsyncStream<NativeTaskProcessWaitResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        process.taskWaiters[id] = updates.continuation
+        defer {
+            process.taskWaiters.removeValue(forKey: id)
+            updates.continuation.finish()
+        }
+        let result = await withTaskGroup(of: NativeTaskProcessWaitResult.self) { group in
+            group.addTask {
+                for await update in updates.stream { return update }
+                return .interrupted
+            }
+            group.addTask {
+                do {
+                    try await Task.sleep(for: .milliseconds(timeoutMilliseconds))
+                    return .timeout
+                } catch {
+                    return .interrupted
+                }
+            }
+            group.addTask { await self.waitForTaskReview(process) }
+            let first = await group.next() ?? .interrupted
+            group.cancelAll()
+            return first
+        }
+        try Task.checkCancellation()
+        if process.status == "exited" { return .exited }
+        if result == .inspectionRequested {
+            process.inspectedOutputOffset = process.outputOffset
+        }
+        return result
+    }
+
+    private func waitForTaskReview(_ process: ManagedTerminalProcess) async -> NativeTaskProcessWaitResult {
+        while !Task.isCancelled {
+            if process.status == "exited" { return .exited }
+            flushPendingOutput(kind: "stdout", id: process.id)
+            flushPendingOutput(kind: "stderr", id: process.id)
+            let timeWithoutOutput = process.lastOutputInstant.duration(to: .now)
+            let alreadyInspected = process.inspectedOutputOffset == process.outputOffset
+            if !alreadyInspected, timeWithoutOutput >= taskReviewInterval {
+                process.inspectedOutputOffset = process.outputOffset
+                return .checkpoint
+            }
+            let delay = alreadyInspected ? taskReviewInterval : taskReviewInterval - timeWithoutOutput
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return .interrupted
+            }
+        }
+        return .interrupted
+    }
+
+    func requestTaskInspection(runID: String, terminalID: String) -> Bool {
+        guard let process = processes[terminalID], process.ownerRunID == runID,
+              process.status != "exited", !process.taskWaiters.isEmpty else { return false }
+        for waiter in process.taskWaiters.values { waiter.yield(.inspectionRequested) }
+        return true
+    }
+
+    func taskActivities(runIDs: Set<String>) -> [String: MessageTaskRunActivity] {
+        var byRun: [String: ManagedTerminalProcess] = [:]
+        for process in processes.values where !process.taskWaiters.isEmpty {
+            guard process.status != "exited", let runID = process.ownerRunID, runIDs.contains(runID),
+                  byRun[runID].map({ $0.sequence < process.sequence }) ?? true else { continue }
+            byRun[runID] = process
+        }
+        return byRun.mapValues { process in
+            MessageTaskRunActivity(
+                kind: .waitingTool,
+                operation: "process_wait",
+                detail: process.purpose,
+                startedAt: process.startedDate,
+                terminal: .init(
+                    id: process.id,
+                    isRunning: process.process.isRunning,
+                    lastOutputAt: process.lastOutputAt,
+                    canRequestInspection: true
+                )
+            )
+        }
     }
 
     private func write(
@@ -615,6 +768,10 @@ actor NativeMCPTerminalStore {
             continuation.yield(())
             continuation.finish()
         }
+        for waiter in process.taskWaiters.values {
+            waiter.yield(.exited)
+            waiter.finish()
+        }
         try? process.input.close()
         try? process.output.fileHandleForReading.close()
         try? process.error.fileHandleForReading.close()
@@ -676,6 +833,11 @@ actor NativeMCPTerminalStore {
             }
         }
         process.lastActiveAt = Self.timestamp()
+        if kind == "stdout" || kind == "stderr" {
+            process.lastOutputAt = .now
+            process.lastOutputInstant = .now
+            process.outputOffset = process.nextLogOffset
+        }
     }
 
     private func pruneExitedProcesses() {

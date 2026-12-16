@@ -20,9 +20,12 @@ struct TemporaryFileCleanupWorkerOperations {
         arguments: [String: CodeReadWorkerJSONValue]
     ) throws -> CodeReadWorkerJSONValue {
         guard case let .array(rawScopes)? = arguments["scopes"],
-              rawScopes.count == Self.allowedScopes.count else {
+              rawScopes.count == Self.allowedScopes.count || rawScopes.count == 1 else {
             throw CodeReadWorkerCoreError.invalidRequest("temporary cleanup scopes are invalid")
         }
+        let allowedScopes = rawScopes.count == 1
+            ? [ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingPath: 0]
+            : Self.allowedScopes
         var seenPaths = Set<String>()
         let scopes = try rawScopes.map { value -> Scope in
             guard case let .object(fields) = value,
@@ -30,15 +33,12 @@ struct TemporaryFileCleanupWorkerOperations {
                   case let .number(depthValue)? = fields["maximum_depth"],
                   depthValue.isFinite, depthValue.rounded() == depthValue,
                   (0...Double(Self.maximumDepth)).contains(depthValue),
-                  let allowedDepth = Self.allowedScopes[path],
+                  let allowedDepth = allowedScopes[path],
                   Int(depthValue) == allowedDepth,
                   seenPaths.insert(path).inserted else {
                 throw CodeReadWorkerCoreError.invalidRequest("temporary cleanup scope is invalid")
             }
             return .init(path: try components(path), maximumDepth: Int(depthValue))
-        }
-        guard seenPaths.count == Self.allowedScopes.count else {
-            throw CodeReadWorkerCoreError.invalidRequest("temporary cleanup scopes are incomplete")
         }
         let minimumAge = arguments["minimum_age_seconds"].flatMap { value -> Int64? in
             guard case let .number(raw) = value, raw.isFinite, raw.rounded() == raw,

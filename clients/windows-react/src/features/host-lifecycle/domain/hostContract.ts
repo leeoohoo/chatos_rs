@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const LOCAL_AGENT_PROTOCOL_VERSION = 52 as const;
+export const LOCAL_AGENT_PROTOCOL_VERSION = 53 as const;
 export const LOCAL_AGENT_MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const LOCAL_AGENT_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 
@@ -13,14 +13,15 @@ const healthResultSchema = z.object({
   max_message_bytes: z.literal(LOCAL_AGENT_MAX_MESSAGE_BYTES),
   scheduler: z.object({
     maximum_concurrent_work_items: z.number().int().positive(),
+    target_concurrent_work_items: z.number().int().positive(),
     effective_maximum_concurrent_work_items: z.number().int().positive(),
     pressure_level: z.enum(["normal", "elevated", "serious", "critical"]),
     active_work_items: z.number().int().nonnegative(),
     idle_workers: z.number().int().nonnegative(),
     queued_ready_work_items: z.number().int().nonnegative(),
-    accepting_new_work: z.boolean().optional(),
-    active_memory_sync_items: z.number().int().nonnegative().optional(),
-    admission_in_flight_work_items: z.number().int().nonnegative().optional(),
+    accepting_new_work: z.boolean().default(true),
+    active_memory_sync_items: z.number().int().nonnegative().default(0),
+    admission_in_flight_work_items: z.number().int().nonnegative().default(0),
   }),
 });
 

@@ -427,6 +427,7 @@ name = "chatos_client_storage"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chatos_local_agent_domain",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
  "chrono",
@@ -499,6 +500,14 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "tokio",
+]
+
+[[package]]
+name = "chatos_local_agent_domain"
+version = "0.1.0"
+dependencies = [
+ "chatos_local_agent_protocol",
+ "serde_json",
 ]
 
 [[package]]

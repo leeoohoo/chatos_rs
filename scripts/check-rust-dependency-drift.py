@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MONITORED = ("axum", "tower-http", "sqlx")
 SKIP_DIRS = {
+    ".build",  # SwiftPM products and staged client installation sources
     ".git",
     ".local",
     ".cache",
@@ -28,6 +29,10 @@ BASELINE: dict[str, dict[str, str]] = {
     },
     "clients/local_agent_host/layers/infrastructure/database/Cargo.toml": {
         "sqlx": "workspace",
+    },
+    # The planner integration tests use a local mock HTTP provider.
+    "clients/local_agent_host/layers/profiles/Cargo.toml": {
+        "axum": "0.8",
     },
     "config_center_service/backend/Cargo.toml": {
         "axum": "0.8",

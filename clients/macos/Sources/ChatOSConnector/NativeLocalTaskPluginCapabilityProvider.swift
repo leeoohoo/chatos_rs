@@ -61,23 +61,11 @@ extension NativeLocalConnectorService {
                 throw NativePluginRuntimeError.invalidRequest("任务 Plugin 项目上下文无效")
             }
             let source = try resolveProjectPath(projectRoot)
-            if source.absoluteURL.standardizedFileURL.resolvingSymlinksInPath()
-                == executionRootURL.standardizedFileURL.resolvingSymlinksInPath() {
-                resolvedProject = source
-            } else {
-                var workspace = source.workspace
-                workspace.id = workspaceScopeID
-                workspace.absoluteRoot = executionRootURL.path
-                workspace.fingerprint = NativePluginManifestLoader.sha256(
-                    workspaceScopeID + "\n" + executionRootURL.path
-                )
-                resolvedProject = .init(
-                    workspace: workspace,
-                    relativePath: ".",
-                    absoluteURL: executionRootURL,
-                    logicalPrefix: nil
-                )
+            guard source.absoluteURL.standardizedFileURL.resolvingSymlinksInPath()
+                == executionRootURL.standardizedFileURL.resolvingSymlinksInPath() else {
+                throw NativePluginRuntimeError.invalidRequest("任务 Plugin 工作目录与绑定的项目不一致")
             }
+            resolvedProject = source
         } else {
             guard projectContext.projectID == nil else {
                 throw NativePluginRuntimeError.invalidRequest("任务 Plugin 缺少项目根目录")
@@ -158,6 +146,7 @@ extension NativeLocalConnectorService {
             fallbackWorkspaceID: workspaceScopeID,
             fallbackWorkspaceRootURL: executionRootURL,
             builtinCapabilities: builtinCapabilities,
+            readOnlyProject: resolvedProject != nil && !builtinCapabilities.contains(.projectWrite),
             installedPlugins: selectedPlugins,
             pluginSelections: pluginSelections,
             executionPresentation: .localTaskExecution,

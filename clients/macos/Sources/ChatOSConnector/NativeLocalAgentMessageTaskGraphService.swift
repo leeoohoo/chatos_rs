@@ -4,13 +4,7 @@ import Foundation
 public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing {
     private struct TerminalRunCacheEntry: Sendable {
         let taskUpdatedAt: Date?
-        let run: MessageTaskRun?
-    }
-
-    private enum LatestRunFetchResult: Sendable {
-        case found(LocalAgentRunRecord)
-        case missing
-        case failed
+        let run: MessageTaskRun
     }
 
     private struct TaskPluginDescriptor: Sendable {
@@ -43,6 +37,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     private let afterRetry: @Sendable () async -> Void
     private let afterCancel: @Sendable (String) async -> Void
     private let pluginActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
+    private let terminalActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private var ownerUserID: String?
     private var terminalRunCache: [String: TerminalRunCacheEntry] = [:]
 
@@ -51,7 +46,8 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         beforeRetry: @escaping @Sendable (String) async -> Void = { _ in },
         afterRetry: @escaping @Sendable () async -> Void = {},
         afterCancel: @escaping @Sendable (String) async -> Void = { _ in },
-        pluginActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] }
+        pluginActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] },
+        terminalActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] }
     ) {
         self.client = NativeLocalAgentTaskClient(host: host)
         self.toolClient = NativeLocalAgentToolClient(host: host)
@@ -60,6 +56,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         self.afterRetry = afterRetry
         self.afterCancel = afterCancel
         self.pluginActivities = pluginActivities
+        self.terminalActivities = terminalActivities
     }
 
     public func configure(ownerUserID: String) {
@@ -95,7 +92,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                 ownerUserID: owner,
                 required: !activeRunIDs.isEmpty
             )
-            async let pluginActivitiesRequest = pluginActivities(activeRunIDs)
+            async let pluginActivitiesRequest = liveActivities(activeRunIDs)
             let (pendingApprovals, livePluginActivities) = await (
                 pendingApprovalsRequest,
                 pluginActivitiesRequest
@@ -117,21 +114,20 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         guard let owner = ownerUserID else { return snapshot }
         var result = snapshot
         if terminalRunCache.count > 500 { terminalRunCache.removeAll() }
-        var taskIDsToFetch: [String] = []
+        var runsToFetch: [(taskID: String, runID: String)] = []
         for index in result.nodes.indices {
             let task = result.nodes[index].task
             let isTerminal = ["succeeded", "completed", "failed", "blocked"].contains(
                 task.status ?? ""
             )
-            guard isTerminal || task.isActive else { continue }
+            guard isTerminal || task.isActive, let runID = task.lastRunID else { continue }
             if isTerminal,
                let cached = terminalRunCache[task.id],
-               cached.taskUpdatedAt == task.updatedAt {
-                if let run = cached.run {
-                    result.nodes[index].task = task.merging(run: run)
-                }
+               cached.taskUpdatedAt == task.updatedAt,
+               cached.run.id == runID {
+                result.nodes[index].task = task.merging(run: cached.run)
             } else {
-                taskIDsToFetch.append(task.id)
+                runsToFetch.append((task.id, runID))
             }
         }
 
@@ -139,21 +135,20 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         async let pendingApprovalsRequest = Self.loadPendingApprovals(
             client: toolClient,
             ownerUserID: owner,
-            required: taskIDsToFetch.contains(where: activeTaskIDs.contains)
+            required: runsToFetch.contains { activeTaskIDs.contains($0.taskID) }
         )
-        // A graph can contain many sibling Tasks. Fetch latest Runs with bounded
+        // A graph can contain many sibling Tasks. Fetch linked Runs with bounded
         // concurrency; serial N+1 IPC delayed first paint, while an unbounded fan-out
         // would overload the Host on unusually large graphs.
-        let fetchedRuns = await Self.fetchLatestRuns(
+        let fetchedRuns = await Self.fetchLinkedRuns(
             client: client,
             ownerUserID: owner,
-            taskIDs: taskIDsToFetch
+            runs: runsToFetch
         )
-        let activeRunIDs = Set(fetchedRuns.values.compactMap { result -> String? in
-            guard case let .found(run) = result, !Self.isTerminal(run.status) else { return nil }
-            return run.runID
-        })
-        async let pluginActivitiesRequest = pluginActivities(activeRunIDs)
+        let activeRunIDs = Set(fetchedRuns.values.lazy
+            .filter { !Self.isTerminal($0.status) }
+            .map(\.runID))
+        async let pluginActivitiesRequest = liveActivities(activeRunIDs)
         let (pendingApprovals, livePluginActivities) = await (
             pendingApprovalsRequest,
             pluginActivitiesRequest
@@ -164,81 +159,64 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             let isTerminal = ["succeeded", "completed", "failed", "blocked"].contains(
                 task.status ?? ""
             )
-            switch fetchedRuns[task.id] {
-            case .missing?:
-                if isTerminal {
-                    terminalRunCache[task.id] = TerminalRunCacheEntry(
-                        taskUpdatedAt: task.updatedAt,
-                        run: nil
-                    )
-                }
-                continue
-            case .failed?, nil:
-                // Do not turn a transient IPC failure into a durable negative cache.
-                continue
-            case let .found(run)?:
-                let mapped = mapRun(
-                    run,
-                    pendingApprovals: pendingApprovals,
-                    livePluginActivity: livePluginActivities[run.runID]
+            guard let run = fetchedRuns[task.id] else { continue }
+            let mapped = mapRun(
+                run,
+                pendingApprovals: pendingApprovals,
+                livePluginActivity: livePluginActivities[run.runID]
+            )
+            result.nodes[index].task = task.merging(run: mapped)
+            if isTerminal {
+                terminalRunCache[task.id] = TerminalRunCacheEntry(
+                    taskUpdatedAt: task.updatedAt,
+                    run: mapped
                 )
-                result.nodes[index].task = task.merging(run: mapped)
-                if isTerminal {
-                    terminalRunCache[task.id] = TerminalRunCacheEntry(
-                        taskUpdatedAt: task.updatedAt,
-                        run: mapped
-                    )
-                }
             }
         }
         return applyingDependencyPresentations(to: result)
     }
 
-    private static func fetchLatestRuns(
+    private static func fetchLinkedRuns(
         client: NativeLocalAgentTaskClient,
         ownerUserID: String,
-        taskIDs: [String]
-    ) async -> [String: LatestRunFetchResult] {
+        runs: [(taskID: String, runID: String)]
+    ) async -> [String: LocalAgentRunRecord] {
         let maximumConcurrentRequests = 8
         return await withTaskGroup(
-            of: (String, LatestRunFetchResult).self,
-            returning: [String: LatestRunFetchResult].self
+            of: (String, LocalAgentRunRecord?).self,
+            returning: [String: LocalAgentRunRecord].self
         ) { group in
-            var iterator = taskIDs.makeIterator()
-            for _ in 0..<min(maximumConcurrentRequests, taskIDs.count) {
-                guard let taskID = iterator.next() else { break }
+            var iterator = runs.makeIterator()
+            for _ in 0..<min(maximumConcurrentRequests, runs.count) {
+                guard let linked = iterator.next() else { break }
                 group.addTask {
-                    do {
-                        let run = try await client.runs(
-                            ownerUserID: ownerUserID,
-                            taskID: taskID,
-                            limit: 1
-                        ).first
-                        return (taskID, run.map(LatestRunFetchResult.found) ?? .missing)
-                    } catch {
-                        return (taskID, .failed)
-                    }
+                    await Self.fetchLinkedRun(client: client, ownerUserID: ownerUserID, linked: linked)
                 }
             }
-            var resultsByTaskID: [String: LatestRunFetchResult] = [:]
+            var resultsByTaskID: [String: LocalAgentRunRecord] = [:]
             while let (taskID, result) = await group.next() {
                 resultsByTaskID[taskID] = result
-                guard let nextTaskID = iterator.next() else { continue }
+                guard let linked = iterator.next() else { continue }
                 group.addTask {
-                    do {
-                        let run = try await client.runs(
-                            ownerUserID: ownerUserID,
-                            taskID: nextTaskID,
-                            limit: 1
-                        ).first
-                        return (nextTaskID, run.map(LatestRunFetchResult.found) ?? .missing)
-                    } catch {
-                        return (nextTaskID, .failed)
-                    }
+                    await Self.fetchLinkedRun(client: client, ownerUserID: ownerUserID, linked: linked)
                 }
             }
             return resultsByTaskID
         }
+    }
+
+    private static func fetchLinkedRun(
+        client: NativeLocalAgentTaskClient,
+        ownerUserID: String,
+        linked: (taskID: String, runID: String)
+    ) async -> (String, LocalAgentRunRecord?) {
+        guard let run = try? await client.run(ownerUserID: ownerUserID, runID: linked.runID),
+              run.ownerUserID == ownerUserID,
+              run.ownerEntityType == "task",
+              run.ownerEntityID == linked.taskID else {
+            return (linked.taskID, nil)
+        }
+        return (linked.taskID, run)
     }
 
     private static func loadPendingApprovals(
@@ -392,14 +370,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     ) async throws -> MessageTaskRun {
         let owner = try requireOwner()
         let current = try await taskRecord(taskID, lookup: lookup)
-        var previousRunID = current.activeRunID
-        if previousRunID == nil {
-            previousRunID = try? await client.runs(
-                ownerUserID: owner,
-                taskID: current.taskID,
-                limit: 1
-            ).first?.runID
-        }
+        let previousRunID = current.activeRunID ?? current.terminalRunID
         if let previousRunID { await beforeRetry(previousRunID) }
         let graph: LocalAgentTaskGraph
         do {
@@ -738,10 +709,10 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         let run: LocalAgentRunRecord?
         if let requestedRun {
             run = requestedRun
-        } else if let runID = task.activeRunID {
+        } else if let runID = task.activeRunID ?? task.terminalRunID {
             run = try await client.run(ownerUserID: owner, runID: runID)
         } else {
-            run = try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 1).first
+            run = nil
         }
         if let run, run.ownerUserID != owner || run.ownerEntityType != "task" || run.ownerEntityID != task.taskID {
             throw NativeLocalAgentHostError.invalidResponse
@@ -809,7 +780,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             defaultModelConfigID: task.modelConfigRef,
             thinkingLevel: Self.taskThinkingLevel(in: task.input),
             resultSummary: task.resultSummary,
-            lastRunID: task.activeRunID,
+            lastRunID: task.activeRunID ?? task.terminalRunID,
             sourceTurnID: task.sourceEntityType == "conversation_turn"
                 ? task.sourceEntityID : nil,
             prerequisiteTaskIDs: dependencies.filter { $0.taskID == task.taskID }
@@ -858,7 +829,8 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             acceptanceReport: run.terminalOutcome.flatMap {
                 Self.value("task_acceptance", in: $0).flatMap { MessageTaskAcceptanceReport.decode(json: Self.json($0)) }
             },
-            activity: livePluginActivity
+            activity: Self.activityOverride(livePluginActivity, status: run.status, runID: run.runID,
+                                            pendingApprovals: pendingApprovals)
                 ?? NativeLocalAgentRunActivityProjector.project(
                     run: run,
                     pendingApprovals: pendingApprovals
@@ -890,7 +862,8 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                     MessageTaskAcceptanceReport.decode(json: Self.json($0))
                 }
             },
-            activity: livePluginActivity
+            activity: Self.activityOverride(livePluginActivity, status: run.status, runID: run.runID,
+                                            pendingApprovals: pendingApprovals)
                 ?? Self.graphActivity(run, pendingApprovals: pendingApprovals)
         )
     }
@@ -899,12 +872,29 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         _ run: LocalAgentRunRecord,
         pendingApprovals: [LocalAgentToolInvocationRecord] = []
     ) async -> MessageTaskRun {
-        var mapped = mapRun(run, pendingApprovals: pendingApprovals)
-        if !Self.isTerminal(run.status),
-           let activity = await pluginActivities([run.runID])[run.runID] {
-            mapped.activity = activity
+        let activity = Self.isTerminal(run.status) ? nil : await liveActivities([run.runID])[run.runID]
+        return mapRun(run, pendingApprovals: pendingApprovals, livePluginActivity: activity)
+    }
+
+    private func liveActivities(_ runIDs: Set<String>) async -> [String: MessageTaskRunActivity] {
+        guard !runIDs.isEmpty else { return [:] }
+        async let plugin = pluginActivities(runIDs)
+        async let terminal = terminalActivities(runIDs)
+        let (plugins, terminals) = await (plugin, terminal)
+        return terminals.merging(plugins) { _, plugin in plugin }
+    }
+
+    private static func activityOverride(
+        _ activity: MessageTaskRunActivity?,
+        status: String,
+        runID: String,
+        pendingApprovals: [LocalAgentToolInvocationRecord]
+    ) -> MessageTaskRunActivity? {
+        if activity?.terminal != nil,
+           status != "waiting_tool_result" || pendingApprovals.contains(where: { $0.runID == runID }) {
+            return nil
         }
-        return mapped
+        return activity
     }
 
     private static func graphActivity(
@@ -967,7 +957,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
 
     static func processLog(from events: [LocalAgentEventRecord]) -> String? {
         let formatter = ISO8601DateFormatter()
-        var log: String?
+        var entries: [(text: String, isTerminalInspection: Bool)] = []
         for event in events.sorted(by: { $0.cursor < $1.cursor }) {
             guard event.eventType == "tool_batch_completed",
                   case let .object(payload)? = event.payload,
@@ -975,9 +965,20 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             for invocation in invocations {
                 guard case let .object(record) = invocation,
                       case let .string(toolName)? = record["tool_name"],
-                      toolName == taskProcessRecordTool,
                       case let .string(status)? = record["status"],
-                      status == "succeeded",
+                      status == "succeeded" else { continue }
+                let timestamp = formatter.string(from: date(event.createdAtUnixMs))
+                if toolName == "process_wait",
+                   case let .string(reason)? = record["terminal_inspection"],
+                   ["checkpoint", "inspection_requested"].contains(reason) {
+                    let detail = reason == "checkpoint"
+                        ? NSLocalizedString("后台进程仍在运行，已把当前状态交回 Agent 检查。", comment: "Automatic terminal inspection")
+                        : NSLocalizedString("收到检查请求，已把后台进程状态交回 Agent。", comment: "Requested terminal inspection")
+                    let heading = NSLocalizedString("终端状态已交回 Agent", comment: "Terminal inspection timeline heading")
+                    entries.append(("[\(timestamp)] \(heading)\n\(detail)", true))
+                    continue
+                }
+                guard toolName == taskProcessRecordTool,
                       case let .object(arguments)? = record["arguments"] else { continue }
                 let argumentValue = LocalAgentJSONValue.object(arguments)
                 let operation = string("operation", in: argumentValue) ?? "append"
@@ -986,23 +987,23 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 switch operation {
                 case "clear":
-                    log = nil
+                    entries.removeAll { !$0.isTerminalInspection }
                 case "replace":
-                    log = content?.nilIfEmpty
+                    entries.removeAll { !$0.isTerminalInspection }
+                    if let content = content?.nilIfEmpty { entries.append((content, false)) }
                 case "append":
                     guard let content = content?.nilIfEmpty else { continue }
-                    let timestamp = formatter.string(from: date(event.createdAtUnixMs))
                     let title = heading?.trimmingCharacters(in: .whitespacesAndNewlines)
                         .nilIfEmpty
                     let entry = title.map { "[\(timestamp)] \($0)\n\(content)" }
                         ?? "[\(timestamp)]\n\(content)"
-                    log = log.map { "\($0)\n\n\(entry)" } ?? entry
+                    entries.append((entry, false))
                 default:
                     continue
                 }
             }
         }
-        return log
+        return entries.isEmpty ? nil : entries.map(\.text).joined(separator: "\n\n")
     }
 
     static func acceptanceProgress(

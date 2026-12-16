@@ -557,9 +557,6 @@ impl LocalAgentRunStore for SqliteClientStorage {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
             }
-            let guarded =
-                super::task_followup_gate::guard_final(&mut connection, transition).await?;
-            let transition = &guarded;
             super::memory_outbox_store::publish_step_records(
                 &mut connection,
                 &transition.run_id,

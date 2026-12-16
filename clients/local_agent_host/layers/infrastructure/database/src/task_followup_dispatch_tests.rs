@@ -4,7 +4,7 @@
 use super::*;
 
 #[tokio::test]
-async fn resume_message_surfaces_candidates_and_an_explicit_replacement_cannot_be_omitted() {
+async fn resume_message_surfaces_candidates_and_preserves_explicit_holds() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     fixture(&storage).await;
     let main = storage.get_run("run-original").await.unwrap().unwrap();
@@ -64,13 +64,13 @@ async fn resume_message_surfaces_candidates_and_an_explicit_replacement_cannot_b
         )
         .await
         .unwrap();
-    assert_eq!(stopped.status, LocalAgentRunStatus::Failed);
+    assert_eq!(stopped.status, LocalAgentRunStatus::NeedsReview);
     let history = storage
         .get_conversation("user-1", "conversation-1")
         .await
         .unwrap()
         .unwrap();
-    assert!(history
+    assert!(!history
         .messages
         .iter()
         .any(|message| message.content.to_string().contains("替换任务尚未创建")));

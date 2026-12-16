@@ -116,12 +116,12 @@ struct MessageTaskInspectorView: View {
         TaskInspectorTitle(task: task)
         TaskProcessTimelineView(
             items: TaskProcessTimelineBuilder.build(
-                processLog: task.processLog,
-                taskStatus: task.status
+                processLog: task.processLog
             ),
             allowsTextSelection: true,
             liveActivity: task.lastRun?.activity,
-            taskStatus: task.status
+            taskStatus: task.status,
+            runID: task.lastRun?.id
         )
     }
 
@@ -249,9 +249,9 @@ struct MessageTaskInspectorView: View {
     @ViewBuilder
     private func stalledToolWarning(_ activity: MessageTaskRunActivity) -> some View {
         if activity.kind == .waitingTool,
-           let lastProgressAt = activity.lastProgressAt ?? activity.startedAt {
+           let lastObservedAt = activity.lastObservableActivityAt {
             TimelineView(.periodic(from: .now, by: 5)) { context in
-                if context.date.timeIntervalSince(lastProgressAt) >= 60 {
+                if context.date.timeIntervalSince(lastObservedAt) >= MessageTaskRecoveryPolicy.stalledToolInterval {
                     Label(
                         model.localized(
                             "工具长时间没有报告新阶段。租约心跳仍可能继续，但不代表工具有实际进展；你可以停止任务并检查已发生的副作用。",

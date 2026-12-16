@@ -1014,3 +1014,63 @@ pub(super) const SCHEMA_V57: &[&str] = &[
        WHERE invocation_id = NEW.invocation_id AND invocation_version <> NEW.version; \
      END",
 ];
+
+pub(super) const SCHEMA_V58: &[&str] = &[
+    r#"UPDATE local_tasks AS task
+       SET terminal_run_id = (
+         SELECT event.run_id FROM local_agent_runs run
+         JOIN local_agent_events event ON event.run_id = run.run_id
+         WHERE run.owner_entity_type = 'task' AND run.owner_entity_id = task.task_id
+           AND event.event_type IN ('task_state_reconciled', 'task_cancelled')
+           AND json_extract(event.payload_json, '$.task_id') = task.task_id
+           AND json_extract(event.payload_json, '$.status') = task.status
+         ORDER BY event.cursor DESC LIMIT 1
+       )
+       WHERE task.active_run_id IS NULL AND task.terminal_run_id IS NULL
+         AND task.status IN ('succeeded','failed','cancelled','blocked')"#,
+];
+
+pub(super) const SCHEMA_V59: &[&str] = &[
+    // An older Host queued graph recovery against the existing, closed turn.
+    // Restore that turn's recorded terminal state without reopening it.
+    r#"UPDATE local_agent_runs AS run
+       SET status = (SELECT turn.status FROM local_conversation_turns turn WHERE turn.run_id = run.run_id),
+           version = version + 1, continuation_input_json = NULL,
+           next_attempt_at_unix_ms = NULL, claim_token = NULL, claim_until_unix_ms = NULL
+       WHERE json_extract(run.input_json, '$.task_graph_recovery.type') = 'task_graph_recovery'
+         AND run.status IN ('queued','model_ready','continuation_ready','retry_scheduled')
+         AND EXISTS (SELECT 1 FROM local_conversation_turns turn
+                     WHERE turn.run_id = run.run_id AND turn.status IN ('succeeded','failed','cancelled'))"#,
+    r#"UPDATE local_agent_runs
+       SET continuation_input_json = CASE
+           WHEN json_extract(continuation_input_json, '$.type') = 'task_graph_recovery' THEN NULL
+           WHEN json_type(continuation_input_json, '$.guidance') = 'array'
+             THEN json_set(continuation_input_json, '$.guidance', json((
+               SELECT json_group_array(CASE WHEN item.type IN ('array','object') THEN json(item.value) ELSE item.value END)
+               FROM json_each(continuation_input_json, '$.guidance') item
+               WHERE CASE WHEN item.type <> 'object' THEN NULL
+                          WHEN json_valid(json_extract(item.value, '$.message'))
+                          THEN json_extract(json_extract(item.value, '$.message'), '$.type')
+                          END IS NOT 'task_graph_recovery'
+             )))
+           ELSE continuation_input_json END,
+           input_json = json_remove(input_json, '$.task_graph_recovery')
+       WHERE json_extract(input_json, '$.task_graph_recovery.type') = 'task_graph_recovery'"#,
+];
+
+pub(super) const SCHEMA_V60: &[&str] = &[
+    "ALTER TABLE local_plan_execution_bindings RENAME TO local_plan_execution_bindings_v59",
+    "CREATE TABLE local_plan_execution_bindings (\
+       graph_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, source_run_id TEXT NOT NULL,\
+       plan_id TEXT NOT NULL, revision INTEGER NOT NULL, confirmed_at_unix_ms INTEGER NOT NULL,\
+       markdown_sha256 TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL,\
+       PRIMARY KEY(graph_id, plan_id, revision))",
+    "INSERT INTO local_plan_execution_bindings (graph_id, owner_user_id, source_run_id, plan_id,\
+       revision, confirmed_at_unix_ms, markdown_sha256, created_at_unix_ms)\
+       SELECT graph_id, owner_user_id, source_run_id, plan_id, revision, confirmed_at_unix_ms,\
+         markdown_sha256, created_at_unix_ms FROM local_plan_execution_bindings_v59",
+    "DROP TABLE local_plan_execution_bindings_v59",
+    "CREATE INDEX IF NOT EXISTS local_requirement_plans_confirmed_scope ON local_requirement_plans(\
+       owner_user_id, project_resource_id, source_conversation_id, confirmed_at_unix_ms DESC,\
+       plan_id, revision DESC) WHERE confirmed_at_unix_ms IS NOT NULL",
+];

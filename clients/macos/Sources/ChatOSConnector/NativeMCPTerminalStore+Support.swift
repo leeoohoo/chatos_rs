@@ -130,6 +130,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
     let id: String
     let sequence: Int
     let command: String
+    let purpose: String?
     let cwd: URL
     let projectRoot: URL
     let ownerRunID: String?
@@ -140,6 +141,12 @@ final class ManagedTerminalProcess: @unchecked Sendable {
     var status: String
     var exitCode: Int?
     let startedAt: String
+    let startedDate = Date()
+    var lastOutputAt: Date?
+    var lastOutputInstant = ContinuousClock.now
+    var outputOffset = 0
+    var inspectedOutputOffset: Int?
+    var taskWaiters: [UUID: AsyncStream<NativeTaskProcessWaitResult>.Continuation] = [:]
     var lastActiveAt: String
     var logs: [TerminalLog]
     var nextLogOffset: Int
@@ -160,6 +167,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
         id: String,
         sequence: Int,
         command: String,
+        purpose: String?,
         cwd: URL,
         projectRoot: URL,
         ownerRunID: String?,
@@ -181,6 +189,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
         self.id = id
         self.sequence = sequence
         self.command = command
+        self.purpose = purpose
         self.cwd = cwd
         self.projectRoot = projectRoot
         self.ownerRunID = ownerRunID

@@ -4,7 +4,7 @@
 use crate::infrastructure::{LocalHookInvocation, LocalHookInvocationResult, LocalHookRunner};
 use async_trait::async_trait;
 use chatos_agent_profiles::{
-    LocalHookContextProvider, LocalToolHookGate, MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
+    LocalHookContextProvider, LocalToolHookGate, TASK_EXECUTION_PROFILE_KEY,
 };
 use chatos_ai_runtime::message_item;
 use chatos_local_agent_ports::{
@@ -41,7 +41,6 @@ const MINIMUM_INLINE_BINARY_REDACTION_BYTES: usize = 16 * 1_024;
 const MAXIMUM_STDERR_SUMMARY_BYTES: usize = 4_096;
 const MAXIMUM_PARENT_DEPTH: usize = 64;
 const OUTPUT_SPILL_THRESHOLD_BYTES: usize = 16 * 1_024;
-const MAXIMUM_STOP_BLOCKS: u64 = 3;
 const MAXIMUM_CONCURRENT_HOOKS: usize = 8;
 const MAXIMUM_MATCHING_HOOKS_PER_EVENT: usize = 256;
 

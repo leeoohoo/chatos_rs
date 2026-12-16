@@ -23,7 +23,7 @@ use super::task_result::{decode_result_gate, decode_result_summary};
 pub(super) const SCOPED_TASK_SELECT: &str =
     "SELECT t.task_id, t.graph_id, t.title, t.profile_key, t.model_config_ref, \
      t.model_config_revision, t.capability_policy_revision, t.input_json, \
-     t.max_iterations, t.status, t.active_run_id, t.version, \
+     t.max_iterations, t.status, t.active_run_id, t.terminal_run_id, t.version, \
      t.cancel_reason, t.replacement_task_ids_json, t.cancelled_because_task_id, \
      t.created_at_unix_ms, t.updated_at_unix_ms, g.owner_user_id, \
      g.source_entity_type, g.source_entity_id, \
@@ -34,22 +34,18 @@ pub(super) const SCOPED_TASK_SELECT: &str =
         CROSS JOIN json_each(replacement.input_json, '$.supersedes_task_ids') superseded \
         WHERE replacement_graph.owner_user_id = g.owner_user_id \
           AND superseded.value = t.task_id) AS derived_replacement_task_ids_json, \
+     (SELECT r.status FROM local_agent_runs r WHERE r.run_id = t.terminal_run_id) \
+       AS terminal_run_status, \
      (SELECT r.terminal_outcome_json FROM local_agent_runs r \
-        WHERE r.owner_user_id = g.owner_user_id \
-          AND r.owner_entity_type = 'task' AND r.owner_entity_id = t.task_id \
-        ORDER BY r.created_at_unix_ms DESC, r.run_id DESC LIMIT 1) \
-       AS latest_terminal_outcome_json, \
+        WHERE r.run_id = t.terminal_run_id) AS latest_terminal_outcome_json, \
      (SELECT json_object('result_json', invocation.result_json, \
                          'arguments_json', invocation.arguments_json) \
-        FROM local_agent_runs run \
-        JOIN local_agent_tool_invocations invocation ON invocation.run_id = run.run_id \
-        WHERE run.owner_user_id = g.owner_user_id \
-          AND run.owner_entity_type = 'task' AND run.owner_entity_id = t.task_id \
-          AND run.status = 'succeeded' \
+        FROM local_agent_tool_invocations invocation \
+        WHERE invocation.run_id = t.terminal_run_id \
           AND invocation.tool_name = 'task_run_process_report_outcome' \
           AND invocation.status = 'succeeded' \
-        ORDER BY run.updated_at_unix_ms DESC, run.created_at_unix_ms DESC, run.rowid DESC, \
-                 invocation.updated_at_unix_ms DESC, invocation.rowid DESC LIMIT 1) \
+          AND json_extract(invocation.result_json, '$.reported') = 1 \
+        ORDER BY invocation.rowid DESC LIMIT 1) \
        AS latest_result_report_json FROM local_tasks t \
      JOIN local_task_graphs g ON g.graph_id = t.graph_id \
      JOIN local_conversation_turns source_turn \
@@ -246,17 +242,16 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             validate_identifier("task_id", task_id).map_err(ClientStorageError::InvalidState)?;
         }
 
-        // Rank only narrow identity columns and return a bounded presentation projection. Full
-        // Run input/checkpoint/continuation/Tool batches are operational state for the detail
-        // endpoint; putting them into a 200-node graph snapshot can monopolize IPC and memory.
+        // The graph snapshot needs the linked Run and a bounded presentation
+        // projection. Full operational state is available from the Run detail endpoint.
         let mut query = QueryBuilder::<Sqlite>::new(
-            "WITH ranked AS (SELECT owner_entity_id, run_id, ROW_NUMBER() OVER (\
-             PARTITION BY owner_entity_id ORDER BY created_at_unix_ms DESC, run_id DESC\
-             ) AS rank FROM local_agent_runs WHERE owner_user_id = ",
+            "WITH linked AS (SELECT COALESCE(task.active_run_id, task.terminal_run_id) AS run_id
+             FROM local_tasks task JOIN local_task_graphs graph ON graph.graph_id = task.graph_id
+             WHERE graph.owner_user_id = ",
         );
         query
             .push_bind(owner_user_id)
-            .push(" AND owner_entity_type = 'task' AND owner_entity_id IN (");
+            .push(" AND task.task_id IN (");
         let mut ids = query.separated(", ");
         for task_id in task_ids {
             ids.push_bind(task_id);
@@ -293,8 +288,8 @@ impl LocalAgentTaskStore for SqliteClientStorage {
              CASE WHEN json_valid(run.terminal_outcome_json) \
                AND length(json_extract(run.terminal_outcome_json, '$.task_acceptance')) <= 16384 \
                THEN json_extract(run.terminal_outcome_json, '$.task_acceptance') END AS acceptance_json \
-             FROM ranked candidate JOIN local_agent_runs run ON run.run_id = candidate.run_id \
-             WHERE candidate.rank = 1 ORDER BY run.owner_entity_id",
+             FROM linked JOIN local_agent_runs run ON run.run_id = linked.run_id \
+             ORDER BY run.owner_entity_id",
         );
         let mut connection = self.pool.acquire().await.db()?;
         query
@@ -586,6 +581,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         task_id: &str,
         expected_version: u64,
         retry_instruction: Option<&str>,
+        coordinator_run_id: Option<&str>,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
@@ -597,6 +593,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             task_id,
             expected_version,
             retry_instruction,
+            coordinator_run_id,
             now_unix_ms,
         )
         .await;
@@ -682,6 +679,8 @@ fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, ClientStorageEr
             .map_err(|_| ClientStorageError::InvalidState("invalid max_iterations".to_string()))?,
         status: LocalTaskStatus::from_str(&status).map_err(ClientStorageError::InvalidState)?,
         active_run_id: row.try_get("active_run_id").db()?,
+        terminal_run_id: row.try_get("terminal_run_id").db()?,
+        terminal_run_status: row.try_get("terminal_run_status").db()?,
         cancel_reason: row.try_get("cancel_reason").db()?,
         replacement_task_ids: replacement_task_ids(&row)?,
         cancelled_because_task_id: row.try_get("cancelled_because_task_id").db()?,

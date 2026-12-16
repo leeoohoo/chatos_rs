@@ -17,4 +17,6 @@ Track offsets or incremental cursors returned by the tool so the same output is 
 
 Silence is not completion. Conversely, repeated unchanged polls are not progress: investigate whether the process is legitimately quiet, blocked for input, hung, or already detached before continuing to wait.
 
+In a Task Run, `process_wait` can return `wait_status: checkpoint` or `inspection_requested` with a live process. Review its purpose, output, and last confirmed work. For commands you wrote, inspect the script and any durable logs or reports to locate the current stage. Continue observing the same process if the work is healthy. If you find a defect, use the existing evidence to decide which unfinished stage can be corrected and resumed. Review any unconfirmed effects before starting another mutation, and use the existing approval flow for a command that stops a process or makes changes.
+
 Read [references/scenarios.md](references/scenarios.md) for long builds, quiet services, missing process IDs, truncated logs, and stalled-process examples.

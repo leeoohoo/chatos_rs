@@ -178,6 +178,7 @@ pub async fn retry_task_inspector(
             task_id: input.task_id.clone(),
             expected_version: input.expected_version,
             retry_instruction: optional_text(input.instruction),
+            coordinator_run_id: None,
         }))
         .await?;
     let receipt = mutation_receipt(result, &input.task_id)?;

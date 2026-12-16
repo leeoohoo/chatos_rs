@@ -295,7 +295,7 @@ async fn cancel_and_retry_recompute_blocked_descendants() {
     assert_eq!(replay, cancelled);
 
     let retried = storage
-        .retry_task(&command("retry"), "user-1", "task-root", 2, None, 4_000)
+        .retry_task(&command("retry"), "user-1", "task-root", 2, None, None, 4_000)
         .await
         .expect("retry task");
     assert_eq!(retried.tasks[0].status, LocalTaskStatus::Cancelled);
@@ -391,6 +391,7 @@ async fn cancelling_running_task_terminates_its_active_run() {
             "task-root",
             cancelled.tasks[0].version,
             Some("try another way"),
+            None,
             4_000,
         )
         .await

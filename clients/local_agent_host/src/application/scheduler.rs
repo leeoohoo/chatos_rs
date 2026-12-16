@@ -3,7 +3,7 @@
 
 //! One-step scheduler for registered Local Agent business profiles.
 
-use crate::{application::work_activity::HostWorkActivity, LocalHookCoordinator};
+use crate::application::work_activity::HostWorkActivity;
 use chatos_local_agent_ports::ClientStorageError;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, HostCommand, HostRequestEnvelope, HostResult,
@@ -42,7 +42,6 @@ pub struct LocalAgentScheduler {
     lease_duration_ms: u64,
     step_timeout: Duration,
     work_activity: HostWorkActivity,
-    hook_coordinator: Option<Arc<LocalHookCoordinator>>,
 }
 
 impl LocalAgentScheduler {
@@ -73,20 +72,11 @@ impl LocalAgentScheduler {
             lease_duration_ms: 300_000,
             step_timeout: Duration::from_secs(15 * 60),
             work_activity: HostWorkActivity::default(),
-            hook_coordinator: None,
         })
     }
 
     pub(crate) fn with_work_activity(mut self, work_activity: HostWorkActivity) -> Self {
         self.work_activity = work_activity;
-        self
-    }
-
-    pub(crate) fn with_hook_coordinator(
-        mut self,
-        hook_coordinator: Arc<LocalHookCoordinator>,
-    ) -> Self {
-        self.hook_coordinator = Some(hook_coordinator);
         self
     }
 
@@ -179,58 +169,32 @@ impl LocalAgentScheduler {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<SchedulerTick, LocalAgentSchedulerError> {
-        let (outcome, recovering_hook) =
-            match self.runtime.load_model_step_for_host_worker(claim).await? {
-                Some(SavedModelStep::ReadyToCommit(outcome)) => {
-                    return self.commit_outcome(claim, outcome).await;
-                }
-                Some(SavedModelStep::CompletionHookPending(outcome)) => (outcome, true),
-                Some(SavedModelStep::Outcome(outcome)) => (outcome, false),
-                Some(SavedModelStep::Response(_) | SavedModelStep::ToolHooksPending(_)) | None => {
-                    (self.execute_profile(claim).await?, false)
-                }
-            };
+        let outcome = match self.runtime.load_model_step_for_host_worker(claim).await? {
+            Some(SavedModelStep::ReadyToCommit(outcome)) => {
+                return self.commit_outcome(claim, outcome).await;
+            }
+            Some(SavedModelStep::Outcome(outcome)) => outcome,
+            None if claim.run.continuation_input.is_none()
+                && claim.run.checkpoint.pointer("/continuation/reason").and_then(serde_json::Value::as_str)
+                    == Some("trusted_plugin_hook_stop_block")
+                && claim.run.checkpoint.get("response").is_some() =>
+            {
+                // The old Hook had already received the model's final response.
+                LocalAgentStepOutcome::Succeed { output: claim.run.checkpoint["response"].clone() }
+            }
+            Some(SavedModelStep::Response(_) | SavedModelStep::ToolHooksPending(_)) | None => {
+                self.execute_profile(claim).await?
+            }
+        };
         if !self.renew_model_claim(claim, "after_model_step").await? {
             return self.current_run(&claim.run.run_id).await;
         }
-        let saved = matches!(
+        if matches!(
             self.runtime.load_model_step_for_host_worker(claim).await?,
-            Some(SavedModelStep::Outcome(_) | SavedModelStep::CompletionHookPending(_))
-        );
-        let outcome = match self.hook_coordinator.as_ref() {
-            Some(hooks) if matches!(outcome, LocalAgentStepOutcome::Succeed { .. }) => {
-                if saved && !recovering_hook {
-                    self.runtime
-                        .save_model_step_for_host_worker(
-                            claim,
-                            &SavedModelStep::CompletionHookPending(outcome.clone()),
-                        )
-                        .await?;
-                }
-                let result = if recovering_hook {
-                    hooks
-                        .gate_success_outcome_with_recovery(claim, outcome, true)
-                        .await
-                } else {
-                    hooks.gate_success_outcome(claim, outcome).await
-                };
-                result.unwrap_or_else(|error| LocalAgentStepOutcome::NeedsReview {
-                    reason: "trusted success Hook gate failed closed".to_string(),
-                    detail: serde_json::json!({
-                        "phase": "trusted_plugin_hook",
-                        "error": error,
-                    }),
-                })
-            }
-            _ if recovering_hook => interrupted_hook_outcome(),
-            _ => outcome,
-        };
-        if saved {
+            Some(SavedModelStep::Outcome(_))
+        ) {
             self.runtime
-                .save_model_step_for_host_worker(
-                    claim,
-                    &SavedModelStep::ReadyToCommit(outcome.clone()),
-                )
+                .save_model_step_for_host_worker(claim, &SavedModelStep::ReadyToCommit(outcome.clone()))
                 .await?;
         }
         self.commit_outcome(claim, outcome).await
@@ -380,16 +344,6 @@ impl LocalAgentScheduler {
             serde_json::json!({"phase": phase, "diagnostic": diagnostic}),
             chrono::Utc::now().timestamp_millis(),
         );
-    }
-}
-
-fn interrupted_hook_outcome() -> LocalAgentStepOutcome {
-    LocalAgentStepOutcome::NeedsReview {
-        reason: "已保存模型结果，Hook 执行结果需要确认。".into(),
-        detail: serde_json::json!({
-            "phase": "trusted_plugin_hook",
-            "reason_code": "hook_result_unconfirmed",
-        }),
     }
 }
 

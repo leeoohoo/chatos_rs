@@ -29,7 +29,13 @@ fn result_gate_from_reports(
 ) -> Result<(Option<String>, Option<String>), ClientStorageError> {
     let report = result
         .filter(|value| value.get("reported").and_then(Value::as_bool) == Some(true))
-        .or(arguments);
+        .and_then(|value| {
+            if value.get("result_status").or_else(|| value.get("status")).is_some() {
+                Some(value)
+            } else {
+                arguments
+            }
+        });
     let status = report
         .as_ref()
         .and_then(|value| value.get("result_status").or_else(|| value.get("status")))

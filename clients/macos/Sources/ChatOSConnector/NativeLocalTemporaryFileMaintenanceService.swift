@@ -25,6 +25,24 @@ public struct NativeLocalTemporaryFileMaintenanceService: Sendable {
     public func cleanupStaleFiles(
         minimumAgeSeconds: Int = 24 * 60 * 60
     ) async throws -> NativeLocalTemporaryFileMaintenanceReport {
+        try await cleanup(minimumAgeSeconds: minimumAgeSeconds, scopes: [
+            ("LocalAgent/Attachments", 2),
+            ("LocalAgent/local-agent.artifact-staging", 0),
+            ("AgentGroupChatAttachments", 2),
+        ])
+    }
+
+    func cleanupStalePluginDeliveryFiles(
+        minimumAgeSeconds: Int = 24 * 60 * 60
+    ) async throws -> NativeLocalTemporaryFileMaintenanceReport {
+        try await cleanup(minimumAgeSeconds: minimumAgeSeconds, scopes: [
+            (ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingPath, 0),
+        ])
+    }
+
+    private func cleanup(
+        minimumAgeSeconds: Int, scopes: [(path: String, depth: Int)]
+    ) async throws -> NativeLocalTemporaryFileMaintenanceReport {
         guard rootURL.isFileURL, minimumAgeSeconds >= 24 * 60 * 60 else {
             throw NativeLocalTemporaryFileMaintenanceError.invalidConfiguration
         }
@@ -32,20 +50,9 @@ public struct NativeLocalTemporaryFileMaintenanceService: Sendable {
             operation: "cleanup_stale_temporary_files_v1",
             arguments: [
                 "minimum_age_seconds": .number(Double(minimumAgeSeconds)),
-                "scopes": .array([
-                    .object([
-                        "path": .string("LocalAgent/Attachments"),
-                        "maximum_depth": .number(2),
-                    ]),
-                    .object([
-                        "path": .string("LocalAgent/local-agent.artifact-staging"),
-                        "maximum_depth": .number(0),
-                    ]),
-                    .object([
-                        "path": .string("AgentGroupChatAttachments"),
-                        "maximum_depth": .number(2),
-                    ]),
-                ]),
+                "scopes": .array(scopes.map { scope in
+                    .object(["path": .string(scope.path), "maximum_depth": .number(Double(scope.depth))])
+                }),
             ],
             projectRoot: rootURL,
             requestCWD: nil,

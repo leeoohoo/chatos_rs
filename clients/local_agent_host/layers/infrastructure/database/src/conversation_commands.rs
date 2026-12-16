@@ -3,7 +3,8 @@
 
 use super::{
     conversation_store::{
-        fetch_conversation, fetch_conversation_record_for_owner, insert_user_message_on,
+        decode_attachment, decode_message, decode_turn, fetch_conversation_record_for_owner,
+        insert_user_message_on,
     },
     memory_outbox_store, run_commands, ClientStorageError, IdempotentCommand, SqliteClientStorage,
     SqliteResultExt,

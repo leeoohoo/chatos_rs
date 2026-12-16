@@ -8,53 +8,26 @@ pub(super) async fn reconcile_task_after_run(
     {
         return Ok(());
     }
-    // Read and validate the durable result gate before mutating the Task graph.
-    // A blocked acceptance report is terminal only after every other criterion
-    // has passed, and it intentionally leaves the Task blocked for explicit
-    // human or external intervention instead of presenting false success.
-    let reported_outcome = reported_task_outcome(connection, &run.run_id).await?;
+    let reported_outcome = if run.status == LocalAgentRunStatus::Succeeded {
+        reported_task_outcome(connection, &run.run_id).await?
+    } else {
+        None
+    };
     let result_status = reported_outcome
         .as_ref()
-        .map(|outcome| outcome.result_status.clone());
-    if result_status.as_deref() == Some("blocked")
-        && run
-            .input
-            .get("acceptance_report_version")
-            .and_then(Value::as_u64)
-            == Some(1)
-        && !reported_outcome.as_ref().is_some_and(|outcome| {
-            task_acceptance_report_is_blocked(&run.input, &outcome.report).unwrap_or(false)
-        })
-    {
-        return Err(ClientStorageError::InvalidState(
-            "Task cannot become blocked while actionable acceptance checks remain".to_string(),
-        ));
-    }
-    let task_status = match run.status {
-        LocalAgentRunStatus::Succeeded if result_status.as_deref() == Some("blocked") => "blocked",
-        LocalAgentRunStatus::Succeeded
-            if result_status.as_deref() == Some("failed")
-                && chatos_local_agent_protocol::task_has_no_explicit_acceptance_criteria(
-                    &run.input,
-                ) =>
-        {
-            "failed"
-        }
-        LocalAgentRunStatus::Succeeded => "succeeded",
-        LocalAgentRunStatus::Failed => "failed",
-        LocalAgentRunStatus::Cancelled => "cancelled",
-        // A model claim can expire after its Host disappears. The Run keeps the more
-        // precise needs_review state, while the owning Task becomes blocked so it cannot
-        // remain falsely active and can be explicitly retried by the user.
-        LocalAgentRunStatus::NeedsReview => "blocked",
-        _ => return Ok(()),
+        .map(|outcome| outcome.result_status.as_str());
+    let Some(task_status) =
+        chatos_local_agent_domain::terminal_task_status(run.status, result_status)
+    else {
+        return Ok(());
     };
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = ?, active_run_id = NULL, version = version + 1, \
+        "UPDATE local_tasks SET status = ?, terminal_run_id = ?, active_run_id = NULL, version = version + 1, \
          updated_at_unix_ms = ? WHERE task_id = ? AND status IN ('ready','running') \
          AND active_run_id = ?",
     )
-    .bind(task_status)
+    .bind(task_status.as_str())
+    .bind(&run.run_id)
     .bind(now_unix_ms)
     .bind(&run.owner_entity_id)
     .bind(&run.run_id)
@@ -69,20 +42,37 @@ pub(super) async fn reconcile_task_after_run(
     }
     if run.status == LocalAgentRunStatus::Cancelled {
         super::requirement_plan_store::release_cancelled_planning_head(
-            connection, &run.owner_entity_id, now_unix_ms,
-        ).await?;
+            connection,
+            &run.owner_entity_id,
+            now_unix_ms,
+        )
+        .await?;
     }
     let graph_id: String = sqlx::query_scalar("SELECT graph_id FROM local_tasks WHERE task_id = ?")
         .bind(&run.owner_entity_id)
         .fetch_one(&mut *connection)
         .await
         .db()?;
-    propagate_blocked(connection, &graph_id, now_unix_ms)
-        .await
-        .db()?;
-    unlock_satisfied(connection, &graph_id, now_unix_ms)
-        .await
-        .db()?;
+    if task_status == chatos_local_agent_protocol::LocalTaskStatus::Succeeded {
+        // Only direct dependents can become eligible on a success. Recheck all
+        // their internal and external prerequisites with the normal unlock rule.
+        let sql = format!(
+            "{UNLOCK_SATISFIED_SQL} AND task_id IN (\
+               SELECT task_id FROM local_task_dependencies WHERE graph_id = ? AND prerequisite_task_id = ? \
+               UNION SELECT task_id FROM local_task_external_dependencies WHERE prerequisite_task_id = ?)"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(now_unix_ms)
+            .bind(&graph_id)
+            .bind(&graph_id)
+            .bind(&run.owner_entity_id)
+            .bind(&run.owner_entity_id)
+            .execute(&mut *connection)
+            .await
+            .db()?;
+    } else {
+        propagate_blocked(connection, &graph_id, now_unix_ms).await?;
+    }
     SqliteClientStorage::insert_event(
         connection,
         &format!("task-reconciled:{}:{}", run.run_id, run.version),
@@ -105,31 +95,25 @@ pub(super) async fn reported_task_outcome(
     connection: &mut SqliteConnection,
     run_id: &str,
 ) -> Result<Option<ReportedTaskOutcome>, ClientStorageError> {
-    let row = sqlx::query(
-        "SELECT result_json, arguments_json FROM local_agent_tool_invocations \
-         WHERE run_id = ? AND tool_name = ? AND status = 'succeeded' \
-         ORDER BY updated_at_unix_ms DESC, invocation_id DESC LIMIT 1",
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT CASE
+           WHEN COALESCE(json_extract(result_json, '$.result_status'),
+                         json_extract(result_json, '$.status')) IS NOT NULL THEN result_json
+           ELSE arguments_json END
+         FROM local_agent_tool_invocations
+         WHERE run_id = ? AND tool_name = ? AND status = 'succeeded'
+           AND json_extract(result_json, '$.reported') = 1
+         ORDER BY rowid DESC LIMIT 1",
     )
     .bind(run_id)
     .bind(TASK_OUTCOME_REPORT_TOOL)
     .fetch_optional(&mut *connection)
     .await
     .db()?;
-    let Some(row) = row else {
+    let Some(stored) = stored else {
         return Ok(None);
     };
-    let result_json: Option<String> = row.try_get("result_json").db()?;
-    let arguments_json: String = row.try_get("arguments_json").db()?;
-    let result = result_json
-        .as_deref()
-        .map(serde_json::from_str::<Value>)
-        .transpose()?;
-    // The tool executor is the policy boundary for the internal result. Consume
-    // its accepted result instead of replaying raw model arguments. Legacy rows
-    // that predate a structured result retain the former arguments fallback.
-    let value = result
-        .filter(|value| value.get("reported").and_then(Value::as_bool) == Some(true))
-        .unwrap_or(serde_json::from_str(&arguments_json)?);
+    let value: Value = serde_json::from_str(&stored)?;
     let result_status = value
         .get("result_status")
         .or_else(|| value.get("status"))
@@ -143,17 +127,18 @@ pub(super) async fn reported_task_outcome(
     let reason = value
         .get("reason")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .ok_or_else(|| {
-            ClientStorageError::InvalidState(
-                "stored Task outcome report has an empty reason".to_string(),
-            )
-        })?;
+        .unwrap_or_default();
     Ok(Some(ReportedTaskOutcome {
         result_status: result_status.to_string(),
         reason: reason.to_string(),
-        blocker: value.get("blocker").filter(|value| !value.is_null()).cloned(),
+        blocker: value
+            .get("blocker")
+            .filter(|value| !value.is_null())
+            .cloned(),
+        final_response: value
+            .get("final_response")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         report: value,
     }))
 }

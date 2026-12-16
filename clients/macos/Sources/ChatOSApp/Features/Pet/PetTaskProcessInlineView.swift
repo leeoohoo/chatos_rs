@@ -59,7 +59,8 @@ struct PetTaskProcessInlineView: View {
                                 items: timelineItems,
                                 allowsTextSelection: false,
                                 liveActivity: task.lastRun?.activity,
-                                taskStatus: task.status
+                                taskStatus: task.status,
+                                runID: task.lastRun?.id
                             )
                             .conversationFileLinks(conversationID: activity.route.conversationID ?? task.sourceSessionID)
                         }
@@ -235,8 +236,7 @@ struct PetTaskProcessInlineView: View {
     private var timelineItems: [TaskProcessTimelineItem] {
         guard let task else { return [] }
         return TaskProcessTimelineBuilder.build(
-            processLog: task.processLog,
-            taskStatus: task.status
+            processLog: task.processLog
         )
     }
 
@@ -272,7 +272,7 @@ struct PetTaskProcessInlineView: View {
     @ViewBuilder
     private func stalledToolNotice(_ task: MessageTask) -> some View {
         if let activity = task.lastRun?.activity,
-           let lastProgressAt = activity.lastProgressAt ?? activity.startedAt,
+           let lastObservedAt = activity.lastObservableActivityAt,
            activity.kind == .waitingTool {
             TimelineView(.periodic(from: .now, by: 5)) { context in
                 if MessageTaskRecoveryPolicy.shouldOfferDiagnosis(task, now: context.date) {
@@ -282,9 +282,12 @@ struct PetTaskProcessInlineView: View {
                             systemImage: "clock.badge.exclamationmark"
                         )
                         .font(.system(size: 11, weight: .semibold))
-                        Text(model.localized(
-                            "最近一次实际进展在 \(lastProgressAt.formatted(date: .omitted, time: .standard))。这不等于任务失败；你可以继续等待，或从右侧菜单停止后检查已经发生的操作。",
-                            english: "The last real progress was at \(lastProgressAt.formatted(date: .omitted, time: .standard)). This does not mean the task failed; you can keep waiting or stop it from the menu and inspect completed side effects."
+                        Text(activity.terminal != nil ? model.localized(
+                            "近期没有新的终端输出。可以点「检查当前执行」，让 Agent 查看进程和已有结果。",
+                            english: "No recent terminal output. Inspect current execution to let the Agent check the process and existing results."
+                        ) : model.localized(
+                            "最近一次观测到活动在 \(lastObservedAt.formatted(date: .omitted, time: .standard))。",
+                            english: "Last observed activity was at \(lastObservedAt.formatted(date: .omitted, time: .standard))."
                         ))
                         .font(.system(size: 10))
                     }

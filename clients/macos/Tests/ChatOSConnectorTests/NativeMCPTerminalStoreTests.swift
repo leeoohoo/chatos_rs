@@ -23,31 +23,33 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
-    func readOnlyTaskShellCanWriteItsLeaseButNotTheSourceProject() async throws {
+    func directReadOnlyTaskShellReadsSourceAndOnlyWritesToPrivateScratch() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }
         let source = fixture.root.appendingPathComponent("source", isDirectory: true)
-        let isolated = fixture.root.appendingPathComponent("isolated", isDirectory: true)
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: true)
-        let sourceMarker = source.appendingPathComponent("blocked.txt")
-        let isolatedMarker = isolated.appendingPathComponent("allowed.txt")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        let existing = source.appendingPathComponent("existing.txt")
+        try "original".write(to: existing, atomically: true, encoding: .utf8)
+        let outside = fixture.root.appendingPathComponent("outside.txt")
         let store = NativeMCPTerminalStore()
 
         let result = try await store.execute(
-            command: "printf allowed > \(shellQuote(isolatedMarker.path)); printf blocked > \(shellQuote(sourceMarker.path))",
-            cwd: isolated,
-            projectRoot: isolated,
+            command: """
+            cat existing.txt
+            (printf modified > existing.txt) 2>/dev/null && exit 41
+            (printf outside > \(shellQuote(outside.path))) 2>/dev/null && exit 42
+            printf scratch > "$TMPDIR/allowed.txt" && cat "$TMPDIR/allowed.txt"
+            """,
+            cwd: source,
+            projectRoot: source,
             background: false,
-            readOnlySourceRoot: source
+            readOnlyProject: true
         )
 
-        let isolatedWasWritten = FileManager.default.fileExists(atPath: isolatedMarker.path)
-        let sourceWasWritten = FileManager.default.fileExists(atPath: sourceMarker.path)
-        let succeeded = try result.bool("success")
-        #expect(isolatedWasWritten == true)
-        #expect(sourceWasWritten == false)
-        #expect(succeeded == false)
+        #expect(try result.bool("success"))
+        #expect(try result.string("stdout") == "originalscratch")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "original")
+        #expect(!FileManager.default.fileExists(atPath: outside.path))
     }
 
     @Test
@@ -112,6 +114,88 @@ struct NativeMCPTerminalStoreTests {
 
         #expect(results.count == 12)
         #expect(results.allSatisfy { $0 })
+    }
+
+    @Test
+    func taskCheckpointLetsTheAgentInspectAndContinueAnAlreadyStartedProcess() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(taskReviewInterval: .milliseconds(100))
+        let runID = "cleanup-run"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: #"""
+            printf 'cleanup applied\n' >> journal
+            printf 'waiting to verify\n'
+            read -r reply
+            printf 'verified\n'
+            """#,
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true,
+            ownerRunID: runID,
+            purpose: "Verify recorded changes"
+        )
+        let id = try started.string("terminal_id")
+        let arguments: [String: NativeJSONValue] = ["terminal_id": .string(id), "timeout_ms": .number(1_000)]
+        // Warm shell startup is unrelated to the silence interval after a real output.
+        var didReceiveOutput = false
+        for _ in 0..<100 {
+            let poll = try await store.call(name: "process_poll", arguments: ["terminal_id": .string(id)],
+                                            projectRoot: fixture.root, ownerRunID: runID)
+            if try poll.string("output_tail").contains("waiting to verify") {
+                didReceiveOutput = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(didReceiveOutput)
+        let first = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                         ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try first.string("wait_status") == "checkpoint")
+        #expect(try first.string("purpose") == "Verify recorded changes")
+        #expect(try first.bool("busy"))
+        #expect(try !first.bool("completed"))
+        #expect(try first.string("output").contains("waiting to verify"))
+        let second = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                          ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try second.string("wait_status") == "timeout")
+        #expect(try second.bool("busy"))
+        _ = try await store.call(name: "process_write", arguments: [
+            "terminal_id": .string(id), "data": .string("continue"), "submit": .bool(true),
+        ], projectRoot: fixture.root, ownerRunID: runID)
+        let completed = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                             ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try completed.bool("exited"))
+        #expect(try completed.string("output").contains("verified"))
+        let journal = try String(contentsOf: fixture.root.appendingPathComponent("journal"), encoding: .utf8)
+        #expect(journal == "cleanup applied\n")
+    }
+
+    @Test
+    func taskInspectionTargetsTheExactOwnedWaitAndLeavesTheProcessRunning() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let runID = "waiting-run"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: "read -r reply", cwd: fixture.root, projectRoot: fixture.root,
+            background: true, ownerRunID: runID
+        )
+        let id = try started.string("terminal_id")
+        async let waiting = store.call(name: "process_wait", arguments: [
+            "terminal_id": .string(id), "timeout_ms": .number(2_000),
+        ], projectRoot: fixture.root, ownerRunID: runID, allowsTaskInspection: true)
+        for _ in 0..<100 {
+            if await store.taskActivities(runIDs: [runID])[runID]?.terminal?.id == id { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!(await store.requestTaskInspection(runID: "other-run", terminalID: id)))
+        #expect(await store.requestTaskInspection(runID: runID, terminalID: id))
+        let observed = try await waiting
+        #expect(try observed.string("wait_status") == "inspection_requested")
+        #expect(try observed.bool("busy"))
     }
 
     @Test

@@ -172,7 +172,7 @@ fn final_response_keeps_provider_output_for_terminal_audit() {
 }
 
 #[test]
-fn composer_selected_plugin_cannot_finish_before_task_handoff() {
+fn composer_selected_plugin_can_finish_without_task_handoff() {
     let mut claim = task_claim();
     claim.run.owner_entity_type = "conversation_turn".to_string();
     claim.run.owner_entity_id = "turn-1".to_string();
@@ -195,20 +195,7 @@ fn composer_selected_plugin_cannot_finish_before_task_handoff() {
     )
     .expect("reduce selected Plugin final");
 
-    let LocalAgentStepOutcome::Continue { checkpoint } = outcome else {
-        panic!("selected Plugin must dispatch a Task before Main Chat can finish")
-    };
-    assert_eq!(
-        checkpoint["continuation"]["reason"],
-        "selected_plugin_task_handoff_required"
-    );
-    let guidance = checkpoint["continuation"]["input_items"][0]["content"]
-        .as_str()
-        .expect("corrective guidance");
-    assert!(guidance.contains("create_task"));
-    assert!(guidance.contains("Ask User"));
-    assert!(!guidance.contains("Requirement Survey"));
-
+    assert!(matches!(outcome, LocalAgentStepOutcome::Succeed { .. }));
     claim.run.continuation_input = Some(json!({
         "invocations": [{
             "tool_name": "wait_for_task_completion",
@@ -259,7 +246,7 @@ fn status_reply_can_finish_with_advisory_review_candidates() {
 }
 
 #[test]
-fn held_replacement_cannot_finish_before_corrected_graph_creation() {
+fn held_replacement_does_not_override_the_main_chat_response() {
     let mut claim = task_claim();
     claim.run.owner_entity_type = "conversation_turn".to_string();
     claim.run.owner_entity_id = "turn-1".to_string();
@@ -286,15 +273,5 @@ fn held_replacement_cannot_finish_before_corrected_graph_creation() {
         &ConservativeToolSafetyPolicy,
     )
     .expect("reduce held replacement final");
-    let LocalAgentStepOutcome::Continue { checkpoint } = outcome else {
-        panic!("held replacement must continue until corrected work is created")
-    };
-    assert_eq!(
-        checkpoint["continuation"]["reason"],
-        "task_replacement_required"
-    );
-    let guidance = checkpoint["continuation"]["input_items"][0]["content"]
-        .as_str()
-        .unwrap();
-    assert!(guidance.contains("supersedes_task_ids"));
+    assert!(matches!(outcome, LocalAgentStepOutcome::Succeed { .. }));
 }

@@ -170,6 +170,15 @@ impl LocalConversationStore for SqliteClientStorage {
         fetch_conversation_for_owner(&mut connection, owner_user_id, conversation_id).await
     }
 
+    async fn get_conversation_record(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+    ) -> Result<Option<LocalConversationRecord>, ClientStorageError> {
+        let mut connection = self.pool.acquire().await.db()?;
+        fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id).await
+    }
+
     async fn get_conversation_context(
         &self,
         owner_user_id: &str,
@@ -438,6 +447,22 @@ impl LocalConversationStore for SqliteClientStorage {
                     })?;
                     input.insert("requirement_plan".into(), serde_json::to_value(plan)?);
                 }
+                let confirmed_plan_refs = super::requirement_plan_store::recent_confirmed_plan_refs(
+                    &mut connection, &turn.owner_user_id, &scope, &turn.conversation_id,
+                ).await?;
+                if !confirmed_plan_refs.is_empty() {
+                    let input = bound_run.input.as_object_mut().ok_or_else(|| {
+                        ClientStorageError::InvalidState(
+                            "Main Chat input must be an object when adding confirmed plan references".into(),
+                        )
+                    })?;
+                    input.insert("recent_confirmed_plan_refs".into(), serde_json::Value::Array(confirmed_plan_refs));
+                    if serde_json::to_vec(input)?.len()
+                        > chatos_local_agent_protocol::LOCAL_AGENT_MAX_INPUT_BYTES
+                    {
+                        input.remove("recent_confirmed_plan_refs");
+                    }
+                }
             }
             if serde_json::to_vec(&bound_run.input)?.len()
                 > chatos_local_agent_protocol::LOCAL_AGENT_MAX_INPUT_BYTES
@@ -570,27 +595,22 @@ impl LocalConversationStore for SqliteClientStorage {
                 now_unix_ms,
             )
             .await?;
-            let detail = fetch_conversation(&mut connection, &turn.conversation_id)
-                .await?
-                .ok_or_else(|| ClientStorageError::NotFound(turn.conversation_id.clone()))?;
+            let update = super::conversation_commands::build_update(
+                &mut connection,
+                &turn.conversation_id,
+                &turn.turn_id,
+                Some(&turn.message_id),
+                bound_run,
+            )
+            .await?;
             let started = LocalConversationTurnStart {
-                conversation: detail.conversation,
-                turn: detail
-                    .turns
-                    .into_iter()
-                    .find(|record| record.turn_id == turn.turn_id)
-                    .ok_or_else(|| ClientStorageError::NotFound(turn.turn_id.clone()))?,
-                message: detail
-                    .messages
-                    .into_iter()
-                    .find(|record| record.message_id == turn.message_id)
-                    .ok_or_else(|| ClientStorageError::NotFound(turn.message_id.clone()))?,
-                attachments: detail
-                    .attachments
-                    .into_iter()
-                    .filter(|record| record.message_id == turn.message_id)
-                    .collect(),
-                run: bound_run,
+                conversation: update.conversation,
+                turn: update.turn,
+                message: update.message.ok_or_else(|| {
+                    ClientStorageError::NotFound(turn.message_id.clone())
+                })?,
+                attachments: update.attachments,
+                run: update.run,
             };
             Self::record_receipt(&mut connection, command, &started, now_unix_ms).await?;
             Ok(started)

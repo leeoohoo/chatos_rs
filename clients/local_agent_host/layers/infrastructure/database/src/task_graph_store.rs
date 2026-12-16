@@ -132,7 +132,7 @@ pub(super) async fn insert_graph(
              task_id, graph_id, title, profile_key, model_config_ref, model_config_revision, \
              capability_policy_revision, input_json, max_iterations, status, active_run_id, \
              version, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?)",
+             VALUES(?, ?, ?, ?, ?, ?, ?, json_remove(?, '$.retry_coordinator_run_id'), ?, ?, NULL, 1, ?, ?)",
         )
         .bind(&task.task_id)
         .bind(&graph.graph_id)
@@ -243,7 +243,7 @@ pub(super) async fn fetch_graph(
     let tasks = sqlx::query(
         "SELECT t.task_id, t.graph_id, t.title, t.profile_key, t.model_config_ref, \
          t.model_config_revision, t.capability_policy_revision, t.input_json, t.max_iterations, \
-         t.status, t.active_run_id, t.version, t.created_at_unix_ms, t.updated_at_unix_ms, \
+         t.status, t.active_run_id, t.terminal_run_id, t.version, t.created_at_unix_ms, t.updated_at_unix_ms, \
          t.cancel_reason, t.replacement_task_ids_json, t.cancelled_because_task_id, \
          (SELECT json_group_array(replacement.task_id) FROM local_tasks replacement \
             JOIN local_task_graphs replacement_graph \
@@ -253,23 +253,19 @@ pub(super) async fn fetch_graph(
               AND superseded.value = t.task_id) AS derived_replacement_task_ids_json, \
          (SELECT f.state FROM local_task_followup_reviews f WHERE f.task_id = t.task_id) \
            AS followup_review_state, \
-         (SELECT r.terminal_outcome_json FROM local_agent_runs r \
-            WHERE r.owner_user_id = g.owner_user_id \
-              AND r.owner_entity_type = 'task' AND r.owner_entity_id = t.task_id \
-            ORDER BY r.created_at_unix_ms DESC, r.run_id DESC LIMIT 1) \
-           AS latest_terminal_outcome_json, \
-         (SELECT json_object('result_json', invocation.result_json, \
-                             'arguments_json', invocation.arguments_json) \
-            FROM local_agent_runs run \
-            JOIN local_agent_tool_invocations invocation ON invocation.run_id = run.run_id \
-            WHERE run.owner_user_id = g.owner_user_id \
-              AND run.owner_entity_type = 'task' AND run.owner_entity_id = t.task_id \
-              AND run.status = 'succeeded' \
-              AND invocation.tool_name = 'task_run_process_report_outcome' \
-              AND invocation.status = 'succeeded' \
-            ORDER BY run.updated_at_unix_ms DESC, run.created_at_unix_ms DESC, run.rowid DESC, \
-                     invocation.updated_at_unix_ms DESC, invocation.rowid DESC LIMIT 1) \
-           AS latest_result_report_json \
+     (SELECT r.status FROM local_agent_runs r WHERE r.run_id = t.terminal_run_id) \
+       AS terminal_run_status, \
+     (SELECT r.terminal_outcome_json FROM local_agent_runs r \
+        WHERE r.run_id = t.terminal_run_id) AS latest_terminal_outcome_json, \
+     (SELECT json_object('result_json', invocation.result_json, \
+                         'arguments_json', invocation.arguments_json) \
+        FROM local_agent_tool_invocations invocation \
+        WHERE invocation.run_id = t.terminal_run_id \
+          AND invocation.tool_name = 'task_run_process_report_outcome' \
+          AND invocation.status = 'succeeded' \
+          AND json_extract(invocation.result_json, '$.reported') = 1 \
+        ORDER BY invocation.rowid DESC LIMIT 1) \
+       AS latest_result_report_json \
          FROM local_tasks t JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          WHERE t.graph_id = ? ORDER BY t.task_id",
     )
@@ -347,6 +343,8 @@ fn decode_task(row: SqliteRow, graph: &SqliteRow) -> Result<LocalTaskRecord, Cli
             .map_err(|_| ClientStorageError::InvalidState("invalid max_iterations".to_string()))?,
         status: LocalTaskStatus::from_str(&status).map_err(ClientStorageError::InvalidState)?,
         active_run_id: row.try_get("active_run_id").db()?,
+        terminal_run_id: row.try_get("terminal_run_id").db()?,
+        terminal_run_status: row.try_get("terminal_run_status").db()?,
         cancel_reason: row.try_get("cancel_reason").db()?,
         replacement_task_ids: {
             let mut ids = serde_json::from_str::<Vec<String>>(

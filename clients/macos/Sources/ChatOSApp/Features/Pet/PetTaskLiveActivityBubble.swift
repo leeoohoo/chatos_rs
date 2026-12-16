@@ -12,8 +12,7 @@ enum PetTaskLiveActivitySummary {
 
     static func recentProgress(in task: MessageTask) -> TaskProcessTimelineItem? {
         TaskProcessTimelineBuilder.build(
-            processLog: task.processLog,
-            taskStatus: task.status
+            processLog: task.processLog
         ).last
     }
 }
@@ -91,7 +90,20 @@ struct PetTaskLiveActivityBubble: View {
                 .font(.system(size: 10))
                 .foregroundStyle(stalled(at: context.date) ? Color.orange : Color.secondary)
 
-                if let progressAt = currentActivity?.lastProgressAt ?? currentActivity?.startedAt {
+                if let terminal = currentActivity?.terminal {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.arrow.circlepath")
+                        if let outputAt = terminal.lastOutputAt {
+                            Text(model.localized("最近输出", english: "Last output"))
+                            Text(outputAt, style: .relative)
+                        } else {
+                            Text(model.localized("暂未收到进程输出", english: "No process output yet"))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                } else if let progressAt = currentActivity?.lastProgressAt {
                     HStack(spacing: 4) {
                         Image(systemName: "clock.arrow.circlepath")
                         Text(model.localized("最近真实进展", english: "Last real progress"))
@@ -120,6 +132,10 @@ struct PetTaskLiveActivityBubble: View {
     }
 
     private var currentStageTitle: String {
+        if let override = taskStatusOverrideTitle { return override }
+        if currentActivity?.terminal?.isRunning == true {
+            return model.localized("后台命令仍在运行", english: "Background command is running")
+        }
         if let title = MessageTaskRunActivityPresentation.title(
             forTaskStatus: task?.status,
             fallback: currentActivity?.kind,

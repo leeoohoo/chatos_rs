@@ -2,36 +2,6 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 #[tokio::test]
-async fn invalid_stop_output_is_diagnostic_and_does_not_fabricate_a_block() {
-    let (storage, runtime, runner) = fixture().await;
-    activate_bundle(
-        &storage,
-        "bundle-invalid-stop",
-        vec![hook("stop", "Stop", "invalid")],
-    )
-    .await;
-    let coordinator = LocalHookCoordinator::new(runtime, runner.clone(), None).expect("hooks");
-    let output = json!({
-        "content": "done",
-        "response_output_items": [],
-        "request_input_items": []
-    });
-
-    let gated = coordinator
-        .gate_success_outcome(
-            &claim(run("run-invalid-stop")),
-            LocalAgentStepOutcome::Succeed {
-                output: output.clone(),
-            },
-        )
-        .await
-        .expect("invalid Stop output is a recorded diagnostic");
-
-    assert_eq!(gated, LocalAgentStepOutcome::Succeed { output });
-    assert_eq!(runner.events(), vec!["Stop"]);
-}
-
-#[tokio::test]
 async fn interrupt_is_enqueued_only_after_cancellation_and_cannot_restore_the_run() {
     let (storage, runtime, runner) = fixture().await;
     activate_bundle(

@@ -6,7 +6,7 @@ use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore};
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand, LocalAgentRunClaim,
+    CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand,
     LocalAgentToolCall, LocalTaskSpec, LocalTaskStatus, LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use serde_json::Value;
@@ -199,7 +199,7 @@ async fn iteration_limit_becomes_review_instead_of_success() {
 }
 
 #[tokio::test]
-async fn task_execution_cannot_finish_before_reporting_its_outcome() {
+async fn task_execution_finishes_without_reporting_an_outcome() {
     let storage = Arc::new(
         SqliteClientStorage::connect_memory()
             .await
@@ -207,17 +207,17 @@ async fn task_execution_cannot_finish_before_reporting_its_outcome() {
     );
     let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
     runtime.initialize("user-1").await.expect("initialize");
-    let mut command = match create_command() {
-        HostCommand::CreateRun(command) => command,
-        _ => unreachable!(),
-    };
-    command.owner_entity_type = "task".to_string();
-    command.owner_entity_id = "task-1".to_string();
-    command.profile_key = "task_execution".to_string();
-    command.input = json!({"prompt": "do the work"});
-    runtime
-        .handle(envelope("create-task-run", HostCommand::CreateRun(command)))
-        .await;
+    runtime.try_handle(envelope("create-task-run", HostCommand::CreateTaskGraph(CreateTaskGraphCommand {
+        graph_id: "plain-task-graph".into(), owner_user_id: "user-1".into(),
+        source_entity_type: "test".into(), source_entity_id: "test".into(),
+        tasks: vec![LocalTaskSpec { task_id: "plain-task".into(), title: "Plain task".into(),
+            profile_key: "task_execution".into(), model_config_ref: "model-1".into(),
+            model_config_revision: "revision-1".into(), capability_policy_revision: "policy-1".into(),
+            input: json!({"prompt":"do the work","acceptance_report_version":1,"acceptance_criteria":["A"]}),
+            max_iterations: 1 }],
+        dependencies: vec![],
+    }))).await.unwrap();
+    runtime.start_next_task_run("user-1").await.unwrap().unwrap();
     let claimed = runtime
         .handle(envelope(
             "claim-task-run",
@@ -248,22 +248,18 @@ async fn task_execution_cannot_finish_before_reporting_its_outcome() {
         ))
         .await;
 
-    assert!(!rejected.ok);
-    assert!(rejected
-        .error
-        .as_ref()
-        .is_some_and(|error| error.message.contains("must report its outcome")));
+    assert!(rejected.ok, "{:?}", rejected.error);
 }
 
 #[tokio::test]
-async fn task_finishes_only_after_all_actionable_acceptance_checks_pass() {
+async fn task_report_finishes_without_a_relay_model_step() {
     for result_status in ["succeeded", "failed", "blocked"] {
         let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
         let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
         runtime.initialize("user-1").await.unwrap();
         runtime.try_handle(envelope("create", HostCommand::CreateTaskGraph(CreateTaskGraphCommand {
             graph_id:"graph-1".into(),owner_user_id:"user-1".into(),source_entity_type:"test".into(),source_entity_id:"test-1".into(),
-            tasks:vec![LocalTaskSpec { task_id:"task-1".into(),title:"Review".into(),profile_key:"task_execution".into(),model_config_ref:"model-1".into(),model_config_revision:"revision-1".into(),capability_policy_revision:"policy-1".into(),input:json!({"prompt":"Review","acceptance_report_version":1,"acceptance_criteria":["Review completed","Evidence recorded"],"final_response_max_chars":80}),max_iterations:8 }],dependencies:vec![]
+            tasks:vec![LocalTaskSpec { task_id:"task-1".into(),title:"Review".into(),profile_key:"task_execution".into(),model_config_ref:"model-1".into(),model_config_revision:"revision-1".into(),capability_policy_revision:"policy-1".into(),input:json!({"prompt":"Review","acceptance_report_version":1,"acceptance_criteria":["Review completed","Evidence recorded"],"final_response_max_chars":80}),max_iterations:2 }],dependencies:vec![]
         }))).await.unwrap();
         runtime
             .start_next_task_run("user-1")
@@ -329,7 +325,7 @@ async fn task_finishes_only_after_all_actionable_acceptance_checks_pass() {
             "blocked" => "blocked",
             _ => "not_verified",
         };
-        let report = json!({"reported":true,"result_status":result_status,"status":result_status,"reason":"Review result","final_response":"Review complete: the reviewed artifact has defects.","acceptance_checks":[{"criterion_index":0,"status":first_check_status,"evidence":if result_status=="blocked" {"User must supply the protected artifact"} else {"Compared the requested review criteria"}},{"criterion_index":1,"status":"passed","evidence":"Evidence was recorded"}]});
+        let report = json!({"reported":true,"result_status":result_status,"status":result_status,"reason":"Review result","final_response":"Review complete: the reviewed artifact has defects.","acceptance_checks":[{"criterion_index":0,"status":first_check_status,"evidence":if result_status=="blocked" {"User must supply the protected artifact"} else {"Compared the requested review criteria"}},{"criterion_index":1,"status":"not_verified","evidence":"One check remains unverified"}]});
         runtime
             .try_handle(envelope(
                 "report",
@@ -345,52 +341,10 @@ async fn task_finishes_only_after_all_actionable_acceptance_checks_pass() {
             ))
             .await
             .unwrap();
-        let HostResult::Claim { claim: Some(claim) } = runtime
-            .try_handle(envelope(
-                "final-claim",
-                HostCommand::ClaimNextRun(ClaimNextRunCommand {
-                    owner_user_id: "user-1".into(),
-                    worker_id: "worker".into(),
-                    lease_duration_ms: 10000,
-                }),
-            ))
-            .await
-            .unwrap()
-        else {
-            panic!("final claim")
-        };
-        let finish = |claim: &LocalAgentRunClaim, content: Value| {
-            HostCommand::CommitStep(CommitStepCommand {
-                owner_user_id: "user-1".into(),
-                run_id: claim.run.run_id.clone(),
-                claim_token: claim.claim_token.clone(),
-                expected_version: claim.run.version,
-                outcome: LocalAgentStepOutcome::Succeed {
-                    output: json!({"content":content}),
-                },
-            })
-        };
-        assert!(runtime
-            .try_handle(envelope(
-                "rewrite",
-                finish(&claim, json!("Unchecked rewrite"))
-            ))
-            .await
-            .is_err());
-        let finish_result = runtime
-            .try_handle(envelope(
-                "finish",
-                finish(&claim, report["final_response"].clone()),
-            ))
-            .await;
-        if matches!(result_status, "succeeded" | "blocked") {
-            finish_result.expect("all-actionable-passed Task may finish");
-        } else {
-            let error = finish_result.expect_err("incomplete acceptance must not finish");
-            assert!(error
-                .to_string()
-                .contains("every actionable acceptance check has passed"));
-        }
+        let run = runtime.get_run_for_host_worker(&claim.run.run_id).await.unwrap().unwrap();
+        assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+        assert_eq!(run.iteration, 1);
+        assert_eq!(run.terminal_outcome.unwrap()["content"], report["final_response"]);
         let HostResult::TaskGraph { graph } = runtime
             .try_handle(envelope(
                 "graph",
@@ -409,7 +363,7 @@ async fn task_finishes_only_after_all_actionable_acceptance_checks_pass() {
             match result_status {
                 "succeeded" => LocalTaskStatus::Succeeded,
                 "blocked" => LocalTaskStatus::Blocked,
-                _ => LocalTaskStatus::Running,
+                _ => LocalTaskStatus::Failed,
             }
         );
     }

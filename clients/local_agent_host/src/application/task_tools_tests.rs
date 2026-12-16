@@ -31,11 +31,6 @@ async fn runtime_with_parent_workflow(
     initialize_parent(runtime, requirement_plan, requirement_plan_binding, "plan this").await
 }
 
-pub(super) async fn runtime_with_parent_message(message: &str) -> Arc<LocalAgentRuntime> {
-    let store = Arc::new(SqliteClientStorage::connect_memory().await.expect("storage"));
-    initialize_parent(Arc::new(LocalAgentRuntime::new(store)), None, None, message).await
-}
-
 async fn initialize_parent(
     runtime: Arc<LocalAgentRuntime>,
     requirement_plan: Option<Value>,
@@ -251,7 +246,7 @@ async fn legacy_plugin_policy_does_not_force_routing_or_planning_capabilities() 
 }
 
 #[tokio::test]
-async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() {
+async fn legacy_git_evidence_does_not_require_a_tool_at_dispatch() {
     let runtime = runtime_with_parent().await;
     install_plan_first_policy(&runtime, true).await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
@@ -264,14 +259,6 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
         "git_evidence":"snapshot_and_all_current_diffs"
     }));
     call.tool_name = CREATE_TASK_TOOL.into();
-    let error = preparation_error(executor.execute_tool(&call).await.unwrap());
-    assert!(error.contains("cannot verify the native tools selected by git_evidence"));
-    assert!(runtime
-        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await
-        .unwrap()
-        .is_none());
-    publish_git_task_tools(&runtime).await;
     let result = executor.execute_tool(&call).await.unwrap();
     assert!(
         matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
@@ -288,40 +275,18 @@ async fn explicitly_declared_git_evidence_is_frozen_only_when_its_tools_exist() 
     );
     assert_eq!(
         graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"],
-        json!(["CodeMaintainerRead"])
+        json!([])
     );
     assert_eq!(
         graph.tasks[0].input["acceptance_criteria"],
-        json!([])
+        call.arguments["acceptance_criteria"]
     );
     assert!(graph.tasks[0].input.get("required_evidence").is_none());
 }
 
-async fn publish_git_task_tools(runtime: &LocalAgentRuntime) {
-    runtime
-        .try_handle(envelope(
-            "publish-git-task-tools".into(),
-            HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
-                snapshot: LocalCapabilityPolicySnapshot {
-                    owner_user_id: "user-1".into(),
-                    profile_key: "task_execution".into(),
-                    capability_policy_revision: "policy-1".into(),
-                    instructions: None,
-                    prefixed_input_items: vec![],
-                    tools: ["project_git_snapshot", "project_git_diff"]
-                        .map(|name| json!({"type":"function","name":name,"parameters":{"type":"object"}}))
-                        .to_vec(),
-                },
-            }),
-        ))
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
-async fn batch_git_evidence_adds_read_access_once_for_each_task() {
+async fn legacy_git_evidence_does_not_add_task_capabilities() {
     let runtime = runtime_with_parent().await;
-    publish_git_task_tools(&runtime).await;
     let executor = LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap();
     let call = invocation(json!({
         "graph_goal":"Finish and deliver the change",
@@ -366,19 +331,22 @@ async fn batch_git_evidence_adds_read_access_once_for_each_task() {
     );
     assert_eq!(
         graph.tasks[1].input["tool_options"]["enabled_builtin_kinds"],
-        json!(["TerminalController", "CodeMaintainerRead"])
+        json!(["TerminalController"])
     );
 }
 
 #[tokio::test]
-async fn creating_tasks_from_a_plan_requires_the_exact_confirmed_revision() {
+async fn explicit_plan_reference_overrides_the_turn_default() {
     let plan = json!({"plan_id":"plan-1", "revision":7, "confirmed_at_unix_ms":1000});
     let runtime = runtime_with_parent_requirement_plan(Some(plan)).await;
     let turn = runtime.get_run_for_host_worker("parent-run").await.unwrap().unwrap();
     assert_eq!(confirmed_plan_reference(&turn, false, None).unwrap(), None);
     let exact = ConfirmedPlanRef { plan_id: "plan-1".into(), revision: 7 };
-    let stale = ConfirmedPlanRef { revision: 6, ..exact.clone() };
-    assert!(confirmed_plan_reference(&turn, false, Some(stale)).is_err());
+    let historical = ConfirmedPlanRef { revision: 6, ..exact.clone() };
+    assert_eq!(
+        confirmed_plan_reference(&turn, false, Some(historical.clone())).unwrap(),
+        Some(historical.clone())
+    );
     assert_eq!(
         confirmed_plan_reference(&turn, false, Some(exact.clone())).unwrap(),
         Some(exact.clone())
@@ -391,6 +359,26 @@ async fn creating_tasks_from_a_plan_requires_the_exact_confirmed_revision() {
     let mut resumed = turn;
     resumed.input["requirement_plan_binding"] = json!({"confirmed_for_this_run":true});
     assert_eq!(confirmed_plan_reference(&resumed, false, None).unwrap(), Some(exact));
+    assert_eq!(
+        confirmed_plan_reference(&resumed, false, Some(historical.clone())).unwrap(),
+        Some(historical.clone())
+    );
+
+    let task = |reference: &str| json!({
+        "client_ref": reference, "title": "Check proposal", "objective": "Verify the proposal",
+        "expected_outputs": ["Review notes"], "requires_execution": false, "enabled_builtin_kinds": []
+    });
+    let mut historical_task = task("historical");
+    historical_task["confirmed_plan_ref"] = json!(historical);
+    let call = invocation(json!({
+        "graph_goal": "Review two revisions", "decomposition_rationale": "Separate revisions",
+        "tasks": [historical_task, task("default")]
+    }));
+    let mut args: CreateTasksArgs = serde_json::from_value(call.arguments.clone()).unwrap();
+    args.confirmed_plan_ref = confirmed_plan_reference(&resumed, false, None).unwrap();
+    let batch = create_batch_graph(&call, &resumed, args, 8).unwrap();
+    assert_eq!(batch.command.tasks[0].input["confirmed_plan_ref"]["revision"], 6);
+    assert_eq!(batch.command.tasks[1].input["confirmed_plan_ref"]["revision"], 7);
 }
 
 #[tokio::test]
@@ -430,8 +418,6 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
     forged["plugin_release_snapshots"] = json!([]);
     let mut invalid_path = valid.clone();
     invalid_path["owned_paths"] = json!(["../outside"]);
-    let mut invalid_limit = valid.clone();
-    invalid_limit["final_response_max_chars"] = json!(0);
     for arguments in [
         empty,
         unknown,
@@ -439,7 +425,6 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
         typo,
         forged,
         invalid_path,
-        invalid_limit,
     ] {
         let mut call = invocation(arguments);
         call.tool_name = CREATE_TASK_TOOL.into();
@@ -460,42 +445,15 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
 }
 
 #[tokio::test]
-async fn optional_notepad_requires_exact_user_request_evidence() {
-    let base = json!({
-        "title": "Record note",
+async fn optional_notepad_uses_selected_capabilities_without_a_quote() {
+    let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
+    let mut call = invocation(json!({
         "objective": "Record the requested note",
         "expected_outputs": ["Saved note"],
-        "acceptance_criteria": ["The requested note is saved"],
-        "requires_execution": false,
         "enabled_builtin_kinds": ["Notepad"]
-    });
-    for arguments in [base.clone(), {
-        let mut value = base.clone();
-        value["notepad_user_request_quote"] = json!("not in the user message");
-        value
-    }] {
-        let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
-        let mut call = invocation(arguments);
-        call.tool_name = CREATE_TASK_TOOL.into();
-        let error = preparation_error(executor.execute_tool(&call).await.unwrap());
-        assert!(error.contains("notepad_user_request_quote"));
-        assert!(executor
-            .runtime
-            .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-            .await
-            .unwrap()
-            .is_none());
-    }
-
-    let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
-    let mut authorized = base;
-    authorized["notepad_user_request_quote"] = json!("plan this");
-    let mut call = invocation(authorized);
+    }));
     call.tool_name = CREATE_TASK_TOOL.into();
-    assert!(matches!(
-        executor.execute_tool(&call).await.unwrap(),
-        LocalAgentToolOutcome::Succeeded { .. }
-    ));
+    assert!(matches!(executor.execute_tool(&call).await.unwrap(), LocalAgentToolOutcome::Succeeded { .. }));
 }
 
 #[tokio::test]
@@ -644,7 +602,6 @@ async fn task_creation_requires_a_minimal_self_contained_context_package() {
     });
     let invalid_contexts = [
         Value::String(String::new()),
-        json!("See above and use previous chat."),
         json!("Use data:image/png;base64,AAAA as the original image."),
         json!("Call the endpoint with Authorization: Bearer raw-secret-value."),
     ];
@@ -696,13 +653,6 @@ async fn single_task_defaults_without_model_written_acceptance_criteria() {
     arguments.remove("context_summary");
     arguments.remove("attachment_refs");
     assert_eq!(arguments.len(), 3);
-
-    let mut change_without_capabilities = call.clone();
-    change_without_capabilities.arguments["requirements"][0]["requires_change"] = json!(true);
-    let error = preparation_error(
-        executor.execute_tool(&change_without_capabilities).await.unwrap(),
-    );
-    assert!(error.contains("write capability"), "{error}");
 
     assert!(matches!(
         executor.execute_tool(&call).await.unwrap(),
@@ -841,6 +791,17 @@ async fn cancel_preparation_rejections_preserve_old_task_until_valid_cancel() {
         panic!("created task")
     };
     let id = output["id"].as_str().unwrap();
+    let mut inspect = invocation(json!({"task_id": id}));
+    inspect.invocation_id = "inspect-stored-capabilities".into();
+    inspect.tool_name = GET_TASK_TOOL.into();
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&inspect).await.unwrap()
+    else {
+        panic!("read Task details")
+    };
+    assert_eq!(
+        output["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead"])
+    );
     let original = runtime
         .get_task_for_conversation("user-1", "conversation-1", id)
         .await
@@ -967,10 +928,11 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
         .as_object_mut()
         .unwrap()
         .remove("attachment_refs");
+    invocation.arguments["tasks"][0]["requirement_refs"] = json!(["R1"]);
     let mut legacy = invocation.clone();
-    legacy.arguments["tasks"][0]["requirement_refs"] = json!(["R1"]);
+    legacy.arguments["tasks"][0]["requirement_refs"] = json!(["missing"]);
     let error = preparation_error(executor.execute_tool(&legacy).await.unwrap());
-    assert!(error.contains("unknown field `requirement_refs`"), "{error}");
+    assert!(error.contains("unknown requirement_ref: missing"), "{error}");
 
     let first = executor
         .execute_tool(&invocation)
@@ -1012,10 +974,12 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
         .expect("load task graph")
         .expect("task graph");
     assert_eq!(graph.graph_id, "local-task-graph-invocation-1");
+    assert_eq!(graph.tasks[0].input["requirement_refs"], json!(["R1"]));
+    assert_eq!(graph.tasks[1].input["requirement_refs"], json!([]));
     for task in &graph.tasks {
         assert_eq!(task.model_config_ref, "model-1");
         assert_eq!(task.model_config_revision, "revision-1");
-        assert_eq!(task.input["requirement_refs"], json!(["R1"]));
+
     }
     assert_eq!(graph.tasks[0].status, LocalTaskStatus::Ready);
     assert_eq!(graph.tasks[0].max_iterations, 8);
@@ -1052,8 +1016,6 @@ async fn batch_tool_creates_an_idempotent_local_dag() {
         task.input["graph_notification_policy"] == "progress_summary"
             && task.input["notification_milestone"] == false
     }));
-    assert_eq!(graph.tasks[0].input["final_delivery"], false);
-    assert_eq!(graph.tasks[1].input["final_delivery"], true);
     assert_eq!(graph.tasks[0].input["attachments"], json!([]));
     assert_eq!(
         graph.tasks[1].input["attachments"][0]["authorized_local_ref"],
@@ -1527,8 +1489,10 @@ fn task_model_definitions_are_host_owned_and_closed() {
     let graph_properties = &create_many["parameters"]["properties"];
     let graph_task_properties = &graph_properties["tasks"]["items"]["properties"];
     for properties in [single_properties, graph_properties] {
-        assert!(properties.get("confirmed_plan_ref").is_none());
         assert_eq!(properties["use_confirmed_plan"]["type"], "boolean");
+    }
+    for properties in [single_properties, graph_properties, graph_task_properties] {
+        assert_eq!(properties["confirmed_plan_ref"]["required"], json!(["plan_id", "revision"]));
     }
     for properties in [single_properties, graph_task_properties] {
         assert!(properties.get("input_payload").is_none());
@@ -1594,7 +1558,7 @@ fn task_model_definitions_are_host_owned_and_closed() {
         true
     );
     let batch_items = &create_many["parameters"]["properties"]["tasks"]["items"];
-    assert!(batch_items["properties"].get("requirement_refs").is_none());
+    assert!(batch_items["properties"].get("requirement_refs").is_some());
     assert!(create_many["description"]
         .as_str()
         .expect("create graph description")
@@ -1604,7 +1568,7 @@ fn task_model_definitions_are_host_owned_and_closed() {
             ["prerequisite_refs"]["description"]
             .as_str()
             .expect("hard prerequisite description")
-            .contains("Hard scheduling gates")
+            .contains("Each prerequisite must complete")
     );
     assert!(
         create_many["parameters"]["properties"]["tasks"]["items"]["properties"]["context_refs"]
@@ -1683,36 +1647,6 @@ async fn batch_tool_rejects_a_single_task_disguised_as_a_graph() {
     assert!(error.contains("tasks must contain 2..=50 items"));
 }
 
-#[tokio::test]
-async fn batch_tool_rejects_invalid_final_delivery_without_creating_tasks() {
-    for final_ref in ["missing", "final"] {
-        let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
-        let call = invocation(json!({
-            "graph_goal": "Inspect and synthesize", "decomposition_rationale": "Independent evidence then synthesis",
-            "final_delivery_ref": final_ref,
-            "tasks": [
-                {"client_ref": "source", "title": "Inspect", "objective": "Inspect code", "expected_outputs": ["Evidence"], "acceptance_criteria": ["Source-backed"], "requires_execution": false, "enabled_builtin_kinds": ["CodeMaintainerRead"]},
-                {"client_ref": "final", "title": "Synthesize", "objective": "Combine evidence", "expected_outputs": ["Report"], "acceptance_criteria": ["All evidence included"], "requires_execution": false, "enabled_builtin_kinds": []}
-            ]
-        }));
-        let outcome = executor.execute_tool(&call).await.unwrap();
-        let LocalAgentToolOutcome::Failed { error, detail } = outcome else {
-            panic!("invalid delivery must fail before mutation")
-        };
-        assert!(error.contains(if final_ref == "missing" {
-            "unknown final_delivery_ref"
-        } else {
-            "depend on every"
-        }));
-        assert_eq!(detail["side_effects_started"], false);
-        assert!(executor
-            .runtime
-            .task_graph_by_id("user-1", "local-task-graph-invocation-1")
-            .await
-            .unwrap()
-            .is_none());
-    }
-}
 
 #[tokio::test]
 async fn batch_tool_rejects_parallel_writers_with_overlapping_owned_paths() {

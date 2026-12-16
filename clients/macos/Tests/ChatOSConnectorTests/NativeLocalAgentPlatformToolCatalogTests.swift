@@ -104,6 +104,14 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
                 return XCTFail("missing confirmed plan reference schema")
             }
             XCTAssertEqual(reference["required"], .array([.string("plan_id"), .string("revision")]))
+            if name == "create_tasks_with_prerequisites" {
+                guard case let .object(tasks)? = properties["tasks"],
+                      case let .object(item)? = tasks["items"],
+                      case let .object(itemProperties)? = item["properties"] else {
+                    return XCTFail("missing batch task schema")
+                }
+                XCTAssertEqual(itemProperties["confirmed_plan_ref"], .object(reference))
+            }
         }
     }
     func testAcceptanceSchemaUpgradePreservesExistingCapabilityChoicesAndIsIdempotent() throws {
@@ -129,7 +137,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             }
             guard case .object(let constraint)? = limit else { return XCTFail("missing deterministic limit") }
             XCTAssertEqual(constraint["minimum"], .number(1))
-            XCTAssertEqual(constraint["maximum"], .number(32_000))
+            XCTAssertNil(constraint["maximum"])
         }
     }
     func testMainChatTaskSchemaFreezesInstalledPluginChoicesWithRoutingDescriptions() throws {
@@ -305,18 +313,12 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
               case .object(let parameters)? = definition["parameters"],
               case .object(let properties)? = parameters["properties"],
               case .object(let builtins)? = properties["enabled_builtin_kinds"],
-              case .object(let evidence)? = properties["notepad_user_request_quote"],
               case .string(let description)? = builtins["description"] else {
             return XCTFail("missing builtin capability routing description")
         }
         XCTAssertTrue(description.contains("explicitly requests a Notepad record"))
         XCTAssertTrue(description.contains("Never add a capability"))
-        XCTAssertEqual(evidence["minLength"], .number(2))
-        XCTAssertEqual(evidence["maxLength"], .number(500))
-        guard case .string(let evidenceDescription)? = evidence["description"] else {
-            return XCTFail("missing Notepad evidence description")
-        }
-        XCTAssertTrue(evidenceDescription.contains("exact phrase"))
+        XCTAssertNil(properties["notepad_user_request_quote"])
     }
 
     func testMainChatTaskSchemaRequiresExplicitContractsAndRealDecomposition() throws {

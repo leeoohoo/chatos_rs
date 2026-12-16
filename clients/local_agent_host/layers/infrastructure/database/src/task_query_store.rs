@@ -3,10 +3,9 @@
 
 use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
-    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphStatus, LocalTaskGraphSummary,
+    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, TaskGraphProgress,
 };
 use sqlx::Row;
-use std::str::FromStr;
 
 pub(super) async fn list_graphs(
     storage: &SqliteClientStorage,
@@ -27,8 +26,8 @@ pub(super) async fn list_graphs(
         limit,
     )?;
     let scope_filter = match scope {
-        LocalTaskGraphListScope::Active => " AND status IN ('pending','running')",
-        LocalTaskGraphListScope::Terminal => " AND status IN ('succeeded','failed','cancelled')",
+        LocalTaskGraphListScope::Active => " AND (has_waiting OR has_running)",
+        LocalTaskGraphListScope::Terminal => " AND NOT (has_waiting OR has_running)",
         LocalTaskGraphListScope::All => "",
     };
     let cursor_filter = if before_updated_at_unix_ms.is_some() {
@@ -47,19 +46,16 @@ pub(super) async fn list_graphs(
              g.created_at_unix_ms, MAX(t.updated_at_unix_ms) AS updated_at_unix_ms, \
              COUNT(*) AS task_count, \
              SUM(CASE WHEN t.status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded_task_count, \
-             CASE \
-               WHEN SUM(CASE WHEN t.status <> 'succeeded' THEN 1 ELSE 0 END) = 0 \
-                 THEN 'succeeded' \
-               WHEN SUM(CASE WHEN t.status IN ('pending','ready','running') THEN 1 ELSE 0 END) > 0 \
-                 THEN CASE WHEN SUM(CASE WHEN t.status NOT IN ('pending','ready') THEN 1 ELSE 0 END) > 0 \
-                   THEN 'running' ELSE 'pending' END \
-               WHEN SUM(CASE WHEN t.status = 'failed' THEN 1 ELSE 0 END) > 0 THEN 'failed' \
-               WHEN SUM(CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END) > 0 THEN 'cancelled' \
-               ELSE 'failed' \
-             END AS status \
+             MAX(t.status IN ('pending','ready')) AS has_waiting, \
+             MAX(t.status = 'running') AS has_running, \
+             MAX(t.active_run_id IS NOT NULL) AS has_run, \
+             MAX(t.status = 'failed') AS has_failed, \
+             MAX(t.status = 'cancelled') AS has_cancelled, \
+             MAX(t.status = 'blocked') AS has_blocked \
            FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id \
            WHERE g.owner_user_id = ?{source_filter} GROUP BY g.graph_id\
-         ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, status, \
+         ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, \
+           has_waiting, has_running, has_run, has_failed, has_cancelled, has_blocked, \
            task_count, succeeded_task_count, created_at_unix_ms, updated_at_unix_ms \
          FROM summaries WHERE 1 = 1{scope_filter}{cursor_filter} \
          ORDER BY updated_at_unix_ms DESC, graph_id DESC LIMIT ?"
@@ -80,16 +76,24 @@ pub(super) async fn list_graphs(
     let mut graphs = rows
         .into_iter()
         .map(|row| {
-            let status: String = row.try_get("status").db()?;
+            let succeeded_task_count = count(row.try_get("succeeded_task_count").db()?)?;
+            let progress = TaskGraphProgress {
+                has_waiting: row.try_get("has_waiting").db()?,
+                has_run: row.try_get("has_run").db()?,
+                has_running: row.try_get("has_running").db()?,
+                has_succeeded: succeeded_task_count > 0,
+                has_failed: row.try_get("has_failed").db()?,
+                has_cancelled: row.try_get("has_cancelled").db()?,
+                has_blocked: row.try_get("has_blocked").db()?,
+            };
             Ok(LocalTaskGraphSummary {
                 graph_id: row.try_get("graph_id").db()?,
                 owner_user_id: row.try_get("owner_user_id").db()?,
                 source_entity_type: row.try_get("source_entity_type").db()?,
                 source_entity_id: row.try_get("source_entity_id").db()?,
-                status: LocalTaskGraphStatus::from_str(&status)
-                    .map_err(ClientStorageError::InvalidState)?,
+                status: progress.status(),
                 task_count: count(row.try_get("task_count").db()?)?,
-                succeeded_task_count: count(row.try_get("succeeded_task_count").db()?)?,
+                succeeded_task_count,
                 created_at_unix_ms: row.try_get("created_at_unix_ms").db()?,
                 updated_at_unix_ms: row.try_get("updated_at_unix_ms").db()?,
             })

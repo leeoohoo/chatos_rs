@@ -261,10 +261,8 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             let task = graph.tasks[0]
             let run: LocalAgentRunRecord?
-            if let runID = task.activeRunID {
+            if let runID = task.activeRunID ?? task.terminalRunID {
                 run = try await client.run(ownerUserID: ownerUserID, runID: runID)
-            } else if ["succeeded", "failed", "cancelled", "blocked"].contains(task.status) {
-                run = try await client.runs(ownerUserID: ownerUserID, taskID: task.taskID, limit: 1).first
             } else {
                 run = nil
             }
@@ -389,36 +387,24 @@ public actor NativeLocalAgentDirectProjectTasks {
             return
         }
 
-        let runs = try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 2)
-        if task.status == "blocked", case let .object(input) = task.input,
-           case let .object(options)? = input["tool_options"], options["plugin_release_snapshots"] == nil,
-           options["enabled_builtin_kinds"] == .array([.string("CodeMaintainerRead")]),
-           options["plugin_hints"] == .array([]), options["external_mcp_config_ids"] == .array([]),
-           runs.count == 1, let run = runs.first, run.status == "succeeded",
-           try await wasBlockedByLegacyToolOptions(ownerUserID: owner, runID: run.runID) {
-            let retried = try await client.retry(
-                ownerUserID: owner, taskID: task.taskID, expectedVersion: task.version, retryInstruction: nil
-            )
-            if let reopened = retried.tasks.first(where: { $0.taskID == task.taskID }) {
-                try await store.recordDirectTaskPublication(
-                    ownerUserID: owner, graphID: request.graphID, status: reopened.status, version: reopened.version,
-                    finished: false
-                )
-            }
-            await wakeWorker()
-            return
-        }
-
         // Legacy rows used a status-only receipt. Record its version without replaying
         // the visible result when no subsequent attempt has been made.
-        if publication.finished, publication.version == nil, publication.status == task.status, runs.count < 2 {
+        if publication.finished, publication.version == nil, publication.status == task.status,
+           try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 2).count < 2 {
             try await store.recordDirectTaskPublication(
                 ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version, finished: true
             )
             return
         }
-        if let runID = runs.first?.runID {
+        let run: LocalAgentRunRecord?
+        if let runID = task.terminalRunID {
+            run = try await client.run(ownerUserID: owner, runID: runID)
+            guard run?.ownerEntityType == "task", run?.ownerEntityID == task.taskID else {
+                throw NativeLocalAgentHostError.invalidResponse
+            }
             try await publishProgress(request, task: task, runID: runID, after: publication.progressCursor, store: store)
+        } else {
+            run = nil
         }
         let label: String = switch task.status {
         case "succeeded": "已完成"
@@ -426,45 +412,13 @@ public actor NativeLocalAgentDirectProjectTasks {
         case "cancelled": "已取消"
         default: "需要处理阻塞"
         }
-        let detail = runs.first?.terminalOutcome?.conversationDisplayText
+        let detail = run?.terminalOutcome?.conversationDisplayText
         let finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
         let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
         try await publish(request, status: "\(task.status)-v\(task.version)", content: content, store: store)
         try await store.recordDirectTaskPublication(
             ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version, finished: true
         )
-    }
-
-    private func wasBlockedByLegacyToolOptions(ownerUserID: String, runID: String) async throws -> Bool {
-        let limit: UInt32 = 100
-        let page = try await client.events(
-            ownerUserID: ownerUserID, runID: runID, limit: limit, eventType: "tool_batch_completed"
-        )
-        guard page.events.count < Int(limit) else { return false }
-        var activationRejected = false
-        for event in page.events {
-            guard case let .object(payload)? = event.payload,
-                  case let .array(invocations)? = payload["invocations"] else { return false }
-            for invocation in invocations {
-                guard case let .object(tool) = invocation,
-                      case let .string(name)? = tool["tool_name"] else { return false }
-                switch name {
-                case "task_run_process_record_process", "task_run_process_report_outcome":
-                    guard tool["execution_route"] == .string("shared"), tool["status"] == .string("succeeded")
-                    else { return false }
-                case "agent_skill_activate", "capability_search", "list_dir":
-                    guard tool["execution_route"] == .string("platform"), tool["status"] == .string("failed")
-                    else { return false }
-                    if name == "list_dir", tool["error"] == .string("skill_activation_required") { continue }
-                    guard let legacyError = NativeLocalAgentPlatformToolError.invalidRunContext.errorDescription,
-                          tool["error"] == .string(legacyError) else { return false }
-                    if name == "agent_skill_activate" { activationRejected = true }
-                default:
-                    return false
-                }
-            }
-        }
-        return activationRejected
     }
 
     private func publishProgress(

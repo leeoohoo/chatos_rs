@@ -66,6 +66,27 @@ final class NativeLocalTemporaryFileMaintenanceServiceTests: XCTestCase {
             XCTFail("unsafe cleanup age was accepted")
         } catch NativeLocalTemporaryFileMaintenanceError.invalidConfiguration {}
     }
+
+    func testPluginDeliveryCleanupLeavesPublishedFilesAtEitherPath() async throws {
+        let fixture = try TemporaryMaintenanceFixture()
+        defer { fixture.dispose() }
+        let temporary = temporaryArtifactName()
+        let stale = try fixture.makeFile(relativePath: ".chatos-plugin-artifacts/.staging/" + temporary, stale: true)
+        let fresh = try fixture.makeFile(relativePath: ".chatos-plugin-artifacts/.staging/" + temporaryArtifactName(), stale: false)
+        let unexpected = try fixture.makeFile(relativePath: ".chatos-plugin-artifacts/.staging/document.md", stale: true)
+        let published = try fixture.makeFile(relativePath: ".chatos-plugin-artifacts/run/pa_new/" + temporary, stale: true)
+        let legacy = try fixture.makeFile(relativePath: "chatos-plugin-artifacts/run/pa_old/report.md", stale: true)
+
+        let report = try await NativeLocalTemporaryFileMaintenanceService(
+            rootURL: fixture.root, codeReadWorker: ConnectorCoreCodeReadWorker()
+        ).cleanupStalePluginDeliveryFiles()
+
+        XCTAssertEqual(report.deletedEntries, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        for preserved in [fresh, unexpected, published, legacy] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: preserved.path))
+        }
+    }
 }
 
 private struct TemporaryMaintenanceFixture {

@@ -179,7 +179,8 @@ struct TaskReplyInspectorContent: View {
                         items: viewModel.processTimelineItems,
                         allowsTextSelection: true,
                         liveActivity: task.lastRun?.activity,
-                        taskStatus: task.status
+                        taskStatus: task.status,
+                        runID: task.lastRun?.id
                     )
                 case .detail:
                     taskDetail(task)

@@ -47,7 +47,7 @@ impl LocalAgentRuntime {
                     .store
                     .get_task_graph_for_task(&command.owner_user_id, &command.task_id)
                     .await?
-                    .ok_or_else(|| ClientStorageError::NotFound(command.task_id))?,
+                    .ok_or(ClientStorageError::NotFound(command.task_id))?,
             }),
             HostCommand::GetMessageTaskGraph(command) => Ok(HostResult::MessageTaskGraph {
                 graph: self.message_task_graph(command).await?,
@@ -320,6 +320,7 @@ impl LocalAgentRuntime {
                 &command.task_id,
                 command.expected_version,
                 command.retry_instruction.as_deref(),
+                command.coordinator_run_id.as_deref(),
                 self.now()?,
             )
             .await?)
@@ -510,6 +511,7 @@ mod tests {
                     task_id: "task-1".to_string(),
                     expected_version: 2,
                     retry_instruction: None,
+                    coordinator_run_id: None,
                 }),
             ))
             .await;

@@ -334,7 +334,7 @@ async fn latest_task_run_batch_isolates_a_corrupt_terminal_payload() {
 }
 
 #[tokio::test]
-async fn task_queries_surface_the_latest_terminal_model_output() {
+async fn task_queries_use_the_linked_terminal_run() {
     let storage = SqliteClientStorage::connect_memory()
         .await
         .expect("storage");
@@ -352,13 +352,15 @@ async fn task_queries_surface_the_latest_terminal_model_output() {
         .expect("start task")
         .expect("ready task");
     sqlx::query(
-        "UPDATE local_agent_runs SET terminal_outcome_json = ? WHERE run_id = 'run-result'",
+        "UPDATE local_agent_runs SET status = 'succeeded', terminal_outcome_json = ? WHERE run_id = 'run-result'",
     )
     .bind(json!({"content": "Godot project; run with godot --path ."}).to_string())
     .execute(&storage.pool)
     .await
     .expect("store terminal outcome");
 
+    sqlx::query("UPDATE local_tasks SET active_run_id = NULL, terminal_run_id = 'run-result', status = 'succeeded' WHERE task_id = 'task-result'")
+        .execute(&storage.pool).await.unwrap();
     let graph = storage
         .get_task_graph("user-1", "graph-result")
         .await
@@ -369,6 +371,7 @@ async fn task_queries_surface_the_latest_terminal_model_output() {
         .iter()
         .find(|task| task.task_id == "task-result")
         .expect("result task");
+    assert_eq!(task.terminal_run_id.as_deref(), Some("run-result"));
     assert_eq!(
         task.result_summary.as_deref(),
         Some("Godot project; run with godot --path .")
@@ -398,4 +401,88 @@ async fn idle_task_materialization_does_not_wait_for_the_sqlite_writer() {
     SqliteClientStorage::finish_write(&mut writer, Ok(()))
         .await
         .expect("release writer");
+}
+
+#[tokio::test]
+async fn regression_graph_list_matches_detail_after_run_creation() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .create_task_graph(&command("audit", "g"), &graph("g", &["a", "b"]), 10000)
+        .await
+        .unwrap();
+    storage
+        .start_next_task_run("user-1", "run-a", "event-a", 20000)
+        .await
+        .unwrap()
+        .unwrap();
+    let graph = storage
+        .get_task_graph("user-1", "g")
+        .await
+        .unwrap()
+        .unwrap();
+    let list = storage
+        .list_task_graphs(
+            "user-1",
+            LocalTaskGraphListScope::All,
+            None,
+            None,
+            None,
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(graph.status, LocalTaskGraphStatus::Running);
+    assert_eq!(graph.status, list.graphs[0].status);
+}
+
+#[tokio::test]
+async fn graph_index_and_detail_agree_for_every_status_pair_and_scope() {
+    use LocalTaskStatus::*;
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .create_task_graph(
+            &command("statuses", "all"),
+            &graph("all", &["a", "b"]),
+            1000,
+        )
+        .await
+        .unwrap();
+    let states = [
+        Pending, Ready, Running, Succeeded, Failed, Cancelled, Blocked,
+    ];
+    for a in states {
+        for b in states {
+            sqlx::query("UPDATE local_tasks SET status = CASE task_id WHEN 'a' THEN ? ELSE ? END")
+                .bind(a.as_str())
+                .bind(b.as_str())
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            let status = storage
+                .get_task_graph("user-1", "all")
+                .await
+                .unwrap()
+                .unwrap()
+                .status;
+            let active = matches!(
+                status,
+                LocalTaskGraphStatus::Pending | LocalTaskGraphStatus::Running
+            );
+            for (scope, included) in [
+                (LocalTaskGraphListScope::Active, active),
+                (LocalTaskGraphListScope::Terminal, !active),
+            ] {
+                let list = storage
+                    .list_task_graphs("user-1", scope, None, None, None, None, 10)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    list.graphs.first().map(|g| g.status),
+                    included.then_some(status),
+                    "{a:?} + {b:?}"
+                );
+            }
+        }
+    }
 }

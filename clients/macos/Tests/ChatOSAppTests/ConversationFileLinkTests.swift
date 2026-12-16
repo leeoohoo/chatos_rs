@@ -27,6 +27,22 @@ struct ConversationFileLinkTests {
         }
     }
 
+    @Test func opensHiddenPluginDeliveriesAndExistingLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let report = Data("Report".utf8)
+        let project = ConversationFileLinkReader.ProjectRoot(id: "project", logicalPath: root.path, url: root)
+        for directory in ["chatos-plugin-artifacts", ".chatos-plugin-artifacts"] {
+            let relative = "\(directory)/run/pa_file/交付报告.md"
+            let file = root.appendingPathComponent(relative)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try report.write(to: file)
+            let link = try #require(URL(string: relative))
+            #expect(try ConversationFileLinkReader.read(link, root: root).data == report)
+            #expect(try ConversationFileLinkReader.projectFile(link, roots: [project]).url.path == file.path)
+        }
+    }
+
     @Test func readsFullFileAndRejectsMissingDirectoriesAndSymlinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

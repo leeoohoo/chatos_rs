@@ -2,7 +2,8 @@ pub(super) struct ReportedTaskOutcome {
     pub result_status: String,
     pub reason: String,
     pub blocker: Option<serde_json::Value>,
-    report: Value,
+    pub final_response: Option<String>,
+    pub report: Value,
 }
 
 pub(super) async fn start_next_task_run(

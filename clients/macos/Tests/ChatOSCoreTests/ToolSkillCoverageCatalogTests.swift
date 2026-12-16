@@ -195,7 +195,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 96)
+        XCTAssertEqual(providerTools.count, 99)
         XCTAssertEqual(Set(providerTools).count, providerTools.count)
         // The two agent_skill_* names are intentionally shared by Main Chat and the
         // Task Execution capability broker; provider identity selects their source.
@@ -208,8 +208,17 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             )
         }
         XCTAssertEqual(nativeBuiltinTools.count, 29)
-        XCTAssertEqual(localAgentChatTools.count, 36)
-        XCTAssertEqual(Set(localAgentChatTools).count, 36)
+        XCTAssertEqual(localAgentChatTools.count, 39)
+        XCTAssertEqual(Set(localAgentChatTools).count, localAgentChatTools.count)
+        for (tool, bindingID) in [
+            ("chat_read_inbox", ProductToolSkillBindingID.relayContext),
+            ("chat_read_messages", ProductToolSkillBindingID.relayContext),
+            ("agent_project_start_task", ProductToolSkillBindingID.directProjectTask),
+        ] {
+            let matching = bindings.filter { $0.toolNames.contains(tool) }
+            XCTAssertEqual(matching.map(\.providerID), [ProductToolProviderID.localAgentChat])
+            XCTAssertEqual(matching.map(\.id), [bindingID])
+        }
         XCTAssertEqual(
             bindings.filter {
                 $0.providerID == ProductToolProviderID.capabilityBroker

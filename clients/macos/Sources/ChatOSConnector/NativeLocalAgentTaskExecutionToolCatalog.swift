@@ -22,11 +22,16 @@ extension NativeLocalAgentPlatformToolCatalog {
     + NativeMCPProjectGitReadTools.toolDefinitions.map(capabilityTool)
     + NativeMCPCodeWriteStore.toolDefinitions.map(capabilityTool)
     + NativeMCPTerminalStore.toolDefinitions.compactMap { value in
-      guard case .object(let tool) = value,
+      guard case .object(var tool) = value,
         case .string(let name)? = tool["name"],
         taskExecutionTerminalToolNames.contains(name)
       else { return nil }
-      return capabilityTool(value)
+      if name == "process_wait" {
+        tool["description"] = .string(
+          "等待原终端进程退出，也可能在检查点或用户请求时返回当前状态。wait_status 为 checkpoint 或 inspection_requested 时，检查该进程的输出和已确认的工作；进程仍运行时沿用原 terminal_id。发现脚本缺陷时，从持久记录核对已经发生的操作，再修正未完成阶段。"
+        )
+      }
+      return capabilityTool(.object(tool))
     }
     + NativeMCPRemoteConnectionController.toolDefinitions.map(remoteCapabilityTool)
     + NativeAgentCapabilityBrokerToolCatalog.localAgentCapabilityTools

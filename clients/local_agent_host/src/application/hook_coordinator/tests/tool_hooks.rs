@@ -266,9 +266,12 @@ async fn post_tool_use_preserves_tool_failure_and_user_rejection_contracts() {
 }
 
 #[tokio::test]
-async fn stop_hook_blocks_before_success_commit_and_repeated_reason_needs_review() {
+async fn completion_commits_without_dispatching_stop_hooks() {
     let (storage, runtime, runner) = fixture().await;
-    activate_bundle(&storage, "bundle-stop", vec![hook("stop", "Stop", "block")]).await;
+    activate_bundle(
+        &storage, "bundle-stop",
+        vec![hook("stop", "Stop", "block"), hook("subagent-stop", "SubagentStop", "block")],
+    ).await;
     runtime
         .try_handle(envelope(
             "create-stop-run",
@@ -291,54 +294,17 @@ async fn stop_hook_blocks_before_success_commit_and_repeated_reason_needs_review
         ))
         .await
         .expect("create stop run");
-    let hooks =
-        Arc::new(LocalHookCoordinator::new(runtime.clone(), runner.clone(), None).expect("hooks"));
     let mut profiles = LocalAgentProfileRegistry::new();
-    profiles
-        .register(MAIN_CHAT_PROFILE_KEY, FinalModelProfile)
-        .expect("profile");
-    let scheduler = LocalAgentScheduler::new(runtime, profiles, "user-1", "model-worker")
-        .expect("scheduler")
-        .with_hook_coordinator(hooks);
-
-    let SchedulerTick::Committed(first) = scheduler.run_once().await.expect("first block") else {
-        panic!("expected first block commit")
+    profiles.register(MAIN_CHAT_PROFILE_KEY, FinalModelProfile).unwrap();
+    let scheduler = LocalAgentScheduler::new(runtime, profiles, "user-1", "model-worker").unwrap();
+    let SchedulerTick::Committed(run) = scheduler.run_once().await.unwrap() else {
+        panic!("expected completion");
     };
-    assert_eq!(first.status, LocalAgentRunStatus::ContinuationReady);
-    assert!(first.terminal_outcome.is_none());
-    assert_eq!(
-        first.checkpoint["continuation"]["stop_hook_block"]["count"],
-        1
-    );
-
-    let SchedulerTick::Committed(second) = scheduler.run_once().await.expect("repeat block") else {
-        panic!("expected repeat block commit")
-    };
-    assert_eq!(second.status, LocalAgentRunStatus::NeedsReview);
-    assert_eq!(
-        second.terminal_outcome.as_ref().expect("review diagnostic")["error"],
-        "trusted plugin Hook repeatedly blocked successful completion"
-    );
-    assert_eq!(runner.events(), vec!["Stop", "Stop"]);
+    assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+    assert_eq!(run.iteration, 1);
+    assert!(runner.events().is_empty());
 }
 
-#[tokio::test]
-async fn legacy_plan_loop_policy_allows_a_direct_reply_without_a_route() {
-    let (storage, runtime, runner) = fixture().await;
-    activate_bundle_with_policy(
-        &storage,
-        "bundle-plan-first",
-        vec![hook("session", "SessionStart", "context")],
-        Some(plan_first_policy()),
-    )
-    .await;
-    let coordinator = LocalHookCoordinator::new(runtime, runner, None).unwrap();
-    let outcome = coordinator.gate_success_outcome(
-        &claim(run("run-status-question")),
-        LocalAgentStepOutcome::Succeed { output: json!({"content": "The task is running."}) },
-    ).await.unwrap();
-    assert!(matches!(outcome, LocalAgentStepOutcome::Succeed { .. }));
-}
 
 #[tokio::test]
 async fn legacy_plan_loop_policy_dispatches_an_authorized_push_without_planning() {
@@ -465,7 +431,7 @@ async fn workflow_handoff_through_schedulers(expected_kind: &'static str) {
     let mut profiles = LocalAgentProfileRegistry::new();
     profiles.register(MAIN_CHAT_PROFILE_KEY, WorkflowHandoffModel { task_kind: expected_kind }).unwrap();
     let model = LocalAgentScheduler::new(runtime.clone(), profiles, "user-1", "model-worker")
-        .unwrap().with_hook_coordinator(hooks.clone());
+        .unwrap();
     let mut registry = LocalToolRegistry::new();
     let executor = Arc::new(LocalTaskToolExecutor::new(runtime.clone(), "user-1").unwrap());
     for name in [CREATE_TASK_TOOL, WAIT_FOR_TASK_COMPLETION_TOOL] {
@@ -506,134 +472,4 @@ async fn workflow_handoff_through_schedulers(expected_kind: &'static str) {
         tasks[0].input["tool_options"]["requires_execution"],
         expected_kind == "execution"
     );
-}
-
-#[tokio::test]
-async fn planning_task_can_deliver_a_proposal_in_its_reply() {
-    use chatos_agent_profiles::TASK_EXECUTION_PROFILE_KEY;
-    let (_storage, runtime, runner) = fixture().await;
-    let coordinator = LocalHookCoordinator::new(runtime, runner, None).unwrap();
-    let mut planning = run("run-planning-plain-text");
-    planning.profile_key = TASK_EXECUTION_PROFILE_KEY.into();
-    planning.owner_entity_type = "task".into();
-    planning.input = json!({"task_kind": "planning"});
-    let outcome = coordinator.gate_success_outcome(
-        &claim(planning),
-        LocalAgentStepOutcome::Succeed {
-            output: json!({"content": "The proposal is ready for review."}),
-        },
-    ).await.unwrap();
-    assert!(matches!(outcome, LocalAgentStepOutcome::Succeed { .. }));
-}
-
-#[tokio::test]
-async fn stop_hook_distinct_blocks_are_bounded_before_an_infinite_loop() {
-    let (storage, runtime, runner) = fixture().await;
-    activate_bundle(
-        &storage,
-        "bundle-changing-stop",
-        vec![hook("stop", "Stop", "block-changing")],
-    )
-    .await;
-    let coordinator = LocalHookCoordinator::new(runtime, runner, None).expect("hooks");
-    let mut candidate = run("run-changing-stop");
-    candidate.iteration = 1;
-    let output = json!({
-        "content": "candidate",
-        "response_output_items": [],
-        "request_input_items": []
-    });
-
-    for expected_count in 1..MAXIMUM_STOP_BLOCKS {
-        let gated = coordinator
-            .gate_success_outcome(
-                &claim(candidate.clone()),
-                LocalAgentStepOutcome::Succeed {
-                    output: output.clone(),
-                },
-            )
-            .await
-            .expect("bounded stop gate");
-        let LocalAgentStepOutcome::Continue { checkpoint } = gated else {
-            panic!("block {expected_count} should continue")
-        };
-        assert_eq!(
-            checkpoint["continuation"]["stop_hook_block"]["count"],
-            expected_count
-        );
-        candidate.checkpoint = checkpoint;
-        candidate.iteration += 1;
-    }
-
-    let third = coordinator
-        .gate_success_outcome(&claim(candidate), LocalAgentStepOutcome::Succeed { output })
-        .await
-        .expect("maximum stop gate");
-    let LocalAgentStepOutcome::NeedsReview { detail, .. } = third else {
-        panic!("maximum stop block must require review")
-    };
-    assert_eq!(detail["stop_block_count"], MAXIMUM_STOP_BLOCKS);
-    assert_eq!(detail["repeated_reason"], false);
-}
-
-#[tokio::test]
-async fn delegated_success_uses_subagent_stop_and_non_success_skips_terminal_hooks() {
-    let (storage, runtime, runner) = fixture().await;
-    activate_bundle(
-        &storage,
-        "bundle-subagent-stop",
-        vec![
-            hook("stop", "Stop", "block"),
-            hook("subagent-stop", "SubagentStop", "block"),
-        ],
-    )
-    .await;
-    let parent = run("parent-stop-run");
-    storage
-        .create_run(&command("create-parent-stop"), &parent, "parent-stop-event")
-        .await
-        .expect("create parent");
-    let coordinator = LocalHookCoordinator::new(runtime, runner.clone(), None).expect("hooks");
-    let mut task = run("task-stop-run");
-    task.owner_entity_type = "task".to_string();
-    task.owner_entity_id = "task-stop".to_string();
-    task.profile_key = TASK_EXECUTION_PROFILE_KEY.to_string();
-    task.iteration = 1;
-    task.input = json!({
-        "prompt": "work",
-        "source_run_id": "parent-stop-run",
-        "source_conversation_id": "conversation-1",
-    });
-
-    let failed = LocalAgentStepOutcome::Fail {
-        error: "model failed".to_string(),
-        detail: Value::Null,
-    };
-    assert_eq!(
-        coordinator
-            .gate_success_outcome(&claim(task.clone()), failed.clone())
-            .await
-            .expect("non-success gate"),
-        failed
-    );
-    assert!(runner.events().is_empty());
-
-    let gated = coordinator
-        .gate_success_outcome(
-            &claim(task),
-            LocalAgentStepOutcome::Succeed {
-                output: json!({
-                    "content": "done",
-                    "response_output_items": [],
-                    "request_input_items": []
-                }),
-            },
-        )
-        .await
-        .expect("subagent stop gate");
-    assert!(matches!(gated, LocalAgentStepOutcome::Continue { .. }));
-    assert_eq!(runner.events(), vec!["SubagentStop"]);
-    let payload = runner.payloads().pop().expect("SubagentStop payload");
-    assert_eq!(payload["agent_id"], "task-stop-run");
-    assert_eq!(payload["agent_type"], "task_execution");
 }

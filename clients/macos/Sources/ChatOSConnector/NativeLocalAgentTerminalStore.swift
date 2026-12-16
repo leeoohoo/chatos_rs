@@ -1,3 +1,4 @@
+import ChatOSCore
 import Foundation
 
 actor NativeLocalAgentTerminalStore {
@@ -14,7 +15,8 @@ actor NativeLocalAgentTerminalStore {
         background: Bool,
         timeoutMilliseconds: Int? = nil,
         ownerRunID: String,
-        readOnlySourceRoot: URL? = nil
+        readOnlyProject: Bool = false,
+        purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let result: NativeJSONValue
         do {
@@ -25,7 +27,8 @@ actor NativeLocalAgentTerminalStore {
                 background: background,
                 timeoutMilliseconds: timeoutMilliseconds,
                 ownerRunID: ownerRunID,
-                readOnlySourceRoot: readOnlySourceRoot
+                readOnlyProject: readOnlyProject,
+                purpose: purpose
             )
         } catch let error as NativeMCPTerminalError where error.isKnownPreEffectFailure {
             throw NativeLocalAgentPlatformToolError.projectToolRejected(
@@ -50,13 +53,22 @@ actor NativeLocalAgentTerminalStore {
                 name: name,
                 arguments: arguments,
                 projectRoot: projectRoot,
-                ownerRunID: ownerRunID
+                ownerRunID: ownerRunID,
+                allowsTaskInspection: true
             )
         } catch let error as NativeMCPTerminalError where error.isKnownPreEffectFailure {
             throw NativeLocalAgentPlatformToolError.projectToolRejected(
                 error.errorDescription ?? "The terminal process request was rejected before execution."
             )
         }
+    }
+
+    func activities(runIDs: Set<String>) async -> [String: MessageTaskRunActivity] {
+        await terminal.taskActivities(runIDs: runIDs)
+    }
+
+    func requestInspection(runID: String, terminalID: String) async -> Bool {
+        await terminal.requestTaskInspection(runID: runID, terminalID: terminalID)
     }
 
     @discardableResult

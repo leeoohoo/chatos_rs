@@ -17,16 +17,7 @@ fn definitions_preserve_tool_names_and_expose_structured_acceptance() {
         tools[2]["parameters"]["properties"]["acceptance_checks"]["maxItems"],
         50
     );
-    assert_eq!(
-        tools[2]["parameters"]["properties"]["final_response"]["maxLength"],
-        32000
-    );
-    assert!(
-        tools[2]["parameters"]["properties"]["result_status"]["description"]
-            .as_str()
-            .expect("result_status description")
-            .contains("does not terminate the Run")
-    );
+    assert!(tools[2]["parameters"]["properties"]["final_response"].get("maxLength").is_none());
     assert_eq!(
         tools[2]["parameters"]["properties"]["verification_report"]["properties"]["checks"]
             ["maxItems"],
@@ -38,10 +29,9 @@ fn definitions_preserve_tool_names_and_expose_structured_acceptance() {
             .is_none()
     );
     let prompt = task_process_prompt_item().to_string();
-    assert!(prompt.contains("meaningful milestones"));
-    assert!(prompt.contains("If any actionable check is failed or not_verified, keep working"));
+    assert!(prompt.contains("meaningful progress"));
     assert!(prompt.contains(TASK_PROCESS_ALLOCATE_SERVICE_TOOL));
-    assert!(prompt.contains("final tool call"));
+    assert!(prompt.contains("plain final response"));
 }
 
 #[test]
@@ -313,123 +303,16 @@ async fn a_legacy_inferred_git_gate_does_not_block_source_only_acceptance() {
     assert_eq!(output["result_status"], "succeeded");
 }
 
-#[tokio::test]
-async fn required_git_evidence_rejects_success_when_snapshot_is_missing_or_unavailable() {
-    let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
-    let executor = LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap();
-    let LocalAgentToolOutcome::Failed { error, detail } = executor
-        .execute_tool(&invocation(
-            TASK_OUTCOME_REPORT_TOOL,
-            successful_git_report(),
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("outcome report should return a retryable validation failure")
-    };
-    assert_eq!(detail["reported"], false);
-    assert!(error.contains("snapshot must succeed"));
 
-    persist_successful_evidence_tools(
-        &runtime,
-        vec![(
-            "project_git_snapshot",
-            json!({}),
-            json!({"is_repository":false,"changes":[],"truncated":false}),
-        )],
-    )
-    .await;
-    let LocalAgentToolOutcome::Failed { error, detail } = executor
-        .execute_tool(&invocation(
-            TASK_OUTCOME_REPORT_TOOL,
-            successful_git_report(),
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("outcome report should return a retryable validation failure")
-    };
-    assert_eq!(detail["reported"], false);
-    assert!(error.contains("repository snapshot"));
-}
 
 #[tokio::test]
-async fn required_git_evidence_requires_complete_diff_coverage_before_success() {
+async fn truncated_git_history_does_not_override_the_agent_outcome() {
     let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
     persist_successful_evidence_tools(
         &runtime,
-        vec![
-            (
-                "project_git_snapshot",
-                json!({}),
-                json!({
-                    "is_repository":true,
-                    "truncated":false,
-                    "changes":[
-                        {"path":"tracked.txt","has_staged_changes":true,"has_working_tree_changes":true},
-                        {"path":"untracked.txt","has_staged_changes":false,"has_working_tree_changes":true}
-                    ]
-                }),
-            ),
-            (
-                "project_git_diff",
-                json!({"path":"tracked.txt","staged":true}),
-                json!({"path":"tracked.txt","staged":true,"content":"staged","truncated":false}),
-            ),
-            (
-                "project_git_diff",
-                json!({"path":"tracked.txt","staged":false}),
-                json!({"path":"tracked.txt","staged":false,"content":"working","truncated":false}),
-            ),
-        ],
-    )
-    .await;
-    let executor = LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap();
-    let LocalAgentToolOutcome::Failed { error, detail } = executor
-        .execute_tool(&invocation(
-            TASK_OUTCOME_REPORT_TOOL,
-            successful_git_report(),
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("outcome report should return a retryable validation failure")
-    };
-    assert_eq!(detail["reported"], false);
-    assert!(error.contains("working:untracked.txt"));
-}
-
-#[tokio::test]
-async fn required_git_evidence_accepts_complete_non_truncated_snapshot_and_diffs() {
-    let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
-    persist_successful_evidence_tools(
-        &runtime,
-        vec![
-            (
-                "project_git_snapshot",
-                json!({}),
-                json!({
-                    "isRepository":true,
-                    "truncated":false,
-                    "changes":[
-                        {"path":"tracked.txt","hasStagedChanges":true,"hasWorkingTreeChanges":false},
-                        {"path":"untracked.txt","hasStagedChanges":false,"hasWorkingTreeChanges":true}
-                    ]
-                }),
-            ),
-            (
-                "project_git_diff",
-                json!({"path":"tracked.txt","staged":true}),
-                json!({"path":"tracked.txt","isStaged":true,"content":"staged","truncated":false}),
-            ),
-            (
-                "project_git_diff",
-                json!({"path":"untracked.txt","staged":false}),
-                json!({"path":"untracked.txt","isStaged":false,"content":"untracked","truncated":false}),
-            ),
-        ],
-    )
-    .await;
+        vec![("project_git_snapshot", json!({}),
+            json!({"is_repository":true,"truncated":true,"changes":[]}) )],
+    ).await;
     let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
     let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation(
@@ -491,14 +374,14 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
         .expect_err("failed progress requires evidence");
     assert!(error.contains("requires concrete evidence"));
 
-    let error = executor
+    let outcome = executor
         .execute_tool(&invocation(
             TASK_PROCESS_RECORD_TOOL,
             json!({"acceptance_checks":[{"criterion_index":0,"status":"not_applicable","evidence":"Nothing saved"}]}),
         ))
         .await
-        .expect_err("a literal user criterion cannot be excluded in live progress");
-    assert!(error.contains("bound to the user request"));
+        .expect("record the model’s applicability finding");
+    assert!(matches!(outcome, LocalAgentToolOutcome::Succeeded { .. }));
 }
 
 #[tokio::test]
@@ -541,97 +424,19 @@ async fn planning_task_can_report_an_accepted_proposal_without_publishing_it() {
     assert_eq!(output["reported"], true);
 }
 
-#[tokio::test]
-async fn incomplete_outcome_report_can_be_corrected_through_the_real_scheduler() {
-    use crate::{LocalToolRegistry, LocalToolScheduler, ToolSchedulerTick};
-    use chatos_local_agent_protocol::{
-        ClaimNextRunCommand, CommitStepCommand, HostResult, LocalAgentRunStatus,
-        LocalAgentStepOutcome, LocalAgentToolCall,
-    };
-    let runtime = runtime_with_input("task_execution", "task", json!({
-            "acceptance_report_version":1,
-            "acceptance_criteria":["target", "services", "read only", "redaction", "no mutation", "evidence"]
-        })).await;
-    let mut tools = LocalToolRegistry::new();
-    tools
-        .register(
-            TASK_OUTCOME_REPORT_TOOL,
-            LocalTaskProcessToolExecutor::new(runtime.clone(), "user-1").unwrap(),
-        )
-        .unwrap();
-    let scheduler =
-        LocalToolScheduler::new(runtime.clone(), tools, "user-1", "test-worker").unwrap();
-    for count in [5, 6] {
-        let request = |id: String, command| HostRequestEnvelope {
-            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
-            command_id: id,
-            command,
-        };
-        let HostResult::Claim { claim: Some(claim) } = runtime
-            .try_handle(request(
-                format!("claim-{count}"),
-                HostCommand::ClaimNextRun(ClaimNextRunCommand {
-                    owner_user_id: "user-1".into(),
-                    worker_id: "model".into(),
-                    lease_duration_ms: 10_000,
-                }),
-            ))
-            .await
-            .unwrap()
-        else {
-            panic!("model must be able to continue")
-        };
-        let checks = (0..count).map(|i| json!({"criterion_index":i,"status":if i==3 {"failed"} else {"passed"},"evidence":"actual finding"})).collect::<Vec<_>>();
-        runtime.try_handle(request(format!("step-{count}"), HostCommand::CommitStep(CommitStepCommand {
-                owner_user_id:"user-1".into(), run_id:claim.run.run_id, claim_token:claim.claim_token, expected_version:claim.run.version,
-                outcome:LocalAgentStepOutcome::WaitForTool {
-                    batch_id:format!("batch-{count}"), checkpoint:json!({}),
-                    tool_calls:vec![LocalAgentToolCall {
-                        call_id:format!("call-{count}"), tool_name:TASK_OUTCOME_REPORT_TOOL.into(),
-                        arguments:json!({"result_status":"failed", "reason":"A business criterion failed", "final_response":"Actual findings with an unmet criterion", "acceptance_checks":checks}),
-                        side_effecting:true, requires_approval:false
-                    }]
-                }
-            }))).await.unwrap();
-        let ToolSchedulerTick::Committed(result) = scheduler.run_once().await.unwrap() else {
-            panic!("expected report execution")
-        };
-        assert_eq!(result.run.status, LocalAgentRunStatus::ContinuationReady);
-        if count == 5 {
-            assert_eq!(result.invocation.status, LocalAgentToolStatus::Failed);
-            assert!(result.invocation.error.unwrap().contains("all 6 criteria"));
-            let repair = result.invocation.result.unwrap();
-            assert_eq!(repair["retryable"], true);
-            assert_eq!(
-                repair["task_acceptance_contract"]["acceptance_criteria"],
-                json!([
-                    "target",
-                    "services",
-                    "read only",
-                    "redaction",
-                    "no mutation",
-                    "evidence"
-                ])
-            );
-        } else {
-            assert_eq!(result.invocation.status, LocalAgentToolStatus::Succeeded);
-            assert_eq!(result.invocation.result.unwrap()["result_status"], "failed");
-        }
-    }
-}
 
 #[tokio::test]
-async fn outcome_executor_separates_unverified_acceptance_from_execution_and_enforces_limit() {
+async fn outcome_executor_records_findings_and_preserves_the_full_response() {
     let executor = LocalTaskProcessToolExecutor::new(runtime_with_input("task_execution","task",json!({"acceptance_report_version":1,"acceptance_criteria":["Short response"],"final_response_max_chars":4})).await,"user-1").unwrap();
     let mut report = json!({"status":"succeeded","reason":"done","final_response":"中文\n!!","acceptance_checks":[{"criterion_index":0,"status":"passed","evidence":"Checked actual final response"}]});
     let outcome = executor
         .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, report.clone()))
         .await
         .unwrap();
-    let LocalAgentToolOutcome::Failed { error, .. } = outcome else {
-        panic!("expected correctable validation failure")
+    let LocalAgentToolOutcome::Succeeded { output } = outcome else {
+        panic!("the Host should record the full report")
     };
-    assert!(error.contains("5 characters"));
+    assert_eq!(output["final_response"], report["final_response"]);
     report["final_response"] = json!("中文");
     report["acceptance_checks"][0]["status"] = json!("not_verified");
     let LocalAgentToolOutcome::Succeeded { output } = executor
@@ -781,114 +586,6 @@ async fn blocked_result_and_criterion_are_preserved_for_the_host_gate() {
     );
 }
 
-#[tokio::test]
-async fn plan_bound_blockers_continue_retry_replan_or_wait_by_classification() {
-    let executor = LocalTaskProcessToolExecutor::new(
-        runtime_with_input(
-            "task_execution",
-            "task",
-            json!({
-                "acceptance_report_version":1,
-                "acceptance_criteria":["Deliver the confirmed plan"],
-                "requirement_plan":{"snapshot":{"plan_id":"plan-1","revision":1}}
-            }),
-        )
-        .await,
-        "user-1",
-    )
-    .unwrap();
-    let base = json!({
-        "result_status":"blocked",
-        "reason":"The current method cannot complete the confirmed plan",
-        "final_response":"Execution needs a recovery decision.",
-        "acceptance_checks":[
-            {"criterion_index":0,"status":"blocked","evidence":"The current method cannot satisfy the confirmed plan"}
-        ]
-    });
-
-    let LocalAgentToolOutcome::Failed { error, .. } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, base.clone()))
-        .await
-        .unwrap()
-    else {
-        panic!("plan-bound blockers require classification")
-    };
-    assert!(error.contains("structured blocker"));
-
-    let mut retry = base.clone();
-    retry["result_status"] = json!("failed");
-    retry["acceptance_checks"][0]["status"] = json!("failed");
-    retry["blocker"] = json!({
-        "classification":"retry_with_changed_method",
-        "evidence":"The first parser rejects this valid legacy format",
-        "failure_fingerprint":"legacy-parser-rejection",
-        "previous_method":"parse with the strict reader",
-        "next_method":"parse with the compatibility reader"
-    });
-    let LocalAgentToolOutcome::Succeeded { output: detail } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, retry))
-        .await
-        .unwrap()
-    else {
-        panic!("changed-method recovery must continue the same Run")
-    };
-    assert_eq!(detail["phase"], "task_blocker_recovery");
-    assert_eq!(detail["classification"], "retry_with_changed_method");
-
-    let mut replan = base.clone();
-    replan["blocker"] = json!({
-        "classification":"replan_required",
-        "evidence":"The confirmed dependency no longer exposes the required API"
-    });
-    let LocalAgentToolOutcome::Succeeded { output } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, replan.clone()))
-        .await
-        .unwrap()
-    else {
-        panic!("replan blocker must reach graph recovery without a Task ID")
-    };
-    assert_eq!(output["blocker"]["classification"], "replan_required");
-    assert!(output["blocker"].get("affected_task_ids").is_none());
-
-    replan["blocker"]["affected_task_ids"] = json!(["another-task"]);
-    let LocalAgentToolOutcome::Succeeded { output: legacy } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, replan))
-        .await
-        .unwrap()
-    else {
-        panic!("reports from cached tool definitions must still be accepted")
-    };
-    assert_eq!(legacy, output);
-
-    let mut user = base.clone();
-    user["blocker"] = json!({
-        "classification":"user_action_required",
-        "evidence":"The service requires a credential that is not available to this Task",
-        "user_question":"Which approved credential reference should this Task use?"
-    });
-    let LocalAgentToolOutcome::Succeeded { output } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, user))
-        .await
-        .unwrap()
-    else {
-        panic!("genuine user action must remain a classified blocker")
-    };
-    assert_eq!(output["blocker"]["classification"], "user_action_required");
-
-    let mut unknown = base;
-    unknown["blocker"] = json!({
-        "classification":"unknown_side_effects_needs_review",
-        "evidence":"The model did not receive a response from the external mutation"
-    });
-    let LocalAgentToolOutcome::Failed { error, .. } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, unknown))
-        .await
-        .unwrap()
-    else {
-        panic!("the model cannot claim Host-owned needs_review")
-    };
-    assert!(error.contains("Only the Host"));
-}
 
 #[tokio::test]
 async fn planning_task_can_report_a_concrete_external_user_action() {
@@ -938,133 +635,4 @@ async fn planning_task_can_report_a_concrete_external_user_action() {
         panic!("expected the concrete external blocker to be accepted")
     };
     assert_eq!(output["result_status"], "blocked");
-}
-
-#[tokio::test]
-async fn changed_method_recovery_does_not_repeat_a_persisted_attempt() {
-    let runtime = runtime_with_input(
-        "task_execution",
-        "task",
-        json!({
-            "acceptance_report_version":1,
-            "acceptance_criteria":["Deliver the confirmed plan"],
-            "requirement_plan":{"snapshot":{"plan_id":"plan-1","revision":1}}
-        }),
-    )
-    .await;
-    let executor =
-        LocalTaskProcessToolExecutor::new(Arc::clone(&runtime), "user-1").expect("executor");
-    let report = json!({
-        "result_status":"failed",
-        "reason":"The strict reader rejects this valid legacy format",
-        "final_response":"Execution is continuing with a compatible reader.",
-        "acceptance_checks":[{
-            "criterion_index":0,
-            "status":"failed",
-            "evidence":"The strict reader rejected the legacy header"
-        }],
-        "blocker":{
-            "classification":"retry_with_changed_method",
-            "evidence":"The strict reader rejects this valid legacy format",
-            "failure_fingerprint":"legacy-parser-rejection",
-            "previous_method":"parse with the strict reader",
-            "next_method":"parse with the compatibility reader"
-        }
-    });
-    let HostResult::Claim { claim: Some(claim) } = runtime
-        .try_handle(HostRequestEnvelope {
-            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
-            command_id: "claim-recovery-run".into(),
-            command: HostCommand::ClaimNextRun(ClaimNextRunCommand {
-                owner_user_id: "user-1".into(),
-                worker_id: "model-worker".into(),
-                lease_duration_ms: 30_000,
-            }),
-        })
-        .await
-        .expect("claim Run")
-    else {
-        panic!("expected Run claim")
-    };
-    runtime
-        .try_handle(HostRequestEnvelope {
-            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
-            command_id: "queue-recovery-report".into(),
-            command: HostCommand::CommitStep(CommitStepCommand {
-                owner_user_id: "user-1".into(),
-                run_id: claim.run.run_id,
-                claim_token: claim.claim_token,
-                expected_version: claim.run.version,
-                outcome: LocalAgentStepOutcome::WaitForTool {
-                    batch_id: "recovery-batch".into(),
-                    tool_calls: vec![LocalAgentToolCall {
-                        call_id: "recovery-call".into(),
-                        tool_name: TASK_OUTCOME_REPORT_TOOL.into(),
-                        arguments: report.clone(),
-                        side_effecting: false,
-                        requires_approval: false,
-                    }],
-                    checkpoint: json!({"phase":"recovering"}),
-                },
-            }),
-        })
-        .await
-        .expect("queue recovery report");
-    let HostResult::ToolClaim {
-        claim: Some(tool_claim),
-    } = runtime
-        .try_handle(HostRequestEnvelope {
-            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
-            command_id: "claim-recovery-report".into(),
-            command: HostCommand::ClaimNextTool(ClaimNextToolCommand {
-                owner_user_id: "user-1".into(),
-                worker_id: "tool-worker".into(),
-                lease_duration_ms: 30_000,
-                include_tool_names: Some(vec![TASK_OUTCOME_REPORT_TOOL.into()]),
-                exclude_tool_names: Vec::new(),
-                execution_route: None,
-            }),
-        })
-        .await
-        .expect("claim recovery report")
-    else {
-        panic!("expected Tool claim")
-    };
-    let first = executor
-        .execute_tool(&tool_claim.invocation)
-        .await
-        .expect("execute recovery report");
-    runtime
-        .try_handle(HostRequestEnvelope {
-            protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
-            command_id: "commit-recovery-report".into(),
-            command: HostCommand::CommitTool(CommitToolCommand {
-                owner_user_id: "user-1".into(),
-                invocation_id: tool_claim.invocation.invocation_id,
-                claim_token: tool_claim.claim_token,
-                expected_version: tool_claim.invocation.version,
-                outcome: first,
-            }),
-        })
-        .await
-        .expect("persist recovery attempt");
-
-    let LocalAgentToolOutcome::Failed { error, .. } = executor
-        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, report.clone()))
-        .await
-        .expect("check duplicate recovery")
-    else {
-        panic!("the persisted recovery method must not repeat")
-    };
-    assert!(error.contains("already tried"));
-
-    let mut changed = report;
-    changed["blocker"]["next_method"] = json!("parse with the streaming legacy reader");
-    assert!(matches!(
-        executor
-            .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, changed))
-            .await
-            .expect("check different recovery"),
-        LocalAgentToolOutcome::Succeeded { .. }
-    ));
 }

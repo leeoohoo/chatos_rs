@@ -1,9 +1,11 @@
+import ChatOSCodeReadWorkerProtocol
+import Darwin
 import Foundation
 
 enum NativePluginArtifactRegistrar {
     private static let maximumArtifactsPerCall = 64
     private static let maximumArtifactBytes = 64 * 1_024 * 1_024
-    private static let managedDirectory = "chatos-plugin-artifacts"
+    private static let managedDirectory = ChatOSCodeReadWorkerProtocol.pluginDeliveryDirectory
 
     private struct Candidate {
         var producerArtifactID: String
@@ -47,6 +49,16 @@ enum NativePluginArtifactRegistrar {
         let candidates = try rawCandidates.map {
             try parseCandidate($0, artifactRoot: artifactRoot)
         }
+        guard !candidates.isEmpty else { return result }
+        let managedRoot = try createManagedDirectory(root: workspaceRoot, components: [managedDirectory])
+        // Keep generated files out of Git without changing the project's own ignore rules.
+        try? Data("*\n".utf8).write(
+            to: managedRoot.appendingPathComponent(".gitignore"), options: .withoutOverwriting
+        )
+        let staging = try createManagedDirectory(
+            root: managedRoot,
+            components: [ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingDirectory]
+        )
         var authoritative: [NativeJSONValue] = []
         var deliveryLinks: [String] = []
         var deliveryDescriptors: [NativeJSONValue] = []
@@ -59,20 +71,12 @@ enum NativePluginArtifactRegistrar {
                     throw NativePluginRuntimeError.invalidRequest("Plugin Artifact 会话标识无效")
                 }
                 let parent = try createManagedDirectory(
-                    root: workspaceRoot,
-                    components: [managedDirectory, sessionDirectory, artifactID]
+                    root: managedRoot,
+                    components: [sessionDirectory, artifactID]
                 )
                 createdDirectories.append(parent)
                 let destination = parent.appendingPathComponent(candidate.displayName, isDirectory: false)
-                try candidate.data.write(to: destination, options: .withoutOverwriting)
-                let copied = try NativeBoundedFileReader.read(
-                    destination,
-                    maximumBytes: max(candidate.sizeBytes, 1)
-                )
-                guard copied.count == candidate.sizeBytes,
-                      NativePluginHash.sha256(copied) == candidate.sha256 else {
-                    throw NativePluginRuntimeError.invalidMCPResponse("Plugin Artifact 持久化校验失败")
-                }
+                try publish(candidate, staging: staging, destination: destination)
                 let relativePath = [managedDirectory, sessionDirectory, artifactID, candidate.displayName]
                     .joined(separator: "/")
                 let deliveryMarkdown = "[\(markdownLabel(candidate.displayName))](\(markdownTarget(relativePath)))"
@@ -145,6 +149,31 @@ enum NativePluginArtifactRegistrar {
             }
         }
         return .object(resultObject)
+    }
+
+    private static func publish(_ candidate: Candidate, staging: URL, destination: URL) throws {
+        let temporary = staging.appendingPathComponent(".chatos-artifact-copy-\(UUID().uuidString.lowercased()).tmp")
+        let descriptor = Darwin.open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        var published = false
+        defer {
+            if !published { _ = Darwin.unlink(temporary.path) }
+            _ = Darwin.close(descriptor)
+        }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        try handle.write(contentsOf: candidate.data)
+        try handle.synchronize()
+        let copied = try NativeBoundedFileReader.read(temporary, maximumBytes: max(candidate.sizeBytes, 1))
+        guard copied.count == candidate.sizeBytes, NativePluginHash.sha256(copied) == candidate.sha256 else {
+            throw NativePluginRuntimeError.invalidMCPResponse("Plugin Artifact 持久化校验失败")
+        }
+        guard Darwin.renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        published = true
     }
 
     private static func markdownLabel(_ value: String) -> String {

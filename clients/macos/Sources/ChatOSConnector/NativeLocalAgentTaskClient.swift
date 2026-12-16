@@ -13,6 +13,7 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
     public let input: LocalAgentJSONValue
     public let status: String
     public let activeRunID: String?
+    public let terminalRunID: String?
     public let resultSummary: String?
     public let version: UInt64
     public let createdAtUnixMs: Int64
@@ -29,6 +30,7 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
         case modelConfigRevision = "model_config_revision"
         case input, status
         case activeRunID = "active_run_id"
+        case terminalRunID = "terminal_run_id"
         case resultSummary = "result_summary"
         case version
         case createdAtUnixMs = "created_at_unix_ms"

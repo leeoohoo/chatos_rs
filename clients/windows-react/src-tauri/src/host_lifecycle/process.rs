@@ -268,7 +268,7 @@ mod tests {
         .await
         .expect("spawn prepared Host");
 
-        health_check(&mut host).await.expect("v52 health handshake");
+        health_check(&mut host).await.expect("Host health handshake");
         apply_scheduler_pressure(&mut host, LocalAgentResourcePressureLevel::Serious)
             .await
             .expect("apply serious resource pressure");
@@ -385,7 +385,7 @@ mod tests {
         .await
         .expect("spawn prepared Host");
 
-        health_check(&mut host).await.expect("v52 health handshake");
+        health_check(&mut host).await.expect("Host health handshake");
         let result = request(
             &mut host,
             HostCommand::ListConversations(ListConversationsCommand {

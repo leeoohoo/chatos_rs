@@ -21,7 +21,7 @@ pub(super) fn project_history_tool() -> Value {
     })
 }
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use chatos_local_agent_protocol::TaskToolOptions;
 
 pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
     let has_history = tools.iter().any(|tool| {
@@ -79,64 +79,10 @@ pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
 }
 
 pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<Value>, String> {
-    let Some(options) = input.get("tool_options").and_then(Value::as_object) else {
-        return Err("Task tool_options must be an object".to_string());
-    };
-    let requires_execution = options
-        .get("requires_execution")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| "Task tool_options.requires_execution must be a boolean".to_string())?;
-    let enabled = options
-        .get("enabled_builtin_kinds")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Task tool_options.enabled_builtin_kinds must be an array".to_string())?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "Task builtin capability must be a string".to_string())
-        })
-        .collect::<Result<HashSet<_>, _>>()?;
-    let plugin_hints = options
-        .get("plugin_hints")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Task tool_options.plugin_hints must be an array".to_string())?;
-    let mut plugin_components = HashSet::new();
-    for hint in plugin_hints {
-        let plugin_key = hint
-            .get("plugin_key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Task Plugin hint must contain plugin_key".to_string())?;
-        let component_key = hint
-            .get("component_key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Task Plugin hint must contain component_key".to_string())?;
-        if !plugin_components.insert((plugin_key.to_string(), component_key.to_string())) {
-            return Err("Task Plugin hints must contain unique plugin components".to_string());
-        }
-    }
+    let TaskToolOptions {
+        requires_execution, enabled, plugin_components, external_mcps
+    } = TaskToolOptions::read(input)?;
     let plugins_enabled = !plugin_components.is_empty();
-    let external_mcps = match options.get("external_mcp_config_ids") {
-        None => HashSet::new(),
-        Some(value) => value
-            .as_array()
-            .ok_or_else(|| {
-                "Task tool_options.external_mcp_config_ids must be an array".to_string()
-            })?
-            .iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| "Task external MCP id must be a string".to_string())
-            })
-            .collect::<Result<HashSet<_>, _>>()?,
-    };
     let skill_controls_enabled = plugins_enabled
         || !external_mcps.is_empty()
         || enabled.contains("CodeMaintainerRead")

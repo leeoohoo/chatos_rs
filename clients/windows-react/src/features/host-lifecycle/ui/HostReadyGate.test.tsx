@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { LOCAL_AGENT_PROTOCOL_VERSION } from "../domain/hostContract";
 import { HostReadyGate } from "./HostReadyGate";
 
 describe("HostReadyGate", () => {
@@ -35,7 +36,7 @@ describe("HostReadyGate", () => {
         snapshot={{
           phase: "degraded",
           ready: false,
-          protocolVersion: 52,
+          protocolVersion: LOCAL_AGENT_PROTOCOL_VERSION,
           detail: "登录状态尚未准备好。",
           retryable: true,
         }}

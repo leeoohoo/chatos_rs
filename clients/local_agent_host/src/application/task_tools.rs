@@ -7,7 +7,7 @@ mod task_creation;
 use self::task_creation::{
     normalize_task_owned_paths,
     task_graph_builder::{create_batch_graph, create_single_graph, source_task_request_sha256},
-    validate_optional_notepad_selection, validate_task_context_package, GitEvidenceRequirement,
+    validate_task_context_package, GitEvidenceRequirement,
     TaskPluginReleaseSnapshot,
 };
 pub(super) use self::task_creation::{
@@ -15,9 +15,9 @@ pub(super) use self::task_creation::{
     TaskVerificationContract,
 };
 use super::{
-    task_contract::{validate_task_contracts, TaskContractView},
+    task_contract::bind_task_requirements,
     task_tool_definitions::*,
-    task_tool_source_context::{source_conversation_context, source_user_message},
+    task_tool_source_context::source_conversation_context,
     task_tool_support::*,
 };
 use crate::LocalToolExecutor;
@@ -26,7 +26,7 @@ use chatos_local_agent_ports::LocalTaskListFilter;
 use chatos_local_agent_protocol::{
     HostCommand, HostRequestEnvelope,
     LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
-    LocalConversationAttachmentSpec, LocalTaskGraph, LocalTaskGraphNotificationPolicy, LocalTaskRecord,
+    LocalConversationAttachmentSpec, LocalTaskGraphNotificationPolicy, LocalTaskRecord,
     LocalTaskStatus,
     LOCAL_AGENT_PROTOCOL_VERSION,
 };
@@ -315,45 +315,18 @@ impl LocalTaskToolExecutor {
                 args.selected_attachments = self
                     .resolve_context_attachments(&parent, conversation_id, &args.attachment_refs)
                     .await?;
-                validate_optional_notepad_selection(
-                    &args.enabled_builtin_kinds,
-                    args.notepad_user_request_quote.as_deref(),
-                    source_user_message(&parent).as_deref(),
-                )?;
                 let existing = self
                     .reusable_source_graph(
                         &parent, conversation_id, &args.supersedes_task_ids,
                         &source_task_request_sha256(invocation),
-                        |graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()),
+                        |graph| matches!(graph.tasks.as_slice(), [task]
+                            if matches_task_plan(task, args.confirmed_plan_ref.as_ref())),
                     )
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_single(&mut args)?;
                 normalize_task_owned_paths(&mut args.owned_paths);
-                let requires_execution = args.requires_execution();
-                let requirement_refs = args
-                    .requirements
-                    .iter()
-                    .map(|requirement| requirement.requirement_id.clone())
-                    .collect::<Vec<_>>();
-                validate_task_contracts(
-                    self,
-                    &parent,
-                    conversation_id,
-                    args.confirmed_plan_ref.is_some(),
-                    &mut args.requirements,
-                    &[TaskContractView {
-                        requirement_refs: requirement_refs.iter().map(String::as_str).collect(),
-                        expected_outputs: &args.expected_outputs,
-                        requires_requirement_markers: false,
-                        requires_execution,
-                        enabled_builtin_kinds: &args.enabled_builtin_kinds,
-                        plugin_hints: &args.plugin_hints,
-                        owned_paths: &args.owned_paths,
-                        verification_contract: args.verification_contract.as_ref(),
-                    }],
-                )
-                .await?;
+                bind_task_requirements(&parent, &mut args.requirements)?;
                 self.validate_existing_prerequisites(
                     &parent,
                     conversation_id,
@@ -431,7 +404,6 @@ impl LocalTaskToolExecutor {
                     args.use_confirmed_plan,
                     args.confirmed_plan_ref,
                 )?;
-                let source_message = source_user_message(&parent);
                 for task in &mut args.tasks {
                     validate_task_context_package(
                         Some(&task.context_summary),
@@ -444,52 +416,34 @@ impl LocalTaskToolExecutor {
                             &task.attachment_refs,
                         )
                         .await?;
-                    validate_optional_notepad_selection(
-                        &task.enabled_builtin_kinds,
-                        task.notepad_user_request_quote.as_deref(),
-                        source_message.as_deref(),
-                    )?;
                 }
                 let existing = self
                     .reusable_source_graph(
                         &parent, conversation_id, &args.supersedes_task_ids,
                         &source_task_request_sha256(invocation),
-                        |graph| matches_confirmed_plan(graph, args.confirmed_plan_ref.as_ref()),
+                        |graph| {
+                            graph.tasks.len() == args.tasks.len()
+                                && graph.tasks.iter().all(|task| {
+                                    let item = args.tasks.iter().find(|item| {
+                                        task.input["client_ref"].as_str()
+                                            == Some(item.client_ref.as_str())
+                                    });
+                                    item.is_some_and(|item| {
+                                        let reference = item.confirmed_plan_ref.as_ref()
+                                            .or(args.confirmed_plan_ref.as_ref());
+                                        matches_task_plan(task, reference)
+                                    })
+                                })
+                        },
                     )
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
                 task_policy.apply_batch(&mut args)?;
                 for task in &mut args.tasks {
-                    task.bind_requirement_refs(&args.requirements);
+                    task.validate_requirement_refs(&args.requirements)?;
                     normalize_task_owned_paths(&mut task.owned_paths);
                 }
-                let contract_views = args
-                    .tasks
-                    .iter()
-                    .map(|task| TaskContractView {
-                        requirement_refs: task
-                            .requirement_refs
-                            .iter()
-                            .map(String::as_str)
-                            .collect(),
-                        expected_outputs: &task.expected_outputs,
-                        requires_requirement_markers: true,
-                        requires_execution: task.requires_execution,
-                        enabled_builtin_kinds: &task.enabled_builtin_kinds,
-                        plugin_hints: &task.plugin_hints,
-                        owned_paths: &task.owned_paths,
-                        verification_contract: task.verification_contract.as_ref(),
-                    })
-                    .collect::<Vec<_>>();
-                validate_task_contracts(
-                    self,
-                    &parent,
-                    conversation_id,
-                    args.confirmed_plan_ref.is_some(),
-                    &mut args.requirements,
-                    &contract_views,
-                )
-                .await?;
+                bind_task_requirements(&parent, &mut args.requirements)?;
                 for task in &args.tasks {
                     self.validate_existing_prerequisites(
                         &parent,
@@ -566,24 +520,19 @@ impl LocalTaskToolExecutor {
                 if correction.is_empty() {
                     return Err("retry_task correction cannot be empty".to_string());
                 }
-                let recovery = parent.input.get("task_graph_recovery").ok_or(
-                    "retry_task is available only in the current program-owned task_graph_recovery",
-                )?;
-                let candidate = recovery
-                    .get("tasks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .find(|task| task.get("task_id").and_then(Value::as_str) == Some(&args.task_id))
-                    .ok_or("retry_task target is outside the current task_graph_recovery")?;
-                if candidate.get("retry_allowed").and_then(Value::as_bool) != Some(true) {
-                    return Err("retry_task target is not safe to retry automatically".to_string());
-                }
-                if candidate.get("version").and_then(Value::as_u64) != Some(args.expected_version) {
-                    return Err(
-                        "retry_task expected_version does not match the current recovery context"
-                            .to_string(),
-                    );
+                if let Some(recovery) = parent.input.get("task_graph_recovery") {
+                    let candidate = recovery
+                        .get("tasks")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .find(|task| task["task_id"].as_str() == Some(args.task_id.as_str()))
+                        .ok_or("retry_task target is outside the current task_graph_recovery")?;
+                    if candidate["retry_allowed"].as_bool() != Some(true)
+                        || candidate["version"].as_u64() != Some(args.expected_version)
+                    {
+                        return Err("retry_task requires a current, retryable recovery Task".into());
+                    }
                 }
                 let task = self
                     .runtime
@@ -598,21 +547,18 @@ impl LocalTaskToolExecutor {
                 if task.version != args.expected_version {
                     return Err(format!("task version changed: {}", args.task_id));
                 }
-                if task
-                    .input
-                    .get("retry_instructions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .any(|instruction| instruction.as_str().map(str::trim) == Some(correction))
-                {
-                    return Err("retry_task correction was already attempted".to_string());
+                if !matches!(task.status, LocalTaskStatus::Failed | LocalTaskStatus::Blocked) {
+                    return Err("retry_task requires a failed or blocked task".to_string());
+                }
+                if task.terminal_run_status.as_deref() == Some("needs_review") {
+                    return Err("The previous execution needs review before it can be retried".to_string());
                 }
                 let command = chatos_local_agent_protocol::RetryTaskCommand {
                     owner_user_id: parent.owner_user_id.clone(),
                     task_id: args.task_id.clone(),
                     expected_version: args.expected_version,
                     retry_instruction: Some(correction.to_string()),
+                    coordinator_run_id: Some(parent.run_id.clone()),
                 };
                 command.validate()?;
                 *side_effects_started = true;
@@ -838,8 +784,8 @@ struct CreateTaskArgs {
     git_evidence: Option<GitEvidenceRequirement>,
     #[serde(default)]
     enabled_builtin_kinds: Vec<String>,
-    #[serde(default)]
-    notepad_user_request_quote: Option<String>,
+    #[serde(default, rename = "notepad_user_request_quote", skip_serializing)]
+    _legacy_notepad_user_request_quote: Option<String>,
     #[serde(default)]
     external_mcp_config_ids: Vec<String>,
     #[serde(default)]
@@ -867,14 +813,7 @@ impl CreateTaskArgs {
                 .enabled_builtin_kinds
                 .iter()
                 .any(|kind| builtin_requires_execution(kind));
-            let has_change_requirement = self.requirements.iter().any(|item| item.requires_change);
-            let has_change_tool = !self.plugin_hints.is_empty()
-                || self.enabled_builtin_kinds.iter().any(|kind| {
-                    matches!(kind.as_str(), "Notepad" | "RemoteConnectionController")
-                });
             needs_execution_capability
-                || self.verification_contract.is_some()
-                || (has_change_requirement && has_change_tool)
         })
     }
 }
@@ -907,8 +846,8 @@ struct CreateTasksArgs {
     decomposition_rationale: String,
     #[serde(default)]
     notification_policy: LocalTaskGraphNotificationPolicy,
-    #[serde(default)]
-    final_delivery_ref: Option<String>,
+    #[serde(default, rename = "final_delivery_ref", skip_serializing)]
+    _legacy_final_delivery_ref: Option<String>,
     tasks: Vec<CreateTaskItem>,
     #[serde(default)]
     supersedes_task_ids: Vec<String>,
@@ -916,7 +855,7 @@ struct CreateTasksArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConfirmedPlanRef {
+pub(in crate::application) struct ConfirmedPlanRef {
     plan_id: String,
     revision: u64,
 }
@@ -926,9 +865,12 @@ fn confirmed_plan_reference(
     use_confirmed_plan: bool,
     requested: Option<ConfirmedPlanRef>,
 ) -> Result<Option<ConfirmedPlanRef>, String> {
+    if let Some(requested) = requested {
+        return Ok(Some(requested));
+    }
     let resumed = parent.input.pointer("/requirement_plan_binding/confirmed_for_this_run")
         == Some(&Value::Bool(true));
-    if !use_confirmed_plan && requested.is_none() && !resumed {
+    if !use_confirmed_plan && !resumed {
         return Ok(None);
     }
     let plan = &parent.input["requirement_plan"];
@@ -939,29 +881,21 @@ fn confirmed_plan_reference(
     ) else {
         return Err("No confirmed plan is bound to this turn".into());
     };
-    let reference = ConfirmedPlanRef {
+    Ok(Some(ConfirmedPlanRef {
         plan_id: plan_id.to_owned(),
         revision,
-    };
-    if requested.as_ref().is_some_and(|requested| requested != &reference) {
-        return Err(
-            "The requested plan revision does not match the confirmed plan for this turn".into(),
-        );
-    }
-    Ok(Some(reference))
+    }))
 }
 
-fn matches_confirmed_plan(graph: &LocalTaskGraph, reference: Option<&ConfirmedPlanRef>) -> bool {
-    graph.tasks.iter().all(|task| {
-        let bound = task.input.pointer("/requirement_plan/snapshot");
-        match reference {
-            Some(reference) => bound.is_some_and(|bound| {
-                bound["plan_id"].as_str() == Some(reference.plan_id.as_str())
-                    && bound["revision"].as_u64() == Some(reference.revision)
-            }),
-            None => bound.is_none(),
-        }
-    })
+fn matches_task_plan(task: &LocalTaskRecord, reference: Option<&ConfirmedPlanRef>) -> bool {
+    let bound = task.input.pointer("/requirement_plan/snapshot");
+    match reference {
+        Some(reference) => bound.is_some_and(|bound| {
+            bound["plan_id"].as_str() == Some(reference.plan_id.as_str())
+                && bound["revision"].as_u64() == Some(reference.revision)
+        }),
+        None => bound.is_none(),
+    }
 }
 
 pub(super) fn envelope(command_id: String, command: HostCommand) -> HostRequestEnvelope {

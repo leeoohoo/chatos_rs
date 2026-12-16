@@ -43,6 +43,7 @@ public actor NativeLocalAgentPlatformToolWorker {
 
   private let client: NativeLocalAgentToolClient
   private let executor: any NativeLocalAgentPlatformToolExecuting
+  private let terminalStore: NativeLocalAgentTerminalStore?
   private let approvalHandler: (any NativeLocalAgentToolApprovalHandling)?
   private let eventHub: NativeLocalAgentEventHub?
   private let workerID: String
@@ -72,6 +73,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     client = .init(host: host)
     let writeStore = NativeMCPCodeWriteStore()
     let terminalStore = NativeLocalAgentTerminalStore()
+    self.terminalStore = terminalStore
     executor = NativeLocalAgentPlatformToolExecutor(
       host: host,
       attachmentRootURL: attachmentRootURL,
@@ -120,6 +122,7 @@ public actor NativeLocalAgentPlatformToolWorker {
   ) {
     self.client = client
     self.executor = executor
+    terminalStore = nil
     self.approvalHandler = approvalHandler
     self.eventHub = eventHub
     self.workerID = workerID
@@ -167,6 +170,16 @@ public actor NativeLocalAgentPlatformToolWorker {
   /// leave the replacement Run with a paired mode but no usable bridge backend.
   public func releaseRun(_ runID: String) async {
     await executor.release(runID: runID)
+  }
+
+  public func terminalActivities(runIDs: Set<String>) async -> [String: MessageTaskRunActivity] {
+    guard ownerUserID != nil, !runIDs.isEmpty else { return [:] }
+    return await terminalStore?.activities(runIDs: runIDs) ?? [:]
+  }
+
+  public func requestTerminalInspection(runID: String, terminalID: String) async -> Bool {
+    guard ownerUserID != nil else { return false }
+    return await terminalStore?.requestInspection(runID: runID, terminalID: terminalID) ?? false
   }
 
   /// Starts a bounded reconciliation poll. The account-scoped event listener

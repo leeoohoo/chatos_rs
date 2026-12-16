@@ -20,6 +20,7 @@ struct NativePluginProcessLaunch: Sendable {
     var networkAccess: NativePluginNetworkAccess
     var homeDirectory: URL?
     var managedBrowserAccess: Bool
+    var readOnlyProject: Bool
 
     init(
         record: NativeInstalledPluginRecord,
@@ -34,7 +35,8 @@ struct NativePluginProcessLaunch: Sendable {
         permissionSnapshot: Set<String>,
         networkAccess: NativePluginNetworkAccess,
         homeDirectory: URL? = nil,
-        managedBrowserAccess: Bool = false
+        managedBrowserAccess: Bool = false,
+        readOnlyProject: Bool = false
     ) {
         self.record = record
         self.executableURL = executableURL
@@ -49,6 +51,7 @@ struct NativePluginProcessLaunch: Sendable {
         self.networkAccess = networkAccess
         self.homeDirectory = homeDirectory
         self.managedBrowserAccess = managedBrowserAccess
+        self.readOnlyProject = readOnlyProject
     }
 
     init(stdio launch: NativePreparedPluginLaunch) {
@@ -123,7 +126,8 @@ struct NativePluginProcessLaunch: Sendable {
             permissionSnapshot: launch.permissionSnapshot,
             networkAccess: requiresLoopbackServer ? .loopbackServer : .disabled,
             homeDirectory: browserHome,
-            managedBrowserAccess: requiresManagedBrowser
+            managedBrowserAccess: requiresManagedBrowser,
+            readOnlyProject: launch.readOnlyProject
         )
     }
 
@@ -410,6 +414,10 @@ enum NativePluginSandboxProfile {
                     .path
                 rules.append("(allow file-read* file-write* \(literal(moduleCache)))")
             }
+        }
+        if launch.readOnlyProject, let workspace = launch.workspaceRoot {
+            // This also protects the project if a plugin runtime directory overlaps it.
+            rules.append("(deny file-write* \(literal(workspace.path)))")
         }
         // All sockets beyond explicitly declared loopback or outbound access remain denied.
         return rules.joined(separator: "\n")

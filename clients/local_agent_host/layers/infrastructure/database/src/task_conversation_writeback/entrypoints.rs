@@ -37,60 +37,71 @@ pub(super) async fn write_back_terminal_task_run(
     let Some(source) = callback_source(connection, &run.owner_entity_id).await? else {
         return Ok(false);
     };
-    let (event, status) = terminal_event_and_status(&source.task_status)?;
-    let reported_outcome =
-        super::task_lifecycle::reported_task_outcome(connection, &run.run_id).await?;
-    let reported_detail = reported_outcome.as_ref().map(|outcome| {
-        json!({
-            "result_status": outcome.result_status,
-            "status": outcome.result_status,
-            "reason": outcome.reason,
-            "blocker": outcome.blocker,
-        })
-    });
-    let review_detail = if run.status == LocalAgentRunStatus::NeedsReview {
-        needs_review_tool_detail(connection, &run.run_id).await?
-    } else {
-        None
+    if source.terminal_run_id.as_deref() != Some(run.run_id.as_str()) {
+        return Ok(false);
+    }
+    let changed = write_terminal_callback(connection, &source, Some(run), now_unix_ms).await?;
+    // A single Run normally changes only its own callback. While siblings
+    // are active avoid loading their inputs, checkpoints and prior deliveries.
+    if graph_is_active(connection, &source.graph_id).await? {
+        // A different graph may have blocked an external prerequisite.
+        let blocked_changed = write_missing_blocked_callbacks(connection, &source, now_unix_ms).await?;
+        return Ok(changed || blocked_changed);
+    }
+    let Some(graph) = fetch_graph(connection, &source.graph_id).await? else {
+        return Ok(changed);
     };
-    let terminal_outcome = if run.status == LocalAgentRunStatus::NeedsReview {
-        run.terminal_outcome
-            .as_ref()
-            .or(reported_detail.as_ref())
-            .or(review_detail.as_ref())
-    } else if matches!(event, "task.failed" | "task.blocked") {
-        reported_detail.as_ref().or(run.terminal_outcome.as_ref())
-    } else {
-        run.terminal_outcome.as_ref()
-    };
-    let changed = if should_write_task_callback(connection, &source, event).await? {
-        write_callback(
-            connection,
-            &source,
-            Some(run),
-            event,
-            status,
-            terminal_outcome,
-            now_unix_ms,
-        )
-        .await?
-    } else {
-        false
-    };
-    let graph_changed = write_back_graph(connection, &source.graph_id, now_unix_ms).await?;
-    let recovery_changed =
-        schedule_graph_recovery(connection, &source.graph_id, now_unix_ms).await?;
+    // Reconcile at the terminal boundary as well, covering legacy missing
+    // callbacks and Tasks blocked without ever owning a Run.
+    let graph_changed = reconcile_graph_writeback(connection, &graph, now_unix_ms).await?;
+    let recovery_changed = schedule_graph_recovery(connection, &graph, now_unix_ms).await?;
     Ok(changed || graph_changed || recovery_changed)
+}
+
+pub(super) async fn recover_failed_graphs_for_finished_turn(
+    connection: &mut SqliteConnection,
+    turn_id: &str,
+    now_unix_ms: i64,
+) -> Result<(), ClientStorageError> {
+    let graph_ids: Vec<String> = sqlx::query_scalar(
+        "WITH related_graphs AS (\
+           SELECT graph_id FROM local_task_graphs \
+           WHERE source_entity_type = 'conversation_turn' AND source_entity_id = ? \
+           UNION \
+           SELECT task.graph_id FROM local_agent_tool_invocations invocation \
+           JOIN local_tasks task ON task.task_id = json_extract(invocation.arguments_json, '$.task_id') \
+           WHERE invocation.run_id = (SELECT run_id FROM local_conversation_turns WHERE turn_id = ?) \
+             AND invocation.tool_name = 'retry_task' \
+             AND json_extract(task.input_json, '$.retry_coordinator_run_id') = invocation.run_id\
+         ) \
+         SELECT graph.graph_id FROM related_graphs related \
+         JOIN local_task_graphs graph ON graph.graph_id = related.graph_id \
+         WHERE EXISTS (SELECT 1 FROM local_tasks task WHERE task.graph_id = graph.graph_id \
+             AND task.status IN ('failed','blocked')) \
+         ORDER BY graph.created_at_unix_ms, graph.graph_id",
+    )
+    .bind(turn_id)
+    .bind(turn_id)
+    .fetch_all(&mut *connection)
+    .await
+    .db()?;
+    for graph_id in graph_ids {
+        let Some(graph) = fetch_graph(connection, &graph_id).await? else {
+            continue;
+        };
+        if schedule_graph_recovery(connection, &graph, now_unix_ms).await? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 async fn schedule_graph_recovery(
     connection: &mut SqliteConnection,
-    graph_id: &str,
+    graph: &LocalTaskGraph,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
-    let Some(graph) = fetch_graph(connection, graph_id).await? else {
-        return Ok(false);
-    };
+    let graph_id = &graph.graph_id;
     if graph.status != LocalTaskGraphStatus::Failed
         || graph.source_entity_type != "conversation_turn"
     {
@@ -110,22 +121,31 @@ async fn schedule_graph_recovery(
         return Ok(false);
     }
     let source = sqlx::query(
-        "SELECT turn.conversation_id, turn.turn_id, turn.run_id, turn.user_message_id, \
+        "SELECT turn.conversation_id, turn.turn_id, turn.run_id, turn.status AS turn_status, \
          conversation.owner_user_id, message.content_json AS source_message_content \
          FROM local_conversation_turns turn \
          JOIN local_conversations conversation \
            ON conversation.conversation_id = turn.conversation_id \
          JOIN local_conversation_messages message \
            ON message.message_id = turn.user_message_id \
-         WHERE turn.turn_id = ?",
+         WHERE (turn.turn_id = ? OR turn.run_id IN (\
+             SELECT json_extract(task.input_json, '$.retry_coordinator_run_id') \
+             FROM local_tasks task WHERE task.graph_id = ?\
+         )) \
+         ORDER BY turn.created_at_unix_ms DESC, turn.rowid DESC LIMIT 1",
     )
     .bind(&graph.source_entity_id)
+    .bind(graph_id)
     .fetch_optional(&mut *connection)
     .await
     .db()?;
     let Some(source) = source else {
         return Ok(false);
     };
+    let turn_status: String = source.try_get("turn_status").db()?;
+    if !matches!(turn_status.as_str(), "succeeded" | "failed") {
+        return Ok(false);
+    }
     let owner_user_id: String = source.try_get("owner_user_id").db()?;
     if owner_user_id != graph.owner_user_id {
         return Err(ClientStorageError::InvalidState(format!(
@@ -150,13 +170,16 @@ async fn schedule_graph_recovery(
     else {
         return Ok(false);
     };
-    if !matches!(
-        source_run.status,
-        LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::Failed
-    ) {
+    if source_run.profile_key != "main_chat"
+        || source_run.iteration >= source_run.max_iterations
+        || !matches!(
+            source_run.status,
+            LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::Failed
+        )
+    {
         return Ok(false);
     }
-    let terminal_signature = graph_terminal_signature(&graph)?;
+    let terminal_signature = graph_terminal_signature(graph)?;
     if source_run
         .input
         .pointer("/task_graph_recovery/terminal_signature")
@@ -165,58 +188,34 @@ async fn schedule_graph_recovery(
     {
         return Ok(false);
     }
+    let already_scheduled: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = ? \
+             AND event_type = 'task_graph_recovery_scheduled' \
+             AND json_extract(payload_json, '$.graph_id') = ? \
+             AND json_extract(payload_json, '$.terminal_signature') = ?)",
+    )
+    .bind(&source_run_id)
+    .bind(graph_id)
+    .bind(&terminal_signature)
+    .fetch_one(&mut *connection)
+    .await
+    .db()?;
+    if already_scheduled {
+        return Ok(false);
+    }
     let source_message_content: String = source.try_get("source_message_content").db()?;
     let source_message_content: Value = serde_json::from_str(&source_message_content)?;
     let summaries = graph_task_summaries(connection, graph_id, !contains_cjk(&source_message_content))
         .await?;
-    let tasks = graph
-        .tasks
-        .iter()
-        .map(|task| {
-            let summary = summaries
-                .iter()
-                .find(|summary| summary.get("task_id").and_then(Value::as_str) == Some(&task.task_id));
-            let mut blocker = summary.and_then(|value| value.get("blocker")).cloned();
-            if let Some(fields) = blocker.as_mut().and_then(Value::as_object_mut) {
-                // Older reports may contain model-supplied IDs. Recovery is scoped by task.task_id.
-                fields.remove("affected_task_ids");
-            }
-            let retry_allowed = matches!(task.status, LocalTaskStatus::Failed | LocalTaskStatus::Blocked)
-                && !matches!(
-                    blocker.as_ref().and_then(|value| value.get("classification")).and_then(Value::as_str),
-                    Some("user_action_required" | "unknown_side_effects_needs_review")
-                );
-            json!({
-                "task_id": task.task_id,
-                "title": task.title,
-                "objective": task.input.get("objective"),
-                "status": task.status,
-                "display_status": summary.and_then(|value| value.get("display_status")),
-                "summary": summary.and_then(|value| value.get("summary")),
-                "blocker": blocker,
-                "version": task.version,
-                "retry_allowed": retry_allowed,
-            })
-        })
-        .collect::<Vec<_>>();
     let recovery_generation = source_run
         .input
         .pointer("/task_graph_recovery/recovery_generation")
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .saturating_add(1);
-    let recovery = json!({
-        "type": "task_graph_recovery",
-        "context_authority": "current_run",
-        "graph_id": graph_id,
-        "graph_status": graph.status,
-        "terminal_signature": terminal_signature,
-        "recovery_generation": recovery_generation,
-        "graph_goal": graph.tasks.iter().find_map(|task| task.input.get("graph_goal")),
-        "decomposition_rationale": graph.tasks.iter().find_map(|task| task.input.get("decomposition_rationale")),
-        "tasks": tasks,
-        "guidance": "This failed or blocked Task Graph has been returned to Main Chat for autonomous recovery. Do not merely relay its blocker or end with a vague blocked message. Re-check the original user request and verified project scope before recreating work. Do not turn old blocked statuses or unverified assumptions into acceptance criteria. Follow each structured blocker: retry_with_changed_method uses a different safe method; replan_required revises the affected work and can delegate a task_kind=planning Task when further research is needed; user_action_required handles its one concrete human dependency. Use the Host-provided task_id on each recovery entry to locate the Task. Never ask the user for internal identifiers for this recovery. For a genuinely missing product decision, create a Requirement Survey from Main Chat and resume this same Turn after submission. A removed optional Plugin is not a user blocker: if the deliverable does not explicitly require it, replan onto available native capabilities without reinstalling it. Never retry needs_review, cancelled work, or unknown side effects. Ask the user only for credentials, permission, a product decision, an external human action, or when no new safe path exists."
-    });
+    let recovery = chatos_local_agent_domain::recovery::graph_recovery(
+        graph, &summaries, &terminal_signature, recovery_generation,
+    );
     source_run.input["task_graph_recovery"] = recovery.clone();
     let continuation = crate::run_continuation::for_resume(
         connection,
@@ -245,7 +244,7 @@ async fn schedule_graph_recovery(
     }
     SqliteClientStorage::insert_event(
         connection,
-        &format!("task-recovery:{graph_id}:{recovery_generation}"),
+        &Uuid::new_v4().to_string(),
         &source_run_id,
         "task_graph_recovery_scheduled",
         &json!({
@@ -253,6 +252,7 @@ async fn schedule_graph_recovery(
             "turn_id": turn_id,
             "graph_id": graph_id,
             "recovery_generation": recovery_generation,
+            "terminal_signature": terminal_signature,
         }),
         now_unix_ms,
     )
@@ -277,6 +277,7 @@ fn graph_terminal_signature(graph: &LocalTaskGraph) -> Result<String, ClientStor
     .map_err(Into::into)
 }
 
+#[cfg(test)]
 pub(super) async fn write_back_graph(
     connection: &mut SqliteConnection,
     graph_id: &str,
@@ -285,17 +286,22 @@ pub(super) async fn write_back_graph(
     let Some(graph) = fetch_graph(connection, graph_id).await? else {
         return Ok(false);
     };
+    reconcile_graph_writeback(connection, &graph, now_unix_ms).await
+}
+
+pub(super) async fn reconcile_graph_writeback(
+    connection: &mut SqliteConnection,
+    graph: &LocalTaskGraph,
+    now_unix_ms: i64,
+) -> Result<bool, ClientStorageError> {
+    let graph_id = &graph.graph_id;
     let notification_policy = resolve_local_task_graph_notification_policy(
         graph.tasks.iter().map(|task| &task.input),
         graph.tasks.len(),
     )
     .map_err(ClientStorageError::InvalidState)?;
     let task_callbacks_changed =
-        if notification_policy != LocalTaskGraphNotificationPolicy::GraphSummary {
-            write_back_terminal_task_callbacks(connection, graph_id, now_unix_ms).await?
-        } else {
-            false
-        };
+        write_back_terminal_task_callbacks(connection, graph_id, now_unix_ms).await?;
     if notification_policy == LocalTaskGraphNotificationPolicy::AllTasks
         || matches!(
             graph.status,
@@ -305,7 +311,7 @@ pub(super) async fn write_back_graph(
     {
         return Ok(task_callbacks_changed);
     }
-    let terminal_signature = graph_terminal_signature(&graph)?;
+    let terminal_signature = graph_terminal_signature(graph)?;
     let already_written: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM local_task_graph_writebacks \
          WHERE graph_id = ? AND terminal_signature = ?)",
@@ -360,28 +366,10 @@ pub(super) async fn write_back_graph(
     .await
     .db()?;
     let message_id = format!("task-graph:{graph_id}:{generation}");
-    let mut tasks = graph_task_summaries(connection, graph_id, english).await?;
-    if notification_policy == LocalTaskGraphNotificationPolicy::Milestones {
-        let delivered_task_ids: std::collections::HashSet<_> = graph
-            .tasks
-            .iter()
-            .filter(|task| task.input["notification_milestone"] == true)
-            .map(|task| task.task_id.as_str())
-            .collect();
-        for task in &mut tasks {
-            if task["task_id"]
-                .as_str()
-                .is_some_and(|id| delivered_task_ids.contains(id))
-            {
-                task["delivery"] = Value::Null;
-            }
-        }
-    }
+    let tasks = graph_task_summaries(connection, graph_id, english).await?;
     let summary = graph_summary_text(graph.status, &tasks, english);
-    let has_delivery = tasks.iter().any(|task| task["delivery"].is_string());
-    let delivery_text = (notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary
-        || has_delivery)
-        .then(|| graph_delivery_text(graph.status, &tasks, english));
+    let delivery_text = (notification_policy == LocalTaskGraphNotificationPolicy::ProgressSummary)
+        .then_some(summary.as_str());
     let content = json!({
         "type": "task_graph_terminal",
         "graph_id": graph_id,

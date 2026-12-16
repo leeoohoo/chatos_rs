@@ -507,6 +507,9 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        let projectInput = project.appendingPathComponent("plugin-input.txt")
+        let projectOutput = project.appendingPathComponent("plugin-output.txt")
+        try "original-project-input".write(to: projectInput, atomically: true, encoding: .utf8)
         let executable = bin.appendingPathComponent("test-mcp")
         let script = #"""
         #!/bin/sh
@@ -540,6 +543,15 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
                 *'"value":"slow"'*)
                   sleep 0.2
                   printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok project-1\"}]}}"
+                  ;;
+                *'"value":"task"'*)
+                  input=$(cat "$CHATOS_WORKSPACE/plugin-input.txt")
+                  access=read-only
+                  if (printf 'plugin-write' > "$CHATOS_WORKSPACE/plugin-output.txt") 2>/dev/null; then
+                    access=write
+                  fi
+                  artifact=$(printf 'artifact' > "$CHATOS_PLUGIN_ARTIFACT_DIR/task.txt" && cat "$CHATOS_PLUGIN_ARTIFACT_DIR/task.txt")
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok $input $access $artifact\"}]}}"
                   ;;
                 *)
                   printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok project-1\"}]}}"
@@ -581,8 +593,14 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
           "version": "1.0.0",
           "description": "test",
           "skills": [{"path":"skills/test-agent-plugin"}],
+          "runtimeContext": {
+            "scope": "workspace",
+            "components": ["test-mcp"],
+            "required": ["workspace.root"]
+          },
           "permissions": [
-            {"permission":"process.spawn","required":true,"components":["test-mcp"]}
+            {"permission":"process.spawn","required":true,"components":["test-mcp"]},
+            {"permission":"workspace.write","required":false,"components":["test-mcp"]}
           ],
           "mcpServers": {
             "test-mcp": {"type":"stdio","bin":"test-mcp","args":[],"env":{}}
@@ -1371,7 +1389,41 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
             """
         ))
         XCTAssertFalse(taskInvocation.isError)
-        XCTAssertTrue(taskInvocation.content.contains("local-plugin-ok"))
+        XCTAssertTrue(taskInvocation.content.contains("original-project-input read-only artifact"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: projectOutput.path))
+
+        let writeTaskBroker = try await service.makeTaskExecutionCapabilityToolProvider(
+            ownerUserID: "alice",
+            runID: "task-run-with-project-write",
+            conversationID: "conversation-1",
+            projectContext: .init(projectID: "project-1", projectName: "Test", projectRoot: project.path),
+            executionRootURL: project,
+            workspaceScopeID: "workspace-1",
+            builtinCapabilities: [.projectWrite],
+            pluginSelectionIDs: [selectionID],
+            pluginReleaseSnapshots: [selectionID: releaseSnapshot]
+        )
+        let writeDescription = try await writeTaskBroker.execute(.init(
+            id: "write-task-describe",
+            name: "capability_describe",
+            arguments: #"{"plugin_option":"plugin_1","tool_option":"tool_1"}"#
+        ))
+        XCTAssertFalse(writeDescription.isError)
+        let writeActivation = try await writeTaskBroker.execute(.init(
+            id: "write-task-activate",
+            name: "agent_skill_activate",
+            arguments: #"{"skill_ref":"plugin-skill:plugin_1:test-agent-plugin"}"#
+        ))
+        XCTAssertFalse(writeActivation.isError)
+        let writeInvocation = try await writeTaskBroker.execute(.init(
+            id: "write-task-invoke",
+            name: "capability_invoke",
+            arguments: #"{"plugin_option":"plugin_1","tool_option":"tool_1","arguments":{"value":"task"}}"#
+        ))
+        XCTAssertFalse(writeInvocation.isError)
+        XCTAssertTrue(writeInvocation.content.contains("original-project-input write artifact"))
+        XCTAssertEqual(try String(contentsOf: projectOutput, encoding: .utf8), "plugin-write")
+        await service.cancelAgentPluginTools(runID: "task-run-with-project-write")
 
         let restoredDisclosure = LocalRunCapabilityDisclosure(
             pluginOption: "plugin_1",

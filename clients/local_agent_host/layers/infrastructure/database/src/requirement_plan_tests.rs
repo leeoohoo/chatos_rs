@@ -1310,7 +1310,7 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
         .unwrap();
 
     let unrelated = start_project_turn(&storage, "project-chat", "unrelated", 14_000).await;
-    assert!(unrelated.run.input.get("requirement_plan").is_none());
+    assert_eq!(unrelated.run.input["requirement_plan"]["revision"], plan.revision);
     assert_eq!(
         unrelated.run.input["requirement_plan_binding"]["plan_id"],
         plan.plan_id
@@ -1319,14 +1319,12 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
         unrelated.run.input["requirement_plan_binding"]["state"],
         "consumed"
     );
-    let mut second = plan_graph(&unrelated.turn.turn_id, "second-bound", &plan);
-    let mut connection = storage.pool.acquire().await.unwrap();
-    let error =
-        crate::requirement_plan_store::freeze_for_graph(&mut connection, &mut second, 15_000)
-            .await
-            .expect_err("consumed plan must not authorize unrelated work");
-    assert!(error.to_string().contains("no confirmed plan"));
-    drop(connection);
+    let second = storage.create_task_graph(
+        &idempotency("second-bound"),
+        &plan_graph(&unrelated.turn.turn_id, "second-bound", &plan),
+        15_000,
+    ).await.unwrap();
+    assert_eq!(second.tasks[0].input["requirement_plan"]["snapshot"]["revision"], plan.revision);
 
     let mut direct = graph(&unrelated.turn.turn_id, "direct-execution");
     direct.tasks[0].input.as_object_mut().unwrap().remove("requirement_plan");
@@ -1342,7 +1340,7 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
             .fetch_one(&storage.pool)
             .await
             .unwrap();
-    assert_eq!(binding_count, 1);
+    assert_eq!(binding_count, 2);
 }
 
 #[tokio::test]
@@ -1424,7 +1422,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
     )
     .bind(
         json!({
-            "content": "已核实 Git 状态：staged 0、tracked unstaged 0、untracked 7；目标分支为 1.0.5。",
+            "content": "已核实 Git 状态：staged 0、tracked unstaged 0、untracked 7；目标分支为 1.0.5。\n`git diff` 验证 `src/task.rs` 的改动。",
             "task_acceptance": {
                 "result_status": "succeeded",
                 "status": "succeeded"
@@ -1438,7 +1436,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
     sqlx::query(
         "INSERT INTO local_tasks(\
          task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,\
-         capability_policy_revision,input_json,max_iterations,status,active_run_id,version,\
+         capability_policy_revision,input_json,max_iterations,status,terminal_run_id,version,\
          created_at_unix_ms,updated_at_unix_ms) VALUES(\
          'task-planning-evidence','graph-planning-evidence','核实 Git 状态','task_execution',\
          'model-1','revision-1','policy-1',?,8,'succeeded','run-planning-evidence',1,4200,4300)",
@@ -1510,6 +1508,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
     assert!(summary.contains("Host 已核实的前序工作流证据"));
     assert!(summary.contains("staged 0、tracked unstaged 0、untracked 7"));
     assert!(summary.contains("目标分支为 1.0.5"));
+    assert!(summary.contains("`git diff` 验证 `src/task.rs` 的改动。"));
     assert_eq!(
         input["workflow_evidence"][0]["source_task_id"],
         "task-planning-evidence"
@@ -1529,7 +1528,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
 }
 
 #[tokio::test]
-async fn current_survey_binding_fences_an_inherited_confirmed_plan() {
+async fn an_explicit_confirmed_revision_does_not_depend_on_the_current_survey() {
     let (storage, old_plan) = fixture().await;
     storage
         .confirm_requirement_plan(&idempotency("confirm-old"), &confirmation(1), 5_000)
@@ -1576,26 +1575,26 @@ async fn current_survey_binding_fences_an_inherited_confirmed_plan() {
     .await
     .unwrap();
 
-    let error = storage
+    let created = storage
         .create_task_graph(
-            &idempotency("must-use-current-plan"),
-            &plan_graph("turn-proposal", "must-use-current-plan", &old_plan),
+            &idempotency("use-historical-plan"),
+            &plan_graph("turn-proposal", "historical-plan", &old_plan),
             7_000,
         )
         .await
-        .expect_err("an inherited confirmation must not bypass the current draft");
-    assert!(error.to_string().contains("does not match the source conversation or revision"));
+        .unwrap();
+    assert_eq!(created.tasks[0].input["requirement_plan"]["snapshot"]["markdown"], old_plan.markdown);
     let bindings: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
             .bind(old_plan.plan_id)
             .fetch_one(&storage.pool)
             .await
             .unwrap();
-    assert_eq!(bindings, 0);
+    assert_eq!(bindings, 1);
 }
 
 #[tokio::test]
-async fn a_newer_draft_fences_an_older_confirmed_binding() {
+async fn newer_draft_does_not_fence_an_already_confirmed_binding() {
     let (storage, confirmed_source) = fixture().await;
     storage
         .confirm_requirement_plan(&idempotency("confirm-bound"), &confirmation(1), 8_000)
@@ -1645,24 +1644,29 @@ async fn a_newer_draft_fences_an_older_confirmed_binding() {
     .await
     .unwrap();
 
-    let error = storage
-        .create_task_graph(
-            &idempotency("graph-with-newer-draft"),
-            &plan_graph("turn-proposal", "bound", &confirmed_source),
-            10_000,
-        )
-        .await
-        .expect_err("new draft must fence the older confirmation");
-    assert!(error.to_string().contains("workflow head changed"));
-    let old_consumed: Option<i64> = sqlx::query_scalar(
-        "SELECT consumed_at_unix_ms FROM local_requirement_plans \
-         WHERE owner_user_id='user-1' AND plan_id=? AND revision=1",
-    )
-    .bind(confirmed_source.plan_id)
-    .fetch_one(&storage.pool)
-    .await
-    .unwrap();
-    assert_eq!(old_consumed, None);
+    let graph = storage.create_task_graph(
+        &idempotency("graph-with-newer-draft"),
+        &plan_graph("turn-proposal", "bound", &confirmed_source),
+        10_000,
+    ).await.unwrap();
+    assert_eq!(graph.tasks[0].input["requirement_plan"]["snapshot"]["markdown"], confirmed_source.markdown);
+    let head: String = sqlx::query_scalar("SELECT state FROM local_requirement_workflow_heads WHERE plan_id='requirement-plan:newer'")
+        .fetch_one(&storage.pool).await.unwrap();
+    assert_eq!(head, "pending_draft");
+
+    let resumed = claim(&storage, "run-proposal", "finish-before-new-turn", 11_000).await;
+    finish(&storage, resumed, true, "Dispatched", "finish-before-new-turn", 12_000).await;
+    let next = start_project_turn(&storage, "project-chat", "select-historical-plan", 13_000).await;
+    assert!(next.run.input.get("requirement_plan").is_none());
+    let references = next.run.input["recent_confirmed_plan_refs"].as_array().unwrap();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0]["plan_id"], confirmed_source.plan_id);
+    let created = storage.create_task_graph(
+        &idempotency("new-turn-historical-plan"),
+        &plan_graph(&next.turn.turn_id, "new-turn-historical", &confirmed_source),
+        14_000,
+    ).await.unwrap();
+    assert_eq!(created.tasks[0].input["requirement_plan"]["snapshot"]["markdown"], confirmed_source.markdown);
 }
 
 #[tokio::test]
@@ -1807,6 +1811,16 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
         .unwrap();
     assert_eq!(v2.revision, 2);
     assert!(v2.confirmed_at_unix_ms.is_none());
+    let mut mixed = plan_graph(&revise.turn.turn_id, "v1-in-batch", &original);
+    mixed.tasks.extend(plan_graph(&revise.turn.turn_id, "v2-in-batch", &v2).tasks);
+    mixed.tasks.extend(graph(&revise.turn.turn_id, "independent-in-batch").tasks);
+    let error = storage.create_task_graph(&idempotency("before-confirmation"), &mixed, 15_500)
+        .await.unwrap_err();
+    assert!(error.to_string().contains("has not been confirmed"));
+    let partial_bindings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_plan_execution_bindings WHERE graph_id = ?",
+    ).bind(&mixed.graph_id).fetch_one(&storage.pool).await.unwrap();
+    assert_eq!(partial_bindings, 0);
     assert_eq!(
         storage
             .save_requirement_plan(&idempotency("save-2"), &save, 16_000)
@@ -1843,29 +1857,34 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
         .confirm_requirement_plan(&idempotency("confirm-2"), &confirmation(2), 19_000)
         .await
         .unwrap();
-    assert!(storage
-        .create_task_graph(
-            &idempotency("stale-main-v1"),
-            &plan_graph("turn-proposal", "stale", &original),
-            20_000
-        )
-        .await
-        .is_err());
+    let pinned = storage.create_task_graph(
+        &idempotency("pinned-main-v1"),
+        &plan_graph("turn-proposal", "pinned", &original),
+        20_000,
+    ).await.unwrap();
+    assert_eq!(pinned.tasks[0].input["requirement_plan"]["snapshot"]["revision"], 1);
     let current = storage.get_run(&revise.run.run_id).await.unwrap().unwrap();
     assert_eq!(current.status, LocalAgentRunStatus::ContinuationReady);
     assert_eq!(current.input["requirement_plan"]["revision"], 2);
     let new = storage
         .create_task_graph(
-            &idempotency("graph-v2"),
-            &plan_graph(&revise.turn.turn_id, "v2", &v2),
+            &idempotency("graph-mixed-confirmed-revisions"),
+            &mixed,
             22_000,
         )
         .await
         .unwrap();
-    assert_eq!(
-        new.tasks[0].input["requirement_plan"]["snapshot"]["revision"],
-        2
-    );
+    for (task_id, markdown) in [("task-v1-in-batch", &original.markdown), ("task-v2-in-batch", &v2.markdown)] {
+        let task = new.tasks.iter().find(|task| task.task_id == task_id).unwrap();
+        assert_eq!(task.input["requirement_plan"]["snapshot"]["markdown"], *markdown);
+    }
+    let independent = new.tasks.iter().find(|task| task.task_id == "task-independent-in-batch").unwrap();
+    assert!(independent.input.get("requirement_plan").is_none());
+    let revisions: Vec<i64> = sqlx::query_scalar(
+        "SELECT revision FROM local_plan_execution_bindings WHERE graph_id = ? ORDER BY revision",
+    ).bind(&mixed.graph_id).fetch_all(&storage.pool).await.unwrap();
+    assert_eq!(revisions, vec![1, 2]);
+    assert_eq!(storage.create_task_graph(&idempotency("graph-mixed-confirmed-revisions"), &mixed, 22_100).await.unwrap(), new);
     let old = storage
         .get_task_graph("user-1", &created.graph_id)
         .await
@@ -1878,6 +1897,7 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
             &old.tasks[0].task_id,
             old.tasks[0].version,
             Some("review again"),
+            None,
             23_000,
         )
         .await
@@ -1909,7 +1929,7 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
 
 #[tokio::test]
 async fn project_isolation_unbound_snapshots_and_bound_input_limit_are_enforced() {
-    let (storage, _) = fixture().await;
+    let (storage, plan) = fixture().await;
     storage
         .confirm_requirement_plan(&idempotency("confirm-size-plan"), &confirmation(1), 4_500)
         .await
@@ -1925,6 +1945,13 @@ async fn project_isolation_unbound_snapshots_and_bound_input_limit_are_enforced(
         .unwrap();
     let started = start_project_turn(&storage, "other-project-chat", "other", 6_000).await;
     assert!(started.run.input.get("requirement_plan").is_none());
+    assert!(started.run.input.get("recent_confirmed_plan_refs").is_none());
+    let error = storage.create_task_graph(
+        &idempotency("reference-other-project-plan"),
+        &plan_graph(&started.turn.turn_id, "cross-project", &plan),
+        6_100,
+    ).await.unwrap_err();
+    assert!(error.to_string().contains("unavailable in the source conversation or project"));
     let mut forged = graph(&started.turn.turn_id, "other");
     forged.tasks[0].input["requirement_plan"] = json!({"snapshot":{"markdown":"forged"}});
     assert!(storage

@@ -466,16 +466,9 @@ async fn main_chat_receives_the_task_context_compilation_contract() {
 
     assert_eq!(contract["available_attachments"], json!([]));
     let guidance = contract["guidance"].as_str().expect("contract guidance");
-    assert!(guidance.contains("context curator"));
-    assert!(guidance.contains("user-facing description for each Task"));
-    assert!(guidance.contains("scope and boundaries"));
-    assert!(guidance.contains("exact source_quote"));
-    assert!(guidance.contains("Host binds source message identity programmatically"));
-    assert!(guidance.contains("read-only verification Task cannot be its only owner"));
-    assert!(guidance.contains("business default"));
-    assert!(guidance.contains("Do not dump the conversation or all retained Memory"));
-    assert!(guidance.contains("opaque authorized_local_ref"));
-    assert!(guidance.contains("Never copy attachment bytes, base64"));
+    assert!(guidance.contains("self-contained objective"));
+    assert!(guidance.contains("authorized references"));
+    assert!(guidance.contains("explicitly requested checks"));
 }
 
 #[tokio::test]
@@ -621,15 +614,6 @@ async fn requirement_plan_is_sent_each_step_outside_truncated_memory_for_main_an
                     contract["source_user_message"],
                     "Review the original three checklist items verbatim."
                 );
-                assert!(contract["guidance"]
-                    .as_str()
-                    .unwrap()
-                    .contains("exact source_quote"));
-                let guidance = contract["guidance"].as_str().unwrap();
-                assert!(guidance.contains("current Task's objective"));
-                assert!(guidance.contains("does not require this Task to implement"));
-                assert!(guidance.contains("not a contract_conflict"));
-                assert!(guidance.contains("must not trigger Ask User"));
             }
             assert!(prepared
                 .request
@@ -1567,15 +1551,11 @@ async fn main_chat_receives_the_program_owned_composer_capability_contract() {
     assert!(contract.get("delivery_route").is_none());
     assert_eq!(contract["selection"]["plugin_key"], "document-plugin");
     let guidance = contract["guidance"].as_str().unwrap();
-    assert!(guidance.contains("required, not exclusive"));
-    assert!(guidance.contains("complementary Plugins may be added"));
-    assert!(guidance.contains("must not replace the user's selected Plugin"));
-    assert!(guidance.contains("Tool selection alone does not require a persisted artifact"));
-    assert!(guidance.contains("must be created and verified there"));
+    assert!(guidance.contains("user selected this Plugin"));
 }
 
 #[tokio::test]
-async fn composer_selected_plugin_cannot_be_rerouted_into_requirement_survey() {
+async fn composer_selected_plugin_keeps_available_survey_tools() {
     let planner = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
         ManagedFollowupCapabilities,
@@ -1626,8 +1606,8 @@ async fn composer_selected_plugin_cannot_be_rerouted_into_requirement_survey() {
         .collect::<Vec<_>>();
 
     assert!(tool_names.contains(&"create_task"));
-    assert!(!tool_names.contains(&"requirement_survey_create"));
-    assert!(!tool_names.contains(&"requirement_plan_save"));
+    assert!(tool_names.contains(&"requirement_survey_create"));
+    assert!(tool_names.contains(&"requirement_plan_save"));
 }
 
 #[tokio::test]
@@ -1683,7 +1663,7 @@ async fn successful_task_handoff_forces_one_tool_free_natural_acknowledgement() 
 }
 
 #[tokio::test]
-async fn successful_task_outcome_report_forces_a_tool_free_final_response() {
+async fn legacy_report_without_a_body_keeps_available_tools() {
     let planner = ControlPlaneLocalAiStepPlanner::task_execution(
         OwnerCheckingModelResolver,
         OwnerCheckingCapabilityResolver,
@@ -1734,87 +1714,9 @@ async fn successful_task_outcome_report_forces_a_tool_free_final_response() {
         .await
         .expect("prepare final Task response");
 
-    assert!(prepared.request.model_request.tools.is_empty());
-    let guidance = prepared
-        .request
-        .current_input_items
-        .last()
-        .expect("Task outcome guidance");
-    assert_eq!(guidance["role"], "system");
-    assert!(guidance["content"]
-        .as_str()
-        .is_some_and(|text| text.contains("[Task Outcome Reported]")));
+    assert!(!prepared.request.model_request.tools.is_empty());
 }
 
-#[tokio::test]
-async fn blocked_task_outcome_disables_tools_only_after_other_checks_pass() {
-    let planner = ControlPlaneLocalAiStepPlanner::task_execution(
-        OwnerCheckingModelResolver,
-        OwnerCheckingCapabilityResolver,
-    )
-    .with_local_tools(vec![
-        json!({"type": "function", "name": "read_file", "parameters": {}}),
-        json!({
-            "type": "function",
-            "name": "task_run_process_report_outcome",
-            "parameters": {}
-        }),
-    ])
-    .expect("Task tools");
-    let mut reported = claim(
-        json!({"response": {
-            "request_input_items": [{"role": "user", "content": "do the work"}],
-            "response_output_items": []
-        }}),
-        Some(json!({
-            "type": "tool_results",
-            "invocations": [{
-                "call_id": "call-outcome",
-                "tool_name": "task_run_process_report_outcome",
-                "status": "succeeded",
-                "result": {
-                    "reported": true,
-                    "result_status": "blocked",
-                    "reason": "Waiting for credentials",
-                    "final_response": "Blocked pending credentials.",
-                    "acceptance_checks": [
-                        {"criterion_index":0,"status":"blocked","evidence":"User must provide credentials"},
-                        {"criterion_index":1,"status":"not_verified","evidence":"Local verification is still pending"}
-                    ]
-                }
-            }]
-        })),
-    );
-    reported.run.profile_key = TASK_EXECUTION_PROFILE_KEY.to_string();
-    reported.run.owner_entity_type = "task".to_string();
-    reported.run.owner_entity_id = "task-1".to_string();
-    reported.run.input = json!({
-        "prompt": "do the work",
-        "acceptance_report_version": 1,
-        "acceptance_criteria": ["Credentials available", "Local verification complete"],
-        "tool_options": {
-            "requires_execution": false,
-            "enabled_builtin_kinds": ["CodeMaintainerRead"],
-            "plugin_hints": []
-        }
-    });
-
-    let actionable = planner
-        .prepare_ai_step(&reported)
-        .await
-        .expect("prepare continued Task work");
-    assert!(!actionable.request.model_request.tools.is_empty());
-
-    reported.run.continuation_input.as_mut().unwrap()["invocations"][0]["result"]
-        ["acceptance_checks"][1]["status"] = json!("passed");
-    reported.run.continuation_input.as_mut().unwrap()["invocations"][0]["result"]
-        ["acceptance_checks"][1]["evidence"] = json!("Local verification passed");
-    let terminal = planner
-        .prepare_ai_step(&reported)
-        .await
-        .expect("prepare blocked Task final response");
-    assert!(terminal.request.model_request.tools.is_empty());
-}
 
 #[tokio::test]
 async fn guidance_after_handoff_keeps_task_control_tools_and_latest_intent() {

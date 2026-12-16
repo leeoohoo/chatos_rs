@@ -7,6 +7,8 @@ struct TaskProcessTimelineView: View {
     var allowsTextSelection = true
     var liveActivity: MessageTaskRunActivity?
     var taskStatus: String?
+    var runID: String?
+    @State private var isRequestingInspection = false
 
     var body: some View {
         if displayedItems.isEmpty {
@@ -25,6 +27,21 @@ struct TaskProcessTimelineView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if let runID, let terminal = liveActivity?.terminal,
+                       terminal.canRequestInspection, let worker = model.platformToolWorker {
+                        Button {
+                            isRequestingInspection = true
+                            Task {
+                                _ = await worker.requestTerminalInspection(runID: runID, terminalID: terminal.id)
+                                isRequestingInspection = false
+                            }
+                        } label: {
+                            Label(model.localized("检查当前执行", english: "Inspect current execution"),
+                                  systemImage: "waveform.path.ecg")
+                        }
+                        .controlSize(.small)
+                        .disabled(isRequestingInspection)
+                    }
                     StatusCapsule(title: "\(displayedItems.count) 个节点", color: .secondary)
                 }
                 .padding(.bottom, 14)
@@ -59,7 +76,11 @@ struct TaskProcessTimelineView: View {
             )
         }
         guard let activity = liveActivity else { return nil }
-        let stage = MessageTaskRunActivityPresentation.title(for: activity.kind) {
+        let stage = activity.terminal.map {
+            $0.isRunning
+                ? model.localized("后台命令仍在运行", english: "Background command is running")
+                : model.localized("正在获取进程结果", english: "Collecting process result")
+        } ?? MessageTaskRunActivityPresentation.title(for: activity.kind) {
             model.localized($0, english: $1)
         }
         let operation = MessageTaskRunActivityPresentation.operationLabel(activity.operation)
@@ -76,7 +97,14 @@ struct TaskProcessTimelineView: View {
            !detail.isEmpty {
             details.append(model.localized("用途或进展：", english: "Purpose or progress: ") + detail)
         }
-        if let lastProgressAt = activity.lastProgressAt ?? activity.startedAt {
+        if let terminal = activity.terminal {
+            if let outputAt = terminal.lastOutputAt {
+                details.append(model.localized("最近输出：", english: "Last output: ")
+                    + outputAt.formatted(date: .omitted, time: .standard))
+            } else {
+                details.append(model.localized("暂未收到进程输出", english: "No process output yet"))
+            }
+        } else if let lastProgressAt = activity.lastProgressAt {
             details.append(model.localized("最近真实进展：", english: "Last real progress: ")
                 + lastProgressAt.formatted(date: .omitted, time: .standard))
         }

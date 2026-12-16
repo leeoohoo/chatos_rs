@@ -6,6 +6,9 @@ public enum ChatOSCodeReadWorkerProtocol {
     public static let buildVersion = "code-read-worker-v3"
     public static let maximumInlineBytes = 16 * 1_024 * 1_024
     public static let maximumBinaryPayloadBytes = 20 * 1_024 * 1_024
+    public static let pluginDeliveryDirectory = ".chatos-plugin-artifacts"
+    public static let pluginDeliveryStagingDirectory = ".staging"
+    public static let pluginDeliveryStagingPath = pluginDeliveryDirectory + "/" + pluginDeliveryStagingDirectory
     public static let operations = [
         "read_file_raw", "read_file_range", "list_dir", "search_text",
         "read_file", "search_files", "open_file_in_pet", "verify_file_identity_v1",

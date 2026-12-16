@@ -138,7 +138,7 @@ extension LocalAgentGroupChatScheduler {
                 )?.content ?? ""
             }
             // Resolve Agent-team SubagentStart against the exact Project workspace. The migrated
-            // Host owns PreToolUse/PostToolUse/SubagentStop; this bridge preserves the project-
+            // Host owns PreToolUse/PostToolUse; this bridge preserves the project-
             // scoped startup context until Host project resources can resolve local paths itself.
             let hookContexts = if room.conversationKind == .projectTeam {
                 try await teamHookContextProvider(

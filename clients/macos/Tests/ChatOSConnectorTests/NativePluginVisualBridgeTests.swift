@@ -135,12 +135,16 @@ extension NativePluginRuntimeTests {
         let descriptor = try #require(authoritative["artifact"]?.jsonObject)
         #expect(descriptor["media_type"]?.jsonString == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         let relativePath = try #require(descriptor["workspace_relative_path"]?.jsonString)
-        #expect(relativePath.hasPrefix("chatos-plugin-artifacts/adapter-1/pa_"))
+        #expect(relativePath.hasPrefix(".chatos-plugin-artifacts/adapter-1/pa_"))
         #expect((try Data(contentsOf: workspace.appendingPathComponent(relativePath))) == bytes)
+        #expect(try String(contentsOf: workspace.appendingPathComponent(".chatos-plugin-artifacts/.gitignore"), encoding: .utf8) == "*\n")
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: workspace.appendingPathComponent(".chatos-plugin-artifacts/.staging").path
+        ).isEmpty)
         let deliveryText = try #require(
             registered.jsonObject?["content"]?.jsonArray?.first?.jsonObject?["text"]?.jsonString
         )
-        #expect(deliveryText.contains("[report.docx](chatos-plugin-artifacts/adapter-1/"))
+        #expect(deliveryText.contains("[report.docx](.chatos-plugin-artifacts/adapter-1/"))
         #expect(!deliveryText.contains("](report.docx)"))
     }
 
@@ -193,13 +197,13 @@ extension NativePluginRuntimeTests {
         let firstText = try #require(
             registered.jsonObject?["content"]?.jsonArray?.first?.jsonObject?["text"]?.jsonString
         )
-        #expect(firstText.contains("[result.txt](chatos-plugin-artifacts/adapter-visible/"))
+        #expect(firstText.contains("[result.txt](.chatos-plugin-artifacts/adapter-visible/"))
         let delivery = try #require(
             registered.jsonObject?["structuredContent"]?.jsonObject?["chatos_managed_delivery"]?.jsonObject
         )
         let link = try #require(delivery["links"]?.jsonArray?.first?.jsonObject)
         #expect(link["workspace_relative_path"]?.jsonString?.hasPrefix(
-            "chatos-plugin-artifacts/adapter-visible/"
+            ".chatos-plugin-artifacts/adapter-visible/"
         ) == true)
         #expect(link["markdown"]?.jsonString?.contains("[result.txt](") == true)
     }

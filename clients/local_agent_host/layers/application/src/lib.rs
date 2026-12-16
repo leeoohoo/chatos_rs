@@ -7,10 +7,11 @@ use chatos_local_agent_ports::{
     ClientStorageError, LocalAgentStore, LocalConversationTranscriptSource,
 };
 #[cfg(test)]
-use chatos_local_agent_protocol::LocalAgentRunStatus;
+use chatos_local_agent_protocol::{LocalAgentRunStatus, LocalAgentStepOutcome};
+
 use chatos_local_agent_protocol::{
     validate_identifier, HostCommand, HostError, HostRequestEnvelope, HostResponseEnvelope,
-    HostResult, LocalAgentStepOutcome, LocalAgentToolOutcome,
+    HostResult, LocalAgentToolOutcome,
 };
 use serde_json::json;
 use std::{
@@ -396,62 +397,6 @@ impl LocalAgentRuntime {
                     .get_run_for_owner(&command.owner_user_id, &command.run_id)
                     .await?
                     .ok_or_else(|| ClientStorageError::NotFound(command.run_id.clone()))?;
-                if current.owner_entity_type == "task"
-                    && current.profile_key == "task_execution"
-                    && matches!(&command.outcome, LocalAgentStepOutcome::Succeed { .. })
-                    && self
-                        .store
-                        .successful_tool_invocation_count(
-                            &current.run_id,
-                            "task_run_process_report_outcome",
-                        )
-                        .await?
-                        == 0
-                {
-                    return Err(LocalAgentRuntimeError::InvalidRequest(
-                        "Task execution must report its outcome before the final response"
-                            .to_string(),
-                    ));
-                }
-                if current.owner_entity_type == "task"
-                    && current.profile_key == "task_execution"
-                    && current
-                        .input
-                        .get("acceptance_report_version")
-                        .and_then(serde_json::Value::as_u64)
-                        == Some(1)
-                {
-                    if let LocalAgentStepOutcome::Succeed { output } = &command.outcome {
-                        let report =
-                            chatos_local_agent_protocol::task_acceptance_report_for_run(&current)
-                                .ok_or_else(|| {
-                                LocalAgentRuntimeError::InvalidRequest(
-                                    "Task has no accepted structured outcome report".into(),
-                                )
-                            })?;
-                        chatos_local_agent_protocol::validate_task_acceptance_report(
-                            &current.input,
-                            report,
-                        )
-                        .map_err(LocalAgentRuntimeError::InvalidRequest)?;
-                        if !chatos_local_agent_protocol::task_acceptance_report_is_terminal(
-                            &current.input,
-                            report,
-                        )
-                        .map_err(LocalAgentRuntimeError::InvalidRequest)?
-                        {
-                            return Err(LocalAgentRuntimeError::InvalidRequest(
-                                "Task cannot finish until every actionable acceptance check has passed"
-                                    .into(),
-                            ));
-                        }
-                        if output.get("content") != report.get("final_response") {
-                            return Err(LocalAgentRuntimeError::InvalidRequest(
-                                "Task final response must match its checked outcome report".into(),
-                            ));
-                        }
-                    }
-                }
                 let now = self.now()?;
                 let mut transition = transition_for_outcome(
                     &current,
@@ -705,9 +650,9 @@ impl LocalAgentRuntime {
                 unreachable!("Agent team Hook context is resolved by the Host coordinator")
             }
             HostCommand::InterpretAttachmentImage(_) => {
-                return Err(LocalAgentRuntimeError::InvalidRequest(
+                Err(LocalAgentRuntimeError::InvalidRequest(
                     "image interpretation is handled by the Host coordinator".into(),
-                ));
+                ))
             }
             command @ (HostCommand::CreateConversation(_)
             | HostCommand::GetConversation(_)

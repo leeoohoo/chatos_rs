@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    task_conversation_writeback::write_back_graph,
+    task_conversation_writeback::reconcile_graph_writeback,
     task_graph_store::fetch_graph,
     task_lifecycle::{propagate_blocked, reconcile_task_after_run, unlock_satisfied},
     ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt,
@@ -94,7 +94,7 @@ pub(super) async fn cancel_task(
     let graph = fetch_graph(connection, &graph_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(graph_id.clone()))?;
-    write_back_graph(connection, &graph_id, now_unix_ms).await?;
+    reconcile_graph_writeback(connection, &graph, now_unix_ms).await?;
     SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
 }
@@ -170,11 +170,12 @@ async fn cancel_one_task(
     }
     let replacement_task_ids_json = serde_json::to_string(replacement_task_ids)?;
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = 'cancelled', active_run_id = NULL, \
+        "UPDATE local_tasks SET status = 'cancelled', terminal_run_id = ?, active_run_id = NULL, \
          cancel_reason = ?, replacement_task_ids_json = ?, cancelled_because_task_id = ?, \
          cascade_root_task_id = ?, version = version + 1, updated_at_unix_ms = ? \
          WHERE task_id = ? AND version = ? AND status IN ('pending','ready','running','blocked')",
     )
+    .bind(&active_run_id)
     .bind(reason)
     .bind(replacement_task_ids_json)
     .bind(cancelled_because_task_id)
@@ -377,6 +378,7 @@ async fn cancel_active_run(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn retry_task(
     connection: &mut SqliteConnection,
     command: &IdempotentCommand,
@@ -384,6 +386,7 @@ pub(super) async fn retry_task(
     task_id: &str,
     expected_version: u64,
     retry_instruction: Option<&str>,
+    coordinator_run_id: Option<&str>,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
     if let Some(replay) = SqliteClientStorage::replay(connection, command).await? {
@@ -418,14 +421,18 @@ pub(super) async fn retry_task(
             "only failed, cancelled, or blocked tasks can be retried: {task_id}"
         )));
     }
+    if let Some(coordinator_run_id) = coordinator_run_id {
+        validate_retry_coordinator(connection, owner_user_id, task_id, coordinator_run_id).await?;
+    }
     require_satisfied_prerequisites(connection, &graph_id, task_id).await?;
     reset_blocked_descendants(connection, &graph_id, task_id, now_unix_ms).await?;
-    let input_json = super::task_retry_input::append_instruction(
+    let input_json = super::task_retry_input::bind_retry(
         &row.try_get::<String, _>("input_json").db()?,
         retry_instruction,
+        coordinator_run_id,
     )?;
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = 'ready', active_run_id = NULL, \
+        "UPDATE local_tasks SET status = 'ready', terminal_run_id = NULL, active_run_id = NULL, \
          input_json = ?, version = version + 1, updated_at_unix_ms = ? \
          WHERE task_id = ? AND version = ?",
     )
@@ -454,6 +461,45 @@ pub(super) async fn retry_task(
         .await
         .db()?;
     Ok(graph)
+}
+
+async fn validate_retry_coordinator(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    task_id: &str,
+    coordinator_run_id: &str,
+) -> Result<(), ClientStorageError> {
+    let conversation_id: String = sqlx::query_scalar(
+        "SELECT turn.conversation_id FROM local_conversation_turns turn \
+         JOIN local_agent_runs run ON run.run_id = turn.run_id \
+         WHERE turn.run_id = ? AND turn.status = 'running' \
+           AND run.owner_user_id = ? AND run.profile_key = 'main_chat'",
+    )
+    .bind(coordinator_run_id)
+    .bind(owner_user_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?
+    .ok_or_else(|| ClientStorageError::Conflict("retry coordinator is not an active Main Chat".into()))?;
+    let query = format!(
+        "SELECT EXISTS(SELECT 1 FROM ({} AND t.task_id = ?))",
+        super::task_store::SCOPED_TASK_SELECT
+    );
+    let scoped: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(conversation_id)
+        .bind(owner_user_id)
+        .bind(owner_user_id)
+        .bind(owner_user_id)
+        .bind(task_id)
+        .fetch_one(&mut *connection)
+        .await
+        .db()?;
+    if !scoped {
+        return Err(ClientStorageError::Conflict(
+            "Task is outside the retry coordinator's conversation scope".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn remove_task_terminal(
@@ -511,7 +557,7 @@ pub(super) async fn remove_task_terminal(
     let graph = fetch_graph(connection, &graph_id)
         .await
         .db()?
-        .ok_or_else(|| ClientStorageError::NotFound(graph_id))?;
+        .ok_or(ClientStorageError::NotFound(graph_id))?;
     SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
 }
@@ -627,7 +673,7 @@ pub(super) async fn restart_task(
         .await
         .db()?;
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = 'ready', active_run_id = NULL, \
+        "UPDATE local_tasks SET status = 'ready', terminal_run_id = NULL, active_run_id = NULL, \
          version = version + 1, updated_at_unix_ms = ? \
          WHERE task_id = ? AND graph_id = ? AND version = ?",
     )
@@ -708,7 +754,7 @@ async fn reset_blocked_descendants(
            UNION \
            SELECT d.task_id FROM edges d \
            JOIN descendants parent ON parent.task_id = d.prerequisite_task_id \
-         ) UPDATE local_tasks SET status = 'pending', version = version + 1, \
+         ) UPDATE local_tasks SET status = 'pending', terminal_run_id = NULL, version = version + 1, \
          updated_at_unix_ms = ? WHERE status = 'blocked' \
          AND task_id IN (SELECT task_id FROM descendants)",
     )
@@ -736,7 +782,7 @@ async fn reset_descendants(
            UNION \
            SELECT d.task_id FROM edges d \
            JOIN descendants parent ON parent.task_id = d.prerequisite_task_id \
-         ) UPDATE local_tasks SET status = 'pending', active_run_id = NULL, \
+         ) UPDATE local_tasks SET status = 'pending', terminal_run_id = NULL, active_run_id = NULL, \
          version = version + 1, updated_at_unix_ms = ? \
          WHERE task_id IN (SELECT task_id FROM descendants)",
     )

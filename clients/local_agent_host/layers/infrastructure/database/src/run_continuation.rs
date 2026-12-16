@@ -541,25 +541,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn graph_recovery_without_function_calls_keeps_its_original_payload() {
-        let storage = SqliteClientStorage::connect_memory()
-            .await
-            .expect("storage");
-        let mut run = historical_run();
-        run.status = LocalAgentRunStatus::Succeeded;
-        run.checkpoint = json!({"response":{"response_output_items":[]}});
-        let requested = json!({"type":"task_graph_recovery", "graph_id":"graph-1"});
-        let mut connection = storage.pool.acquire().await.expect("connection");
-
-        assert_eq!(
-            for_resume(&mut connection, &run, &requested)
-                .await
-                .expect("unchanged recovery"),
-            requested
-        );
-    }
-
-    #[tokio::test]
     async fn missing_historical_continuation_is_rebuilt_without_reexecuting_tool() {
         let storage = SqliteClientStorage::connect_memory()
             .await

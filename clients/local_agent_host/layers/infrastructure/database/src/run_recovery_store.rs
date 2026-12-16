@@ -619,14 +619,9 @@ pub(super) async fn recover_expired_claims(
         let is_current_blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM local_tasks task \
              WHERE task.task_id = ? AND task.status = 'blocked' AND task.active_run_id IS NULL \
-             AND ? = (SELECT candidate.run_id FROM local_agent_runs candidate \
-               WHERE candidate.owner_user_id = ? AND candidate.owner_entity_type = 'task' \
-               AND candidate.owner_entity_id = task.task_id \
-               ORDER BY candidate.created_at_unix_ms DESC, candidate.rowid DESC LIMIT 1))",
-        )
+             AND task.terminal_run_id = ?)")
         .bind(&run.owner_entity_id)
         .bind(&run.run_id)
-        .bind(owner_user_id)
         .fetch_one(&mut *connection)
         .await
         .db()?;
@@ -638,70 +633,6 @@ pub(super) async fn recover_expired_claims(
             )
             .await?;
         }
-    }
-    // Older recovery code could overwrite a terminal result gate with the Run's
-    // successful execution status. Restore the accepted Task outcome so graph
-    // recovery can replan failed or externally blocked work.
-    let stale_result_status_rows = sqlx::query(
-        "SELECT task.task_id, task.graph_id, run.run_id, COALESCE(\
-           json_extract(invocation.result_json, '$.result_status'), \
-           json_extract(invocation.result_json, '$.status'), \
-           json_extract(invocation.arguments_json, '$.result_status'), \
-           json_extract(invocation.arguments_json, '$.status')) AS result_status \
-         FROM local_tasks task \
-         JOIN local_task_graphs graph ON graph.graph_id = task.graph_id \
-         JOIN local_agent_runs run ON run.run_id = (\
-           SELECT candidate.run_id FROM local_agent_runs candidate \
-           WHERE candidate.owner_user_id = graph.owner_user_id \
-             AND candidate.owner_entity_type = 'task' \
-             AND candidate.owner_entity_id = task.task_id \
-           ORDER BY candidate.updated_at_unix_ms DESC, candidate.created_at_unix_ms DESC, \
-             candidate.rowid DESC LIMIT 1) \
-         JOIN local_agent_tool_invocations invocation ON invocation.rowid = (\
-           SELECT candidate.rowid FROM local_agent_tool_invocations candidate \
-           WHERE candidate.run_id = run.run_id \
-             AND candidate.tool_name = 'task_run_process_report_outcome' \
-             AND candidate.status = 'succeeded' \
-           ORDER BY candidate.updated_at_unix_ms DESC, candidate.rowid DESC LIMIT 1) \
-         WHERE graph.owner_user_id = ? AND task.status = 'succeeded' \
-           AND task.active_run_id IS NULL AND run.status = 'succeeded' \
-           AND COALESCE(\
-             json_extract(invocation.result_json, '$.result_status'), \
-             json_extract(invocation.result_json, '$.status'), \
-             json_extract(invocation.arguments_json, '$.result_status'), \
-             json_extract(invocation.arguments_json, '$.status')) IN ('failed','blocked') \
-         ORDER BY task.task_id",
-    )
-    .bind(owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
-    for row in &stale_result_status_rows {
-        let task_id: String = row.try_get("task_id").db()?;
-        let graph_id: String = row.try_get("graph_id").db()?;
-        let run_id: String = row.try_get("run_id").db()?;
-        let result_status: String = row.try_get("result_status").db()?;
-        let updated = sqlx::query(
-            "UPDATE local_tasks SET status = ?, version = version + 1, \
-             updated_at_unix_ms = ? WHERE task_id = ? AND status = 'succeeded' \
-             AND active_run_id IS NULL",
-        )
-        .bind(&result_status)
-        .bind(now_unix_ms)
-        .bind(&task_id)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-        if updated.rows_affected() == 0 {
-            continue;
-        }
-        task_lifecycle::propagate_blocked(connection, &graph_id, now_unix_ms).await?;
-        task_lifecycle::unlock_satisfied(connection, &graph_id, now_unix_ms).await?;
-        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
-            .await?
-            .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
-        task_conversation_writeback::write_back_terminal_task_run(connection, &run, now_unix_ms)
-            .await?;
     }
     // Repair databases where a previous Host already marked a Main Chat Run as
     // needs_review but left the visible Turn running forever. Run this after historical
@@ -733,5 +664,5 @@ pub(super) async fn recover_expired_claims(
         + stranded_task_runs.len()
         + stranded_conversation_runs.len()
         + missing_reasons.len()
-        + stale_result_status_rows.len()) as u64)
+) as u64)
 }

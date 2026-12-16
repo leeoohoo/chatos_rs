@@ -161,22 +161,6 @@ fn latest_compaction_marker(run: &LocalAgentRunRecord) -> Result<Option<String>,
     Ok(None)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StopBlockState {
-    count: u64,
-    reason_sha256: String,
-}
-
-fn stop_block_state(checkpoint: &Value) -> Option<StopBlockState> {
-    let state = checkpoint.pointer("/continuation/stop_hook_block")?;
-    let count = state.get("count")?.as_u64()?;
-    let reason_sha256 = state.get("reason_sha256")?.as_str()?;
-    (count > 0 && reason_sha256.len() == 64).then(|| StopBlockState {
-        count,
-        reason_sha256: reason_sha256.to_string(),
-    })
-}
-
 fn stable_sequence(fields: &[&str]) -> u64 {
     let mut digest = Sha256::new();
     for field in fields {

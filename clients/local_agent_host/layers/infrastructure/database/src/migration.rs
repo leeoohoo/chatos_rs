@@ -13,13 +13,14 @@ use super::{
         SCHEMA_V29, SCHEMA_V3, SCHEMA_V30, SCHEMA_V31, SCHEMA_V32, SCHEMA_V33, SCHEMA_V34,
         SCHEMA_V35, SCHEMA_V4, SCHEMA_V44, SCHEMA_V45, SCHEMA_V46, SCHEMA_V47, SCHEMA_V48,
         SCHEMA_V49, SCHEMA_V5, SCHEMA_V50, SCHEMA_V51, SCHEMA_V52, SCHEMA_V53, SCHEMA_V54,
-        SCHEMA_V55, SCHEMA_V56, SCHEMA_V57, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
+        SCHEMA_V55, SCHEMA_V56, SCHEMA_V57, SCHEMA_V58, SCHEMA_V59, SCHEMA_V6, SCHEMA_V60,
+        SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
     },
     ClientStorageError, SqliteClientStorage, SqliteResultExt,
 };
 use sqlx::SqliteConnection;
 
-pub(super) const SCHEMA_VERSION: i64 = 57;
+pub(super) const SCHEMA_VERSION: i64 = 60;
 
 pub(super) const fn requires_compaction(previous_version: i64) -> bool {
     previous_version < 33
@@ -126,6 +127,9 @@ impl SqliteClientStorage {
             (55, SCHEMA_V55),
             (56, SCHEMA_V56),
             (57, SCHEMA_V57),
+            (58, SCHEMA_V58),
+            (59, SCHEMA_V59),
+            (60, SCHEMA_V60),
         ] {
             if version < next_version {
                 Self::begin_immediate(&mut connection).await.db()?;
@@ -154,6 +158,20 @@ async fn apply_schema(
     version: i64,
     statements: &[&str],
 ) -> Result<(), ClientStorageError> {
+    if version == 58 {
+        let has_terminal_run_id: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_tasks') WHERE name = 'terminal_run_id')",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .db()?;
+        if !has_terminal_run_id {
+            sqlx::query("ALTER TABLE local_tasks ADD COLUMN terminal_run_id TEXT REFERENCES local_agent_runs(run_id) ON DELETE SET NULL")
+                .execute(&mut *connection)
+                .await
+                .db()?;
+        }
+    }
     for (statement_index, statement) in statements.iter().enumerate() {
         if let Err(error) = sqlx::query(sqlx::AssertSqlSafe(*statement))
             .execute(&mut *connection)

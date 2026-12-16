@@ -24,8 +24,6 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
     let workspaceScopeID: String
     let toolAuthorization: NativeLocalAgentTaskToolAuthorization
     let remoteConnectionID: String?
-    let sourceProjectRootURL: URL?
-    let usesIsolatedWorkspace: Bool
     let requirementPlan: NativeMCPCodeWriteAuthoritativePlan?
     let sourceRunID: String?
 
@@ -38,8 +36,6 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         workspaceScopeID: String,
         toolAuthorization: NativeLocalAgentTaskToolAuthorization,
         remoteConnectionID: String? = nil,
-        sourceProjectRootURL: URL? = nil,
-        usesIsolatedWorkspace: Bool = false,
         requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil,
         sourceRunID: String? = nil
     ) {
@@ -51,8 +47,6 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         self.workspaceScopeID = workspaceScopeID
         self.toolAuthorization = toolAuthorization
         self.remoteConnectionID = remoteConnectionID
-        self.sourceProjectRootURL = sourceProjectRootURL
-        self.usesIsolatedWorkspace = usesIsolatedWorkspace
         self.requirementPlan = requirementPlan
         self.sourceRunID = sourceRunID
     }
@@ -107,13 +101,6 @@ struct NativeLocalAgentTaskToolAuthorization: Sendable {
 
     var allowsProjectWrite: Bool {
         requiresExecution && enabledBuiltinKinds.contains("CodeMaintainerWrite")
-    }
-
-    var requiresIsolatedProjectWorkspace: Bool {
-        requiresExecution
-            && !allowsProjectWrite
-            && (enabledBuiltinKinds.contains("TerminalController")
-                || !pluginSelectionIDs.isEmpty)
     }
 
     var brokerBuiltinCapabilities: Set<LocalAgentTodoBuiltinCapability> {
@@ -482,7 +469,6 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     private let fileReads = NativeTaskFileReadCache()
     private let pluginTools: NativeLocalAgentPluginToolExecutor
     private let remoteConnections: NativeMCPRemoteConnectionController?
-    private let executionWorkspaces: NativeLocalAgentExecutionWorkspaceStore
     private let gitService: NativeProjectGitService
 
     init(
@@ -492,14 +478,12 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         remoteConnectionProvider: (any NativeRemoteConnectionRuntimeProviding)? = nil,
         writeStore: NativeMCPCodeWriteStore = .init(),
         terminalStore: NativeLocalAgentTerminalStore = .init(),
-        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared,
-        executionWorkspaces: NativeLocalAgentExecutionWorkspaceStore = .init()
+        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) {
         contextResolver = .init(host: host, projects: projects, connector: connector)
         self.writeStore = writeStore
         self.terminalStore = terminalStore
         self.codeReadWorker = codeReadWorker
-        self.executionWorkspaces = executionWorkspaces
         gitService = .init(connector: connector)
         pluginTools = .init(connector: connector, host: host)
         remoteConnections = remoteConnectionProvider.map {
@@ -518,21 +502,19 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         }
         let context: NativeLocalAgentTaskExecutionContext
         do {
-            let resolved = try await contextResolver.resolve(
+            context = try await contextResolver.resolve(
                 ownerUserID: ownerUserID,
                 runID: invocation.runID
             )
-            context = try await executionWorkspaces.bind(
-                context: resolved,
-                runID: invocation.runID
-            )
+            guard context.toolAuthorization.allows(invocation.toolName) else {
+                throw NativeLocalAgentPlatformToolError.capabilityNotSelected
+            }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as NativeLocalAgentPlatformToolError {
             throw error
         } catch {
             throw NativeLocalAgentPlatformToolError.projectUnavailable
-        }
-        guard context.toolAuthorization.allows(invocation.toolName) else {
-            throw NativeLocalAgentPlatformToolError.capabilityNotSelected
         }
         do {
             let nativeArguments = arguments.mapValues(NativeJSONValue.init(local:))
@@ -662,7 +644,6 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         await fileReads.reset()
         await terminalStore.cancelAll()
         await pluginTools.reset()
-        await executionWorkspaces.reset()
     }
 
     func release(runID: String) async {
@@ -670,7 +651,6 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         _ = await terminalStore.cancel(ownerRunID: runID)
         _ = await writeStore.discard(runID: runID)
         await pluginTools.release(runID: runID)
-        await executionWorkspaces.release(runID: runID)
     }
 
     private func executeTerminal(
@@ -698,7 +678,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NativeLocalAgentPlatformToolError.invalidField("command")
         }
-        guard NativeLocalAgentTerminalCommandResolver.purpose(arguments) != nil else {
+        guard let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments) else {
             throw NativeLocalAgentPlatformToolError.invalidField("purpose")
         }
         let cwd = try NativeLocalAgentExecutionDirectoryResolver.resolve(
@@ -707,21 +687,16 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         )
         let timeout = Self.number(arguments["timeout_ms"]).map(Int.init)
             ?? Self.number(arguments["timeout"]).map { Int($0 * 1_000) }
-        let result = try await terminalStore.execute(
+        return try await terminalStore.execute(
             command: command,
             cwd: cwd,
             projectRoot: root,
             background: Self.bool(arguments["background"]) ?? false,
             timeoutMilliseconds: timeout,
             ownerRunID: invocation.runID,
-            readOnlySourceRoot: context.usesIsolatedWorkspace
-                ? context.sourceProjectRootURL
-                : nil
+            readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
+            purpose: purpose
         )
-        if context.usesIsolatedWorkspace {
-            try await executionWorkspaces.verifySourceUnchanged(runID: invocation.runID)
-        }
-        return result
     }
 
     private static func string(_ value: NativeJSONValue?) -> String? {

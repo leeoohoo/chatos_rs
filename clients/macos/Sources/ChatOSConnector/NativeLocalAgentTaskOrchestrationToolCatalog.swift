@@ -11,7 +11,7 @@ extension NativeLocalAgentPlatformToolCatalog {
 
   private static let confirmedPlanRef: LocalAgentJSONValue = .object([
     "type": .string("object"),
-    "description": .string("Reference the exact confirmed plan when the user requests work from it. The Host supplies it when resuming after confirmation."),
+    "description": .string("Select an exact confirmed plan from this conversation. In a batch, each Task can override the batch default."),
     "properties": .object([
       "plan_id": .object(["type": .string("string"), "minLength": .number(1)]),
       "revision": .object(["type": .string("integer"), "minimum": .number(1)]),
@@ -78,7 +78,7 @@ extension NativeLocalAgentPlatformToolCatalog {
           "Concrete artifacts, decisions, reports, or verified changes this Task must return."
         ),
         "acceptance_criteria": taskContractList(
-          "Optional verbatim checks explicitly required by the current user or selected confirmed plan.", minimumCount: 0
+          "Optional checks that clarify the requested deliverable.", minimumCount: 0
         ),
         "final_response_max_chars": taskFinalResponseLimit,
         "description": taskDescriptionSchema,
@@ -86,7 +86,6 @@ extension NativeLocalAgentPlatformToolCatalog {
         "thinking_level": thinkingLevelOverride,
         "requires_execution": .object(["type": .string("boolean")]),
         "enabled_builtin_kinds": builtinKindSelection,
-        "notepad_user_request_quote": notepadUserRequestQuote,
         "external_mcp_config_ids": unavailableExternalMCPSelection,
         "plugin_hints": pluginHints,
         "owned_paths": taskOwnedPaths,
@@ -123,7 +122,7 @@ extension NativeLocalAgentPlatformToolCatalog {
             ]),
             "default": .string("progress_summary"),
             "description": .string(
-              "How Task progress is written back to Main Chat. progress_summary is the default and updates one short message per actual Run before delivering the final result; graph_summary is opt-in quiet mode; milestones emits explicitly marked milestones plus blockers and a final summary; all_tasks emits every Task lifecycle update."
+              "Controls progress updates and graph summaries. Each Task delivers its complete final response to the source conversation."
             ),
           ]),
           "tasks": .object([
@@ -136,6 +135,7 @@ extension NativeLocalAgentPlatformToolCatalog {
                 "client_ref": .object([
                   "type": .string("string"), "minLength": .number(1),
                 ]),
+                "confirmed_plan_ref": confirmedPlanRef,
                 "title": .object([
                   "type": .string("string"), "minLength": .number(1),
                 ]),
@@ -146,7 +146,7 @@ extension NativeLocalAgentPlatformToolCatalog {
                   "Concrete artifacts, decisions, reports, or verified changes owned by this Task."
                 ),
                 "acceptance_criteria": taskContractList(
-                  "Optional verbatim checks explicitly required by the current user or selected confirmed plan.", minimumCount: 0
+                  "Optional checks that clarify the requested deliverable.", minimumCount: 0
                 ),
                 "final_response_max_chars": taskFinalResponseLimit,
                 "description": taskDescriptionSchema,
@@ -154,7 +154,6 @@ extension NativeLocalAgentPlatformToolCatalog {
                 "thinking_level": thinkingLevelOverride,
                 "requires_execution": .object(["type": .string("boolean")]),
                 "enabled_builtin_kinds": builtinKindSelection,
-            "notepad_user_request_quote": notepadUserRequestQuote,
                 "external_mcp_config_ids": unavailableExternalMCPSelection,
                 "plugin_hints": pluginHints,
                 "owned_paths": taskOwnedPaths,
@@ -164,6 +163,12 @@ extension NativeLocalAgentPlatformToolCatalog {
                   "description": .string(
                     "Under milestones policy, publish this Task's start and terminal result as an important user-visible milestone."
                   ),
+                ]),
+                "requirement_refs": .object([
+                  "type": .string("array"),
+                  "items": .object(["type": .string("string")]),
+                  "uniqueItems": .bool(true),
+                  "description": .string("Optional identifiers of requirements covered by this Task."),
                 ]),
                 "prerequisite_refs": .object([
                   "type": .string("array"),
@@ -227,7 +232,7 @@ extension NativeLocalAgentPlatformToolCatalog {
     taskTool(
       name: retryTaskToolName,
       description:
-        "Retry one failed or blocked Task only during the current program-owned task_graph_recovery, with a concrete different safe correction.",
+        "Retry a failed or blocked Task using its stored capabilities. Check get_task for the current version and enabled_builtin_kinds first. Create a replacement if a required capability is missing. Project writes require CodeMaintainerWrite, including writes through TerminalController.",
       properties: [
         "task_id": .object(["type": .string("string"), "minLength": .number(1)]),
         "expected_version": .object([
@@ -354,15 +359,8 @@ extension NativeLocalAgentPlatformToolCatalog {
   }
 
   private static let taskFinalResponseLimit: LocalAgentJSONValue = .object([
-    "type": .string("integer"), "minimum": .number(1), "maximum": .number(32_000),
+    "type": .string("integer"), "minimum": .number(1),
     "description": .string("Optional entire final user-facing response limit in Unicode scalar values, including whitespace, punctuation and Markdown; not a file-content limit."),
-  ])
-
-  private static let notepadUserRequestQuote: LocalAgentJSONValue = .object([
-    "type": .string("string"), "minLength": .number(2), "maxLength": .number(500),
-    "description": .string(
-      "Required only when enabled_builtin_kinds contains Notepad and Notepad was not explicitly selected in the UI. Copy an exact phrase from the current user message that asks to record/save something in Notepad or identifies an existing note as input. Do not paraphrase and do not use generic task text as evidence."
-    ),
   ])
 
   static func upgradingTaskAcceptanceSchema(_ tool: LocalAgentJSONValue) -> LocalAgentJSONValue {
@@ -371,16 +369,18 @@ extension NativeLocalAgentPlatformToolCatalog {
           name == createTaskToolName || name == createTasksToolName,
           case .object(var parameters)? = definition["parameters"],
           case .object(var properties)? = parameters["properties"] else { return tool }
+    properties["confirmed_plan_ref"] = confirmedPlanRef
     if name == createTaskToolName {
       properties.removeValue(forKey: "default_model_config_id")
       properties["final_response_max_chars"] = taskFinalResponseLimit
-      properties["notepad_user_request_quote"] = notepadUserRequestQuote
+      properties.removeValue(forKey: "notepad_user_request_quote")
     } else if case .object(var tasks)? = properties["tasks"],
               case .object(var items)? = tasks["items"],
               case .object(var itemProperties)? = items["properties"] {
       itemProperties.removeValue(forKey: "default_model_config_id")
       itemProperties["final_response_max_chars"] = taskFinalResponseLimit
-      itemProperties["notepad_user_request_quote"] = notepadUserRequestQuote
+      itemProperties["confirmed_plan_ref"] = confirmedPlanRef
+      itemProperties.removeValue(forKey: "notepad_user_request_quote")
       items["properties"] = .object(itemProperties)
       tasks["items"] = .object(items)
       properties["tasks"] = .object(tasks)

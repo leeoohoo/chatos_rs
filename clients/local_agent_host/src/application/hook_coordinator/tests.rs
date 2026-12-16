@@ -149,18 +149,6 @@ impl LocalHookRunner for FakeHookRunner {
                 br#"{"continue":false,"stopReason":"blocked by fixture"}"#.to_vec(),
                 Vec::new(),
             ),
-            "block-changing" => (
-                Some(0),
-                serde_json::to_vec(&json!({
-                    "continue": false,
-                    "stopReason": format!(
-                        "changing fixture reason {}",
-                        payload["stop_block_count"].as_u64().unwrap_or_default() + 1
-                    )
-                }))
-                .expect("changing block output"),
-                Vec::new(),
-            ),
             "invalid" => (Some(0), b"not-json".to_vec(), b"private failure".to_vec()),
             "deny-tool" => (
                 Some(0),

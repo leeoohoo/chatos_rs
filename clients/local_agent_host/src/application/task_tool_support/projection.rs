@@ -18,6 +18,7 @@ pub(in crate::application) fn task_for_agent_tool(
     dependencies: &[LocalTaskDependency],
 ) -> Value {
     let input = task.input.as_object();
+    let fields = chatos_local_agent_protocol::TaskInputSummary::read(&task.input);
     let mut prerequisite_task_ids = dependencies
         .iter()
         .filter(|edge| edge.task_id == task.task_id)
@@ -39,7 +40,7 @@ pub(in crate::application) fn task_for_agent_tool(
         "task_kind": task.input.get("task_kind"),
         "title": task.title,
         "description": input.and_then(|input| input.get("description")).cloned().unwrap_or(Value::Null),
-        "objective": input.and_then(|input| input.get("objective")).cloned().unwrap_or(Value::Null),
+        "objective": fields.objective,
         "expected_outputs": input.and_then(|input| input.get("expected_outputs")).cloned().unwrap_or_else(|| json!([])),
         "acceptance_criteria": input.and_then(|input| input.get("acceptance_criteria")).cloned().unwrap_or_else(|| json!([])),
         "acceptance_report_version": task.input.get("acceptance_report_version"),
@@ -51,7 +52,8 @@ pub(in crate::application) fn task_for_agent_tool(
         "final_delivery": input.and_then(|input| input.get("final_delivery")).cloned().unwrap_or(Value::Bool(false)),
         "input_payload": input.and_then(|input| input.get("input_payload")).cloned().unwrap_or(Value::Null),
         "status": task_status_for_agent(task),
-        "execution_status": task_status_for_agent(task),
+        "version": task.version,
+        "execution_status": task.terminal_run_status.as_deref().unwrap_or_else(|| task_status_for_agent(task)),
         "result_status": task_result_status_for_agent(task),
         "effective_status": task_effective_status_for_agent(task),
         "result_reason": task_result_reason_for_agent(task),
@@ -63,7 +65,9 @@ pub(in crate::application) fn task_for_agent_tool(
         "priority": input.and_then(|input| input.get("priority")).cloned().unwrap_or_else(|| Value::from(0)),
         "tags": input.and_then(|input| input.get("tags")).cloned().unwrap_or_else(|| json!([])),
         "result_summary": task.result_summary.clone(),
-        "last_run_id": task.active_run_id,
+        "last_run_id": task.active_run_id.as_ref().or(task.terminal_run_id.as_ref()),
+        "enabled_builtin_kinds": fields.enabled_builtin_kinds,
+        "owned_paths": fields.owned_paths,
         "schedule": input.and_then(|input| input.get("schedule")).cloned().unwrap_or_else(|| json!({"mode": "contact_async"})),
         "parent_task_id": input.and_then(|input| input.get("parent_task_id")).cloned().unwrap_or(Value::Null),
         "source_run_id": input.and_then(|input| input.get("source_run_id")).cloned().unwrap_or(Value::Null),
@@ -81,28 +85,11 @@ pub(in crate::application) fn task_result_status_for_agent(task: &LocalTaskRecor
     ) {
         return None;
     }
-    task.result_status.as_deref().or_else(|| {
-        (task.status == LocalTaskStatus::Succeeded).then_some(
-            if task
-                .input
-                .get("acceptance_report_version")
-                .and_then(Value::as_u64)
-                == Some(1)
-            {
-                "missing"
-            } else {
-                "succeeded"
-            },
-        )
-    })
+    task.result_status.as_deref()
 }
 
 pub(in crate::application) fn task_effective_status_for_agent(task: &LocalTaskRecord) -> &str {
-    if task.status == LocalTaskStatus::Succeeded {
-        task_result_status_for_agent(task).unwrap_or("missing")
-    } else {
-        task_status_for_agent(task)
-    }
+    task_status_for_agent(task)
 }
 
 pub(in crate::application) fn task_result_reason_for_agent(task: &LocalTaskRecord) -> Option<&str> {
@@ -142,7 +129,7 @@ pub(in crate::application) fn batch_creation_value(
                 "task_id": task.task_id,
                 "title": task.title,
                 "status": task_status_for_agent(task),
-                "execution_status": task_status_for_agent(task),
+                "execution_status": task.terminal_run_status.as_deref().unwrap_or_else(|| task_status_for_agent(task)),
                 "result_status": task_result_status_for_agent(task),
                 "effective_status": task_effective_status_for_agent(task),
                 "result_reason": task_result_reason_for_agent(task),
@@ -296,6 +283,8 @@ mod result_tests {
             max_iterations: 600,
             status: LocalTaskStatus::Succeeded,
             active_run_id: None,
+            terminal_run_id: Some("run-1".into()),
+            terminal_run_status: Some("succeeded".into()),
             cancel_reason: None,
             replacement_task_ids: Vec::new(),
             cancelled_because_task_id: None,
@@ -317,6 +306,7 @@ mod result_tests {
         assert_eq!(output["effective_status"], "succeeded");
 
         let blocked = LocalTaskRecord {
+            status: LocalTaskStatus::Blocked,
             result_status: Some("blocked".to_string()),
             result_reason: Some("External approval is required.".to_string()),
             ..task

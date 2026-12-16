@@ -513,8 +513,7 @@ final class TaskReplyInspectorViewModel: ObservableObject {
     func apply(_ loadedTask: MessageTask) {
         guard task != loadedTask else { return }
         let nextTimelineItems = TaskProcessTimelineBuilder.build(
-            processLog: loadedTask.processLog,
-            taskStatus: loadedTask.status
+            processLog: loadedTask.processLog
         )
         task = loadedTask
         if processTimelineItems != nextTimelineItems {

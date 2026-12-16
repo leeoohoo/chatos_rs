@@ -7,17 +7,20 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
     private let eventHub: NativeLocalAgentEventHub
     private let surveyClient: NativeLocalAgentRequirementSurveyClient
     private let dismissalStore: NativeLocalAgentPetActivityDismissalStore
+    private let terminalActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private var ownerUserID: String?
 
     public init(
         host: any LocalAgentHostClientServicing,
         eventHub: NativeLocalAgentEventHub? = nil,
-        dismissalDefaultsSuiteName: String? = nil
+        dismissalDefaultsSuiteName: String? = nil,
+        terminalActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] }
     ) {
         self.client = NativeLocalAgentRuntimeClient(host: host)
         self.taskClient = NativeLocalAgentTaskClient(host: host)
         self.surveyClient = NativeLocalAgentRequirementSurveyClient(host: host)
         self.eventHub = eventHub ?? NativeLocalAgentEventHub(host: host)
+        self.terminalActivities = terminalActivities
         self.dismissalStore = NativeLocalAgentPetActivityDismissalStore(
             defaultsSuiteName: dismissalDefaultsSuiteName
         )
@@ -76,9 +79,14 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
                     || Self.date(run.updatedAtUnixMs) >= recentCutoff
             }
             .prefix(max(1, limit))
+        let terminals = await terminalActivities(Set(runs.lazy
+            .filter { $0.status == "waiting_tool_result" }.map(\.runID)))
         var activities: [PetActivity] = []
         for run in runs {
-            activities.append(await Self.activity(for: run, survey: surveysByRun[run.runID], taskClient: taskClient))
+            activities.append(await Self.activity(
+                for: run, survey: surveysByRun[run.runID], taskClient: taskClient,
+                terminalActivity: terminals[run.runID]
+            ))
         }
         return activities.filter {
             !dismissalStore.contains(ownerUserID: ownerUserID, activity: $0)
@@ -201,10 +209,19 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
     static func activity(
         for run: LocalAgentRunRecord,
         survey: LocalAgentHostRequirementSurvey? = nil,
-        taskClient: NativeLocalAgentTaskClient
+        taskClient: NativeLocalAgentTaskClient,
+        terminalActivity: MessageTaskRunActivity? = nil
     ) async -> PetActivity {
         let phase = run.status == "model_running" ? await latestModelPhase(run: run, taskClient: taskClient) : nil
-        return activity(run, survey: survey, modelPhase: phase)
+        var activity = Self.activity(run, survey: survey, modelPhase: phase)
+        if let terminalActivity, terminalActivity.terminal?.isRunning == true {
+            let running = NSLocalizedString(
+                "后台命令仍在运行",
+                comment: "Pet activity while the observed terminal process is running"
+            )
+            activity.detail = [running, terminalActivity.detail].compactMap { $0 }.joined(separator: " · ")
+        }
+        return activity
     }
 
     private static func activity(

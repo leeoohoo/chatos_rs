@@ -18,6 +18,7 @@ members = [
   "crates/chatos_plugin_management_sdk",
   "crates/chatos_postgres",
   "clients/local_agent_host/layers/interface",
+  "clients/local_agent_host/layers/domain",
   "clients/local_agent_host/layers/ports",
   "clients/local_agent_host/layers/application",
   "clients/local_agent_host/layers/profiles",

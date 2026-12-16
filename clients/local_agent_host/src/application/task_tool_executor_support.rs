@@ -12,7 +12,7 @@ use chatos_local_agent_ports::ClientStorageError;
 use chatos_local_agent_protocol::{
     CancelTaskCommand, CreateTaskGraphCommand, GetCapabilityPolicySnapshotCommand, HostCommand,
     HostResult, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
-    LocalSkillBundleSnapshot, LocalTaskGraph, LocalTaskRecord, LocalTaskStatus,
+    LocalTaskGraph, LocalTaskRecord, LocalTaskStatus,
 };
 use chatos_local_agent_runtime::LocalAgentRuntimeError;
 use serde_json::{json, Value};
@@ -84,15 +84,13 @@ impl LocalTaskToolExecutor {
                 && request_hash.is_some()
                 && !existing.tasks.is_empty()
                 && existing.tasks.iter().all(|task| {
-                    task.input.get("acceptance_criteria_grounded").is_none()
-                        && task.input["source_task_request_sha256"].as_str() == request_hash
+                    task.input["source_task_request_sha256"].as_str() == request_hash
                 })
             {
                 *side_effects_started = true;
                 return Ok(existing);
             }
         }
-        self.validate_declared_git_tools(&command).await?;
         let result = self
             .runtime
             .try_handle(super::task_tools::envelope(
@@ -101,91 +99,6 @@ impl LocalTaskToolExecutor {
             ))
             .await;
         Self::classify_task_graph_creation_result(result, side_effects_started)
-    }
-
-    async fn validate_declared_git_tools(
-        &self,
-        command: &CreateTaskGraphCommand,
-    ) -> Result<(), String> {
-        for task in &command.tasks {
-            let tools: &[&str] = match task.input.get("git_evidence").and_then(Value::as_str) {
-                Some("snapshot") => &["project_git_snapshot"],
-                Some("snapshot_and_all_current_diffs") => {
-                    &["project_git_snapshot", "project_git_diff"]
-                }
-                _ => continue,
-            };
-            let snapshot = |profile: &str| {
-                HostCommand::GetCapabilityPolicySnapshot(GetCapabilityPolicySnapshotCommand {
-                    owner_user_id: command.owner_user_id.clone(),
-                    profile_key: profile.into(),
-                    capability_policy_revision: task.capability_policy_revision.clone(),
-                })
-            };
-            let available = self
-                .runtime
-                .try_handle_ephemeral(super::task_tools::envelope(
-                    format!("git-evidence-tools:{}", task.task_id),
-                    snapshot("task_execution"),
-                ))
-                .await
-                .map_err(|error| {
-                    format!("cannot verify the native tools selected by git_evidence: {error}")
-                })?;
-            let HostResult::CapabilityPolicySnapshot {
-                snapshot: available,
-            } = available
-            else {
-                return Err("cannot verify the native tools selected by git_evidence".into());
-            };
-            for name in tools {
-                if !available.tools.iter().any(|tool| {
-                    tool.get("name")
-                        .or_else(|| tool.pointer("/function/name"))
-                        .and_then(Value::as_str)
-                        == Some(*name)
-                }) {
-                    return Err(format!(
-                        "git_evidence requires {name} in the frozen Task capabilities"
-                    ));
-                }
-            }
-            let bundle = match self
-                .runtime
-                .try_handle_ephemeral(super::task_tools::envelope(
-                    format!("git-evidence-skills:{}", task.task_id),
-                    snapshot("task_skill_bundle_internal"),
-                ))
-                .await
-            {
-                Ok(HostResult::CapabilityPolicySnapshot { snapshot }) => snapshot,
-                Err(LocalAgentRuntimeError::Storage(ClientStorageError::NotFound(_))) => continue,
-                Err(error) => return Err(error.to_string()),
-                Ok(_) => return Err("cannot verify the Git tools' frozen Skill bundle".into()),
-            };
-            let bundle: LocalSkillBundleSnapshot = serde_json::from_str(
-                bundle
-                    .instructions
-                    .as_deref()
-                    .ok_or("missing frozen Task Skill bundle")?,
-            )
-            .map_err(|error| format!("invalid frozen Task Skill bundle: {error}"))?;
-            bundle.validate()?;
-            if bundle.schema_version >= 2 {
-                for name in tools {
-                    if !bundle
-                        .tool_skill_bindings
-                        .iter()
-                        .any(|binding| binding.tool_names.iter().any(|bound| bound == name))
-                    {
-                        return Err(format!(
-                            "git_evidence requires a frozen Skill binding for {name}"
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     fn classify_task_graph_creation_result(

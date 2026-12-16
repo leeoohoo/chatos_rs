@@ -77,6 +77,22 @@ public actor NativeLocalProjectsService:
         return try ProjectContextSnapshot(record: record, deviceID: deviceID)
     }
 
+    public func cleanupStalePluginDeliveryFiles(ownerUserID: String) async {
+        guard let registry = try? registry(),
+              let projects = try? await registry.list(ownerUserID: ownerUserID),
+              let deviceID = try? await connector.localProjectDeviceID(ownerUserID: ownerUserID) else { return }
+        for project in projects {
+            guard !Task.isCancelled else { return }
+            guard let path = try? project.localRootURI(deviceID: deviceID),
+                  let root = try? await connector.projectFileRoot(ownerUserID: ownerUserID, projectRootPath: path),
+                  FileManager.default.fileExists(atPath: root.appendingPathComponent(
+                    ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingPath, isDirectory: true
+                  ).path) else { continue }
+            let maintenance = NativeLocalTemporaryFileMaintenanceService(rootURL: root, codeReadWorker: codeReadWorker)
+            _ = try? await maintenance.cleanupStalePluginDeliveryFiles()
+        }
+    }
+
     /// Re-pairing creates a new device/workspace grant while the project registry
     /// intentionally survives. Repair only projects that can be proven to use the current
     /// root-filesystem grant; project-specific workspace changes still require explicit input.

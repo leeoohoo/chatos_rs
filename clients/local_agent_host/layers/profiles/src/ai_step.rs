@@ -3,14 +3,12 @@
 
 use async_trait::async_trait;
 use chatos_ai_runtime::{
-    message_item,
     tool_call::{clone_tool_call_arguments, extract_tool_call_id, extract_tool_call_name},
     AiRuntimeResult, AiSingleStepOutcome, ContextualTurnError, ContextualTurnRequest,
     ContextualTurnRunner, DEFAULT_MODEL_REQUEST_MAX_RETRIES, MEMORY_RECALL_CHANGED_CODE,
 };
 use chatos_local_agent_protocol::{
-    incomplete_task_acceptance_checks, task_acceptance_report_for_run,
-    task_acceptance_report_is_terminal, validate_task_acceptance_report, LocalAgentRunClaim,
+    completed_task_acceptance_report, LocalAgentRunClaim,
     LocalAgentStepOutcome, LocalAgentToolCall,
 };
 use chatos_local_agent_runtime::{
@@ -374,6 +372,21 @@ impl LocalAgentProfile for DurableAiProfile {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<LocalAgentStepOutcome, String> {
+        if let Some((report, content)) = task_outcome_for_claim(claim)
+            .and_then(|report| report.get("final_response")?.as_str().map(|content| (report, content)))
+            .filter(|(_, content)| !content.trim().is_empty())
+        {
+            let outcome = LocalAgentStepOutcome::Succeed {
+                output: json!({"content": content, "task_acceptance": report}),
+            };
+            if let Some(runtime) = self.executor.model_step_runtime() {
+                runtime
+                    .save_model_step_for_host_worker(claim, &SavedModelStep::Outcome(outcome.clone()))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            return Ok(outcome);
+        }
         if let Some(deadline) = claim.memory_context_deadline_unix_ms {
             if (self.clock)()? >= deadline {
                 return Ok(memory_context_retry_exhausted());
@@ -502,203 +515,21 @@ fn reduce_ai_step_outcome_for_claim(
     now_unix_ms: i64,
     tool_safety: &dyn ToolSafetyPolicy,
 ) -> Result<LocalAgentStepOutcome, String> {
-    let outcome = if pending_task_replacement(claim) {
-        match outcome {
-            AiSingleStepOutcome::Final(response) => {
-                return Ok(LocalAgentStepOutcome::Continue {
-                    checkpoint: response_checkpoint(
-                        response,
-                        Some(json!({
-                            "reason": "task_replacement_required",
-                            "input_items": [task_replacement_required_message()]
-                        })),
-                    ),
-                });
-            }
-            outcome => outcome,
+    let outcome = reduce_ai_step_outcome(outcome, now_unix_ms, tool_safety)?;
+    if let LocalAgentStepOutcome::Succeed { mut output } = outcome {
+        if let Some(report) = task_outcome_for_claim(claim) {
+            output["task_acceptance"] = report.clone();
         }
-    } else {
-        outcome
-    };
-    if claim.run.profile_key == "task_execution"
-        && claim.run.owner_entity_type == "task"
-        && claim
-            .run
-            .input
-            .get("acceptance_report_version")
-            .and_then(Value::as_u64)
-            == Some(1)
-    {
-        if let Some(report) = task_acceptance_report_for_run(&claim.run) {
-            validate_task_acceptance_report(&claim.run.input, report)?;
-            if task_acceptance_report_is_terminal(&claim.run.input, report)? {
-                // The Host-validated report already contains the exact final response.
-                // A later relay-model timeout or oversized response cannot undo it.
-                let mut output = match &outcome {
-                    AiSingleStepOutcome::Final(response) => response_value(response.clone()),
-                    _ => json!({"delivery_recovered_from_terminal_report": true}),
-                };
-                output["content"] = report["final_response"].clone();
-                output["task_acceptance"] = report.clone();
-                return Ok(LocalAgentStepOutcome::Succeed { output });
-            }
-            if let AiSingleStepOutcome::Final(response) = &outcome {
-                return Ok(LocalAgentStepOutcome::Continue {
-                    checkpoint: response_checkpoint(
-                        response.clone(),
-                        Some(json!({
-                            "reason": "task_acceptance_incomplete",
-                            "input_items": [task_acceptance_incomplete_message(
-                                &claim.run.input,
-                                report,
-                            )?]
-                        })),
-                    ),
-                });
-            }
-        }
+        return Ok(LocalAgentStepOutcome::Succeed { output });
     }
-    if selected_plugin_task_handoff_required(claim) {
-        if let AiSingleStepOutcome::Final(response) = outcome {
-            return Ok(LocalAgentStepOutcome::Continue {
-                checkpoint: response_checkpoint(
-                    response,
-                    Some(json!({
-                        "reason": "selected_plugin_task_handoff_required",
-                        "input_items": [selected_plugin_task_handoff_required_message()]
-                    })),
-                ),
-            });
-        }
+    Ok(outcome)
+}
+
+fn task_outcome_for_claim(claim: &LocalAgentRunClaim) -> Option<&Value> {
+    if claim.run.profile_key != "task_execution" || claim.run.owner_entity_type != "task" {
+        return None;
     }
-    if claim.run.profile_key == "task_execution"
-        && claim.run.owner_entity_type == "task"
-        && !task_outcome_reported(claim.run.continuation_input.as_ref())
-        && task_acceptance_report_for_run(&claim.run).is_none()
-    {
-        return match outcome {
-            AiSingleStepOutcome::Final(response) => Ok(LocalAgentStepOutcome::Continue {
-                checkpoint: response_checkpoint(
-                    response,
-                    Some(json!({
-                        "reason": "task_outcome_required",
-                        "input_items": [task_outcome_report_required_message()]
-                    })),
-                ),
-            }),
-            outcome => reduce_ai_step_outcome(outcome, now_unix_ms, tool_safety),
-        };
-    }
-    reduce_ai_step_outcome(outcome, now_unix_ms, tool_safety)
-}
-
-fn pending_task_replacement(claim: &LocalAgentRunClaim) -> bool {
-    claim.run.profile_key == "main_chat"
-        && claim
-            .run
-            .input
-            .pointer("/task_followup_review/replacement_pending")
-            .and_then(Value::as_bool)
-            == Some(true)
-}
-
-fn task_replacement_required_message() -> Value {
-    message_item(
-        "system",
-        Value::String(
-            "[Task Replacement Required]\nThe follow-up review marked one or more outdated Tasks for replacement. Do not finish this turn or revive the old contract. Create the corrected Task or Task graph now and name the held Tasks it replaces in supersedes_task_ids. Graph creation atomically cancels the held old Tasks, inserts the replacements, and records the replacement chain."
-                .to_string(),
-        ),
-    )
-}
-
-fn selected_plugin_task_handoff_required(claim: &LocalAgentRunClaim) -> bool {
-    claim.run.profile_key == "main_chat"
-        && claim
-            .run
-            .input
-            .pointer("/explicit_capability_selection/kind")
-            .and_then(Value::as_str)
-            == Some("plugin")
-        && !claim
-            .run
-            .continuation_input
-            .as_ref()
-            .and_then(|value| value.get("invocations"))
-            .and_then(Value::as_array)
-            .is_some_and(|invocations| {
-                invocations.iter().any(|invocation| {
-                    invocation.get("tool_name").and_then(Value::as_str)
-                        == Some("wait_for_task_completion")
-                        && invocation.get("status").and_then(Value::as_str) == Some("succeeded")
-                        && invocation
-                            .get("result")
-                            .and_then(|result| result.get("accepted"))
-                            .and_then(Value::as_bool)
-                            == Some(true)
-                })
-            })
-}
-
-fn selected_plugin_task_handoff_required_message() -> Value {
-    message_item(
-        "system",
-        Value::String(
-            "[Selected Plugin Task Handoff Required]\nThe previous response cannot finish this Main Chat turn because the user explicitly selected a Plugin and no durable Task handoff has been accepted. Call `create_task` now for the user's requested deliverable; the Host will bind the exact selected Plugin. Do not answer the request in Main Chat and do not ask clarification questions here. Enable Ask User on the Task when task-local blocking details may be needed, so the Task can ask there. After arranging the Task, call `wait_for_task_completion` exactly once."
-                .to_string(),
-        ),
-    )
-}
-
-fn task_outcome_reported(continuation: Option<&Value>) -> bool {
-    continuation
-        .and_then(|value| value.get("invocations"))
-        .and_then(Value::as_array)
-        .is_some_and(|invocations| {
-            invocations.iter().any(|invocation| {
-                invocation.get("tool_name").and_then(Value::as_str)
-                    == Some("task_run_process_report_outcome")
-                    && invocation.get("status").and_then(Value::as_str) == Some("succeeded")
-                    && invocation
-                        .get("result")
-                        .and_then(|result| result.get("reported"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            })
-        })
-}
-
-fn task_outcome_report_required_message() -> Value {
-    message_item(
-        "system",
-        Value::String(
-            "[Task Outcome Required]\nThe previous response cannot finish this run because no explicit terminal Task outcome was reported. Complete all safe work in scope and call `task_run_process_report_outcome` with the actual result_status, exact final_response, and one verdict per frozen check. If the Host supplied an empty checklist, use acceptance_checks=[] and describe actual verification or the unresolved delivery gap in reason. Use a structured blocker when blocked. For a nonempty checklist, continue checking every actionable criterion and mark proven items through `task_run_process_record_process.acceptance_checks`. Successful completion requires at least one passed check. An inferred criterion shown to refer to a nonexistent feature or an unrelated scope can be not_applicable with concrete evidence, subject to the Host's contract. Do not use it for missing access, missing data, incomplete testing, or a user requirement. If a criterion genuinely requires user or external intervention, mark that criterion blocked, finish every other actionable criterion, and report result_status=blocked only when all checks are passed, externally blocked, or legitimately not_applicable. Failed and not_verified findings do not permit completion. Obey final_response_max_chars including Markdown and whitespace."
-                .to_string(),
-        ),
-    )
-}
-
-fn task_acceptance_incomplete_message(input: &Value, report: &Value) -> Result<Value, String> {
-    let remaining = incomplete_task_acceptance_checks(input, report)?;
-    let (blocked, actionable): (Vec<_>, Vec<_>) = remaining.into_iter().partition(|check| {
-        check
-            .get("criterion_index")
-            .is_some_and(|index| !index.is_null())
-            && check.get("status").and_then(Value::as_str) == Some("blocked")
-    });
-    Ok(message_item(
-        "system",
-        Value::String(
-            json!({
-                "type": "task_acceptance_gate",
-                "completion_allowed": false,
-                "guidance": "Do not finish or repeat the summary. Continue the same Task with the available tools and resolve every actionable remaining criterion. Preserve genuinely blocked criteria and do not retry them unless the external condition changed. A blocked criterion does not waive other checks: report the Task as blocked only after every other criterion has passed. Update the live checklist as evidence changes. Never relabel a criterion as passed without concrete evidence.",
-                "actionable_acceptance_checks": actionable,
-                "blocked_acceptance_checks": blocked,
-            })
-            .to_string(),
-        ),
-    ))
+    completed_task_acceptance_report(claim.run.continuation_input.as_ref())
 }
 
 pub fn reduce_ai_step_outcome(

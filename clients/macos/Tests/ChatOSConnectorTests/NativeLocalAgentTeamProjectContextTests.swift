@@ -105,6 +105,42 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
             ),
             "Team executor can write the project."
         )
+
+        let brokerExecutor = NativeLocalAgentProjectToolExecutor(
+            host: TeamProjectContextHostStub(projectID: project.id, builtinKinds: ["TerminalController"]),
+            projects: projects,
+            connector: connector
+        )
+        let discovery = try await brokerExecutor.execute(
+            ownerUserID: "user-1",
+            invocation: Self.invocation(
+                toolName: "capability_search",
+                arguments: .object(["query": .string("TerminalController execute_command")])
+            )
+        )
+        guard case let .object(result) = discovery,
+              case let .object(content)? = result["content"],
+              case let .array(matches)? = content["matches"] else {
+            return XCTFail("Built-in capability search returned an invalid result")
+        }
+        XCTAssertFalse(matches.isEmpty)
+
+        let read = try await brokerExecutor.execute(
+            ownerUserID: "user-1",
+            invocation: Self.invocation(
+                toolName: "execute_command",
+                arguments: .object([
+                    "command": .string("cat team-result.md; (printf blocked > should-not-exist.txt) 2>/dev/null"),
+                    "purpose": .string("Verify the source is readable and write-protected"),
+                ]),
+                requiresApproval: true,
+                approvalStatus: "approved"
+            )
+        )
+        guard case let .object(terminal) = read else { return XCTFail("Expected terminal result") }
+        XCTAssertEqual(terminal["stdout"], .string("Team executor can write the project."))
+        XCTAssertEqual(terminal["success"], .bool(false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent("should-not-exist.txt").path))
     }
 
     func testTeamExecutorRejectsMismatchedProjectIdentity() async throws {
@@ -201,10 +237,15 @@ private struct TeamProjectTicketProvider: LocalConnectorPairingTicketProviding {
 private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
     let projectID: String
     let identityProjectID: String
+    let builtinKinds: [String]
 
-    init(projectID: String, identityProjectID: String? = nil) {
+    init(
+        projectID: String, identityProjectID: String? = nil,
+        builtinKinds: [String] = ["CodeMaintainerRead", "CodeMaintainerWrite"]
+    ) {
         self.projectID = projectID
         self.identityProjectID = identityProjectID ?? projectID
+        self.builtinKinds = builtinKinds
     }
 
     func start(ownerUserID: String) async throws {}
@@ -229,9 +270,7 @@ private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
                         "owned_paths": [],
                         "tool_options": [
                             "requires_execution": true,
-                            "enabled_builtin_kinds": [
-                                "CodeMaintainerRead", "CodeMaintainerWrite",
-                            ],
+                            "enabled_builtin_kinds": builtinKinds,
                             "plugin_hints": [],
                             "plugin_release_snapshots": [],
                             "external_mcp_config_ids": [],
@@ -276,6 +315,12 @@ private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
                     "attachments": [],
                 ],
             ])
+        case "get_run_skill_bundle":
+            return try response(["type": "run_skill_bundle", "run_id": "run-1", "bundle": NSNull()])
+        case "get_run_skill_activations":
+            return try response(["type": "run_skill_activations", "run_id": "run-1", "skill_refs": []])
+        case "get_run_capability_disclosures":
+            return try response(["type": "run_capability_disclosures", "run_id": "run-1", "disclosures": []])
         default:
             throw CocoaError(.featureUnsupported)
         }

@@ -20,19 +20,40 @@ public struct MessageTaskRunActivity: Sendable, Equatable {
     public var detail: String?
     public var startedAt: Date?
     public var lastProgressAt: Date?
+    public var terminal: MessageTaskTerminalActivity?
+
+    public var lastObservableActivityAt: Date? {
+        terminal?.lastOutputAt ?? lastProgressAt ?? startedAt
+    }
 
     public init(
         kind: MessageTaskRunActivityKind,
         operation: String? = nil,
         detail: String? = nil,
         startedAt: Date? = nil,
-        lastProgressAt: Date? = nil
+        lastProgressAt: Date? = nil,
+        terminal: MessageTaskTerminalActivity? = nil
     ) {
         self.kind = kind
         self.operation = operation
         self.detail = detail
         self.startedAt = startedAt
         self.lastProgressAt = lastProgressAt
+        self.terminal = terminal
+    }
+}
+
+public struct MessageTaskTerminalActivity: Sendable, Equatable {
+    public let id: String
+    public let isRunning: Bool
+    public let lastOutputAt: Date?
+    public let canRequestInspection: Bool
+
+    public init(id: String, isRunning: Bool, lastOutputAt: Date?, canRequestInspection: Bool) {
+        self.id = id
+        self.isRunning = isRunning
+        self.lastOutputAt = lastOutputAt
+        self.canRequestInspection = canRequestInspection
     }
 }
 
@@ -51,9 +72,9 @@ public enum MessageTaskRecoveryPolicy {
             .contains(task.normalizedStatus),
               let activity = task.lastRun?.activity,
               activity.kind == .waitingTool,
-              let lastProgressAt = activity.lastProgressAt ?? activity.startedAt
+              let lastObservedAt = activity.lastObservableActivityAt
         else { return false }
-        return now.timeIntervalSince(lastProgressAt) >= stalledToolInterval
+        return now.timeIntervalSince(lastObservedAt) >= stalledToolInterval
     }
 
     public static func canForceRestart(

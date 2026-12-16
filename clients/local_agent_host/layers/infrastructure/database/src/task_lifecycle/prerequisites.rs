@@ -195,14 +195,8 @@ async fn task_input_with_prerequisites(
          FROM dependencies dependency \
          JOIN local_tasks prerequisite \
            ON prerequisite.task_id = dependency.prerequisite_task_id \
-         LEFT JOIN local_agent_runs run ON run.rowid = (\
-           SELECT candidate.rowid FROM local_agent_runs candidate \
-           WHERE candidate.owner_entity_type = 'task' \
-             AND candidate.owner_entity_id = prerequisite.task_id \
-             AND candidate.status = 'succeeded' \
-           ORDER BY candidate.updated_at_unix_ms DESC, candidate.created_at_unix_ms DESC, \
-             candidate.rowid DESC LIMIT 1\
-         ) \
+         LEFT JOIN local_agent_runs run ON run.run_id = prerequisite.terminal_run_id \
+           AND run.status = 'succeeded' \
          ORDER BY prerequisite.created_at_unix_ms, prerequisite.task_id",
     )
     .bind(graph_id)
@@ -469,11 +463,7 @@ fn prerequisite_acceptance_summary(input: &Value, outcome: &Value) -> Option<Val
         return None;
     }
     let report = outcome.get("task_acceptance")?;
-    chatos_local_agent_protocol::validate_task_acceptance_report(input, report).ok()?;
     let content = outcome.get("content")?.as_str()?;
-    if report.get("final_response")?.as_str()? != content {
-        return None;
-    }
     // Recompute from the delivered text; model-authored evidence may estimate incorrectly.
     let chars = content.chars().count();
     let limit = input

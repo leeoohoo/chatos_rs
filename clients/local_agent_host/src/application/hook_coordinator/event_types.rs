@@ -1,13 +1,3 @@
-fn is_team_executor_run(run: &LocalAgentRunRecord) -> bool {
-    run.profile_key == TASK_EXECUTION_PROFILE_KEY
-        && run.input.get("team_executor_context").is_some()
-        && run
-            .input
-            .pointer("/agent_execution_context/schema_version")
-            .and_then(Value::as_u64)
-            == Some(2)
-}
-
 #[async_trait]
 impl LocalHookContextProvider for LocalHookCoordinator {
     async fn prefixed_context(&self, claim: &LocalAgentRunClaim) -> Result<Vec<Value>, String> {

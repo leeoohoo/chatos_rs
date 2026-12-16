@@ -1574,7 +1574,7 @@ fn prerequisite_acceptance_facts_recount_delivery_not_worker_estimates() {
     assert!(prerequisite_acceptance_summary(&json!({}), &outcome).is_none());
     let mut rewritten = outcome.clone();
     rewritten["content"] = json!("Different text");
-    assert!(prerequisite_acceptance_summary(&input, &rewritten).is_none());
+    assert_eq!(prerequisite_acceptance_summary(&input, &rewritten).unwrap()["explicit_length_limit_passed"], false);
 }
 
 #[tokio::test]
@@ -1650,7 +1650,7 @@ async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes()
              side_effecting, requires_approval, approval_status, status, result_json, error_text, \
              version, created_at_unix_ms, updated_at_unix_ms) \
              VALUES('outcome-1', ?, 'batch-1', 'call-1', ?, ?, 0, 0, 'not_required', \
-             'succeeded', '{}', NULL, 2, 2002, 2002)",
+             'succeeded', '{\"reported\":true}', NULL, 2, 2002, 2002)",
     )
     .bind(&claim.run.run_id)
     .bind(TASK_OUTCOME_REPORT_TOOL)
@@ -1709,27 +1709,12 @@ async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes()
     assert_eq!(reconciliation.payload["status"], "blocked");
     assert_eq!(reconciliation.payload["result_status"], "blocked");
 
-    // A previous recovery implementation incorrectly collapsed the accepted
-    // blocked result back into the successful Run status. Startup recovery must
-    // repair that persisted contradiction in the direction of the Task outcome.
-    sqlx::query("UPDATE local_tasks SET status = 'succeeded' WHERE task_id = 'task-a'")
-        .execute(&storage.pool)
-        .await
-        .expect("simulate stale execution-status repair");
-    storage
-        .recover_expired_claims("user-1", 2_004)
-        .await
-        .expect("repair stale result status");
-    let repaired = storage
-        .get_task_graph("user-1", "graph-lifecycle")
-        .await
-        .expect("get repaired graph")
-        .expect("repaired graph");
-    assert_eq!(repaired.tasks[0].status, LocalTaskStatus::Blocked);
+    assert_eq!(graph.tasks[0].terminal_run_id.as_deref(), Some(run_id.as_str()));
+    assert_eq!(graph.tasks[0].terminal_run_status.as_deref(), Some("succeeded"));
 }
 
 #[tokio::test]
-async fn missing_internal_result_never_unlocks_a_versioned_dependent_task() {
+async fn plain_final_response_unlocks_a_dependent_task() {
     let storage = SqliteClientStorage::connect_memory()
         .await
         .expect("storage");
@@ -1740,10 +1725,6 @@ async fn missing_internal_result_never_unlocks_a_versioned_dependent_task() {
         .await
         .expect("create graph");
 
-    // Simulate a persisted/corrupt legacy Run that reached a normal terminal state
-    // without the mandatory internal result report. The execution itself remains
-    // succeeded, but its dependent must not be released without an explicit
-    // result_status=succeeded gate.
     finish_next_with_outcome(
         &storage,
         "run-missing-result",
@@ -1760,7 +1741,7 @@ async fn missing_internal_result_never_unlocks_a_versioned_dependent_task() {
         .expect("get graph")
         .expect("graph");
     assert_eq!(graph.tasks[0].status, LocalTaskStatus::Succeeded);
-    assert_eq!(graph.tasks[1].status, LocalTaskStatus::Pending);
+    assert_eq!(graph.tasks[1].status, LocalTaskStatus::Ready);
 }
 
 #[tokio::test]

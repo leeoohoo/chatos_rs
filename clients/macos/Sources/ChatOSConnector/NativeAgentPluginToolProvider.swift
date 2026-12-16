@@ -75,6 +75,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let fallbackWorkspaceID: String?
     private let fallbackWorkspaceRootURL: URL?
     private let builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>
+    private let readOnlyProject: Bool
     private let executionPresentation: NativeAgentPluginExecutionPresentation
     private let fallbackToSelectedOptions: Bool
     private let invokeBuiltinsThroughBroker: Bool
@@ -109,6 +110,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         fallbackWorkspaceID: String? = nil,
         fallbackWorkspaceRootURL: URL? = nil,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>,
+        readOnlyProject: Bool = false,
         installedPlugins: [NativeInstalledAgentPlugin],
         pluginSelections: [NativeAgentPluginCapabilitySelection]? = nil,
         executionPresentation: NativeAgentPluginExecutionPresentation = .agentGroupChat,
@@ -128,6 +130,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         self.fallbackWorkspaceID = fallbackWorkspaceID
         self.fallbackWorkspaceRootURL = fallbackWorkspaceRootURL
         self.builtinCapabilities = builtinCapabilities
+        self.readOnlyProject = readOnlyProject
         self.executionPresentation = executionPresentation
         self.fallbackToSelectedOptions = fallbackToSelectedOptions
         self.invokeBuiltinsThroughBroker = invokeBuiltinsThroughBroker
@@ -575,6 +578,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 projectContext: projectContext,
                 fallbackWorkspaceID: fallbackWorkspaceID,
                 fallbackWorkspaceRootURL: fallbackWorkspaceRootURL,
+                readOnlyProject: readOnlyProject,
                 executionPresentation: executionPresentation
             )
             guard let first = pluginProviders.first else {

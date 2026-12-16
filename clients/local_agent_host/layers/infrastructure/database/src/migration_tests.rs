@@ -7,6 +7,39 @@ use std::str::FromStr;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn version_sixty_preserves_existing_graph_bindings_and_allows_additional_revisions() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let mut connection = storage.pool.acquire().await.unwrap();
+    for statement in [
+        "DELETE FROM client_schema_migrations WHERE version = 60",
+        "DROP INDEX local_requirement_plans_confirmed_scope",
+        "DROP TABLE local_plan_execution_bindings",
+        "CREATE TABLE local_plan_execution_bindings (\
+           graph_id TEXT PRIMARY KEY NOT NULL, owner_user_id TEXT NOT NULL,\
+           source_run_id TEXT NOT NULL, plan_id TEXT NOT NULL, revision INTEGER NOT NULL,\
+           confirmed_at_unix_ms INTEGER NOT NULL, markdown_sha256 TEXT NOT NULL,\
+           created_at_unix_ms INTEGER NOT NULL)",
+        "INSERT INTO local_plan_execution_bindings VALUES('graph','owner','run','plan',1,100,'old-hash',200)",
+    ] {
+        sqlx::query(statement).execute(&mut *connection).await.unwrap();
+    }
+    drop(connection);
+
+    storage.migrate().await.unwrap();
+
+    sqlx::query("INSERT INTO local_plan_execution_bindings VALUES('graph','owner','run','plan',2,300,'new-hash',400)")
+        .execute(&storage.pool).await.unwrap();
+    let bindings: Vec<(String, String, i64, i64, String, i64)> = sqlx::query_as(
+        "SELECT owner_user_id, source_run_id, revision, confirmed_at_unix_ms, markdown_sha256, created_at_unix_ms \
+         FROM local_plan_execution_bindings WHERE graph_id = 'graph' ORDER BY revision",
+    ).fetch_all(&storage.pool).await.unwrap();
+    assert_eq!(bindings, vec![
+        ("owner".into(), "run".into(), 1, 100, "old-hash".into(), 200),
+        ("owner".into(), "run".into(), 2, 300, "new-hash".into(), 400),
+    ]);
+}
+
+#[tokio::test]
 async fn version_fifty_four_backfills_one_cas_workflow_head_per_scope() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut connection = storage.pool.acquire().await.unwrap();

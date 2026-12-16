@@ -5,7 +5,7 @@ use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle,
     tool_store_record::decode_invocation, ClientStorageError, SqliteClientStorage, SqliteResultExt,
 };
-use chatos_local_agent_protocol::LocalAgentToolStatus;
+use chatos_local_agent_protocol::{completed_task_acceptance_report, LocalAgentToolStatus};
 use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection};
 use std::io;
@@ -108,7 +108,7 @@ pub(super) async fn recover_expired_on(
             .await
             .db()?;
             if updated.rows_affected() == 1 {
-                reconcile_needs_review_run(connection, &run_id, now_unix_ms).await?;
+                reconcile_terminal_run(connection, &run_id, now_unix_ms).await?;
             }
             "tool_claim_expired_needs_review"
         } else {
@@ -151,7 +151,7 @@ pub(super) async fn advance_saved_tool_outcome(
     Ok(())
 }
 
-async fn reconcile_needs_review_run(
+async fn reconcile_terminal_run(
     connection: &mut SqliteConnection,
     run_id: &str,
     now_unix_ms: i64,
@@ -194,7 +194,7 @@ pub(super) async fn advance_run_after_tool(
         .await
         .db()?;
         if updated.rows_affected() == 1 {
-            reconcile_needs_review_run(connection, run_id, now_unix_ms).await?;
+            reconcile_terminal_run(connection, run_id, now_unix_ms).await?;
         }
         return Ok(());
     }
@@ -407,6 +407,41 @@ pub(super) async fn advance_run_after_tool(
         return Ok(());
     }
     let continuation = tool_batch_continuation(connection, run_id, batch_id).await?;
+    let reported = if completed_task_acceptance_report(Some(&continuation)).is_some() {
+        task_lifecycle::reported_task_outcome(connection, run_id).await?
+    } else {
+        None
+    };
+    if let Some((report, content)) = reported
+        .as_ref()
+        .and_then(|report| Some((&report.report, report.final_response.as_deref()?)))
+        .filter(|(_, content)| !content.trim().is_empty())
+    {
+        let output = json!({"content": content, "task_acceptance": report});
+        let updated = sqlx::query(
+            "UPDATE local_agent_runs SET status = 'succeeded', version = version + 1,
+             pending_tool_batch_json = NULL, continuation_input_json = NULL,
+             terminal_outcome_json = ?, updated_at_unix_ms = ?
+             WHERE run_id = ? AND status = 'waiting_tool_result'
+               AND owner_entity_type = 'task' AND profile_key = 'task_execution'",
+        )
+        .bind(serde_json::to_string(&output)?)
+        .bind(now_unix_ms)
+        .bind(run_id)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        if updated.rows_affected() == 1 {
+            SqliteClientStorage::insert_event(
+                connection, event_id, run_id, "run_succeeded",
+                &json!({"status": "succeeded", "batch_id": batch_id, "source": "task_outcome_report"}),
+                now_unix_ms,
+            )
+            .await?;
+            reconcile_terminal_run(connection, run_id, now_unix_ms).await?;
+            return Ok(());
+        }
+    }
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
          pending_tool_batch_json = NULL, continuation_input_json = ?, updated_at_unix_ms = ? \
@@ -464,6 +499,17 @@ fn tool_batch_event_payload(continuation: &Value) -> Value {
             if let Some(result) = record.get("result").filter(|value| !value.is_null()) {
                 if let Ok(size) = json_encoded_size(result) {
                     summary.insert("result_size_bytes".to_string(), json!(size));
+                }
+                if tool_name == "process_wait"
+                    && record.get("execution_route").and_then(Value::as_str) == Some("platform")
+                    && record.get("status").and_then(Value::as_str) == Some("succeeded")
+                    && result.get("busy").and_then(Value::as_bool) == Some(true)
+                {
+                    if let Some(reason @ ("checkpoint" | "inspection_requested")) =
+                        result.get("wait_status").and_then(Value::as_str)
+                    {
+                        summary.insert("terminal_inspection".to_string(), json!(reason));
+                    }
                 }
             }
             Some(Value::Object(summary))
@@ -532,6 +578,15 @@ mod event_payload_tests {
                     "arguments": {"operation": "append", "content": "checked tests"},
                     "status": "succeeded",
                     "result": {"ok": true}
+                },
+                {
+                    "invocation_id": "invocation-3",
+                    "call_id": "call-3",
+                    "tool_name": "process_wait",
+                    "execution_route": "platform",
+                    "status": "succeeded",
+                    "arguments": {"terminal_id": "terminal-1"},
+                    "result": {"wait_status":"checkpoint", "busy":true, "output":"keep out of events"}
                 }
             ]
         }));
@@ -540,5 +595,8 @@ mod event_payload_tests {
         assert!(invocations[0].get("arguments").is_none());
         assert_eq!(invocations[0]["result_size_bytes"], 26);
         assert_eq!(invocations[1]["arguments"]["operation"], "append");
+        assert_eq!(invocations[2]["terminal_inspection"], "checkpoint");
+        assert!(invocations[2].get("result").is_none());
+        assert!(invocations[2].get("arguments").is_none());
     }
 }

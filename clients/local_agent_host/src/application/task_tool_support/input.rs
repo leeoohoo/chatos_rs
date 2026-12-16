@@ -144,7 +144,6 @@ pub(in crate::application) fn validate_nonempty_text(
 pub(in crate::application) fn validated_builtin_kinds(
     requires_execution: bool,
     requested: Vec<String>,
-    requires_git_evidence: bool,
 ) -> Result<Vec<String>, String> {
     let allowed = TASK_BUILTIN_KIND_VALUES.into_iter().collect::<HashSet<_>>();
     let mut seen = HashSet::new();
@@ -166,7 +165,7 @@ pub(in crate::application) fn validated_builtin_kinds(
             "execution-only builtin capabilities require requires_execution=true".to_string(),
         );
     }
-    if (requires_git_evidence || seen.contains("CodeMaintainerWrite"))
+    if seen.contains("CodeMaintainerWrite")
         && seen.insert("CodeMaintainerRead".to_string())
     {
         kinds.push("CodeMaintainerRead".to_string());

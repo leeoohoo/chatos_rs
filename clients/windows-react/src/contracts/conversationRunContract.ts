@@ -66,7 +66,7 @@ export const conversationHistoryPageSchema = z.object({
   turns: z.array(turnSchema),
   messages: z.array(messageSchema),
   attachments: z.array(attachmentSchema),
-  next_before_cursor: z.string().min(1).nullable(),
+  next_before_cursor: z.string().min(1).nullable().default(null),
 });
 
 export const conversationHistoryResponseSchema = successEnvelope(
@@ -90,6 +90,8 @@ const taskSchema = z.object({
   input: z.unknown(),
   status: z.enum(["pending", "ready", "running", "succeeded", "failed", "cancelled", "blocked"]),
   active_run_id: z.string().min(1).nullable(),
+  terminal_run_id: z.string().min(1).nullish(),
+  terminal_run_status: z.string().min(1).nullish(),
   version: z.number().int().positive(),
   created_at_unix_ms: z.number().int().nonnegative(),
   updated_at_unix_ms: z.number().int().nonnegative(),
@@ -105,6 +107,15 @@ export const messageTaskGraphSchema = z.object({
       nodes: z.array(
         z.object({
           task: taskSchema,
+          latest_run: z.object({
+            run_id: z.string().min(1),
+            owner_entity_id: z.string().min(1),
+            status: z.string().min(1),
+            terminal_outcome: z.unknown().optional(),
+            next_attempt_at_unix_ms: z.number().int().nonnegative().nullish(),
+            created_at_unix_ms: z.number().int().nonnegative(),
+            updated_at_unix_ms: z.number().int().nonnegative(),
+          }).nullish(),
           depth: z.number().int().nonnegative(),
           is_root: z.boolean(),
           is_current_message: z.boolean(),

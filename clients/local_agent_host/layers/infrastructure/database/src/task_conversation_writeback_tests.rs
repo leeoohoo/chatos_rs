@@ -256,22 +256,8 @@ fn blocked_delivery_summary_never_falls_back_to_unknown() {
     assert!(!summary.contains("unknown"));
 }
 
-#[test]
-fn progress_delivery_without_synthesis_includes_all_full_reports_in_one_text() {
-    let first = format!("# 第一份\n{}\nFIRST_REPORT_END", "财务依据\n".repeat(2000));
-    let second = "# 第二份\n完整独立结论\nSECOND_REPORT_END";
-    let text = super::graph_delivery_text(
-        LocalTaskGraphStatus::Succeeded,
-        &[
-            json!({"title": "流程", "status": "succeeded", "summary": "简述", "delivery": first}),
-            json!({"title": "权限", "status": "succeeded", "summary": "简述", "delivery": second}),
-        ],
-        false,
-    );
-    assert!(text.contains("全部 2 个任务均已完成"));
-    assert!(text.contains(&first));
-    assert!(text.contains(second));
-}
+#[path = "tests/incremental_writeback_tests.rs"]
+mod incremental_writeback_tests;
 
 #[tokio::test]
 async fn progress_summary_four_tasks_start_on_claim_update_in_place_and_deliver_full_synthesis() {
@@ -392,7 +378,7 @@ async fn progress_summary_four_tasks_start_on_claim_update_in_place_and_deliver_
                 tool_batch: None,
                 checkpoint: None,
                 clear_continuation_input: true,
-                terminal_outcome: Some(json!({"content": "内部流程报告，不应刷到进度消息"})),
+                terminal_outcome: Some(json!({"content": "流程审查完整报告"})),
                 event_id: "finish-progress-a-event".to_string(),
                 event_type: "run_succeeded".to_string(),
                 event_payload: json!({}),
@@ -408,7 +394,7 @@ async fn progress_summary_four_tasks_start_on_claim_update_in_place_and_deliver_
         .unwrap();
     assert_eq!(finished.messages.len(), 2);
     assert_eq!(finished.messages[1].message_id, card_id);
-    assert_eq!(finished.messages[1].content, json!("已完成：流程审查"));
+    assert_eq!(finished.messages[1].content, json!("流程审查完整报告"));
     assert_eq!(
         finished.messages[1].metadata["task_runner_async"]["started_at_unix_ms"],
         5_001
@@ -461,18 +447,11 @@ async fn progress_summary_four_tasks_start_on_claim_update_in_place_and_deliver_
         .unwrap()
         .unwrap();
     assert_eq!(completed.messages.len(), 6); // User + 4 progress messages + one full delivery.
-    assert_eq!(completed.messages[5].content["delivery_text"], report);
+    assert_eq!(completed.messages[4].content, report);
     assert_eq!(
         completed.messages[5].content["notification_policy"],
         "progress_summary"
     );
-    assert!(completed.messages[1..5].iter().all(|message| message
-        .content
-        .as_str()
-        .unwrap()
-        .chars()
-        .count()
-        < 80));
     let mut connection = storage.pool.acquire().await.unwrap();
     assert!(
         !super::write_back_graph(&mut connection, "graph-progress", 9_000)
@@ -509,6 +488,16 @@ fn full_delivery_preserves_markdown_code_and_safe_error_discussion_without_runti
     assert!(detail.ends_with("结论保留"));
     assert!(!detail.contains("secret"));
     assert!(!detail.contains("hidden"));
+}
+
+#[test]
+fn completed_result_detail_uses_the_report_without_keyword_filtering() {
+    let report = "## 验证结果\n\n第一项通过。\n第二项通过。\n第三项通过。\n`cargo test` 通过。\n`git diff` 确认更新了 `src/task.rs`。";
+    let outcome = json!({"content": report});
+    let (_, detail) = super::user_visible_callback_detail(
+        "检查任务", "task.completed", Some(&outcome), false,
+    ).unwrap();
+    assert_eq!(detail, report);
 }
 
 #[tokio::test]
@@ -582,7 +571,10 @@ async fn progress_summary_failed_synthesis_falls_back_then_retry_delivers_new_ge
         .unwrap();
     let text = delivery.content["delivery_text"].as_str().unwrap();
     assert!(text.contains("partial results: 1 succeeded, 1 failed, and 1 blocked"));
-    assert!(text.contains("FULL_REPORT_END"));
+    assert!(failed.messages.iter().any(|message| {
+        message.metadata["task_runner_async"]["run_id"] == "retry-run-a"
+            && message.content.as_str() == Some(available.as_str())
+    }));
     assert!(!text.contains("real-secret"));
     assert!(failed.messages.iter().any(|message| message
         .content
@@ -607,6 +599,7 @@ async fn progress_summary_failed_synthesis_falls_back_then_retry_delivers_new_ge
             "retry-b",
             graph.tasks[1].version,
             Some("Required input supplied."),
+            None,
             7_000,
         )
         .await
@@ -618,6 +611,8 @@ async fn progress_summary_failed_synthesis_falls_back_then_retry_delivers_new_ge
         8_000,
     )
     .await;
+    sqlx::query("UPDATE local_agent_runs SET updated_at_unix_ms = 50000 WHERE run_id = 'retry-run-b'")
+        .execute(&storage.pool).await.unwrap();
     finish_task_run_with_outcome(
         &storage,
         "retry-run-final",
@@ -636,10 +631,10 @@ async fn progress_summary_failed_synthesis_falls_back_then_retry_delivers_new_ge
         .iter()
         .find(|message| message.message_id == "task-graph:graph-progress-retry:2")
         .unwrap();
-    assert_eq!(
-        delivery.content["delivery_text"],
-        "# Complete synthesis\nAll evidence reviewed."
-    );
+    assert!(recovered.messages.iter().any(|message|
+        message.metadata["task_runner_async"]["run_id"] == "retry-run-final"
+            && message.content == "# Complete synthesis\nAll evidence reviewed."));
+    assert_eq!(delivery.content["tasks"][1]["run_id"], "retry-run-b-second");
     let run_cards = recovered
         .messages
         .iter()
@@ -746,7 +741,7 @@ async fn progress_summary_cancelled_queued_graph_does_not_invent_start_callbacks
 }
 
 #[test]
-fn callback_detail_hides_runtime_secrets_ids_and_transient_errors() {
+fn callback_detail_hides_runtime_secrets_but_keeps_error_facts() {
     assert_eq!(
         super::sanitize_visible_detail(
             "authorization: Bearer secret-token\nreasoning: private",
@@ -784,7 +779,7 @@ fn callback_detail_hides_runtime_secrets_ids_and_transient_errors() {
             Some(&json!({"error": "upstream returned status 503"})),
             true,
         ),
-        "I couldn't complete this.\n\nThe service is temporarily unavailable. Please try again later."
+        "I couldn't complete this.\n\nupstream returned status 503"
     );
     assert_eq!(
         super::callback_content(
@@ -794,7 +789,7 @@ fn callback_detail_hides_runtime_secrets_ids_and_transient_errors() {
             Some(&json!({"error": "upstream connect error after 3 retries"})),
             true,
         ),
-        "I couldn't complete this.\n\nThe model connection ended before processing started and did not recover after automatic retries."
+        "I couldn't complete this.\n\nupstream connect error after 3 retries"
     );
     assert_eq!(
         super::callback_content(
@@ -804,7 +799,7 @@ fn callback_detail_hides_runtime_secrets_ids_and_transient_errors() {
             Some(&json!({"error": "task_runner_run_phase failed"})),
             true,
         ),
-        "I can't continue yet.\n\nThe task could not start. Please try again later."
+        "I can't continue yet.\n\ntask_runner_run_phase failed"
     );
 }
 
@@ -1112,11 +1107,20 @@ async fn complete_main_chat_run(
         .await
         .unwrap()
         .expect("claim Main Chat");
+    finish_main_chat_run(storage, claim, 2_200).await;
+}
+
+async fn finish_main_chat_run(
+    storage: &SqliteClientStorage,
+    claim: chatos_local_agent_protocol::LocalAgentRunClaim,
+    now: i64,
+) {
+    let run_id = claim.run.run_id;
     storage
         .apply_transition(
-            &command(&format!("finish-{}", turn.run_id)),
+            &command(&format!("finish-{run_id}")),
             &RunTransition {
-                run_id: turn.run_id.clone(),
+                run_id: run_id.clone(),
                 claim_token: claim.claim_token,
                 expected_version: claim.run.version,
                 expected_status: LocalAgentRunStatus::ModelRunning,
@@ -1133,10 +1137,10 @@ async fn complete_main_chat_run(
                 })),
                 clear_continuation_input: true,
                 terminal_outcome: Some(json!({"content":"Tasks started"})),
-                event_id: format!("finish-event-{}", turn.run_id),
+                event_id: format!("finish-event-{run_id}"),
                 event_type: "run_succeeded".into(),
                 event_payload: json!({"status":"succeeded"}),
-                occurred_at_unix_ms: 2_200,
+                occurred_at_unix_ms: now,
             },
         )
         .await
@@ -1184,7 +1188,7 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
          'wait_for_task_completion', '{}', 0, 'succeeded', ?, NULL, 3, 2200, 2300)",
     )
     .bind(&turn.run_id)
-    .bind(r#"{"status":"failed","task_id":"auto-recovery-task"}"#)
+    .bind(r#"{"accepted":true,"mode":"background"}"#)
     .execute(&storage.pool)
     .await
     .unwrap();
@@ -1282,22 +1286,13 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
         "user_action_required"
     );
     assert_eq!(user_action["retry_allowed"], false);
-    assert!(recovery["guidance"]
-        .as_str()
-        .is_some_and(|guidance| guidance.contains("task_kind=planning")));
-    assert!(recovery["guidance"]
-        .as_str()
-        .is_some_and(|guidance| guidance.contains("Requirement Survey")));
-    assert!(recovery["guidance"]
-        .as_str()
-        .is_some_and(|guidance| guidance.contains("removed optional Plugin")));
     assert_eq!(
         source.continuation_input.as_ref().unwrap()["type"],
         "tool_results"
     );
     let continuation = source.continuation_input.as_ref().unwrap();
     assert_eq!(continuation["invocations"][0]["call_id"], "call-wait");
-    assert_eq!(continuation["invocations"][0]["result"]["status"], "failed");
+    assert_eq!(continuation["invocations"][0]["result"]["mode"], "background");
     assert_eq!(continuation["guidance"][0]["role"], "system");
     assert!(continuation["guidance"][0]["message"]
         .as_str()
@@ -1395,7 +1390,77 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
 }
 
 #[tokio::test]
-async fn new_user_turn_supersedes_unclaimed_task_graph_recovery() {
+async fn blocked_write_task_finishing_before_handoff_is_returned_to_main_chat() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let turn = create_callback_conversation(&storage, "blocked-write", "Clean project artifacts")
+        .await;
+    sqlx::query("UPDATE local_agent_runs SET status = 'waiting_tool_result' WHERE run_id = ?")
+        .bind(&turn.run_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+        .bind(&turn.turn_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    let mut task = summary_task("blocked-write-task", "Clean the project artifacts");
+    task.input["tool_options"] = json!({
+        "requires_execution": true,
+        "enabled_builtin_kinds": ["TerminalController"],
+        "plugin_hints": []
+    });
+    task.input["owned_paths"] = json!(["artifacts"]);
+    storage
+        .create_task_graph(
+            &command("create-blocked-write-graph"),
+            &CreateTaskGraphCommand {
+                graph_id: "graph-blocked-write".into(),
+                owner_user_id: "user-1".into(),
+                source_entity_type: "conversation_turn".into(),
+                source_entity_id: turn.turn_id.clone(),
+                tasks: vec![task],
+                dependencies: vec![],
+            },
+            2_010,
+        )
+        .await
+        .unwrap();
+    finish_task_run_with_reported_outcome(
+        &storage,
+        "blocked-write-task-run",
+        LocalAgentRunStatus::Succeeded,
+        2_020,
+        json!({"content": "Project write blocked before any file was changed"}),
+        Some(json!({
+            "reported":true,
+            "result_status":"blocked",
+            "reason":"Project writes were denied",
+            "blocker":{"classification":"user_action_required","evidence":"Write was denied"}
+        })),
+    )
+    .await;
+    let waiting = storage.get_run(&turn.run_id).await.unwrap().unwrap();
+    assert_eq!(waiting.status, LocalAgentRunStatus::WaitingToolResult);
+    assert!(waiting.input.get("task_graph_recovery").is_none());
+
+    sqlx::query("UPDATE local_agent_runs SET status = 'queued' WHERE run_id = ?")
+        .bind(&turn.run_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    complete_main_chat_run(&storage, &turn).await;
+    let source = storage.get_run(&turn.run_id).await.unwrap().unwrap();
+    let task = &source.input["task_graph_recovery"]["tasks"][0];
+    assert_eq!(source.status, LocalAgentRunStatus::ContinuationReady);
+    assert_eq!(task["enabled_builtin_kinds"], json!(["TerminalController"]));
+    assert_eq!(task["owned_paths"], json!(["artifacts"]));
+    assert_eq!(task["blocker"]["classification"], "user_action_required");
+    assert_eq!(task["retry_allowed"], false);
+}
+
+#[tokio::test]
+async fn new_user_turn_supersedes_old_recovery_and_owns_its_retry() {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let source =
         create_callback_conversation(&storage, "recovery-priority", "Complete the work").await;
@@ -1498,6 +1563,88 @@ async fn new_user_turn_supersedes_unclaimed_task_graph_recovery() {
         .unwrap()
         .expect("claim newer user Turn");
     assert_eq!(claim.run.run_id, next.run_id);
+
+    let graph = storage
+        .get_task_graph("user-1", "graph-recovery-priority")
+        .await
+        .unwrap()
+        .unwrap();
+    let failed = &graph.tasks[0];
+    assert!(storage
+        .retry_task(
+            &command("retry-via-inactive-coordinator"),
+            "user-1",
+            &failed.task_id,
+            failed.version,
+            Some("Use the corrected method"),
+            Some(&source.run_id),
+            5_220,
+        )
+        .await
+        .is_err());
+    storage
+        .retry_task(
+            &command("retry-via-current-coordinator"),
+            "user-1",
+            &failed.task_id,
+            failed.version,
+            Some("Use the corrected method"),
+            Some(&next.run_id),
+            5_230,
+        )
+        .await
+        .expect("retry with the live Main Chat");
+    finish_main_chat_run(&storage, claim, 5_240).await;
+    finish_task_run_with_outcome(
+        &storage,
+        "recovery-priority-retry-run",
+        LocalAgentRunStatus::Failed,
+        5_300,
+        json!({"reason":"The retry returned a new failure"}),
+    )
+    .await;
+    let next_run = storage.get_run(&next.run_id).await.unwrap().unwrap();
+    assert_eq!(next_run.status, LocalAgentRunStatus::ContinuationReady);
+    assert_eq!(
+        next_run.input["task_graph_recovery"]["tasks"][0]["task_id"],
+        failed.task_id
+    );
+    assert_eq!(
+        storage.get_run(&source.run_id).await.unwrap().unwrap().status,
+        LocalAgentRunStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn upgrading_a_queued_graph_recovery_keeps_the_original_turn_closed() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let turn = create_callback_conversation(&storage, "retire-legacy-recovery", "Inspect").await;
+    sqlx::query("UPDATE local_conversation_turns SET status = 'succeeded' WHERE turn_id = ?")
+        .bind(&turn.turn_id)
+        .execute(&storage.pool).await.unwrap();
+    let old_recovery = json!({"type": "task_graph_recovery", "graph_id": "previous"});
+    sqlx::query("UPDATE local_agent_runs SET status = 'continuation_ready',
+        input_json = json_set(input_json, '$.task_graph_recovery', json(?)),
+        continuation_input_json = ?, terminal_outcome_json = ? WHERE run_id = ?")
+        .bind(old_recovery.to_string())
+        .bind(old_recovery.to_string())
+        .bind(json!({"content": "Original reply"}).to_string())
+        .bind(&turn.run_id)
+        .execute(&storage.pool).await.unwrap();
+    sqlx::query("DELETE FROM client_schema_migrations WHERE version >= 59")
+        .execute(&storage.pool).await.unwrap();
+
+    storage.migrate().await.unwrap();
+
+    let run = storage.get_run(&turn.run_id).await.unwrap().unwrap();
+    assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
+    assert_eq!(run.terminal_outcome.unwrap()["content"], "Original reply");
+    assert!(run.input.get("task_graph_recovery").is_none());
+    assert!(run.continuation_input.is_none());
+    assert!(storage.claim_next_run(
+        &command("claim-after-legacy-recovery-upgrade"), "user-1", "worker",
+        "claim", 6_000, 8_000, "claim-legacy"
+    ).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1870,6 +2017,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
             "legacy-callback-task",
             graph.tasks[0].version,
             None,
+            None,
             7_000,
         )
         .await
@@ -2228,6 +2376,7 @@ async fn task_runs_write_back_original_task_callback_protocol() {
             "user-1",
             "task-1",
             failed_version,
+            None,
             None,
             6_000,
         )
@@ -2592,7 +2741,7 @@ async fn late_replacement_link_retracts_the_internal_cancellation_callback() {
 }
 
 #[tokio::test]
-async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
+async fn multi_task_graph_writes_each_delivery_then_a_status_summary() {
     let storage = SqliteClientStorage::connect_memory()
         .await
         .expect("storage");
@@ -2705,7 +2854,8 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
         .await
         .expect("load interim Conversation")
         .expect("interim Conversation");
-    assert_eq!(interim.messages.len(), 1);
+    assert_eq!(interim.messages.len(), 2);
+    assert_eq!(interim.messages[1].content, "Result from summary-run-a");
 
     finish_task_run(
         &storage,
@@ -2719,8 +2869,9 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
         .await
         .expect("load completed Conversation")
         .expect("completed Conversation");
-    assert_eq!(completed.messages.len(), 2);
-    let summary = &completed.messages[1];
+    assert_eq!(completed.messages.len(), 4);
+    assert_eq!(completed.messages[2].content, "Result from summary-run-b");
+    let summary = &completed.messages[3];
     assert_eq!(summary.message_id, "task-graph:graph-summary:1");
     assert_eq!(summary.metadata["kind"], "task_graph_terminal");
     assert_eq!(summary.metadata["notification_policy"], "graph_summary");
@@ -2732,12 +2883,6 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
     assert!(summary_text.contains("Result from summary-run-a"));
     assert!(summary_text.contains("Result from summary-run-b"));
     assert!(!summary_text.contains("internal reasoning"));
-    let delivery = summary.content["delivery_text"]
-        .as_str()
-        .expect("graph delivery");
-    assert!(delivery.contains("Result from summary-run-a"));
-    assert!(delivery.contains("Result from summary-run-b"));
-
     let writebacks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_task_graph_writebacks WHERE graph_id = 'graph-summary'",
     )
@@ -2778,7 +2923,7 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
             .iter()
             .filter(|event| event.event_type == "task_callback_written_back")
             .count(),
-        0
+        2
     );
     assert_eq!(
         events
@@ -2822,29 +2967,19 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
         .await
         .expect("load milestone Conversation")
         .expect("milestone Conversation");
-    assert_eq!(milestone_conversation.messages.len(), 4);
-    assert_eq!(
-        milestone_conversation.messages[2].metadata["task_runner_async"]["event"],
-        "task.completed"
-    );
-    assert_eq!(
-        milestone_conversation.messages[3].metadata["notification_policy"],
-        "milestones"
-    );
-    let graph = &milestone_conversation.messages[3].content;
-    assert!(graph["delivery_text"]
-        .as_str()
-        .unwrap()
-        .contains("Result from quiet-run"));
-    assert!(graph["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|task| { task["task_id"] == "milestone-task" && task["delivery"].is_null() }));
-    assert!(milestone_conversation
-        .messages
-        .iter()
-        .all(|message| !message.message_id.contains("quiet-task")));
+    assert_eq!(milestone_conversation.messages.len(), 7);
+    let milestone_delivery = milestone_conversation.messages.iter()
+        .find(|message| message.metadata["task_runner_async"]["run_id"] == "milestone-run")
+        .expect("milestone delivery");
+    assert_eq!(milestone_delivery.metadata["task_runner_async"]["event"], "task.completed");
+    let quiet_delivery = milestone_conversation.messages.iter()
+        .find(|message| message.metadata["task_runner_async"]["run_id"] == "quiet-run")
+        .expect("quiet Task still delivers its final response");
+    assert_eq!(quiet_delivery.content, "Result from quiet-run");
+    let summary = milestone_conversation.messages.last().unwrap();
+    assert_eq!(summary.metadata["notification_policy"], "milestones");
+    assert!(summary.content["tasks"].as_array().unwrap().iter()
+        .all(|task| task["delivery"].is_null()));
     let events = storage
         .list_events(0, 200, None)
         .await
@@ -2854,7 +2989,7 @@ async fn multi_task_graph_defaults_to_one_sanitized_terminal_summary() {
             .iter()
             .filter(|event| event.event_type == "task_callback_written_back")
             .count(),
-        2
+        5
     );
     assert_eq!(
         events
@@ -2929,8 +3064,8 @@ async fn failed_branch_reports_partial_success_and_blocked_dependents_then_retry
         .await
         .expect("load partial Conversation")
         .expect("partial Conversation");
-    assert_eq!(conversation.messages.len(), 2);
-    let summary = &conversation.messages[1];
+    assert_eq!(conversation.messages.len(), 4);
+    let summary = &conversation.messages[3];
     assert_eq!(summary.message_id, "task-graph:graph-partial-summary:1");
     let text = summary.content["summary"].as_str().expect("summary text");
     assert!(text
@@ -2951,6 +3086,7 @@ async fn failed_branch_reports_partial_success_and_blocked_dependents_then_retry
             "partial-b-failure",
             failed_version,
             Some("Retry the required foundation."),
+            None,
             7_000,
         )
         .await
@@ -2975,15 +3111,10 @@ async fn failed_branch_reports_partial_success_and_blocked_dependents_then_retry
         .await
         .expect("load recovered Conversation")
         .expect("recovered Conversation");
-    assert_eq!(recovered.messages.len(), 3);
-    assert_eq!(
-        recovered.messages[2].message_id,
-        "task-graph:graph-partial-summary:2"
-    );
-    assert!(recovered.messages[2].content["summary"]
-        .as_str()
-        .expect("recovered summary")
-        .contains("All 3 tasks completed successfully."));
+    let summary = recovered.messages.iter()
+        .find(|message| message.message_id == "task-graph:graph-partial-summary:2")
+        .expect("recovered summary");
+    assert!(summary.content["summary"].as_str().unwrap().contains("All 3 tasks completed successfully."));
     let writebacks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_task_graph_writebacks \
          WHERE graph_id = 'graph-partial-summary'",
@@ -3058,12 +3189,12 @@ async fn graph_summary_surfaces_active_blocker_then_writes_one_terminal_summary(
         .await
         .expect("load blocker terminal Conversation")
         .expect("blocker terminal Conversation");
-    assert_eq!(terminal.messages.len(), 3);
+    assert_eq!(terminal.messages.len(), 4);
     assert_eq!(
-        terminal.messages[2].message_id,
+        terminal.messages[3].message_id,
         "task-graph:graph-active-blocker:1"
     );
-    assert!(terminal.messages[2].content["summary"]
+    assert!(terminal.messages[3].content["summary"]
         .as_str()
         .expect("blocker summary")
         .contains("1 succeeded, 0 failed, and 1 blocked"));

@@ -78,8 +78,7 @@ enum RuntimeConfiguration {
             isolatedProjectTerminals = false
         } else if let bundled = Bundle.main.url(forAuxiliaryExecutable: "chatos_local_agent_host") {
             executable = bundled
-            // The bundled native executor denies terminal writes to the source project
-            // and refuses execution if an isolated workspace cannot be prepared.
+            // The bundled executor denies writes from read-only terminals to the source project.
             isolatedProjectTerminals = FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
         } else {
             return nil

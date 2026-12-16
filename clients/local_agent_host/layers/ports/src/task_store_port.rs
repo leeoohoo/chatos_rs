@@ -134,6 +134,7 @@ pub trait LocalAgentTaskStore: Send + Sync {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 
+    #[allow(clippy::too_many_arguments)]
     async fn retry_task(
         &self,
         command: &IdempotentCommand,
@@ -141,6 +142,7 @@ pub trait LocalAgentTaskStore: Send + Sync {
         task_id: &str,
         expected_version: u64,
         retry_instruction: Option<&str>,
+        coordinator_run_id: Option<&str>,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 

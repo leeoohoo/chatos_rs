@@ -126,6 +126,7 @@ extension NativeLocalConnectorService {
         projectContext: LocalConnectorPluginApplicationContext,
         fallbackWorkspaceID: String? = nil,
         fallbackWorkspaceRootURL: URL? = nil,
+        readOnlyProject: Bool = false,
         executionPresentation: NativeAgentPluginExecutionPresentation = .agentGroupChat
     ) async throws -> [NativeAgentPluginToolProvider] {
         guard state.user?.id == ownerUserID,
@@ -180,7 +181,11 @@ extension NativeLocalConnectorService {
                 relativeSkillDirectories: manifest.skills.map(\.path)
             )
             let skillSession = PluginToolSkillSession(snapshot: skillSnapshot)
-            let permissionSnapshot = Set(manifest.permissions.map(\.permission))
+            var permissionSnapshot = Set(manifest.permissions.map(\.permission))
+            if readOnlyProject, permissionSnapshot.remove("workspace.write") != nil {
+                // Workspace write already implies read access in the process sandbox.
+                permissionSnapshot.insert("workspace.read")
+            }
             let componentKey = plugin.componentKey
             if isSkillsOnly {
                 let adapterSessionID = "agent-skills-" + UUID().uuidString.lowercased()
@@ -228,7 +233,8 @@ extension NativeLocalConnectorService {
                     projectID: projectContext.projectID,
                     projectName: projectContext.projectName,
                     permissionSnapshot: permissionSnapshot,
-                    runtimeRootURL: pluginRuntimeRootURL
+                    runtimeRootURL: pluginRuntimeRootURL,
+                    readOnlyProject: readOnlyProject
                 )
                 let client = NativePluginStdioClient(launch: launch)
                 let reservesBrowserProcessLease = componentKey

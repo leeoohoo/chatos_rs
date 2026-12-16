@@ -3,25 +3,7 @@
 
 use serde_json::Value;
 
-#[cfg(test)]
-pub(super) fn callback_content(
-    _title: &str,
-    objective: &str,
-    event: &str,
-    terminal_outcome: Option<&Value>,
-    english: bool,
-) -> String {
-    callback_content_with_status(
-        _title,
-        objective,
-        event,
-        terminal_outcome,
-        english,
-        "failed",
-    )
-}
-
-pub(super) fn callback_content_with_status(
+pub fn callback_content_with_status(
     _title: &str,
     objective: &str,
     event: &str,
@@ -75,7 +57,7 @@ pub(super) fn callback_content_with_status(
     format!("{headline}\n\n{detail}")
 }
 
-pub(super) fn user_visible_callback_detail(
+pub fn user_visible_callback_detail(
     objective: &str,
     event: &str,
     terminal_outcome: Option<&Value>,
@@ -83,29 +65,28 @@ pub(super) fn user_visible_callback_detail(
 ) -> Option<(&'static str, String)> {
     if event == "task.completed" {
         return terminal_outcome
-            .and_then(visible_detail_with_source)
-            .and_then(|(source, detail)| {
-                let detail = sanitize_visible_detail(&detail, english)?;
-                summarize_completion_detail(&detail, english).map(|summary| (source, summary))
-            })
+            .and_then(|outcome| full_delivery_detail(outcome, english))
+            .map(|detail| ("delivery", detail))
             .or_else(|| {
-                summarize_completion_detail(objective, english)
-                    .map(|summary| ("task_objective", summary))
+                sanitize_visible_detail(objective, english).map(|detail| ("task_objective", detail))
             })
             .or_else(|| Some(("completion_receipt", completion_receipt(english))));
     }
     if matches!(event, "task.run.started" | "task.cancelled") {
         return None;
     }
+    if terminal_outcome
+        .and_then(|value| value.get("reason_code"))
+        .and_then(Value::as_str)
+        == Some("execution_interrupted")
+        && !english
+    {
+        return Some(("error", "任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。".into()));
+    }
     terminal_outcome
         .and_then(visible_detail_with_source)
         .and_then(|(source, detail)| {
-            let detail = if matches!(event, "task.failed" | "task.blocked") {
-                sanitize_failure_detail(&detail, english)
-            } else {
-                sanitize_visible_detail(&detail, english)
-            };
-            detail.map(|detail| (source, detail))
+            sanitize_visible_detail(&detail, english).map(|detail| (source, detail))
         })
 }
 
@@ -151,7 +132,7 @@ fn visible_detail_with_source(value: &Value) -> Option<(&'static str, String)> {
 
 // Deliver only the model's user-facing output, never the whole outcome/checkpoint.
 // Unlike a lifecycle preview this retains Markdown, code and the complete report.
-pub(super) fn full_delivery_detail(value: &Value, english: bool) -> Option<String> {
+pub fn full_delivery_detail(value: &Value, english: bool) -> Option<String> {
     let object = value.as_object()?;
     let detail = ["report", "content", "answer", "text", "output"]
         .iter()
@@ -191,7 +172,7 @@ pub(super) fn full_delivery_detail(value: &Value, english: bool) -> Option<Strin
     (!detail.is_empty()).then(|| detail.to_string())
 }
 
-pub(super) fn progress_callback_content_with_status(
+pub fn progress_callback_content_with_status(
     title: &str,
     event: &str,
     english: bool,
@@ -228,50 +209,7 @@ pub(super) fn progress_callback_content_with_status(
     }
 }
 
-pub(super) fn sanitize_visible_detail(value: &str, english: bool) -> Option<String> {
-    sanitize_visible_text(value, english)
-}
-
-// Error classification is intentionally separate from ordinary result sanitization.
-// Successful reports routinely discuss HTTP 5xx responses, timeouts, unavailable
-// dependencies, or platform failures that were diagnosed and fixed. Treating those
-// words as the Run's own failure discards the completed report and replaces it with a
-// misleading retry message. The authoritative Task event decides whether this
-// classifier may run; the report text itself never changes a successful event.
-fn sanitize_failure_detail(value: &str, english: bool) -> Option<String> {
-    if value == "Execution was interrupted and the result of the current step could not be confirmed. Review the execution record before retrying to avoid repeating an operation." {
-        return Some(if english {
-            value.to_string()
-        } else {
-            "任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。".to_string()
-        });
-    }
-    let lower = value.to_ascii_lowercase();
-    if upstream_connection_interrupted(&lower) {
-        let retry_count = callback_retry_count(value);
-        return Some(match (english, retry_count) {
-            (true, Some(count)) => format!(
-                "The model connection ended before processing started and did not recover after {count} automatic retries."
-            ),
-            (true, None) => "The model connection ended before processing started and did not recover after automatic retries.".to_string(),
-            (false, Some(count)) => format!("模型连接在开始处理前中断，已自动重试 {count} 次仍未恢复。"),
-            (false, None) => "模型连接在开始处理前中断，自动重试后仍未恢复。".to_string(),
-        });
-    }
-    if transient_service_error(&lower) {
-        return Some(if english {
-            "The service is temporarily unavailable. Please try again later.".to_string()
-        } else {
-            "服务暂时不可用，请稍后重试。".to_string()
-        });
-    }
-    if internal_platform_error(&lower) {
-        return Some(if english {
-            "The task could not start. Please try again later.".to_string()
-        } else {
-            "任务暂时无法启动，请稍后重试。".to_string()
-        });
-    }
+pub fn sanitize_visible_detail(value: &str, english: bool) -> Option<String> {
     sanitize_visible_text(value, english)
 }
 
@@ -317,70 +255,6 @@ fn sanitize_visible_text(value: &str, english: bool) -> Option<String> {
     }
     let detail = lines.join("\n");
     (!detail.is_empty()).then_some(detail)
-}
-
-fn upstream_connection_interrupted(lower: &str) -> bool {
-    [
-        "connection closed before message completed",
-        "disconnect/reset before headers",
-        "upstream connect error",
-        "connection reset by peer",
-        "peer closed connection",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-}
-
-fn callback_retry_count(value: &str) -> Option<usize> {
-    let lower = value.to_ascii_lowercase();
-    for marker in ["已重试", "retried"] {
-        let Some(after) = lower.split(marker).nth(1) else {
-            continue;
-        };
-        if let Some(count) = after
-            .split(|character: char| !character.is_ascii_digit())
-            .find(|part| !part.is_empty())
-            .and_then(|part| part.parse().ok())
-        {
-            return Some(count);
-        }
-    }
-    None
-}
-
-fn transient_service_error(lower: &str) -> bool {
-    let has_server_status = lower.split_whitespace().any(|part| {
-        part.len() == 3 && part.starts_with('5') && part.chars().all(|ch| ch.is_ascii_digit())
-    });
-    has_server_status
-        || [
-            "failed to fetch",
-            "error sending request for url",
-            "connection refused",
-            "connection reset",
-            "network is unreachable",
-            "service unavailable",
-            "bad gateway",
-            "gateway timeout",
-            "timed out",
-            "timeout",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
-fn internal_platform_error(lower: &str) -> bool {
-    [
-        "task_runner_run_phase failed",
-        "resolve published prompt",
-        "agent_prompt_",
-        "plugin management request",
-        "worker claim expired",
-        "internal api secret",
-        "internal api token",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
 }
 
 fn callback_detail_line_is_internal(line: &str) -> bool {
@@ -546,104 +420,7 @@ fn normalize_detail_spacing(value: &str) -> String {
     normalized.trim().to_string()
 }
 
-fn summarize_completion_detail(value: &str, english: bool) -> Option<String> {
-    const MAX_LINES: usize = 3;
-    const MAX_MANAGED_ARTIFACT_LINKS: usize = 8;
-    const MAX_LINE_CHARS: usize = 180;
-    const MAX_TOTAL_CHARS: usize = 420;
-    let mut preview_lines = Vec::new();
-    let mut managed_artifact_links = Vec::new();
-    for raw_line in value.lines() {
-        let line = raw_line
-            .trim()
-            .trim_start_matches(['#', '-', '*', '+', ' '])
-            .trim_matches(['*', '_', '`'])
-            .trim();
-        if line.is_empty() || callback_summary_heading(line) || callback_summary_noise(line) {
-            continue;
-        }
-        if let Some(link) = managed_artifact_markdown_link(line) {
-            let link = link.to_string();
-            if managed_artifact_links.len() < MAX_MANAGED_ARTIFACT_LINKS
-                && !managed_artifact_links.contains(&link)
-            {
-                managed_artifact_links.push(link);
-            }
-            continue;
-        }
-        if preview_lines.len() < MAX_LINES {
-            let line = truncate_chars(line, MAX_LINE_CHARS);
-            if !preview_lines.contains(&line) {
-                preview_lines.push(line);
-            }
-        }
-    }
-    if preview_lines.is_empty() && managed_artifact_links.is_empty() {
-        return Some(completion_receipt(english));
-    }
-    if !managed_artifact_links.is_empty() {
-        // Delivery links can appear after several title/metadata lines. Scan the
-        // complete final response and put every bounded managed link first so a
-        // lifecycle preview cannot turn a successful file delivery into an
-        // unreachable filename-only receipt.
-        managed_artifact_links.extend(preview_lines);
-        return Some(managed_artifact_links.join("\n"));
-    }
-    Some(truncate_chars(&preview_lines.join("\n"), MAX_TOTAL_CHARS))
-}
-
-fn managed_artifact_markdown_link(value: &str) -> Option<&str> {
-    let destination_marker = "](chatos-plugin-artifacts/";
-    let destination_start = value.find(destination_marker)?;
-    let label_start = value[..destination_start].rfind('[')?;
-    let destination_body_start = destination_start + destination_marker.len();
-    let destination_end = destination_body_start + value[destination_body_start..].find(')')? + 1;
-    Some(&value[label_start..destination_end])
-}
-
-fn callback_summary_heading(value: &str) -> bool {
-    matches!(
-        value
-            .trim_matches([':', '：', '.', '。'])
-            .to_ascii_lowercase()
-            .as_str(),
-        "结果摘要"
-            | "摘要"
-            | "已完成"
-            | "完成情况"
-            | "验证结果"
-            | "result summary"
-            | "summary"
-            | "completed"
-            | "validation result"
-    )
-}
-
-fn callback_summary_noise(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    [
-        "任务详情",
-        "完整技术报告",
-        "task details",
-        "full technical report",
-        "cargo test",
-        "cargo check",
-        "npm test",
-        "pnpm test",
-        "git diff",
-        "target/",
-        "node_modules/",
-        "src/",
-        "crates/",
-        ".rs",
-        ".ts",
-        ".tsx",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-}
-
-pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
+pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
     let prefix = chars.by_ref().take(max_chars).collect::<String>();
     if chars.next().is_some() {
@@ -653,7 +430,7 @@ pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
 }
 
-pub(super) fn contains_cjk(value: &Value) -> bool {
+pub fn contains_cjk(value: &Value) -> bool {
     match value {
         Value::String(value) => value.chars().any(|character| {
             ('\u{3400}'..='\u{4dbf}').contains(&character)
@@ -663,4 +440,10 @@ pub(super) fn contains_cjk(value: &Value) -> bool {
         Value::Object(values) => values.values().any(contains_cjk),
         _ => false,
     }
+}
+
+pub fn callback_prefers_english(source_message: &Value, title: &str, objective: &str) -> bool {
+    !contains_cjk(source_message)
+        && !contains_cjk(&Value::String(title.to_string()))
+        && !contains_cjk(&Value::String(objective.to_string()))
 }

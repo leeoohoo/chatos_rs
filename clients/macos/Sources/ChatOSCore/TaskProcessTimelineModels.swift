@@ -34,12 +34,8 @@ public struct TaskProcessTimelineItem: Identifiable, Sendable, Equatable {
 }
 
 public enum TaskProcessTimelineBuilder {
-    public static func build(
-        processLog: String?,
-        taskStatus: String?
-    ) -> [TaskProcessTimelineItem] {
+    public static func build(processLog: String?) -> [TaskProcessTimelineItem] {
         let entries = parse(processLog)
-        let finalStatus = normalizedStatus(taskStatus) ?? "succeeded"
 
         return entries.enumerated().map { index, entry in
             TaskProcessTimelineItem(
@@ -47,7 +43,7 @@ public enum TaskProcessTimelineBuilder {
                 title: entry.title,
                 detail: entry.detail,
                 occurredAt: entry.occurredAt,
-                status: index == entries.count - 1 ? finalStatus : "succeeded"
+                status: "recorded"
             )
         }
     }
@@ -117,8 +113,4 @@ public enum TaskProcessTimelineBuilder {
         return (timestamp, title.isEmpty ? "过程记录" : title)
     }
 
-    private static func normalizedStatus(_ status: String?) -> String? {
-        let value = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return value?.isEmpty == false ? value : nil
-    }
 }

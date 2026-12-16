@@ -55,7 +55,7 @@ pub fn local_task_runtime_write_scope(
 }
 
 /// Only the scheduler may opt in after matching the stored project conversation and an executor
-/// that enforces a private workspace and denies shell writes to the source project.
+/// that denies read-only terminal writes to the source project.
 pub fn local_task_runtime_write_scope_for_executor(
     input: &Value,
     task_id: &str,

@@ -173,7 +173,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     Value::String(json!({
                         "type": "task_verification_contract",
                         "verification_contract": verification_contract,
-                        "guidance": "Verify the frozen subject_identity through the declared workflow_entry. Run every check whose declared dependencies have not failed or been skipped, even when another independent check fails. Skip only checks with failed or skipped direct dependencies and name those exact check_ids. Return every frozen check exactly once in verification_report. When require_full_rerun is true, rerun the entire declared workflow after any mutation before reporting success. Do not add project-specific checks that are absent from this contract."
+                        "guidance": "Use this task verification plan as context. Report the checks you performed, their evidence and any limits."
                     }).to_string()),
                 ));
             }
@@ -235,7 +235,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 Value::String(
                     json!({
                         "type": "task_context_compilation_contract",
-                        "guidance": "Main Chat is the context curator for every Task. Before creating work, turn each requested outcome into a requirement with a stable id, an exact source_quote from an authoritative user message, an observable interpretation, and whether it requires change. The Host binds source message identity programmatically; never supply or invent a source message id. For create_task the Host binds the supplied requirements directly. For create_tasks_with_prerequisites, prefix each expected output with its requirement markers to assign phase ownership. Leave acceptance_criteria empty unless the current user request or selected confirmed plan explicitly requires a separate acceptance check. Copy the exact bound source_quote for that check. The Host drops other checklist text. Use normal technical verification when warranted by the work; it does not require a frozen acceptance item. When retrying a narrower piece of work, preserve only requirements that apply to that scope. Put unverified roles, routes, states, and workflows in context_summary as investigation leads. Never carry a previous report's blocked status into a new Task's acceptance criteria. Keep read-only and permission limits in scope and tool instructions. Write a user-facing description for each Task when it adds useful detail, using the user’s language. Describe what the worker will do, the relevant scope and boundaries, and how the result will be delivered. Include known steps or handoffs when they clarify the work. Use a short paragraph for a simple Task and brief paragraphs or bullets for broader work. Keep it grounded in the user’s request and avoid restating the objective or acceptance criteria. A change requirement must have an implementation Task with write capability; a read-only verification Task cannot be its only owner. If the contract would add a business default, keep/delete choice, automatic/manual behavior, or data-overwrite policy absent from the user's words, clarify before dispatch; ordinary technical implementation choices do not require approval. Select only the prior facts, decisions, constraints, identifiers, paths, URLs, and verified results that the Task actually needs, then rewrite them as a self-contained context_summary. For a single Task, omit context_summary when the required fields already contain everything the worker needs. The Host derives an omitted title and execution mode. Give each Task enough context to start. When search_project_history is available, the worker can verify previous project messages or recover omitted details by keyword. Do not dump the conversation or all retained Memory. Select only necessary attachments through attachment_refs using the opaque authorized_local_ref values in available_attachments. Describe their purpose in context_summary using filenames or content. Omit attachment_refs when the Task needs no files. Never copy attachment bytes, base64, passwords, tokens, Authorization headers, or other secret values into Task arguments. If a necessary decision is still unmade, resolve that gap before dispatch. When a missing detail was already discussed in the project, tell the worker what to verify with search_project_history when available.",
+                        "guidance": "When delegating work, pass a self-contained objective, relevant facts, user requirements, and any explicitly requested checks. Use structured dependencies for phases that must wait. Select only necessary attachments using the authorized references. Include scope and a concise user-facing description when useful. Keep credentials and raw attachment data out of Task arguments.",
                         "available_attachments": attachment_catalog,
                         "attachment_catalog_scope": "recent_source_conversation_history",
                     })
@@ -260,7 +260,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         "selection": selection,
                         "required_capability": "selected_plugin",
                         "completion_basis": "task_objective_and_acceptance_criteria",
-                        "guidance": "The user explicitly selected this Plugin in the composer. Create the requested durable Task with this exact Plugin for its requested purpose. The selected Plugin is required, not exclusive: complementary Plugins may be added when they perform distinct necessary work, but they must not replace the user's selected Plugin. The Host independently freezes and validates every selected component against the request-scoped catalog. Tool selection alone does not require a persisted artifact: browser research may deliver a sourced text report, whereas a document explicitly requested in a Plugin must be created and verified there, not substituted with Notepad or an ordinary file. Express the user's actual deliverable and evidence requirements in the objective and acceptance criteria; do not invent an artifact requirement merely because a Plugin is selected. Do not ask the user for a Plugin key or version, and do not claim completion in Main Chat."
+                        "guidance": "The user selected this Plugin for the request. Use the selected capability when it applies to the requested work."
                     })),
                     Some("requirement_survey") => Some(json!({
                         "type": "user_selected_capability_contract",
@@ -301,6 +301,16 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         }
         let pending_review = claim.run.input.get("task_followup_review");
         if self.profile_key == MAIN_CHAT_PROFILE_KEY {
+            if let Some(references) = claim.run.input.get("recent_confirmed_plan_refs") {
+                capabilities.prefixed_input_items.push(message_item(
+                    "user",
+                    Value::String(json!({
+                        "type": "recent_confirmed_plan_refs",
+                        "references": references,
+                        "guidance": "When the user requests work from one of these plans, select its plan_id and revision with confirmed_plan_ref. Each Task in a batch can select its own reference."
+                    }).to_string()),
+                ));
+            }
             if let Some(binding) = claim.run.input.get("requirement_plan_binding") {
                 capabilities.prefixed_input_items.push(message_item(
                     "system",
@@ -336,13 +346,6 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     .and_then(Value::as_array)
                     .is_some_and(|items| !items.is_empty())
             });
-        let task_outcome_reported = self.profile_key == TASK_EXECUTION_PROFILE_KEY
-            && (completed_task_outcome_report(
-                claim.run.continuation_input.as_ref(),
-                &claim.run.input,
-            ) || task_acceptance_report_for_run(&claim.run).is_some_and(|report| {
-                task_acceptance_report_is_terminal(&claim.run.input, report).unwrap_or(false)
-            }));
         if async_handoff_confirmed {
             // Preserve the former server Task Runner boundary exactly: after the
             // explicit handoff succeeds, Main Chat gets one tool-free response
@@ -353,19 +356,6 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 "system",
                 Value::String(
                     json!({"type": "continued_work_accepted", "accepted": true}).to_string(),
-                ),
-            ));
-        } else if task_outcome_reported {
-            // Match the former Task Runner lifecycle hook: once the explicit
-            // outcome has been accepted, the next request is a tool-free final
-            // response. The model may explain the completed work, but it may
-            // not perform more work or revise the reported terminal status.
-            capabilities.tools.clear();
-            current_input_items.push(message_item(
-                "system",
-                Value::String(
-                    "[Task Outcome Reported]\nThe task outcome has been recorded. Tools are now disabled. Provide the final user-facing response based on the completed work and the reported outcome. Do not perform more work or revise the reported status."
-                        .to_string(),
                 ),
             ));
         }
@@ -433,7 +423,7 @@ fn refresh_task_followup_review(items: &mut Vec<Value>, review: Option<&Value>) 
         }
         let text = item["content"].as_str().unwrap_or_default();
         !text.starts_with("[Task Follow-up Review Required]\n")
-            && (waiting_for_replacement || !text.starts_with("[Task Replacement Required]\n"))
+            && !text.starts_with("[Task Replacement Required]\n")
     });
     let is_review = |item: &Value| {
         item["role"] == "system" && message_has_json_type(item, "task_followup_review")
@@ -504,13 +494,13 @@ fn task_acceptance_contract_item(input: &Value, profile_key: &str) -> Option<Val
                     "expected_outputs":input.get("expected_outputs"),
                     "acceptance_criteria":input.get("acceptance_criteria"),
                     "acceptance_criteria_grounded":input.get("acceptance_criteria_grounded"),
-                    "git_evidence":input.get("git_evidence"),
+
                     "final_response_max_chars":input.get("final_response_max_chars"),
                     "source_user_message":input.get("source_user_message"),
                     "requirements":input.get("requirements"),
                     "requirement_refs":input.get("requirement_refs"),
                     "unassigned_requirement_refs":input.get("unassigned_requirement_refs"),
-                    "guidance":"Complete the current Task's objective and expected_outputs within the user-authorized scope. The proposed handoff and context do not expand the user's requirements. Follow the frozen acceptance criteria. When the Host provides an empty checklist, perform proportional verification of the actual delivery and describe the evidence in the outcome reason without inventing any checklist entries. requirement_refs trace this phase to graph-level requirements; binding one does not require this Task to implement or verify the whole requirement, and requires_change describes the overall requirement rather than per-Task write authority. A read-only diagnosis or verification Task may share a change requirement with a write-capable fix Task; that phase split is not a contract_conflict and must not trigger Ask User about whether the already-requested fix is wanted. Before any mutation authorized by the current Task, compare each interpreted requirement with its exact source_quote. If the source materially conflicts with the current Task contract for a reason other than normal phase decomposition, stop mutation and report a contract_conflict naming the requirement_id; do not silently choose one. Unassigned requirements are explicitly outside this Task. For legacy tasks without acceptance_criteria_grounded, check any planner-inferred criterion against the user request and current evidence. If evidence shows a criterion depends on a nonexistent feature or a scope carried over from a different Task, and the user did not require it, report it as not_applicable with the observation that proves the scope error. Keep missing access, unavailable test data, and unperformed checks on actual requirements as blocked or not_verified. Host-grounded acceptance criteria, confirmed-plan Tasks, and Tasks with a verification_contract do not allow not_applicable."
+                    "guidance": "Work within the authorized scope. Use the objective, requested outputs, checks, and source conversation as context. Decide what has been delivered from actual evidence, and report any gaps or uncertainty in your final response."
                 })
                 .to_string(),
             ),

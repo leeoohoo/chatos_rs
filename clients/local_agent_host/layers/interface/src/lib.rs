@@ -30,15 +30,11 @@ mod task;
 mod task_acceptance;
 mod task_followup;
 mod task_write_scope;
+mod task_input;
+pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};
 mod tool;
 
-pub use task_acceptance::{
-    completed_task_acceptance_report, incomplete_task_acceptance_checks,
-    task_acceptance_report_for_run, task_acceptance_report_is_blocked,
-    task_acceptance_report_is_complete, task_acceptance_report_is_terminal,
-    task_has_no_explicit_acceptance_criteria, validate_task_acceptance_report,
-    validate_task_acceptance_scope_exclusion, validate_task_final_response_limit,
-};
+pub use task_acceptance::completed_task_acceptance_report;
 
 pub use artifact::{
     CreateArtifactCommand, DeleteArtifactCommand, GetArtifactDataCommand, GetArtifactFileCommand,
@@ -130,7 +126,7 @@ pub use task::{
     LocalMessageTaskGraphRunSummary, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
     LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,
     LocalTaskGraphSummary, LocalTaskRecord, LocalTaskSpec, LocalTaskStatus, RestartTaskCommand,
-    LocalTaskWriteLockBlocker, RetryTaskCommand, StartTaskWithoutTerminalCommand,
+    LocalTaskWriteLockBlocker, RetryTaskCommand, StartTaskWithoutTerminalCommand, TaskGraphProgress,
 };
 pub use task_write_scope::{
     local_task_runtime_write_scope, local_task_runtime_write_scope_for_executor,

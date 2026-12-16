@@ -8,7 +8,7 @@ use chatos_ai_runtime::{
     ModelRuntimeConfig,
 };
 use chatos_local_agent_protocol::{
-    task_acceptance_report_is_terminal, LocalAgentRunClaim, LocalConversationAttachmentSpec,
+    LocalAgentRunClaim, LocalConversationAttachmentSpec,
     LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
 };
 use serde_json::{json, Value};
@@ -57,21 +57,6 @@ pub(super) fn main_chat_scoped_tools(mut tools: Vec<Value>, input: &Value) -> Ve
             })
         });
         return tools;
-    }
-    let explicitly_selected_plugin = input
-        .pointer("/explicit_capability_selection/kind")
-        .and_then(Value::as_str)
-        == Some("plugin");
-    if explicitly_selected_plugin {
-        // The composer selection is already the user's delivery decision. A
-        // Requirement Survey is a different explicit surface, not a preflight
-        // substitute for dispatching the selected Plugin Task. Any missing
-        // task-local detail can be requested by that Task through Ask User.
-        tools.retain(|tool| {
-            tool_name(tool).is_none_or(|name| {
-                !name.starts_with("requirement_survey_") && !name.starts_with("requirement_plan_")
-            })
-        });
     }
     tools.retain(|tool| tool_name(tool) != Some(LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME));
     let can_select_confirmed_plan = input
@@ -173,33 +158,6 @@ pub(super) fn completed_async_task_handoff(continuation: Option<&Value>) -> bool
         })
 }
 
-pub(super) fn completed_task_outcome_report(continuation: Option<&Value>, input: &Value) -> bool {
-    let report = continuation
-        .and_then(|value| value.get("invocations"))
-        .and_then(Value::as_array)
-        .and_then(|invocations| {
-            invocations.iter().rev().find_map(|invocation| {
-                (invocation.get("tool_name").and_then(Value::as_str)
-                    == Some("task_run_process_report_outcome")
-                    && invocation.get("status").and_then(Value::as_str) == Some("succeeded")
-                    && invocation
-                        .get("result")
-                        .and_then(|result| result.get("reported"))
-                        .and_then(Value::as_bool)
-                        == Some(true))
-                .then(|| invocation.get("result"))
-                .flatten()
-            })
-        });
-    report.is_some_and(|report| {
-        input
-            .get("acceptance_report_version")
-            .and_then(Value::as_u64)
-            != Some(1)
-            || task_acceptance_report_is_terminal(input, report).unwrap_or(false)
-    })
-}
-
 pub(super) fn apply_run_thinking_level(
     config: &mut ModelRuntimeConfig,
     input: &Value,
@@ -268,6 +226,7 @@ pub(super) fn durable_step_input(
     let response_items = value_array(response, "response_output_items")?;
     let internal_items = checkpoint
         .and_then(|value| value.get("continuation"))
+        .filter(|value| value.get("reason").and_then(Value::as_str) != Some("trusted_plugin_hook_stop_block"))
         .and_then(|value| value.get("input_items"))
         .map(array_value)
         .transpose()?

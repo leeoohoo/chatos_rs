@@ -88,7 +88,6 @@ impl LocalTaskSpec {
         if self.max_iterations == 0 {
             return Err("max_iterations must be greater than zero".to_string());
         }
-        crate::validate_task_final_response_limit(&self.input)?;
         let input_size = serde_json::to_vec(&self.input)
             .map_err(|error| format!("task input is not serializable: {error}"))?
             .len();
@@ -146,7 +145,6 @@ impl CreateTaskGraphCommand {
             self.tasks.len(),
         )?;
         validate_dependencies(&task_ids, &self.dependencies)?;
-        validate_final_delivery(&self.tasks, &self.dependencies)?;
         validate_parallel_write_ownership(&self.tasks, &self.dependencies)
     }
 
@@ -250,45 +248,12 @@ impl CreateTaskGraphCommand {
     }
 }
 
-fn validate_final_delivery(
-    tasks: &[LocalTaskSpec],
-    dependencies: &[LocalTaskDependency],
-) -> Result<(), String> {
-    let mut final_task = None;
-    for task in tasks {
-        let Some(value) = task.input.get("final_delivery") else {
-            continue;
-        };
-        let selected = value.as_bool().ok_or("final_delivery must be a boolean")?;
-        if selected && final_task.replace(task.task_id.as_str()).is_some() {
-            return Err("a graph may designate only one final_delivery Task".to_string());
-        }
-    }
-    if let Some(final_id) = final_task {
-        let mut outgoing: HashMap<&str, Vec<&str>> = HashMap::new();
-        for dependency in dependencies {
-            outgoing
-                .entry(&dependency.prerequisite_task_id)
-                .or_default()
-                .push(&dependency.task_id);
-        }
-        for task in tasks {
-            if task.task_id != final_id && !task_reaches(&task.task_id, final_id, &outgoing) {
-                return Err(format!(
-                    "final_delivery Task must depend on every other graph Task: {}",
-                    task.task_id
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn resolve_local_task_graph_notification_policy<'a>(
     inputs: impl IntoIterator<Item = &'a Value>,
     task_count: usize,
 ) -> Result<LocalTaskGraphNotificationPolicy, String> {
     let mut declared = None;
+    let mut mixed = false;
     for input in inputs {
         if let Some(value) = input.get("notification_milestone") {
             if !value.is_boolean() {
@@ -302,14 +267,11 @@ pub fn resolve_local_task_graph_notification_policy<'a>(
             .as_str()
             .ok_or_else(|| "graph_notification_policy must be a string".to_string())?;
         let policy = LocalTaskGraphNotificationPolicy::from_str(value)?;
-        if declared.is_some_and(|declared| declared != policy) {
-            return Err(
-                "all Tasks in one graph must use the same graph_notification_policy".to_string(),
-            );
-        }
+        mixed |= declared.is_some_and(|previous| previous != policy);
         declared = Some(policy);
     }
     Ok(declared
+        .filter(|_| !mixed)
         .unwrap_or_else(|| LocalTaskGraphNotificationPolicy::default_for_task_count(task_count)))
 }
 
@@ -561,6 +523,8 @@ pub struct RetryTaskCommand {
     pub expected_version: u64,
     #[serde(default)]
     pub retry_instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_run_id: Option<String>,
 }
 
 impl RetryTaskCommand {
@@ -572,6 +536,9 @@ impl RetryTaskCommand {
         }
         if let Some(instruction) = self.retry_instruction.as_deref() {
             validate_text("retry_instruction", instruction, 8_000)?;
+        }
+        if let Some(run_id) = self.coordinator_run_id.as_deref() {
+            validate_identifier("coordinator_run_id", run_id)?;
         }
         Ok(())
     }
@@ -685,44 +652,64 @@ impl LocalTaskGraphStatus {
     }
 
     pub fn derive(tasks: &[LocalTaskRecord]) -> Self {
-        if tasks
-            .iter()
-            .all(|task| task.status == LocalTaskStatus::Succeeded)
-        {
-            return Self::Succeeded;
+        let mut facts = TaskGraphProgress::default();
+        for task in tasks {
+            facts.observe(task.status, task.active_run_id.is_some());
         }
-        let has_active = tasks.iter().any(|task| {
-            matches!(
-                task.status,
-                LocalTaskStatus::Pending | LocalTaskStatus::Ready | LocalTaskStatus::Running
-            )
-        });
-        if has_active {
-            let has_progress = tasks.iter().any(|task| {
-                task.active_run_id.is_some()
-                    || !matches!(
-                        task.status,
-                        LocalTaskStatus::Pending | LocalTaskStatus::Ready
-                    )
-            });
-            return if has_progress {
-                Self::Running
+        facts.status()
+    }
+}
+
+/// Compact facts shared by the paged index and full graph. A queued Run already
+/// represents progress, even before a worker changes its Task from ready to running.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct TaskGraphProgress {
+    pub has_waiting: bool,
+    pub has_run: bool,
+    pub has_running: bool,
+    pub has_succeeded: bool,
+    pub has_failed: bool,
+    pub has_cancelled: bool,
+    pub has_blocked: bool,
+}
+
+impl TaskGraphProgress {
+    pub fn observe(&mut self, status: LocalTaskStatus, has_run: bool) {
+        use LocalTaskStatus::*;
+        self.has_run |= has_run;
+        match status {
+            Pending | Ready => self.has_waiting = true,
+            Running => self.has_running = true,
+            Succeeded => self.has_succeeded = true,
+            Failed => self.has_failed = true,
+            Cancelled => self.has_cancelled = true,
+            Blocked => self.has_blocked = true,
+        }
+    }
+
+    pub const fn status(self) -> LocalTaskGraphStatus {
+        use LocalTaskGraphStatus::*;
+        if self.has_running {
+            Running
+        } else if self.has_waiting {
+            if self.has_run
+                || self.has_succeeded
+                || self.has_failed
+                || self.has_cancelled
+                || self.has_blocked
+            {
+                Running
             } else {
-                Self::Pending
-            };
-        }
-        if tasks
-            .iter()
-            .any(|task| task.status == LocalTaskStatus::Failed)
-        {
-            Self::Failed
-        } else if tasks
-            .iter()
-            .any(|task| task.status == LocalTaskStatus::Cancelled)
-        {
-            Self::Cancelled
+                Pending
+            }
+        } else if self.has_failed {
+            Failed
+        } else if self.has_cancelled {
+            Cancelled
+        } else if self.has_blocked {
+            Failed
         } else {
-            Self::Failed
+            Succeeded
         }
     }
 }
@@ -789,6 +776,10 @@ pub struct LocalTaskRecord {
     pub max_iterations: u32,
     pub status: LocalTaskStatus,
     pub active_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_run_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
