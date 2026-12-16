@@ -183,8 +183,10 @@ public actor AgentResponsesModelClient: AgentModelClient {
         _ messages: [AgentMessage],
         sources: inout [AgentModelRequestBodyFileWriter.Source]
     ) throws -> [[String: Any]] {
+        // Stop at the newest compaction before reading older text attachments or
+        // registering binary sources whose placeholders would be discarded.
         var items: [[String: Any]] = []
-        for message in messages {
+        history: for message in messages.reversed() {
             switch message.role {
             case .system, .user:
                 if message.attachmentItems.isEmpty {
@@ -200,26 +202,22 @@ public actor AgentResponsesModelClient: AgentModelClient {
                     guard let output = try JSONSerialization.jsonObject(with: raw) as? [[String: Any]] else {
                         throw AgentRuntimeError.invalidResponse
                     }
-                    items.append(contentsOf: output)
-                } else if !message.content.isEmpty {
-                    items.append(["role": "assistant", "content": message.content])
-                    items.append(contentsOf: message.toolCalls.map { call in
-                        [
-                            "type": "function_call",
-                            "call_id": call.id,
-                            "name": call.name,
-                            "arguments": call.arguments,
-                        ]
-                    })
+                    for item in output.reversed() {
+                        items.append(item)
+                        if item["type"] as? String == "compaction" { break history }
+                    }
                 } else {
-                    items.append(contentsOf: message.toolCalls.map { call in
-                        [
+                    for call in message.toolCalls.reversed() {
+                        items.append([
                             "type": "function_call",
                             "call_id": call.id,
                             "name": call.name,
                             "arguments": call.arguments,
-                        ]
-                    })
+                        ])
+                    }
+                    if !message.content.isEmpty {
+                        items.append(["role": "assistant", "content": message.content])
+                    }
                 }
             case .tool:
                 guard let callID = message.toolCallID, !callID.isEmpty else {
@@ -232,11 +230,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
                 ])
             }
         }
-        if let compactedAt = items.lastIndex(where: { $0["type"] as? String == "compaction" }),
-           compactedAt > 0 {
-            items.removeFirst(compactedAt)
-        }
         guard !items.isEmpty else { throw AgentRuntimeError.invalidResponse }
+        items.reverse()
         return items
     }
 

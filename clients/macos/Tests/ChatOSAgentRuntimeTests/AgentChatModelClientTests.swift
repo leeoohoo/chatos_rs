@@ -235,6 +235,85 @@ final class AgentChatModelClientTests: XCTestCase {
         XCTAssertEqual(secondBody["prompt_cache_key"] as? String, "chatos-native:gpt-test")
     }
 
+    func testImageRequestContinuesAfterStreamedCompactionAndToolCall() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = Data(repeating: 0x5a, count: 256 * 1_024 + 1)
+        try image.write(to: url)
+        let user = AgentMessage(role: .user, content: "查看截图", attachments: [
+            .init(name: "screen.png", mimeType: "image/png", kind: .image, localFileURL: url),
+        ])
+        let client = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://model.example/v1")!, model: "test", apiKey: "secret",
+            transport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                XCTAssertEqual(input.compactMap { $0["type"] as? String },
+                               ["compaction", "function_call", "function_call_output"])
+                XCTAssertEqual(input.count, 3)
+                XCTAssertEqual(input.first?["encrypted_content"] as? String, "state")
+                XCTAssertEqual(input.last?["call_id"] as? String, "call_1")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Content-Length"))
+                return (Data(#"{"id":"resp_2","output":[]}"#.utf8), 200)
+            },
+            streamTransport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                let content = try XCTUnwrap(input.first?["content"] as? [[String: Any]])
+                XCTAssertEqual(content.last?["image_url"] as? String,
+                               "data:image/png;base64,\(image.base64EncodedString())")
+                let sse = """
+                data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"compaction","encrypted_content":"state"},{"type":"function_call","call_id":"call_1","name":"work","arguments":"{}"}]}}
+
+                """
+                return .init(statusCode: 200, body: AsyncThrowingStream { stream in
+                    stream.yield(Data(sse.utf8))
+                    stream.finish()
+                })
+            }
+        )
+        let reply = try await client.stream(messages: [user], tools: runtimeTestTools,
+                                            timeout: 20, onEvent: { _ in })
+        let tool = AgentMessage(role: .tool, content: "done", toolCallID: "call_1")
+        _ = try await client.complete(messages: [user, reply, tool], tools: runtimeTestTools, timeout: 20)
+    }
+
+    func testOnlyAttachmentsAfterLatestCompactionAreRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let imageURL = root.appendingPathComponent("new.png")
+        let image = Data("new image".utf8)
+        try image.write(to: imageURL)
+        let history: [AgentMessage] = [
+            .init(role: .user, attachments: [
+                .init(name: "expired.txt", mimeType: "text/plain", kind: .file,
+                      localFileURL: root.appendingPathComponent("expired.txt")),
+            ]),
+            .init(role: .assistant, content: "", toolCalls: [], responseOutputJSON: Data(
+                #"[{"type":"compaction","encrypted_content":"old"}]"#.utf8
+            ), usage: nil),
+            .init(role: .user, content: "previous"),
+            .init(role: .assistant, content: "", toolCalls: [], responseOutputJSON: Data(
+                #"[{"type":"reasoning"},{"type":"compaction","encrypted_content":"latest"}]"#.utf8
+            ), usage: nil),
+            .init(role: .user, attachments: [
+                .init(name: "new.png", mimeType: "image/png", kind: .image, localFileURL: imageURL),
+            ]),
+        ]
+        let client = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://model.example/v1")!, model: "test", apiKey: "secret",
+            transport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                XCTAssertEqual(input.count, 2)
+                XCTAssertEqual(input.first?["encrypted_content"] as? String, "latest")
+                let content = try XCTUnwrap(input.last?["content"] as? [[String: Any]])
+                XCTAssertEqual(content.first?["image_url"] as? String,
+                               "data:image/png;base64,\(image.base64EncodedString())")
+                return (Data(#"{"id":"resp","output":[]}"#.utf8), 200)
+            }
+        )
+        _ = try await client.complete(messages: history, tools: [], timeout: 20)
+    }
+
     func testEverySafeGatewaySelectsResponsesCompaction() {
         XCTAssertTrue(AgentResponsesModelClient.shouldUse(
             provider: "openai", baseURL: URL(string: "https://api.openai.com/v1")!
