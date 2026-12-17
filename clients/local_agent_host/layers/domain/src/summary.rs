@@ -14,76 +14,27 @@ pub fn task_display_status(
     run_status: Option<&str>,
     terminal_outcome: Option<&Value>,
 ) -> &'static str {
+    // Callback consumers use "completed" for a passed check, and keep
+    // scheduler blocks distinct from a completed task with a blocked result.
+    let acceptance = || {
+        terminal_outcome
+            .and_then(|v| v.get("task_acceptance"))
+            .and_then(super::task_presentation::acceptance_status)
+    };
     match task_status {
-        "succeeded" => {
-            let report = terminal_outcome.and_then(|outcome| outcome.get("task_acceptance"));
-            let result_status = report.and_then(|report| {
-                report
-                    .get("result_status")
-                    .or_else(|| report.get("status"))
-                    .and_then(Value::as_str)
-            });
-            if result_status == Some("blocked") {
-                return "result_blocked";
-            }
-            let checks = report
-                .and_then(|report| report.get("acceptance_checks"))
-                .and_then(Value::as_array);
-            match checks {
-                Some(checks)
-                    if checks.iter().any(|check| {
-                        check.get("status").and_then(Value::as_str) == Some("failed")
-                    }) =>
-                {
-                    "acceptance_failed"
-                }
-                Some(checks)
-                    if checks.iter().any(|check| {
-                        check.get("status").and_then(Value::as_str) == Some("not_verified")
-                    }) =>
-                {
-                    "evidence_incomplete"
-                }
-                // Match the Swift presentation order: an aggregate failure can mean
-                // missing evidence, not necessarily a rejected acceptance check.
-                _ if result_status == Some("failed") => "acceptance_failed",
-                _ => "completed",
-            }
-        }
+        "succeeded" => match acceptance() {
+            Some("acceptance_passed") | None => "completed",
+            Some(status) => status,
+        },
         "blocked" => "blocked",
         "cancelled" => "cancelled",
         "failed" if run_status == Some("failed") => "execution_failed",
-        "failed" if run_status == Some("succeeded") => {
-            let report = terminal_outcome.and_then(|outcome| outcome.get("task_acceptance"));
-            let checks = report
-                .filter(|report| {
-                    report.get("status").and_then(Value::as_str) == Some("failed")
-                        && report
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .is_some_and(|reason| !reason.trim().is_empty())
-                })
-                .and_then(|report| report.get("acceptance_checks"))
-                .and_then(Value::as_array)
-                .filter(|checks| !checks.is_empty());
-            match checks {
-                Some(checks)
-                    if checks.iter().any(|check| {
-                        check.get("status").and_then(Value::as_str) == Some("failed")
-                    }) =>
-                {
-                    "acceptance_failed"
-                }
-                Some(checks)
-                    if checks.iter().any(|check| {
-                        check.get("status").and_then(Value::as_str) == Some("not_verified")
-                    }) =>
-                {
-                    "evidence_incomplete"
-                }
-                _ => "failed",
+        "failed" if run_status == Some("succeeded") => match acceptance() {
+            Some(status @ ("acceptance_failed" | "evidence_incomplete" | "result_blocked")) => {
+                status
             }
-        }
+            _ => "failed",
+        },
         "failed" => "failed",
         _ => "running",
     }

@@ -39,7 +39,7 @@ private struct ConversationTimelineContentView: View {
     let conversation: ConversationSessionViewModel
     let projectRootPath: String?
     @ObservedObject private var timelineObservationState: ConversationTimelineObservationState
-    @Environment(\.locale) private var locale
+    @Environment(\.chatLanguage) private var language
     @State private var turnProcessPresentation: TurnProcessPresentation?
     @State private var taskWorkspacePresentation: TaskWorkspacePresentation?
     @State private var selectedTaskReply: TaskReplySelection?
@@ -84,7 +84,7 @@ private struct ConversationTimelineContentView: View {
             .clipped()
         }
         .alert(
-            localized("任务操作失败", english: "Task Action Failed"),
+            language.localized("任务操作失败", english: "Task Action Failed"),
             isPresented: Binding(
                 get: {
                     conversation.taskCancellationError != nil
@@ -98,7 +98,7 @@ private struct ConversationTimelineContentView: View {
                 }
             )
         ) {
-            Button(localized("好", english: "OK")) {
+            Button(language.localized("好", english: "OK")) {
                 conversation.taskCancellationError = nil
                 conversation.taskRecoveryError = nil
             }
@@ -115,7 +115,7 @@ private struct ConversationTimelineContentView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             if conversation.hasOlder {
                                 if conversation.isLoadingOlder {
-                                    ProgressView(localized(
+                                    ProgressView(language.localized(
                                         "正在加载更早消息…",
                                         english: "Loading earlier messages…"
                                     ))
@@ -123,7 +123,7 @@ private struct ConversationTimelineContentView: View {
                                         .frame(maxWidth: .infinity)
                                 } else {
                                     Button(
-                                        localized("加载更早消息", english: "Load Earlier Messages"),
+                                        language.localized("加载更早消息", english: "Load Earlier Messages"),
                                         systemImage: "arrow.up"
                                     ) {
                                         conversation.loadOlder()
@@ -135,12 +135,12 @@ private struct ConversationTimelineContentView: View {
 
                             if conversation.turns.isEmpty {
                                 ContentUnavailableView(
-                                    localized(
+                                    language.localized(
                                         "开始一段新对话",
                                         english: "Start a new conversation"
                                     ),
                                     systemImage: "bubble.left.and.bubble.right",
-                                    description: Text(localized(
+                                    description: Text(language.localized(
                                         "这个会话还没有消息。",
                                         english: "This conversation has no messages yet."
                                     ))
@@ -178,7 +178,7 @@ private struct ConversationTimelineContentView: View {
 
                     if conversation.unreadNewerCount > 0 {
                         Button(
-                            localized(
+                            language.localized(
                                 "\(conversation.unreadNewerCount) 条新任务动态",
                                 english: "\(conversation.unreadNewerCount) new task updates"
                             ),
@@ -195,7 +195,7 @@ private struct ConversationTimelineContentView: View {
                         HStack {
                             Spacer()
                             Button(
-                                localized("收起详情", english: "Collapse Details"),
+                                language.localized("收起详情", english: "Collapse Details"),
                                 systemImage: "chevron.up"
                             ) {
                                 withAnimation(.easeInOut(duration: 0.18)) {
@@ -204,7 +204,7 @@ private struct ConversationTimelineContentView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(AppPalette.ai)
-                            .help(localized(
+                            .help(language.localized(
                                 "收起当前任务详情或执行过程",
                                 english: "Collapse the current task details or execution process"
                             ))
@@ -476,9 +476,6 @@ private struct ConversationTimelineContentView: View {
         }
     }
 
-    private func localized(_ chinese: String, english: String) -> String {
-        locale.identifier.lowercased().hasPrefix("en") ? english : chinese
-    }
 }
 
 private struct ConversationTimelineBottomPreferenceKey: PreferenceKey {

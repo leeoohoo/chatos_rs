@@ -18,7 +18,7 @@ export interface TimelineMessageMarkerSource {
 
 interface TimelineMarker {
   messageId: string;
-  ordinal: number;
+  messageIds: Set<string>;
   revision: string;
 }
 
@@ -179,7 +179,7 @@ function captureLatestTimelineMarker(
   if (!latest) return null;
   return {
     messageId: latest.message_id,
-    ordinal: latest.ordinal,
+    messageIds: new Set(messages.map((message) => message.message_id)),
     revision: messageRevision(latest),
   };
 }
@@ -190,7 +190,7 @@ function countNewerTimelineUpdates(
 ) {
   if (!previous) return 0;
   const appendedCount = messages.reduce(
-    (count, message) => count + (message.ordinal > previous.ordinal ? 1 : 0),
+    (count, message) => count + (previous.messageIds.has(message.message_id) ? 0 : 1),
     0,
   );
   if (appendedCount > 0) return appendedCount;

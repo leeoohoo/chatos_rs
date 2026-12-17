@@ -59,7 +59,8 @@ public struct PluginApplicationListUseCase: Sendable {
         self.service = service
     }
 
-    public func load() async throws -> [LocalConnectorPluginApplication] {
-        try await service.fetchPluginApplications()
+    public func load(ownerUserID: String? = nil) async throws -> [LocalConnectorPluginApplication] {
+        if let ownerUserID { return try await service.fetchPluginApplications(ownerUserID: ownerUserID) }
+        return try await service.fetchPluginApplications()
     }
 }

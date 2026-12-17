@@ -82,7 +82,7 @@ struct ComposerAttachmentChip: View {
 }
 
 struct MessageAttachmentChips: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(WorkspaceResourceStore.self) private var resources
     let attachments: [ConversationAttachmentReference]
     @State private var previewedImage: ConversationAttachmentReference?
 
@@ -93,7 +93,7 @@ struct MessageAttachmentChips: View {
                    attachment.localURL?.isFileURL == true {
                     MessageInlineImage(
                         attachment: attachment,
-                        ownerUserID: appModel.authenticatedUserID,
+                        ownerUserID: resources.account?.ownerUserID,
                         onPreview: { previewedImage = attachment }
                     )
                 } else {
@@ -104,7 +104,7 @@ struct MessageAttachmentChips: View {
         .sheet(item: $previewedImage) { attachment in
             MessageLocalImagePreview(
                 attachment: attachment,
-                ownerUserID: appModel.authenticatedUserID
+                ownerUserID: resources.account?.ownerUserID
             )
         }
     }

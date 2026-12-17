@@ -48,6 +48,41 @@ final class NativeLocalAgentRemoteConnectionMetadataServiceTests: XCTestCase {
         XCTAssertEqual(command.ownerUserID, "user-2")
     }
 
+    func testCachedConnectionCannotSurviveAccountChange() async throws {
+        let host = RemoteConnectionHostStub()
+        let metadata = NativeLocalAgentRemoteConnectionMetadataService(host: host)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = NativeRemoteConnectionService(
+            upstream: metadata,
+            tester: NativeSSHConnectionTester(),
+            credentialStore: NativeRemoteConnectionCredentialStore(
+                secretStore: NativeConnectorSecretStore(rootURL: root)
+            )
+        )
+        await metadata.configure(ownerUserID: "user-1")
+        let first = try await service.getConnection(id: "remote-1")
+        XCTAssertEqual(first?.id, "remote-1")
+        let previous = try await metadata.scope(for: "user-1")
+        await metadata.configure(ownerUserID: "user-2")
+        do {
+            _ = try await service.getConnection(id: "remote-1")
+            XCTFail("The stub returns user-1 records even for user-2 requests")
+        } catch NativeLocalAgentHostError.invalidResponse {}
+        do {
+            _ = try await metadata.updateConnection(
+                id: "remote-1", draft: Self.draft(name: "Old route"), expectedScope: previous
+            )
+            XCTFail("A migration from the previous session must not write to the new account")
+        } catch is CancellationError {}
+        let last = try await host.lastCommand()
+        XCTAssertEqual(last.type, "get_remote_connection")
+        let current = try await metadata.scope(for: "user-2")
+        XCTAssertNotEqual(current, previous)
+        let count = await service.cachedConnectionCount()
+        XCTAssertEqual(count, 0)
+    }
+
     private static func draft(name: String) -> RemoteConnectionDraft {
         RemoteConnectionDraft(
             name: name,

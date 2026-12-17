@@ -211,6 +211,80 @@ final class NativeProjectGitServiceTests: XCTestCase {
         XCTAssertFalse(gitFixtureProcessExists(childPID))
     }
 
+    func testUntrackedReplacementAndStagedDeletionHaveSeparateDiffs() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        try await context.service.initializeRepository(projectRoot: context.logicalRoot)
+        try configureIdentity(in: context.root)
+        let file = context.root.appendingPathComponent("same.txt")
+        try Data("before\n".utf8).write(to: file)
+        try runGit(["add", "same.txt"], in: context.root)
+        try runGit(["commit", "-m", "initial"], in: context.root)
+        try runGit(["rm", "--cached", "same.txt"], in: context.root)
+        try Data("after\n".utf8).write(to: file)
+        for (staged, expected) in [(true, "-before"), (false, "+after")] {
+            let diff = try await NativeMCPProjectGitReadTools.call(
+                service: context.service, name: "project_git_diff",
+                arguments: ["path": .string("same.txt"), "staged": .bool(staged)], projectRoot: context.root
+            )
+            XCTAssertTrue(diff.jsonObject?["content"]?.jsonString?.contains(expected) == true)
+        }
+    }
+
+    func testLiteralPathsKeepStageDiffAndUnstageScopedToSelection() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        let root = context.logicalRoot
+        try await context.service.initializeRepository(projectRoot: root)
+        let selected = "test[12].txt"
+        let other = "test1.txt"
+        try Data("selected\n".utf8).write(to: context.root.appendingPathComponent(selected))
+        try Data("unrelated\n".utf8).write(to: context.root.appendingPathComponent(other))
+        try await context.service.stage(projectRoot: root, paths: [selected])
+        var snapshot = try await context.service.snapshot(projectRoot: root)
+        XCTAssertEqual(snapshot.changes.filter(\.hasStagedChanges).map(\.path), [selected])
+
+        try await context.service.stage(projectRoot: root, paths: [other])
+        let change = try XCTUnwrap(snapshot.changes.first { $0.path == selected })
+        let diff = try await context.service.diff(projectRoot: root, change: change, staged: true)
+        XCTAssertTrue(diff.content.contains("+selected"))
+        XCTAssertFalse(diff.content.contains("+unrelated"))
+        try await context.service.unstage(projectRoot: root, paths: [selected])
+        snapshot = try await context.service.snapshot(projectRoot: root)
+        XCTAssertEqual(snapshot.changes.filter(\.hasStagedChanges).map(\.path), [other])
+    }
+
+    func testUnstageRenameRestoresBothIndexEntriesAndKeepsWorkingFile() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        let root = context.logicalRoot
+        try await context.service.initializeRepository(projectRoot: root)
+        try configureIdentity(in: context.root)
+        try runGit(["config", "status.renames", "true"], in: context.root)
+        try runGit(["config", "diff.renames", "true"], in: context.root)
+        try Data("content\n".utf8).write(to: context.root.appendingPathComponent("old.txt"))
+        try await context.service.stage(projectRoot: root, paths: ["old.txt"])
+        let subject = String(repeating: "a", count: 511) + "中"
+        try await context.service.commit(projectRoot: root, message: subject)
+        try runGit(["mv", "old.txt", "new.txt"], in: context.root)
+        let snapshot = try await context.service.snapshot(projectRoot: root)
+        let change = try XCTUnwrap(snapshot.changes.first { $0.path == "new.txt" })
+        let diff = try await context.service.diff(projectRoot: root, change: change, staged: true)
+        XCTAssertTrue(diff.content.contains("rename from old.txt"))
+        let payload = try await NativeMCPProjectGitReadTools.call(
+            service: context.service, name: "project_git_snapshot", arguments: [:], projectRoot: context.root
+        )
+        let recent = try XCTUnwrap(payload.jsonObject?["recent_commits"]?.jsonArray?.first?.jsonObject)
+        XCTAssertEqual(recent["subject"]?.jsonString, String(repeating: "a", count: 511))
+        XCTAssertEqual(recent["subject_truncated"]?.jsonBool, true)
+
+        try await context.service.unstage(projectRoot: root, paths: ["new.txt"])
+        let after = try await context.service.snapshot(projectRoot: root)
+        XCTAssertFalse(after.changes.contains(where: \.hasStagedChanges))
+        XCTAssertEqual(after.changes.first { $0.path == "old.txt" }?.kind, .deleted)
+        XCTAssertEqual(after.changes.first { $0.path == "new.txt" }?.kind, .untracked)
+    }
+
     func testLoadsChangesStagesCommitsAndBuildsDiff() async throws {
         let context = try makeContext()
         defer { try? FileManager.default.removeItem(at: context.root) }

@@ -44,6 +44,35 @@ describe("project Git store lifecycle", () => {
     expect(useProjectGitStore.getState().selectedDiff?.path).toBe("Sources/App.ts");
   });
 
+  it("refreshes the selected diff only while its original side is present", async () => {
+    const port = stubProjectGitPort();
+    await activate(port);
+    await useProjectGitStore.getState().showDiff(port, gitChange(), true);
+    port.loadDiff = vi.fn(async () => ({
+      projectId: "project-1", path: "README.md", isStaged: true, content: "+refreshed",
+    }));
+    await useProjectGitStore.getState().load(port);
+    expect(useProjectGitStore.getState().selectedDiff?.content).toBe("+refreshed");
+    port.loadSnapshot = async () => gitSnapshot({ changes: [gitChange({
+      indexStatus: " ", workTreeStatus: "M", hasStagedChanges: false, hasWorkingTreeChanges: true,
+    })] });
+    await useProjectGitStore.getState().load(port);
+    expect(useProjectGitStore.getState().selectedDiff).toBeNull();
+    expect(port.loadDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close a newer selection when an older refresh finishes", async () => {
+    const port = stubProjectGitPort();
+    await activate(port);
+    const load = deferred<ProjectGitSnapshot>();
+    port.loadSnapshot = () => load.promise;
+    const refresh = useProjectGitStore.getState().load(port);
+    await useProjectGitStore.getState().showDiff(port, gitChange(), true);
+    load.resolve(gitSnapshot({ changes: [] }));
+    await refresh;
+    expect(useProjectGitStore.getState().selectedDiff?.path).toBe("README.md");
+  });
+
   it("clears a displayed diff when the repository snapshot is refreshed", async () => {
     const port = stubProjectGitPort();
     await activate(port);

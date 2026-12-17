@@ -3,7 +3,7 @@ import ChatOSConnector
 import ChatOSMediaWorkerClient
 import Foundation
 
-private typealias ConversationRuntimeSettingsLoadRequest = (
+typealias ConversationRuntimeSettingsLoadRequest = (
     token: ConversationRuntimeSettingsLoadToken,
     task: Task<(ConversationRuntimeSettings, [ConversationModelOption]), Error>
 )
@@ -33,6 +33,7 @@ private func awaitRuntimeSettingsLoadRequest(
 
 @MainActor
 final class ConversationComposerState: ObservableObject {
+    @Published var isSending = false
     @Published var draft = ""
     @Published var attachments: [ConversationAttachmentDraft] = []
     @Published var attachmentError: String?
@@ -63,16 +64,22 @@ final class ConversationSessionViewModel: ObservableObject {
     @Published private(set) var unreadNewerCount = 0
     @Published private(set) var isRefreshing = false
     @Published private(set) var isLoadingOlder = false
-    @Published var isSending = false
-    @Published private(set) var isUpdatingRuntimeSettings = false
-    @Published private(set) var availableModels: [ConversationModelOption] = []
-    @Published private(set) var selectedModelID: String?
-    @Published private(set) var selectedRemoteConnectionID: String?
-    @Published private(set) var selectedThinkingLevel: String?
-    @Published private(set) var reasoningEnabled = false
+    let runtimeControls: ConversationRuntimeControls
+    var isSending: Bool {
+        get { composerState.isSending }
+        set { composerState.isSending = newValue }
+    }
+    var availableModels: [ConversationModelOption] { runtimeControls.availableModels }
+    var selectedModelID: String? { runtimeControls.selectedModelID }
+    var isUpdatingRuntimeSettings: Bool { runtimeControls.isUpdatingRuntimeSettings }
+    var runtimeSettingsLoadState: ConversationRuntimeSettingsLoadState { runtimeControls.runtimeSettingsLoadState }
+    func setSelectedModelID(_ id: String) { runtimeControls.setSelectedModelID(id) }
     @Published private(set) var taskGraphAvailability: [String: Bool] = [:]
     @Published var historyError: String?
-    @Published var runtimeSettingsError: String?
+    var runtimeSettingsError: String? {
+        get { runtimeControls.runtimeSettingsError }
+        set { runtimeControls.runtimeSettingsError = newValue }
+    }
     @Published var sendError: String?
     @Published var selectedTurnID: String?
     @Published var askUserPrompts: [AskUserPrompt] = []
@@ -123,7 +130,6 @@ final class ConversationSessionViewModel: ObservableObject {
     private let historyUseCase: ConversationHistoryUseCase?
     private let realtimeService: (any ConversationRealtimeStreaming)?
     private let realtimeUseCase: ConversationRealtimeUseCase?
-    private let runtimeSettingsUseCase: ConversationRuntimeSettingsUseCase?
     let askUserPromptUseCase: ConversationAskUserPromptUseCase?
     private var olderCursor: String?
     private var requestGeneration: Int64 = 0
@@ -151,9 +157,6 @@ final class ConversationSessionViewModel: ObservableObject {
     var attachmentFileLoadTasks: [UUID: Task<Void, Never>] = [:]
     var pastedImageNormalizationTasks: [UUID: Task<Void, Never>] = [:]
     var attachmentImportState = ConversationAttachmentImportState()
-    var runtimeSettingsLoadState = ConversationRuntimeSettingsLoadState()
-    private var runtimeSettingsMutationTask: Task<Void, Never>?
-    var runtimeSettingsMutationState = ConversationRuntimeSettingsMutationState()
     private var runtimeRecoveryTask: Task<Void, Never>?
     var runtimeRecoveryState = ConversationRuntimeRecoveryState()
     var sendTask: Task<Void, Never>?
@@ -228,16 +231,14 @@ final class ConversationSessionViewModel: ObservableObject {
         self.messageTaskGraphUseCase = messageTaskGraphService.map {
             MessageTaskGraphUseCase(graphService: $0)
         }
-        self.runtimeSettingsUseCase = runtimeSettingsService.map {
-            ConversationRuntimeSettingsUseCase(service: $0)
-        }
+        self.runtimeControls = ConversationRuntimeControls(sessionID: sessionID, service: runtimeSettingsService)
         self.askUserPromptUseCase = askUserPromptService.map {
             ConversationAskUserPromptUseCase(service: $0)
         }
 
         let bootstrapToken = bootstrapState.begin()
         let shouldLoadRuntimeServices = localAgentRuntimeReady
-        let settingsRequest = shouldLoadRuntimeServices ? beginRuntimeSettingsLoad() : nil
+        let settingsRequest = shouldLoadRuntimeServices ? runtimeControls.beginLoad() : nil
         let promptRequest = shouldLoadRuntimeServices ? beginAskUserPromptRefresh() : nil
         let historyStore = historyStore
         let sessionID = sessionID
@@ -248,7 +249,7 @@ final class ConversationSessionViewModel: ObservableObject {
 
             if let self {
                 if let settingsRequest, let resolvedSettings {
-                    self.finishRuntimeSettingsLoad(
+                    self.runtimeControls.finishLoad(
                         resolvedSettings,
                         token: settingsRequest.token,
                         presentErrors: false
@@ -293,7 +294,6 @@ final class ConversationSessionViewModel: ObservableObject {
         taskCancellationTasks.values.forEach { $0.cancel() }
         taskRecoveryTasks.values.forEach { $0.cancel() }
         focusAfterPromptRefreshTask?.cancel()
-        runtimeSettingsMutationTask?.cancel()
         runtimeRecoveryTask?.cancel()
         viewportMutationTasks.values.forEach { $0.cancel() }
         sendTask?.cancel()
@@ -359,7 +359,7 @@ final class ConversationSessionViewModel: ObservableObject {
         runtimeSettingsError = nil
         runtimeRecoveryTask?.cancel()
         let token = runtimeRecoveryState.begin()
-        let settingsRequest = beginRuntimeSettingsLoad()
+        let settingsRequest = runtimeControls.beginLoad()
         let promptRequest = beginAskUserPromptRefresh()
         runtimeRecoveryTask = Task { [weak self] in
             async let settingsResult = awaitRuntimeSettingsLoadRequest(settingsRequest)
@@ -368,7 +368,7 @@ final class ConversationSessionViewModel: ObservableObject {
 
             guard let self else { return }
             if let settingsRequest, let resolvedSettings {
-                self.finishRuntimeSettingsLoad(
+                self.runtimeControls.finishLoad(
                     resolvedSettings,
                     token: settingsRequest.token,
                     presentErrors: true
@@ -417,10 +417,7 @@ final class ConversationSessionViewModel: ObservableObject {
         latestRefreshState.cancelScheduledAndPending()
         olderHistoryLoadTask?.cancel()
         olderHistoryLoadTask = nil
-        runtimeSettingsLoadState.reset()
-        runtimeSettingsMutationState.reset()
-        runtimeSettingsMutationTask?.cancel()
-        runtimeSettingsMutationTask = nil
+        runtimeControls.stop()
         askUserPromptActivationTask?.cancel()
         askUserPromptActivationTask = nil
         askUserPromptLifecycleState.reset()
@@ -433,7 +430,6 @@ final class ConversationSessionViewModel: ObservableObject {
         askUserPromptErrors = [:]
         isRefreshing = false
         isLoadingOlder = false
-        isUpdatingRuntimeSettings = false
         inFlightOlderCursor = nil
         historyError = nil
         runtimeSettingsError = nil
@@ -946,228 +942,6 @@ final class ConversationSessionViewModel: ObservableObject {
                 realtimeService: realtimeService
             )
         }
-    }
-
-    var selectedModelDisplayName: String {
-        if let selectedModelID,
-           let selected = availableModels.first(where: { $0.id == selectedModelID }) {
-            return selected.displayName
-        }
-        return availableModels.first?.displayName ?? "选择模型"
-    }
-
-    var selectedModelOption: ConversationModelOption? {
-        guard let selectedModelID else { return availableModels.first }
-        return availableModels.first(where: { $0.id == selectedModelID })
-            ?? availableModels.first
-    }
-
-    var reasoningLevels: [String] {
-        guard let selectedModelOption, selectedModelOption.supportsReasoning else { return [] }
-        return selectedModelOption.thinkingLevels
-    }
-
-    var effectiveReasoningLevel: String {
-        guard reasoningEnabled else { return "none" }
-        if let selectedThinkingLevel, reasoningLevels.contains(selectedThinkingLevel) {
-            return selectedThinkingLevel
-        }
-        return enabledReasoningLevel
-    }
-
-    var defaultReasoningLevel: String {
-        if let configured = selectedModelOption?.thinkingLevel,
-           reasoningLevels.contains(configured) {
-            return configured
-        }
-        if reasoningLevels.contains("auto") { return "auto" }
-        if reasoningLevels.contains("medium") { return "medium" }
-        return reasoningLevels.first(where: { $0 != "none" }) ?? "none"
-    }
-
-    private var enabledReasoningLevel: String {
-        if defaultReasoningLevel != "none" { return defaultReasoningLevel }
-        if reasoningLevels.contains("auto") { return "auto" }
-        if reasoningLevels.contains("medium") { return "medium" }
-        return reasoningLevels.first(where: { $0 != "none" }) ?? "none"
-    }
-
-    func setSelectedModelID(_ modelID: String) {
-        guard let runtimeSettingsUseCase,
-              availableModels.contains(where: { $0.id == modelID }),
-              selectedModelID != modelID else { return }
-        let previous = selectedModelID
-        let token = beginRuntimeSettingsMutation()
-        selectedModelID = modelID
-        runtimeSettingsError = nil
-        let sessionID = sessionID
-        runtimeSettingsMutationTask = Task { [weak self] in
-            let result: Result<ConversationRuntimeSettings, Error>
-            do {
-                result = .success(
-                    try await runtimeSettingsUseCase.selectModel(
-                        sessionID: sessionID,
-                        modelID: modelID
-                    )
-                )
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.runtimeSettingsMutationState.accepts(token) else { return }
-            switch result {
-            case let .success(settings):
-                self.applyRuntimeSettings(settings)
-            case let .failure(error):
-                self.selectedModelID = previous
-                self.runtimeSettingsError = error.localizedDescription
-            }
-            self.finishRuntimeSettingsMutation(token)
-        }
-    }
-
-    func setReasoningEnabled(_ enabled: Bool) {
-        setReasoningLevel(enabled ? enabledReasoningLevel : "none")
-    }
-
-    func resetReasoningLevel() {
-        setReasoningLevel(defaultReasoningLevel)
-    }
-
-    func setReasoningLevel(_ level: String) {
-        guard let runtimeSettingsUseCase,
-              reasoningLevels.contains(level) else { return }
-        let enabled = level != "none"
-        guard selectedThinkingLevel != level || reasoningEnabled != enabled else { return }
-        let previousLevel = selectedThinkingLevel
-        let previous = reasoningEnabled
-        let token = beginRuntimeSettingsMutation()
-        selectedThinkingLevel = level
-        reasoningEnabled = enabled
-        runtimeSettingsError = nil
-        let sessionID = sessionID
-        runtimeSettingsMutationTask = Task { [weak self] in
-            let result: Result<ConversationRuntimeSettings, Error>
-            do {
-                result = .success(
-                    try await runtimeSettingsUseCase.selectReasoningLevel(
-                        sessionID: sessionID,
-                        level: level,
-                        enabled: enabled
-                    )
-                )
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.runtimeSettingsMutationState.accepts(token) else { return }
-            switch result {
-            case let .success(settings):
-                self.applyRuntimeSettings(settings)
-            case let .failure(error):
-                self.selectedThinkingLevel = previousLevel
-                self.reasoningEnabled = previous
-                self.runtimeSettingsError = error.localizedDescription
-            }
-            self.finishRuntimeSettingsMutation(token)
-        }
-    }
-
-    func setRemoteConnectionID(_ connectionID: String?) {
-        guard let runtimeSettingsUseCase,
-              selectedRemoteConnectionID != connectionID else { return }
-        let previous = selectedRemoteConnectionID
-        let token = beginRuntimeSettingsMutation()
-        selectedRemoteConnectionID = connectionID
-        runtimeSettingsError = nil
-        let sessionID = sessionID
-        runtimeSettingsMutationTask = Task { [weak self] in
-            let result: Result<ConversationRuntimeSettings, Error>
-            do {
-                result = .success(
-                    try await runtimeSettingsUseCase.selectRemoteConnection(
-                        sessionID: sessionID,
-                        connectionID: connectionID
-                    )
-                )
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.runtimeSettingsMutationState.accepts(token) else { return }
-            switch result {
-            case let .success(settings):
-                self.applyRuntimeSettings(settings)
-            case let .failure(error):
-                self.selectedRemoteConnectionID = previous
-                self.runtimeSettingsError = error.localizedDescription
-            }
-            self.finishRuntimeSettingsMutation(token)
-        }
-    }
-
-    private func beginRuntimeSettingsMutation() -> ConversationRuntimeSettingsMutationToken {
-        runtimeSettingsLoadState.reset()
-        runtimeSettingsMutationTask?.cancel()
-        isUpdatingRuntimeSettings = true
-        return runtimeSettingsMutationState.begin()
-    }
-
-    private func finishRuntimeSettingsMutation(
-        _ token: ConversationRuntimeSettingsMutationToken
-    ) {
-        guard runtimeSettingsMutationState.finish(token) else { return }
-        runtimeSettingsMutationTask = nil
-        isUpdatingRuntimeSettings = false
-    }
-
-    private func beginRuntimeSettingsLoad() -> ConversationRuntimeSettingsLoadRequest? {
-        guard let runtimeSettingsUseCase else { return nil }
-        let token = runtimeSettingsLoadState.begin()
-        let sessionID = sessionID
-        let task = Task {
-            let snapshot = try await runtimeSettingsUseCase.load(sessionID: sessionID)
-            return (snapshot.settings, snapshot.availableModels)
-        }
-        return (token, task)
-    }
-
-    private func finishRuntimeSettingsLoad(
-        _ result: Result<(ConversationRuntimeSettings, [ConversationModelOption]), Error>,
-        token: ConversationRuntimeSettingsLoadToken,
-        presentErrors: Bool
-    ) {
-        switch result {
-        case let .success((resolvedSettings, resolvedModels)):
-            guard runtimeSettingsLoadState.accepts(token) else { return }
-            availableModels = resolvedModels
-            applyRuntimeSettings(resolvedSettings)
-            runtimeSettingsError = nil
-        case let .failure(error):
-            guard runtimeSettingsLoadState.accepts(token) else { return }
-            if let runtimeError = error as? NativeLocalAgentConversationRuntimeSettingsError,
-               case .notConfigured = runtimeError {
-                runtimeSettingsError = nil
-            } else if presentErrors {
-                runtimeSettingsError = error.localizedDescription
-            }
-        }
-        _ = runtimeSettingsLoadState.finish(token)
-    }
-
-    private func applyRuntimeSettings(_ settings: ConversationRuntimeSettings) {
-        if let requestedID = settings.selectedModelID,
-           availableModels.contains(where: { $0.id == requestedID }) {
-            selectedModelID = requestedID
-        } else {
-            selectedModelID = availableModels.first?.id
-        }
-        selectedRemoteConnectionID = settings.remoteConnectionID
-        selectedThinkingLevel = settings.selectedThinkingLevel
-        reasoningEnabled = settings.reasoningEnabled
     }
 
     private func startRealtime(activation: ConversationSessionActivation) {

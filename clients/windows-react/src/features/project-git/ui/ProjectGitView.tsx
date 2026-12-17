@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useProjectGitStore } from "../application/projectGitStore";
 import {
   parseProjectGitDiff,
@@ -16,18 +17,21 @@ import {
 } from "../domain/projectGit";
 import type { ProjectGitPort } from "../ports/ProjectGitPort";
 
-export function ProjectGitView({
-  ownerUserId,
-  projectId,
-  port,
-  onOpenFile,
-}: {
+interface ProjectGitViewProps {
   ownerUserId: string;
   projectId: string;
   port: ProjectGitPort;
   onOpenFile(path: string): void;
-}) {
-  const state = useProjectGitStore();
+}
+
+export function ProjectGitView(props: ProjectGitViewProps) {
+  return <ProjectGitWorkspace key={JSON.stringify([props.ownerUserId, props.projectId])} {...props} />;
+}
+
+function ProjectGitWorkspace({ ownerUserId, projectId, port, onOpenFile }: ProjectGitViewProps) {
+  // The commit editor owns the keystroke subscription. The change list and diff
+  // should only render when repository or operation state changes.
+  const state = useProjectGitStore(useShallow(({ commitMessage: _text, commitMessageRevision: _revision, ...rest }) => rest));
   const [createBranchOpen, setCreateBranchOpen] = useState(false);
   const [mergeBranch, setMergeBranch] = useState<ProjectGitBranch | null>(null);
   const [remoteEditor, setRemoteEditor] = useState<{ remote: ProjectGitRemote | null } | null>(null);
@@ -38,7 +42,8 @@ export function ProjectGitView({
 
   useEffect(() => () => useProjectGitStore.getState().reset(), [ownerUserId, projectId]);
 
-  if (state.isLoading && !state.snapshot.isRepository) {
+  if (state.ownerUserId !== ownerUserId.trim() || state.projectId !== projectId.trim()
+    || (state.isLoading && !state.snapshot.isRepository)) {
     return <GitEmpty icon={<span className="mini-spinner" />} title="正在读取 Git 状态…" />;
   }
   if (!state.snapshot.isRepository) {
@@ -66,10 +71,6 @@ export function ProjectGitView({
   const working = workingTreeProjectGitChanges(state.snapshot);
   const branchTitle = state.snapshot.currentBranch
     ?? (state.snapshot.detachedCommit ? `HEAD ${state.snapshot.detachedCommit}` : "尚无提交");
-  const canCommit = state.commitMessage.trim().length > 0
-    && staged.length > 0
-    && !state.isPerformingOperation;
-
   return (
     <div className="project-git" aria-label="项目 Git">
       <aside className="project-git__sidebar">
@@ -95,23 +96,7 @@ export function ProjectGitView({
         {state.errorMessage && <GitError message={state.errorMessage} onDismiss={state.dismissError} />}
         <div className="project-git__scroll">
           <section className="project-git-commit">
-            <textarea
-              aria-label="Git 提交说明"
-              disabled={state.isPerformingOperation}
-              onChange={(event) => state.setCommitMessage(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canCommit) {
-                  event.preventDefault();
-                  void state.commit(port);
-                }
-              }}
-              placeholder="提交说明"
-              rows={2}
-              value={state.commitMessage}
-            />
-            <button disabled={!canCommit} onClick={() => void state.commit(port)} type="button">
-              {staged.length ? `✓ 提交 ${staged.length} 个文件` : "请先暂存修改"}
-            </button>
+            <GitCommitEditor port={port} stagedCount={staged.length} busy={state.isPerformingOperation} />
             {(state.snapshot.aheadCount > 0 || state.snapshot.behindCount > 0) && (
               <div className="project-git-sync-counts">
                 {state.snapshot.aheadCount > 0 && <span>↑ 领先 {state.snapshot.aheadCount}</span>}
@@ -199,6 +184,38 @@ export function ProjectGitView({
         />
       )}
     </div>
+  );
+}
+
+function GitCommitEditor({ port, stagedCount, busy }: {
+  port: ProjectGitPort;
+  stagedCount: number;
+  busy: boolean;
+}) {
+  const commitMessage = useProjectGitStore((state) => state.commitMessage);
+  const setCommitMessage = useProjectGitStore((state) => state.setCommitMessage);
+  const commit = useProjectGitStore((state) => state.commit);
+  const canCommit = commitMessage.trim().length > 0 && stagedCount > 0 && !busy;
+  return (
+    <>
+      <textarea
+        aria-label="Git 提交说明"
+        disabled={busy}
+        onChange={(event) => setCommitMessage(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canCommit) {
+            event.preventDefault();
+            void commit(port);
+          }
+        }}
+        placeholder="提交说明"
+        rows={2}
+        value={commitMessage}
+      />
+      <button disabled={!canCommit} onClick={() => void commit(port)} type="button">
+        {stagedCount ? `✓ 提交 ${stagedCount} 个文件` : "请先暂存修改"}
+      </button>
+    </>
   );
 }
 

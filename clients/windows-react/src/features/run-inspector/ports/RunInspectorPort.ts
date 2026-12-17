@@ -23,8 +23,9 @@ export interface TaskMutationRequest {
 export interface RunInspectorPort {
   loadGraph(lookup: RunInspectorLookup): Promise<RunInspectorGraph | null>;
   loadTask(lookup: RunInspectorLookup, taskId: string): Promise<TaskInspectorDetail>;
-  loadRun(ownerUserId: string, runId: string, eventOffset: number): Promise<RunInspectorDetail>;
+  loadRun(ownerUserId: string, runId: string, eventOffset: number, visibleEvents?: number): Promise<RunInspectorDetail>;
   retryTask(request: TaskMutationRequest): Promise<TaskMutationReceipt>;
   cancelTask(request: TaskMutationRequest): Promise<TaskMutationReceipt>;
+  startWithoutTerminal(request: TaskMutationRequest): Promise<TaskMutationReceipt>;
   restartTask(request: TaskMutationRequest): Promise<TaskMutationReceipt>;
 }

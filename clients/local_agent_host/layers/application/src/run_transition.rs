@@ -190,7 +190,12 @@ pub(super) fn transition_for_outcome(
                 json!({"output": output}),
             ),
             LocalAgentStepOutcome::Fail { error, detail } => {
-                let terminal = json!({"error": error, "detail": detail});
+                let reason =
+                    chatos_local_agent_domain::recovery::model_failure_reason(&error, &detail);
+                let mut terminal = json!({"error": error, "detail": detail});
+                if let Some(code) = reason {
+                    terminal["reason_code"] = json!(code);
+                }
                 (
                     LocalAgentRunStatus::Failed,
                     None,
@@ -279,6 +284,46 @@ mod tests {
                 transition_for_outcome(&run, "claim-1".into(), run.version, outcome, 3_000)
                     .expect("transition");
             assert!(!transition.clear_continuation_input);
+        }
+    }
+
+    #[test]
+    fn only_model_failures_with_missing_outputs_get_a_recovery_code() {
+        let run = run_with_tool_results();
+        let message = "400: NO TOOL OUTPUT FOUND FOR FUNCTION CALL call-1";
+        for (error, detail, recoverable) in [
+            (message, json!({"phase":"model_step"}), true),
+            (
+                "localized error",
+                json!({"phase":"model_step","reason_code":"missing_tool_output"}),
+                true,
+            ),
+            (message, json!({"phase":"tool_step"}), false),
+            (
+                message,
+                json!({"phase":"model_step","reason_code":"different_failure"}),
+                false,
+            ),
+            ("bad request", json!({"phase":"model_step"}), false),
+        ] {
+            let transition = transition_for_outcome(
+                &run,
+                "claim-1".into(),
+                run.version,
+                LocalAgentStepOutcome::Fail {
+                    error: error.into(),
+                    detail,
+                },
+                3_000,
+            )
+            .unwrap();
+            let terminal = transition.terminal_outcome.unwrap();
+            assert_eq!(terminal, transition.event_payload);
+            assert_eq!(terminal["error"], error);
+            assert_eq!(
+                terminal["reason_code"].as_str(),
+                recoverable.then_some("missing_tool_output")
+            );
         }
     }
 

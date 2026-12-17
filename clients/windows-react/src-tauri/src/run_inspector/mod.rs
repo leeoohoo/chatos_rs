@@ -1,13 +1,14 @@
 mod models;
 mod projection;
 
-pub(crate) use projection::display_status;
+pub(crate) use chatos_local_agent_domain::task_presentation::display_status;
 
 use chatos_local_agent_protocol::{
     CancelTaskCommand, GetMessageTaskGraphCommand, GetRunCapabilityDisclosuresCommand,
     GetRunCommand, GetTaskRunsCommand, HostCommand, HostResult, ListEventsCommand,
     LocalAgentEventPayloadMode, LocalAgentEventRecord, LocalAgentRunRecord, LocalMessageTaskGraph,
-    LocalTaskGraph, RestartTaskCommand, RetryTaskCommand,
+    LocalTaskGraph, LocalTaskRecord, RestartTaskCommand, RetryTaskCommand,
+    StartTaskWithoutTerminalCommand,
 };
 use tauri::State;
 
@@ -19,6 +20,17 @@ use models::{
 
 const LATEST_EVENT_LIMIT: usize = 40;
 const OLDER_EVENT_LIMIT: usize = 50;
+const MAX_EVENT_WINDOW: usize = 100;
+
+fn event_page_limit(offset: usize, visible_events: Option<usize>) -> usize {
+    if offset == 0 {
+        visible_events
+            .unwrap_or_default()
+            .clamp(LATEST_EVENT_LIMIT, MAX_EVENT_WINDOW)
+    } else {
+        OLDER_EVENT_LIMIT
+    }
+}
 const PROCESS_EVENT_LIMIT: u32 = 500;
 const MAXIMUM_PROCESS_EVENT_PAGES: usize = 10;
 
@@ -42,13 +54,25 @@ pub async fn load_task_inspector(
     let graph = message_graph(&manager, &lookup)
         .await?
         .ok_or_else(|| "没有找到对应的任务图。".to_owned())?;
-    let task = graph
+    let node = graph
         .nodes
-        .into_iter()
-        .map(|node| node.task)
-        .find(|task| task.task_id == task_id)
+        .iter()
+        .find(|node| {
+            node.task.task_id == task_id && node.task.owner_user_id == lookup.owner_user_id
+        })
         .ok_or_else(|| "没有找到对应的任务。".to_owned())?;
-    let run = latest_task_run(&manager, &lookup.owner_user_id, &task_id).await?;
+    let dependencies = chatos_local_agent_domain::task_presentation::TaskDependencies::new(
+        &graph.nodes,
+        &graph.edges,
+    );
+    let run = match linked_run_id(&node.task) {
+        Some(id) => {
+            let run = load_run(&manager, &lookup.owner_user_id, id).await?;
+            validate_task_run(&run, &lookup.owner_user_id, &task_id)?;
+            Some(run)
+        }
+        None => None,
+    };
     let (entries, completed_events, requested_events, disclosures) = match run.as_ref() {
         Some(run) => {
             let completed = process_events(
@@ -89,17 +113,15 @@ pub async fn load_task_inspector(
         }
         None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
-    Ok(TaskInspectorDetail {
-        task: projection::task(
-            &task,
-            run.as_ref(),
-            entries,
-            &completed_events,
-            &requested_events,
-            &disclosures,
-        ),
-        run: run.as_ref().map(RunInspectorRun::from_record),
-    })
+    Ok(projection::task(
+        node,
+        run.as_ref(),
+        &dependencies,
+        entries,
+        &completed_events,
+        &requested_events,
+        &disclosures,
+    ))
 }
 
 #[tauri::command]
@@ -108,29 +130,17 @@ pub async fn load_run_inspector(
     owner_user_id: String,
     run_id: String,
     event_offset: usize,
+    visible_events: Option<usize>,
 ) -> Result<RunInspectorDetail, String> {
     let owner_user_id = required("owner_user_id", owner_user_id)?;
     let run_id = required("run_id", run_id)?;
-    let result = manager
-        .execute(HostCommand::GetRun(GetRunCommand {
-            owner_user_id: owner_user_id.clone(),
-            run_id: run_id.clone(),
-        }))
-        .await?;
-    let HostResult::Run { run } = result else {
-        return Err("Local Agent Host 返回了错误的 Run 响应。".into());
-    };
-    if run.owner_user_id != owner_user_id || run.run_id != run_id {
-        return Err("Local Agent Host 返回了不匹配的 Run。".into());
-    }
+    let run = load_run(&manager, &owner_user_id, &run_id).await?;
     let completed_tool_events =
         process_events(&manager, &owner_user_id, &run_id, "tool_batch_completed").await?;
-    let page_limit = if event_offset == 0 {
-        LATEST_EVENT_LIMIT
-    } else {
-        OLDER_EVENT_LIMIT
-    };
-    let requested_count = (event_offset + page_limit + 1).clamp(1, 100);
+    let page_limit = event_page_limit(event_offset, visible_events);
+    let requested_count = event_offset
+        .saturating_add(page_limit + 1)
+        .min(MAX_EVENT_WINDOW);
     let result = manager
         .execute(HostCommand::ListEvents(ListEventsCommand {
             owner_user_id,
@@ -162,6 +172,27 @@ pub async fn load_run_inspector(
 }
 
 #[tauri::command]
+pub async fn start_task_without_terminal(
+    manager: State<'_, HostManager>,
+    terminal_worker: State<'_, TerminalToolWorker>,
+    input: TaskMutationInput,
+) -> Result<TaskMutationReceipt, String> {
+    let input = validate_mutation(input)?;
+    let result = manager
+        .execute(HostCommand::StartTaskWithoutTerminal(
+            StartTaskWithoutTerminalCommand {
+                owner_user_id: input.owner_user_id,
+                task_id: input.task_id.clone(),
+                expected_version: input.expected_version,
+            },
+        ))
+        .await?;
+    let receipt = mutation_receipt(result, &input.task_id)?;
+    terminal_worker.wake();
+    Ok(receipt)
+}
+
+#[tauri::command]
 pub async fn retry_task_inspector(
     manager: State<'_, HostManager>,
     terminal_worker: State<'_, TerminalToolWorker>,
@@ -169,9 +200,6 @@ pub async fn retry_task_inspector(
 ) -> Result<TaskMutationReceipt, String> {
     let input = validate_mutation(input)?;
     let previous_run = latest_task_run(&manager, &input.owner_user_id, &input.task_id).await?;
-    if let Some(run) = previous_run.as_ref() {
-        terminal_worker.release_run(&run.run_id).await;
-    }
     let result = manager
         .execute(HostCommand::RetryTask(RetryTaskCommand {
             owner_user_id: input.owner_user_id,
@@ -182,6 +210,9 @@ pub async fn retry_task_inspector(
         }))
         .await?;
     let receipt = mutation_receipt(result, &input.task_id)?;
+    if let Some(run) = previous_run.as_ref() {
+        terminal_worker.release_run(&run.run_id).await;
+    }
     terminal_worker.wake();
     Ok(receipt)
 }
@@ -219,9 +250,6 @@ pub async fn restart_task_inspector(
 ) -> Result<TaskMutationReceipt, String> {
     let input = validate_mutation(input)?;
     let previous_run = latest_task_run(&manager, &input.owner_user_id, &input.task_id).await?;
-    if let Some(run) = previous_run.as_ref() {
-        terminal_worker.release_run(&run.run_id).await;
-    }
     let result = manager
         .execute(HostCommand::RestartTask(RestartTaskCommand {
             owner_user_id: input.owner_user_id,
@@ -232,6 +260,9 @@ pub async fn restart_task_inspector(
         }))
         .await?;
     let receipt = mutation_receipt(result, &input.task_id)?;
+    if let Some(run) = previous_run.as_ref() {
+        terminal_worker.release_run(&run.run_id).await;
+    }
     terminal_worker.wake();
     Ok(receipt)
 }
@@ -258,6 +289,42 @@ async fn message_graph(
     }
 }
 
+fn linked_run_id(task: &LocalTaskRecord) -> Option<&str> {
+    task.active_run_id
+        .as_deref()
+        .or(task.terminal_run_id.as_deref())
+}
+
+fn validate_task_run(run: &LocalAgentRunRecord, owner: &str, task_id: &str) -> Result<(), String> {
+    if run.owner_user_id != owner
+        || run.owner_entity_type != "task"
+        || run.owner_entity_id != task_id
+    {
+        return Err("Local Agent Host 返回了不匹配的任务运行记录。".into());
+    }
+    Ok(())
+}
+
+async fn load_run(
+    manager: &HostManager,
+    owner_user_id: &str,
+    run_id: &str,
+) -> Result<LocalAgentRunRecord, String> {
+    let result = manager
+        .execute(HostCommand::GetRun(GetRunCommand {
+            owner_user_id: owner_user_id.to_owned(),
+            run_id: run_id.to_owned(),
+        }))
+        .await?;
+    let HostResult::Run { run } = result else {
+        return Err("Local Agent Host 返回了错误的 Run 响应。".into());
+    };
+    if run.owner_user_id != owner_user_id || run.run_id != run_id {
+        return Err("Local Agent Host 返回了不匹配的 Run。".into());
+    }
+    Ok(run)
+}
+
 async fn latest_task_run(
     manager: &HostManager,
     owner_user_id: &str,
@@ -280,7 +347,11 @@ async fn latest_task_run(
     if returned_task_id != task_id {
         return Err("Local Agent Host 返回了不匹配的 Task Runs。".into());
     }
-    Ok(runs.into_iter().next())
+    let run = runs.into_iter().next();
+    if let Some(run) = &run {
+        validate_task_run(run, owner_user_id, task_id)?;
+    }
+    Ok(run)
 }
 
 async fn process_events(
@@ -374,6 +445,11 @@ mod tests {
     fn event_limits_match_macos_application_use_case() {
         assert_eq!(LATEST_EVENT_LIMIT, 40);
         assert_eq!(OLDER_EVENT_LIMIT, 50);
+        assert_eq!(event_page_limit(0, None), 40);
+        assert_eq!(event_page_limit(0, Some(5)), 40);
+        assert_eq!(event_page_limit(0, Some(90)), 90);
+        assert_eq!(event_page_limit(0, Some(usize::MAX)), 100);
+        assert_eq!(event_page_limit(40, Some(90)), 50);
     }
 
     #[test]

@@ -19,6 +19,14 @@ public protocol LocalConnectorApprovalServicing: Sendable {
 
 public protocol LocalConnectorPluginApplicationListing: Sendable {
     func fetchPluginApplications() async throws -> [LocalConnectorPluginApplication]
+    func fetchPluginApplications(ownerUserID: String) async throws -> [LocalConnectorPluginApplication]
+}
+
+public extension LocalConnectorPluginApplicationListing {
+    func fetchPluginApplications(ownerUserID _: String) async throws -> [LocalConnectorPluginApplication] {
+        // A listing without an owner check cannot serve an account-bound request.
+        throw CancellationError()
+    }
 }
 
 public protocol LocalConnectorPluginApplicationLaunching: Sendable {

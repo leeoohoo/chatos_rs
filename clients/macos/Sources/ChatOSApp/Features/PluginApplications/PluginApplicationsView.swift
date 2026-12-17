@@ -30,24 +30,24 @@ struct PluginApplicationsView: View {
                         systemImage: "arrow.clockwise",
                         action: model.refreshPluginApplications
                     )
-                    .disabled(model.isPluginApplicationsLoading)
+                    .disabled(model.resources.isPluginApplicationsLoading)
                 }
 
-                if model.isPluginApplicationsLoading && model.pluginApplications.isEmpty {
+                if model.resources.isPluginApplicationsLoading && model.resources.pluginApplications.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text(model.localized("正在读取插件应用…", english: "Loading plugin apps…"))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 220)
-                } else if let error = model.pluginApplicationsError,
-                          model.pluginApplications.isEmpty {
+                } else if let error = model.resources.pluginApplicationsError,
+                          model.resources.pluginApplications.isEmpty {
                     ContentUnavailableView(
                         model.localized("应用加载失败", english: "Applications Failed to Load"),
                         systemImage: "exclamationmark.triangle",
                         description: Text(error)
                     )
-                } else if model.pluginApplications.isEmpty {
+                } else if model.resources.pluginApplications.isEmpty {
                     ContentUnavailableView {
                         Label(
                             model.localized("还没有插件应用", english: "No Plugin Applications"),
@@ -66,7 +66,7 @@ struct PluginApplicationsView: View {
                     .frame(maxWidth: .infinity, minHeight: 320)
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(model.pluginApplications) { application in
+                        ForEach(model.resources.pluginApplications) { application in
                             applicationCard(application)
                         }
                     }
@@ -76,7 +76,7 @@ struct PluginApplicationsView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task {
-            if model.pluginApplications.isEmpty {
+            if model.resources.pluginApplications.isEmpty {
                 model.refreshPluginApplications()
             }
         }

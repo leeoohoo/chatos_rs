@@ -13,6 +13,7 @@ pub async fn load_conversation_history(
     owner_user_id: String,
     conversation_id: String,
     before_cursor: Option<String>,
+    local_turn_ids: Option<Vec<String>>,
 ) -> Result<LocalConversationHistoryPage, String> {
     let owner_user_id = required("owner_user_id", owner_user_id)?;
     let conversation_id = required("conversation_id", conversation_id)?;
@@ -23,7 +24,7 @@ pub async fn load_conversation_history(
                 conversation_id: conversation_id.clone(),
                 before_cursor,
                 limit: CONVERSATION_HISTORY_PAGE_SIZE,
-                local_turn_ids: None,
+                local_turn_ids,
             },
         ))
         .await?;

@@ -642,7 +642,7 @@ describe("AgentManagementView", () => {
     });
     const runInspectorPort: RunInspectorPort = {
       loadGraph: vi.fn(), loadTask: vi.fn(), loadRun,
-      retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(),
+      retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(), startWithoutTerminal: vi.fn(),
     };
     render(
       <AgentManagementView
@@ -743,7 +743,7 @@ describe("AgentManagementView", () => {
       }));
     const runInspectorPort: RunInspectorPort = {
       loadGraph: vi.fn(), loadTask: vi.fn(), loadRun,
-      retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(),
+      retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(), startWithoutTerminal: vi.fn(),
     };
     render(
       <AgentManagementView

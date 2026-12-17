@@ -25,7 +25,7 @@ extension AppModel {
     }
 
     func localized(_ chinese: String, english: String) -> String {
-        interfaceLanguage == .english ? english : chinese
+        interfaceLanguage.localized(chinese, english: english)
     }
 
     func toggleNavigationSidebar() {

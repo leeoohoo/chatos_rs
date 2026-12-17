@@ -1,9 +1,4 @@
 import { useState } from "react";
-import {
-  isCancellableTaskStatus,
-  isRecoverableTaskStatus,
-  isRetryableTaskStatus,
-} from "../domain/runInspector";
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
 
 export function InspectorHeaderActions({
@@ -13,17 +8,18 @@ export function InspectorHeaderActions({
   phase: OpenInspectorPhase;
   onCancel(): void;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const task = phase.taskDetail?.task;
-  if (!task || !isCancellableTaskStatus(task.status)) return null;
-  return confirming ? (
+  if (!task?.canCancel) return null;
+  const key = JSON.stringify([task.taskId, task.version]);
+  return confirming === key ? (
     <div className="inspector-confirm">
       <span>确定停止这个任务？</span>
-      <button disabled={phase.action != null} onClick={() => setConfirming(false)} type="button">返回</button>
+      <button disabled={phase.action != null} onClick={() => setConfirming(null)} type="button">返回</button>
       <button
         className="inspector-danger-button"
         disabled={phase.action != null}
-        onClick={() => { setConfirming(false); onCancel(); }}
+        onClick={() => { setConfirming(null); onCancel(); }}
         type="button"
       >
         {phase.action === "cancel" ? "正在停止…" : "停止"}
@@ -33,7 +29,7 @@ export function InspectorHeaderActions({
     <button
       className="inspector-stop-button"
       disabled={phase.action != null}
-      onClick={() => setConfirming(true)}
+      onClick={() => setConfirming(key)}
       type="button"
     >
       ◼ 停止
@@ -52,41 +48,41 @@ export function InspectorRecoveryActions({
   onRetry(): void;
   onRestart(): void;
 }) {
-  const task = phase.taskDetail?.task;
-  if (!task) return null;
-  const retryable = isRetryableTaskStatus(task.status);
-  const recoverable = isRecoverableTaskStatus(task.status);
-  if (!retryable && !recoverable) return null;
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const detail = phase.taskDetail;
+  if (!detail) return null;
+  const { task } = detail;
+  if (!task.canRetry) return null;
+  const key = JSON.stringify([task.taskId, task.version, task.lastRunId]);
+  const busy = phase.action != null;
   return (
     <section className="inspector-recovery">
       <div>
-        <strong>{retryable ? "处理阻塞" : "恢复任务"}</strong>
-        <p>
-          {retryable
-            ? "补充希望本次重试遵循的说明。留空也可以直接重新处理。"
-            : "这个任务已经终止，可以创建新的 Run 从当前任务重新开始。"}
-        </p>
+        <strong>重新运行任务</strong>
+        <p>可以补充重试说明，也可以留空直接运行。</p>
       </div>
-      {retryable ? (
-        <textarea
-          aria-label="重试说明"
-          disabled={phase.action != null}
-          maxLength={8_000}
-          onChange={(event) => onInstruction(event.target.value)}
-          placeholder="例如：使用当前日期重新查询，并汇总已确认的信息"
-          value={phase.retryInstruction}
-        />
-      ) : null}
-      <button
-        className="primary-button inspector-action-button"
-        disabled={phase.action != null}
-        onClick={retryable ? onRetry : onRestart}
-        type="button"
-      >
-        {phase.action === "retry" || phase.action === "restart"
-          ? "正在提交…"
-          : retryable ? "重新运行" : "恢复并重新运行"}
+      <textarea
+        aria-label="重试说明"
+        disabled={busy}
+        maxLength={8_000}
+        onChange={(event) => onInstruction(event.target.value)}
+        placeholder="例如：使用当前日期重新查询，并汇总已确认的信息"
+        value={phase.retryInstruction}
+      />
+      <button className="primary-button inspector-action-button" disabled={busy} onClick={onRetry} type="button">
+        {phase.action === "retry" ? "正在提交…" : "重新运行"}
       </button>
+      {task.canForceRestart && (confirming === key ? (
+        <div className="inspector-confirm">
+          <span>执行曾意外中断。请确认已检查上次操作的结果，避免重复执行。</span>
+          <button disabled={busy} onClick={() => setConfirming(null)} type="button">返回</button>
+          <button disabled={busy} onClick={() => { setConfirming(null); onRestart(); }} type="button">
+            确认恢复
+          </button>
+        </div>
+      ) : (
+        <button disabled={busy} onClick={() => setConfirming(key)} type="button">恢复中断的任务</button>
+      ))}
     </section>
   );
 }

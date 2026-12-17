@@ -569,6 +569,7 @@ dependencies = [
  "base64 0.22.1",
  "chatos_ai_runtime",
  "chatos_client_storage",
+ "chatos_local_agent_domain",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
  "chrono",

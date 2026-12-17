@@ -107,7 +107,7 @@ final class GlobalUtilityCompanionClient: NSObject {
             GlobalUtilityIPC.post(GlobalUtilityIPC.reloadContext, sessionID: sessionID)
         }
         contextSnapshotPersistence = persistence
-        Publishers.CombineLatest3(model.$projects, model.$contacts, model.$interfaceLanguage)
+        Publishers.CombineLatest3(model.$projects, model.$contacts, model.languages.interfacePublisher)
             .map { projects, contacts, language in
                 GlobalUtilityContextSnapshotInput(
                     isEnglish: language == .english,

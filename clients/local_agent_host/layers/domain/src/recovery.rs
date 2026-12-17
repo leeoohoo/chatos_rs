@@ -5,6 +5,25 @@ use chatos_local_agent_protocol::LocalTaskGraph;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub const MISSING_TOOL_OUTPUT: &str = "missing_tool_output";
+/// Older Responses failures only carried provider text. Keep this marker
+/// available to the startup repair query for records without a reason code.
+pub const MISSING_TOOL_OUTPUT_MARKER: &str = "No tool output found for function call";
+
+pub fn model_failure_reason(error: &str, detail: &Value) -> Option<&'static str> {
+    if detail["phase"] != "model_step" {
+        return None;
+    }
+    match detail.get("reason_code").and_then(Value::as_str) {
+        Some(MISSING_TOOL_OUTPUT) => Some(MISSING_TOOL_OUTPUT),
+        Some(_) => None,
+        None => error
+            .to_ascii_lowercase()
+            .contains(&MISSING_TOOL_OUTPUT_MARKER.to_ascii_lowercase())
+            .then_some(MISSING_TOOL_OUTPUT),
+    }
+}
+
 /// Project only the current graph's tasks. Preserve graph order and never
 /// forward model-supplied affected task identifiers as recovery targets.
 pub fn graph_recovery(

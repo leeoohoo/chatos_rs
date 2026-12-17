@@ -4,6 +4,7 @@ import SwiftUI
 struct RemoteConnectionDetailView: View {
     @EnvironmentObject private var model: AppModel
     let connectionID: String
+    let onDeleted: (String) -> Void
     @StateObject private var viewModel: RemoteConnectionDetailViewModel
 
     @State private var showingEditor = false
@@ -12,9 +13,11 @@ struct RemoteConnectionDetailView: View {
 
     init(
         connectionID: String,
-        useCase: RemoteConnectionManagementUseCase
+        useCase: RemoteConnectionManagementUseCase,
+        onDeleted: @escaping (String) -> Void
     ) {
         self.connectionID = connectionID
+        self.onDeleted = onDeleted
         _viewModel = StateObject(wrappedValue: RemoteConnectionDetailViewModel(
             connectionID: connectionID,
             useCase: useCase
@@ -86,9 +89,9 @@ struct RemoteConnectionDetailView: View {
         .sheet(isPresented: $showingEditor) {
             RemoteConnectionEditorSheetHost(
                 editingConnection: connection,
-                connections: model.remoteConnections,
+                connections: model.resources.remoteConnections,
                 useCase: model.remoteConnectionManagementUseCase,
-                onSaved: model.registerRemoteConnection
+                onSaved: model.remoteConnectionSaveHandler
             )
         }
         .sheet(isPresented: verificationPresented) { verificationSheet }
@@ -106,7 +109,7 @@ struct RemoteConnectionDetailView: View {
         }
         .onChange(of: viewModel.deletedConnectionID) { _, deletedConnectionID in
             guard let deletedConnectionID else { return }
-            model.unregisterRemoteConnection(id: deletedConnectionID)
+            onDeleted(deletedConnectionID)
             viewModel.consumeDeletedConnection()
         }
         .onDisappear(perform: viewModel.deactivate)

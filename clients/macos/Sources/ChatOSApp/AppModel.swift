@@ -16,44 +16,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     @Published var projectTab: ProjectWorkspaceTab = .messages
     @Published var isNotepadPresented = false
     @Published var navigationSplitVisibility: NavigationSplitViewVisibility = .all
-    @Published var interfaceLanguage = ChatOSLanguage(normalizing: UserDefaults.standard.string(
-        forKey: "ChatOS.interfaceLanguage"
-    )) {
-        didSet { languagePreferenceDidChange() }
-    }
-    @Published var contextLanguage = ChatOSLanguage(normalizing: UserDefaults.standard.string(
-        forKey: "ChatOS.internalContextLanguage"
-    )) {
-        didSet { languagePreferenceDidChange() }
-    }
-    @Published var isLanguagePreferencesLoading = false
-    @Published var isLanguagePreferencesSaving = false
-    @Published var languagePreferencesError: String?
     @Published var requestedConnectorSettingsTab: LocalConnectorControlTab?
-    @Published var preventsIdleSystemSleep = UserDefaults.standard.bool(
-        forKey: "ChatOS.preventsIdleSystemSleep"
-    ) {
-        didSet {
-            guard preventsIdleSystemSleep != oldValue else { return }
-            UserDefaults.standard.set(
-                preventsIdleSystemSleep,
-                forKey: "ChatOS.preventsIdleSystemSleep"
-            )
-            idleSleepController.setEnabled(preventsIdleSystemSleep)
-        }
-    }
-    @Published var interfaceFontSize: Double = UserDefaults.standard.object(
-        forKey: "ChatOS.interfaceFontSize"
-    ) as? Double ?? 14 {
-        didSet {
-            let normalized = min(18, max(12, interfaceFontSize))
-            if normalized != interfaceFontSize {
-                interfaceFontSize = normalized
-            } else {
-                UserDefaults.standard.set(normalized, forKey: "ChatOS.interfaceFontSize")
-            }
-        }
-    }
     @Published var projectConversation: ConversationSessionViewModel?
     @Published var contactConversation: ConversationSessionViewModel?
     @Published var contacts: [ResourceItem] = []
@@ -61,12 +24,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     @Published var workspaceProjects: [WorkspaceProject] = []
     @Published var workspaceContacts: [WorkspaceContact] = []
     var workspaceConversations: [WorkspaceConversation] = []
-    @Published var remoteConnections: [RemoteConnection] = []
-    @Published var pluginApplications: [LocalConnectorPluginApplication] = []
-    @Published var isPluginApplicationsLoading = false
-    @Published var pluginApplicationsError: String?
-    @Published var isRemoteConnectionsLoading = false
-    @Published var remoteConnectionsError: String?
     @Published var isWorkspaceLoading = false
     @Published var workspaceError: String?
     @Published var projectConversationPreparationState = ProjectConversationPreparationState()
@@ -123,7 +80,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let localAgentTeamExecutor: NativeLocalAgentTeamExecutor?
     let workspaceService: NativeLocalAgentWorkspaceService?
     let localConnectorService: NativeLocalConnectorService
-    let pluginApplicationListUseCase: PluginApplicationListUseCase
+    let resources: WorkspaceResourceStore
     let localAgentHost: (any LocalAgentHostClientServicing)?
     let localAgentEventHub: NativeLocalAgentEventHub?
     let projectConversationService: NativeLocalAgentProjectConversationService?
@@ -131,7 +88,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let localProjectsService: NativeLocalProjectsService
     let remoteConnectionMetadataService: NativeLocalAgentRemoteConnectionMetadataService
     let remoteConnectionService: NativeRemoteConnectionService
-    let remoteConnectionListUseCase: RemoteConnectionListUseCase
     let remoteFileService: NativeRemoteFileService
     let remoteConnectionWorkspaceStore: RemoteConnectionWorkspaceStore
     let projectFilesystemService: NativeProjectFilesystemService
@@ -148,21 +104,19 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let agentGroupChatBuilderService: LocalAgentBuilderService
     let notepadService: NativeLocalAgentNotepadService
     let wechatCompanionService: ChatOSWeChatCompanionService
-    let languagePreferencesCoordinator = LanguagePreferencesCoordinator()
+    let languages = LanguagePreferencesStore()
+    var interfaceLanguage: ChatOSLanguage { languages.interfaceLanguage }
     let conversations = ConversationCoordinator()
     var agentWorkspaceViewModels: [String: AgentGroupChatWorkspaceViewModel] = [:]
     let workspaceLoad = AccountLoadCoordinator(WorkspaceLoadState())
-    let remoteConnectionsLoad = AccountLoadCoordinator(RemoteConnectionsLoadState())
-    let pluginApplicationsLoad = AccountLoadCoordinator(PluginApplicationsLoadState())
     var visualSessionExpansion: [String: Bool] = [:]
     var visualSessionSelection: [String: String] = [:]
     let visualSessionMonitor = VisualSessionMonitor()
     var petOverlayCoordinator: PetOverlayCoordinator?
-    let idleSleepController = AppIdleSleepController()
+    let localPreferences = LocalPreferences()
     var cancellables = Set<AnyCancellable>()
-    var authenticatedUserID: String?
+    var authenticatedUserID: String? { resources.account?.ownerUserID }
     var workspaceAccountGeneration: UInt64 = 0
-    var isApplyingLanguagePreferences = false
     let agentRuntimeCoordinator = AgentRuntimeCoordinator()
     let artifactStorageCoordinator = AgentArtifactStorageCoordinator()
     let temporaryFileCoordinator = TemporaryFileMaintenanceCoordinator()
@@ -256,9 +210,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             textGenerator: remoteAgentServices
         )
         self.localConnectorService = localConnectorService
-        self.pluginApplicationListUseCase = PluginApplicationListUseCase(
-            service: localConnectorService
-        )
         let localAgentRuntimeSettingsService: NativeLocalAgentConversationRuntimeSettingsService?
         let localAgentConversationService: NativeLocalAgentConversationService?
         let localAgentPlatformToolWorker: NativeLocalAgentPlatformToolWorker?
@@ -376,8 +327,30 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             )
         }
         self.localProjectsService = localProjectsService
-        self.remoteConnectionListUseCase = RemoteConnectionListUseCase(
-            service: remoteConnectionService
+        let remoteList = RemoteConnectionListUseCase(service: remoteConnectionService)
+        let applicationList = PluginApplicationListUseCase(service: localConnectorService)
+        self.resources = WorkspaceResourceStore(
+            remotes: { owner in
+                let scope = try await remoteConnectionMetadataService.scope(for: owner)
+                let connections = try await remoteList.load()
+                guard try await remoteConnectionMetadataService.scope(for: owner) == scope else {
+                    throw CancellationError()
+                }
+                return connections
+            },
+            applications: { owner in try await applicationList.load(ownerUserID: owner) },
+            capabilities: { owner in
+                try await localConnectorService.installedAgentPlugins(ownerUserID: owner).map { plugin in
+                    ComposerCapabilityCandidate(
+                        selection: .plugin(
+                            key: plugin.pluginKey,
+                            componentKey: plugin.componentKey,
+                            displayName: plugin.displayName
+                        ),
+                        subtitle: plugin.description
+                    )
+                }
+            }
         )
         let agentSkillLibrary = LocalAgentSkillLibrary(
             fileURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
@@ -426,7 +399,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             },
             contextLanguageProvider: { _ in
                 ChatOSLanguage(normalizing: UserDefaults.standard.string(
-                    forKey: "ChatOS.internalContextLanguage"
+                    forKey: LanguagePreferencesStore.contextKey
                 ))
             },
             teamHookContextProvider: { ownerUserID, projectID, roomID, runID, lane, prompt in
@@ -573,7 +546,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         )
         self.commandService = localAgentConversationService
         self.runtimeSettingsService = localAgentRuntimeSettingsService
-        idleSleepController.setEnabled(preventsIdleSystemSleep)
         authentication.$phase
             .removeDuplicates()
             .sink { [weak self] phase in
@@ -661,6 +633,14 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             .sink { [weak self] ownerUserID in
                 guard self?.authenticatedUserID == ownerUserID else { return }
                 self?.refreshLocalAgentControlPlane(ownerUserID: ownerUserID)
+            }
+            .store(in: &cancellables)
+        localConnectorControl.$status
+            .map { $0?.configured == true ? $0?.user?.id : nil }
+            .removeDuplicates()
+            .sink { [weak self] owner in
+                guard let owner, self?.authenticatedUserID == owner else { return }
+                self?.refreshPluginApplications()
             }
             .store(in: &cancellables)
         localConnectorControl.$plugins

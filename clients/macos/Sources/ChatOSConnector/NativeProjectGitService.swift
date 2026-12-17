@@ -38,10 +38,7 @@ public actor NativeProjectGitService: ProjectGitServicing {
             detachedCommit = nil
         }
 
-        let statusOutput = try await run(
-            ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            in: repository.root
-        )
+        let changes = try await changes(in: repository.root)
         let branchesOutput = try await run(
             [
                 "for-each-ref",
@@ -114,14 +111,19 @@ public actor NativeProjectGitService: ProjectGitServicing {
             aheadCount: ahead,
             behindCount: behind,
             hasHead: hasHead,
-            changes: NativeProjectGitParser.parseChanges(
-                statusOutput.stdout,
-                repositoryRoot: repository.root
-            ),
+            changes: changes,
             branches: NativeProjectGitParser.parseBranches(branchesOutput.stdoutString),
             commits: commits,
             remotes: remotes
         )
+    }
+
+    private func changes(in root: URL) async throws -> [ProjectGitChange] {
+        let status = try await run(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            in: root
+        )
+        return NativeProjectGitParser.parseChanges(status.stdout, repositoryRoot: root)
     }
 
     public func initializeRepository(projectRoot: String) async throws {
@@ -135,6 +137,25 @@ public actor NativeProjectGitService: ProjectGitServicing {
         staged: Bool
     ) async throws -> ProjectGitDiff {
         let context = try await requiredRepository(projectRoot)
+        return try await diff(in: context, change: change, staged: staged)
+    }
+
+    func currentDiff(projectRoot: String, path: String, staged: Bool) async throws -> ProjectGitDiff? {
+        let project = try await projectContext(projectRoot)
+        guard let context = try await repositoryContext(project),
+              let change = try await changes(in: context.root).first(where: {
+                  $0.path == path && (staged ? $0.hasStagedChanges : $0.hasWorkingTreeChanges)
+              }) else {
+            return nil
+        }
+        return try await diff(in: context, change: change, staged: staged)
+    }
+
+    private func diff(
+        in context: RepositoryContext,
+        change: ProjectGitChange,
+        staged: Bool
+    ) async throws -> ProjectGitDiff {
         try validate(change: change, repositoryRoot: context.root)
         let output: NativeGitProcessOutput
         if change.kind == .untracked, !staged {
@@ -145,9 +166,14 @@ public actor NativeProjectGitService: ProjectGitServicing {
                 maximumOutputBytes: 4 * 1_024 * 1_024
             )
         } else {
-            var arguments = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+            var arguments = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"]
             if staged { arguments.append("--cached") }
             arguments += ["--", change.path]
+            if (staged ? change.indexStatus : change.workTreeStatus) == "R",
+               let original = change.originalPath {
+                try validate(paths: [original], repositoryRoot: context.root)
+                arguments.append(original)
+            }
             output = try await run(
                 arguments,
                 in: context.root,
@@ -161,7 +187,7 @@ public actor NativeProjectGitService: ProjectGitServicing {
         guard !paths.isEmpty else { return }
         let repository = try await requiredRepository(projectRoot)
         try validate(paths: paths, repositoryRoot: repository.root)
-        _ = try await run(["add", "--"] + paths, in: repository.root)
+        _ = try await run(["--literal-pathspecs", "add", "--"] + paths, in: repository.root)
     }
 
     public func unstage(projectRoot: String, paths: [String]) async throws {
@@ -174,9 +200,19 @@ public actor NativeProjectGitService: ProjectGitServicing {
             allowedExitCodes: [0, 128]
         ).exitCode == 0
         if hasHead {
-            _ = try await run(["restore", "--staged", "--"] + paths, in: repository.root)
+            // A staged rename is a deletion and an addition in the index.
+            // Restore both sides, leaving the working files untouched.
+            let selected = Set(paths)
+            let originals = try await changes(in: repository.root).compactMap { change in
+                change.indexStatus == "R" && selected.contains(change.path) ? change.originalPath : nil
+            }
+            try validate(paths: originals, repositoryRoot: repository.root)
+            _ = try await run(
+                ["--literal-pathspecs", "restore", "--staged", "--"] + paths + originals,
+                in: repository.root
+            )
         } else {
-            _ = try await run(["rm", "--cached", "--"] + paths, in: repository.root)
+            _ = try await run(["--literal-pathspecs", "rm", "--cached", "--"] + paths, in: repository.root)
         }
     }
 

@@ -60,7 +60,6 @@ struct UserTurnMessageView: View {
 }
 
 struct AssistantReplyView: View {
-    @EnvironmentObject private var model: AppModel
     let reply: ConversationAssistantReply
     var projectRootPath: String? = nil
 
@@ -69,21 +68,8 @@ struct AssistantReplyView: View {
             agentIcon
             VStack(alignment: .leading, spacing: 5) {
                 replyHeader
-                if let surveyID = reply.planReviewSurveyID,
-                   let ownerUserID = model.localProjectOwnerUserID {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(reply.message.text).appFont(.callout.weight(.medium))
-                        Button {
-                            model.requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
-                            model.selection = .requirementSurveys
-                        } label: {
-                            Label(model.localized("查看并确认方案", english: "Review and Confirm Plan"), systemImage: "doc.text.magnifyingglass")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                    .padding(12)
-                    .background(AppPalette.ai.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                if let surveyID = reply.planReviewSurveyID {
+                    PlanReviewReply(surveyID: surveyID, text: reply.message.text)
                 } else {
                     MarkdownDocumentView(
                         markdown: reply.message.text,
@@ -110,8 +96,34 @@ struct AssistantReplyView: View {
     }
 }
 
-struct TaskGraphDeliveryReplyView: View {
+private struct PlanReviewReply: View {
     @EnvironmentObject private var model: AppModel
+    let surveyID: String
+    let text: String
+
+    var body: some View {
+        if let ownerUserID = model.localProjectOwnerUserID {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(text).appFont(.callout.weight(.medium))
+                Button {
+                    model.requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
+                    model.selection = .requirementSurveys
+                } label: {
+                    Label(model.localized("查看并确认方案", english: "Review and Confirm Plan"), systemImage: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(12)
+            .background(AppPalette.ai.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        } else {
+            MarkdownDocumentView(markdown: text, allowsTextSelection: true)
+        }
+    }
+}
+
+struct TaskGraphDeliveryReplyView: View {
+    @Environment(\.chatLanguage) private var language
     let reply: ConversationAssistantReply
     @State private var isExpanded = false
 
@@ -122,14 +134,14 @@ struct TaskGraphDeliveryReplyView: View {
                 .appFont(.title3)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(model.localized("任务组最终交付", english: "Task Group Delivery"))
+                    Text(language.localized("任务组最终交付", english: "Task Group Delivery"))
                         .appFont(.caption.weight(.semibold))
                     Text(reply.message.createdAt, style: .time)
                         .appFont(.caption2)
                         .foregroundStyle(.tertiary)
                     Spacer()
                     StatusCapsule(
-                        title: model.localized("已汇总", english: "Delivered"),
+                        title: language.localized("已汇总", english: "Delivered"),
                         color: AppPalette.ai
                     )
                 }
@@ -155,8 +167,8 @@ struct TaskGraphDeliveryReplyView: View {
                     } label: {
                         Label(
                             isExpanded
-                                ? model.localized("收起完整交付", english: "Collapse Full Delivery")
-                                : model.localized("展开完整交付", english: "Show Full Delivery"),
+                                ? language.localized("收起完整交付", english: "Collapse Full Delivery")
+                                : language.localized("展开完整交付", english: "Show Full Delivery"),
                             systemImage: isExpanded ? "chevron.up" : "chevron.down"
                         )
                     }
@@ -191,7 +203,7 @@ enum TaskGraphDeliveryPresentation {
 }
 
 struct TaskAgentReplyView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(\.chatLanguage) private var language
     let reply: ConversationAssistantReply
     let expandedSection: TaskReplyInspectorSection?
     var projectRootPath: String? = nil
@@ -254,14 +266,14 @@ struct TaskAgentReplyView: View {
         }
         .buttonStyle(.plain)
         .help(isSelected
-              ? model.localized("再次点击收起", english: "Click again to collapse")
-              : model.localized("在当前消息下方展开", english: "Expand below the current message"))
+              ? language.localized("再次点击收起", english: "Click again to collapse")
+              : language.localized("在当前消息下方展开", english: "Expand below the current message"))
     }
 
     private func statusTitle(_ status: String?) -> String {
         MessageTaskStatusPresentation.title(
             forRawStatus: status,
-            localized: { model.localized($0, english: $1) }
+            localized: { language.localized($0, english: $1) }
         )
     }
 

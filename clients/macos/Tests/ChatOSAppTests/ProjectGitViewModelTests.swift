@@ -23,6 +23,36 @@ final class ProjectGitViewModelTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    func testRefreshReloadsSelectedDiffAndClosesItWhenTheSelectedSideDisappears() async {
+        let item = change(path: "README.md")
+        var staged = item
+        staged.indexStatus = "M"
+        staged.workTreeStatus = " "
+        let service = ProjectGitLifecycleService(snapshotPlans: [
+            .immediate(snapshot(branch: "main", changes: [item])),
+            .immediate(snapshot(branch: "main", changes: [staged])),
+        ])
+        let model = ProjectGitViewModel(projectRoot: "/project", service: service)
+        await model.showDiff(for: item, staged: false)
+        await model.load()
+        XCTAssertEqual(model.selectedDiff?.path, item.path)
+        let requests = await service.diffCallCount
+        XCTAssertEqual(requests, 2)
+        await model.load()
+        XCTAssertNil(model.selectedDiff)
+    }
+
+    func testRefreshCannotCloseANewerDiffSelection() async {
+        let service = ProjectGitLifecycleService(snapshotPlans: [.deferred(snapshot(branch: "main"))])
+        let model = ProjectGitViewModel(projectRoot: "/project", service: service)
+        let loading = Task { await model.load() }
+        await service.waitForSnapshotCall(1)
+        await model.showDiff(for: change(path: "new.txt"), staged: false)
+        await service.resumeSnapshot(0)
+        await loading.value
+        XCTAssertEqual(model.selectedDiff?.path, "new.txt")
+    }
+
     func testLateDiffCannotReplaceNewerSelection() async {
         let service = ProjectGitLifecycleService(deferredDiffPath: "old.txt")
         let model = ProjectGitViewModel(projectRoot: "/project", service: service)
@@ -145,6 +175,7 @@ private actor ProjectGitLifecycleService: ProjectGitServicing {
     private let suspendsCommit: Bool
     private var snapshotCallCount = 0
     private var snapshotContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
+    private(set) var diffCallCount = 0
     private var diffStarted = false
     private var diffContinuation: CheckedContinuation<Void, Never>?
     private var commitStarted = false
@@ -188,6 +219,7 @@ private actor ProjectGitLifecycleService: ProjectGitServicing {
         change: ProjectGitChange,
         staged: Bool
     ) async throws -> ProjectGitDiff {
+        diffCallCount += 1
         if change.path == deferredDiffPath {
             diffStarted = true
             await withCheckedContinuation { diffContinuation = $0 }

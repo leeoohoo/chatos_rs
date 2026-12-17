@@ -154,42 +154,34 @@ extension AppModel {
     }
 
     func refreshRemoteConnections() {
-        guard let owner = authenticatedUserID else { return }
-        let useCase = remoteConnectionListUseCase
-        isRemoteConnectionsLoading = true
-        remoteConnectionsError = nil
-        remoteConnectionsLoad.load(ownerUserID: owner, accountGeneration: workspaceAccountGeneration) { _ in
-            try await useCase.load()
-        } completion: { [weak self] result in
-            guard let self else { return }
-            isRemoteConnectionsLoading = false
-            switch result {
-            case let .success(connections):
-                remoteConnections = connections
-            case let .failure(error):
-                if !(error is CancellationError) { remoteConnectionsError = error.localizedDescription }
-            }
-        }
+        resources.refreshRemotes()
     }
 
     func remoteConnection(id: String) -> RemoteConnection? {
-        remoteConnections.first(where: { $0.id == id })
+        resources.remoteConnections.first(where: { $0.id == id })
     }
 
-    func registerRemoteConnection(_ connection: RemoteConnection) {
-        remoteConnectionWorkspaceStore.removeWorkspace(for: connection.id)
-        if let index = remoteConnections.firstIndex(where: { $0.id == connection.id }) {
-            remoteConnections[index] = connection
-        } else {
-            remoteConnections.append(connection)
+    var remoteConnectionSaveHandler: (RemoteConnection) -> Void {
+        let account = resources.account
+        return { [weak self] connection in
+            guard let self, let account, resources.account == account else { return }
+            remoteConnectionWorkspaceStore.removeWorkspace(for: connection.id)
+            resources.saveRemote(connection)
+            selection = .remote(connection.id)
         }
-        remoteConnections.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        selection = .remote(connection.id)
     }
 
-    func unregisterRemoteConnection(id: String) {
+    var remoteConnectionDeletionHandler: (String) -> Void {
+        let account = resources.account
+        return { [weak self] id in
+            guard let self, let account, resources.account == account else { return }
+            unregisterRemoteConnection(id: id)
+        }
+    }
+
+    private func unregisterRemoteConnection(id: String) {
         remoteConnectionWorkspaceStore.removeWorkspace(for: id)
-        remoteConnections.removeAll(where: { $0.id == id })
+        resources.removeRemote(id: id)
         if selection == .remote(id) {
             selection = projects.first.map { .project($0.id) }
                 ?? contacts.first.map { .contact($0.id) }
@@ -200,7 +192,7 @@ extension AppModel {
         if case let .project(id) = selection, projects.contains(where: { $0.id == id }) { return }
         if case let .contact(id) = selection, contacts.contains(where: { $0.id == id }) { return }
         if case let .remote(id) = selection,
-           remoteConnections.contains(where: { $0.id == id }) { return }
+           resources.remoteConnections.contains(where: { $0.id == id }) { return }
         if case let .terminal(id) = selection,
            terminals.contains(where: { $0.id == id }) { return }
         if selection == .localConnector
@@ -209,7 +201,7 @@ extension AppModel {
             || selection == .agentGroupChat { return }
         selection = projects.first.map { .project($0.id) }
             ?? contacts.first.map { .contact($0.id) }
-            ?? remoteConnections.first.map { .remote($0.id) }
+            ?? resources.remoteConnections.first.map { .remote($0.id) }
             ?? terminals.first.map { .terminal($0.id) }
     }
 

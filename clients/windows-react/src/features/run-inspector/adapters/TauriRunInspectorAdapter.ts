@@ -22,10 +22,10 @@ export class TauriRunInspectorAdapter implements RunInspectorPort {
     );
   }
 
-  async loadRun(ownerUserId: string, runId: string, eventOffset: number) {
+  async loadRun(ownerUserId: string, runId: string, eventOffset: number, visibleEvents?: number) {
     try {
       return runInspectorDetailSchema.parse(
-        await invoke("load_run_inspector", { ownerUserId, runId, eventOffset }),
+        await invoke("load_run_inspector", { ownerUserId, runId, eventOffset, visibleEvents }),
       );
     } catch (failure) {
       throw new Error(readInvokeFailure(failure, "Run 详情暂时不可用。"));
@@ -38,6 +38,10 @@ export class TauriRunInspectorAdapter implements RunInspectorPort {
 
   async cancelTask(request: TaskMutationRequest) {
     return this.mutate("cancel_task_inspector", request);
+  }
+
+  async startWithoutTerminal(request: TaskMutationRequest) {
+    return this.mutate("start_task_without_terminal", request);
   }
 
   async restartTask(request: TaskMutationRequest) {

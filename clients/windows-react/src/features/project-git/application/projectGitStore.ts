@@ -153,13 +153,20 @@ export const useProjectGitStore = create<ProjectGitState>((set, get) => ({
       const snapshot = await port.loadSnapshot({ ownerUserId, projectId });
       if (!acceptsLoad(get(), ownerUserId, projectId, generation, requestId)) return;
       if (snapshot.projectId !== projectId) throw new Error("Git 状态返回了其他项目的数据。");
+      const latest = get();
+      const selected = latest.requestSequence === requestId ? latest.selectedDiff : null;
+      const change = selected && snapshot.changes.find((item) =>
+        item.path === selected.path && (selected.isStaged ? item.hasStagedChanges : item.hasWorkingTreeChanges));
       set({
         snapshot,
-        selectedDiff: null,
+        ...(selected && !change ? { selectedDiff: null } : {}),
         isLoading: false,
         activeLoadRequest: null,
         hasLoaded: true,
       });
+      if (selected && change && get().requestSequence === requestId && get().selectedDiff === selected) {
+        await get().showDiff(port, change, selected.isStaged);
+      }
     } catch (error) {
       if (!acceptsLoad(get(), ownerUserId, projectId, generation, requestId)) return;
       set({
@@ -193,7 +200,7 @@ export const useProjectGitStore = create<ProjectGitState>((set, get) => ({
       set({ selectedDiff: diff, activeDiffRequest: null, isDiffLoading: false });
     } catch (error) {
       if (!acceptsDiff(get(), ownerUserId, projectId, generation, request)) return;
-      set({ activeDiffRequest: null, isDiffLoading: false, errorMessage: errorMessage(error) });
+      set({ selectedDiff: null, activeDiffRequest: null, isDiffLoading: false, errorMessage: errorMessage(error) });
     }
   },
 

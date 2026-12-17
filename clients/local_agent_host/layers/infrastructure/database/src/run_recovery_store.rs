@@ -5,7 +5,8 @@ use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle, ClientStorageError,
     SqliteClientStorage, SqliteResultExt,
 };
-use sqlx::{Row, SqliteConnection};
+use chatos_local_agent_domain::recovery::{MISSING_TOOL_OUTPUT, MISSING_TOOL_OUTPUT_MARKER};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
 fn interrupted_outcome() -> serde_json::Value {
     serde_json::json!({
@@ -25,27 +26,47 @@ fn iteration_exhausted_outcome() -> serde_json::Value {
     })
 }
 
+// All paths that reopen a failed Turn must agree on which Turn is current.
+// Use insertion order so a clock change cannot reopen a superseded request.
+// Also exclude an existing running Turn before editing any message or Run.
+fn reopen_candidates(owner_user_id: &str, only_run: Option<&str>) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT run.run_id, turn.turn_id, turn.conversation_id, run.version \
+         FROM local_agent_runs run JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
+         WHERE run.owner_entity_type = 'conversation_turn' AND turn.status = 'failed' \
+           AND run.iteration < run.max_iterations \
+           AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer \
+             WHERE newer.conversation_id = turn.conversation_id \
+               AND (newer.rowid > turn.rowid OR newer.status = 'running')) \
+           AND run.owner_user_id = ",
+    );
+    query.push_bind(owner_user_id);
+    if let Some(run_id) = only_run {
+        query.push(" AND run.run_id = ").push_bind(run_id);
+    }
+    query
+}
+
 async fn recover_interrupted_memory_replays(
     connection: &mut SqliteConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
+    only_run: Option<&str>,
 ) -> Result<usize, ClientStorageError> {
-    let candidates: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT run.run_id, turn.turn_id, turn.conversation_id FROM local_agent_runs run \
-         JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
-         WHERE run.owner_user_id = ? AND run.status = 'needs_review' AND turn.status = 'failed' \
-           AND run.iteration < run.max_iterations AND run.pending_tool_batch_json IS NULL \
+    let mut query = reopen_candidates(owner_user_id, only_run);
+    query.push(
+        " AND run.status = 'needs_review' AND run.pending_tool_batch_json IS NULL \
            AND json_extract(run.continuation_input_json, '$.recovered_from_durable_invocations') = 1 \
            AND json_extract(run.terminal_outcome_json, '$.reason_code') = 'step_requires_review' \
            AND NOT EXISTS (SELECT 1 FROM local_agent_events e WHERE e.run_id = run.run_id \
                            AND e.event_type = 'memory_tool_replay_recovered') \
-           AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer \
-             WHERE newer.conversation_id = turn.conversation_id AND newer.rowid > turn.rowid)",
-    )
-    .bind(owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
+         ORDER BY run.run_id",
+    );
+    let candidates: Vec<(String, String, String)> = query
+        .build_query_as()
+        .fetch_all(&mut *connection)
+        .await
+        .db()?;
     let mut recovered = 0;
     for (run_id, turn_id, conversation_id) in candidates {
         let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
@@ -116,7 +137,7 @@ pub(super) async fn recover_expired_claims(
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
     let recovered_memory_replays =
-        recover_interrupted_memory_replays(connection, owner_user_id, now_unix_ms).await?;
+        recover_interrupted_memory_replays(connection, owner_user_id, now_unix_ms, None).await?;
     // Older Hosts allowed the last model iteration to request another tool/user/model
     // step. Its result could be persisted as continuation_ready even though the claim
     // query can never lease a Run whose iteration budget is exhausted. Close those
@@ -186,13 +207,9 @@ pub(super) async fn recover_expired_claims(
     // failure is replay-safe: no follow-up decision or Task mutation occurred.
     // Reopen only Runs proven to have failed through that exact guard, and
     // remove the guard-generated assistant error before retrying the same Turn.
-    let stranded_followup_rows = sqlx::query(
-        "SELECT run.run_id, run.version, turn.turn_id, turn.conversation_id \
-         FROM local_agent_runs run \
-         JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
-         WHERE run.owner_user_id = ? AND run.owner_entity_type = 'conversation_turn' \
-           AND run.profile_key = 'main_chat' AND run.status = 'failed' \
-           AND turn.status = 'failed' AND run.iteration < run.max_iterations \
+    let stranded_followup_rows = reopen_candidates(owner_user_id, None)
+        .push(
+            " AND run.profile_key = 'main_chat' AND run.status = 'failed' \
            AND EXISTS (SELECT 1 FROM local_agent_events event \
              WHERE event.run_id = run.run_id \
                AND event.event_type = 'task_followup_review_required' \
@@ -202,11 +219,11 @@ pub(super) async fn recover_expired_claims(
            AND EXISTS (SELECT 1 FROM local_task_followup_reviews review \
              WHERE review.main_chat_run_id = run.run_id AND review.state = 'pending') \
          ORDER BY run.run_id",
-    )
-    .bind(owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
+        )
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .db()?;
     for row in &stranded_followup_rows {
         let run_id: String = row.try_get("run_id").db()?;
         let version: i64 = row.try_get("version").db()?;
@@ -277,27 +294,47 @@ pub(super) async fn recover_expired_claims(
         .db()?;
     }
 
+    let recovered_missing_tool_outputs =
+        recover_missing_tool_outputs(connection, owner_user_id, now_unix_ms, None).await?;
+    let expired = recover_model_leases(connection, owner_user_id, now_unix_ms).await?;
+    let stranded = repair_stranded_owners(connection, owner_user_id, now_unix_ms).await?;
+    Ok(expired
+        + stranded
+        + (exhausted_rows.len()
+            + stranded_followup_rows.len()
+            + recovered_missing_tool_outputs
+            + recovered_memory_replays) as u64)
+}
+
+async fn recover_missing_tool_outputs(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    now_unix_ms: i64,
+    only_run: Option<&str>,
+) -> Result<usize, ClientStorageError> {
     // A resumed Run can reach the provider with guidance but without the completed tool
     // batch that preceded it. Responses rejects the orphaned function_call with "No tool
     // output found". The provider did not execute a model step, and every tool result
     // remains durable, so restore those outputs ahead of any retained guidance and requeue
     // without executing side effects again.
-    let missing_tool_output_rows = sqlx::query(
-        "SELECT run.run_id, run.version, turn.turn_id, turn.conversation_id \
-         FROM local_agent_runs run \
-         JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
-         WHERE run.owner_user_id = ? AND run.owner_entity_type = 'conversation_turn' \
-           AND run.status = 'failed' AND turn.status = 'failed' \
-           AND run.iteration < run.max_iterations \
+    let missing_tool_output_rows = reopen_candidates(owner_user_id, only_run)
+        .push(
+            " AND run.status = 'failed' \
            AND json_extract(run.terminal_outcome_json, '$.detail.phase') = 'model_step' \
-           AND json_extract(run.terminal_outcome_json, '$.error') \
-             LIKE '%No tool output found for function call%' \
-         ORDER BY run.run_id",
-    )
-    .bind(owner_user_id)
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
+           AND (json_extract(run.terminal_outcome_json, '$.reason_code') = ",
+        )
+        .push_bind(MISSING_TOOL_OUTPUT)
+        .push(
+            " OR (json_extract(run.terminal_outcome_json, '$.reason_code') IS NULL \
+              AND json_extract(run.terminal_outcome_json, '$.detail.reason_code') IS NULL \
+              AND json_extract(run.terminal_outcome_json, '$.error') LIKE ",
+        )
+        .push_bind(format!("%{MISSING_TOOL_OUTPUT_MARKER}%"))
+        .push(")) ORDER BY run.run_id")
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .db()?;
     let mut recovered_missing_tool_outputs = 0usize;
     for row in &missing_tool_output_rows {
         let run_id: String = row.try_get("run_id").db()?;
@@ -307,11 +344,22 @@ pub(super) async fn recover_expired_claims(
         let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
-        let Some(continuation) =
-            super::run_continuation::recover_tool_results(connection, &run).await?
-        else {
+        // Reconstruction is read-only. If saved records disagree, leave the
+        // original failure intact instead of rolling back an unrelated startup.
+        let continuation =
+            match super::run_continuation::recover_tool_results(connection, &run).await {
+                Ok(Some(continuation)) => continuation,
+                Ok(None)
+                | Err(ClientStorageError::Conflict(_) | ClientStorageError::InvalidState(_)) => {
+                    continue
+                }
+                Err(error) => return Err(error),
+            };
+        // Retrying the identical reconstructed input would consume the remaining
+        // iterations if the provider still rejects it.
+        if run.continuation_input.as_ref() == Some(&continuation) {
             continue;
-        };
+        }
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'continuation_ready', \
              version = version + 1, terminal_outcome_json = NULL, \
@@ -379,6 +427,16 @@ pub(super) async fn recover_expired_claims(
         recovered_missing_tool_outputs += 1;
     }
 
+    Ok(recovered_missing_tool_outputs)
+}
+
+/// Normal scheduling only handles expired model leases. Legacy data repairs
+/// run during owner initialization, outside the claim transaction.
+pub(super) async fn recover_model_leases(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    now_unix_ms: i64,
+) -> Result<u64, ClientStorageError> {
     // A model claim is only a lease around response generation. Model output cannot
     // execute tools until commit_step has durably persisted the calls, so losing this
     // lease is safe to replay and should not require user review after an app restart.
@@ -563,6 +621,15 @@ pub(super) async fn recover_expired_claims(
             .await?;
     }
 
+    Ok((replayable_rows.len() + rows.len()) as u64)
+}
+
+async fn repair_stranded_owners(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    now_unix_ms: i64,
+) -> Result<u64, ClientStorageError> {
+    let outcome_json = serde_json::to_string(&interrupted_outcome())?;
     // Repair databases written by older Hosts that already moved the Run to
     // needs_review but left its owning Task permanently marked as running.
     let stranded_task_runs: Vec<String> = sqlx::query_scalar(
@@ -619,7 +686,8 @@ pub(super) async fn recover_expired_claims(
         let is_current_blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM local_tasks task \
              WHERE task.task_id = ? AND task.status = 'blocked' AND task.active_run_id IS NULL \
-             AND task.terminal_run_id = ?)")
+             AND task.terminal_run_id = ?)",
+        )
         .bind(&run.owner_entity_id)
         .bind(&run.run_id)
         .fetch_one(&mut *connection)
@@ -655,14 +723,43 @@ pub(super) async fn recover_expired_claims(
         conversation_lifecycle::reconcile_conversation_after_run(connection, &run, now_unix_ms)
             .await?;
     }
-    Ok((exhausted_rows.len()
-        + stranded_followup_rows.len()
-        + recovered_missing_tool_outputs
-        + recovered_memory_replays
-        + replayable_rows.len()
-        + rows.len()
-        + stranded_task_runs.len()
-        + stranded_conversation_runs.len()
-        + missing_reasons.len()
-) as u64)
+    Ok(
+        (stranded_task_runs.len() + stranded_conversation_runs.len() + missing_reasons.len())
+            as u64,
+    )
+}
+
+/// Handle newly failed turns at the transition that produced them. Only inspect
+/// this Run, so unrelated history cannot delay a claim or change its outcome.
+pub(super) async fn recover_transition(
+    connection: &mut SqliteConnection,
+    run: super::LocalAgentRunRecord,
+    now: i64,
+) -> Result<super::LocalAgentRunRecord, ClientStorageError> {
+    use super::LocalAgentRunStatus;
+    if run.owner_entity_type != "conversation_turn" {
+        return Ok(run);
+    }
+    let repaired = match run.status {
+        LocalAgentRunStatus::Failed => {
+            recover_missing_tool_outputs(connection, &run.owner_user_id, now, Some(&run.run_id))
+                .await?
+        }
+        LocalAgentRunStatus::NeedsReview => {
+            recover_interrupted_memory_replays(
+                connection,
+                &run.owner_user_id,
+                now,
+                Some(&run.run_id),
+            )
+            .await?
+        }
+        _ => 0,
+    };
+    if repaired == 0 {
+        return Ok(run);
+    }
+    SqliteClientStorage::fetch_run_on(connection, &run.run_id)
+        .await?
+        .ok_or(ClientStorageError::NotFound(run.run_id))
 }

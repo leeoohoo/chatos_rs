@@ -67,11 +67,11 @@ struct ResourceSidebar: View {
             Section {
                 resourceRow(
                     title: model.localized("应用", english: "Applications"),
-                    subtitle: model.pluginApplications.isEmpty
+                    subtitle: model.resources.pluginApplications.isEmpty
                         ? model.localized("已安装插件应用", english: "Installed plugin apps")
                         : model.localized(
-                            "\(model.pluginApplications.count) 个可用",
-                            english: "\(model.pluginApplications.count) available"
+                            "\(model.resources.pluginApplications.count) 个可用",
+                            english: "\(model.resources.pluginApplications.count) available"
                         ),
                     systemImage: "square.grid.2x2.fill",
                     tint: .accentColor
@@ -121,12 +121,12 @@ struct ResourceSidebar: View {
             }
 
             Section {
-                if model.isRemoteConnectionsLoading && model.remoteConnections.isEmpty {
+                if model.resources.isRemoteConnectionsLoading && model.resources.remoteConnections.isEmpty {
                     loadingRow(model.localized(
                         "正在加载远端连接…",
                         english: "Loading remote connections…"
                     ))
-                } else if model.remoteConnections.isEmpty {
+                } else if model.resources.remoteConnections.isEmpty {
                     HStack(spacing: 10) {
                         Image(systemName: "network")
                             .frame(width: 18)
@@ -136,7 +136,7 @@ struct ResourceSidebar: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, rowVerticalPadding)
                 } else {
-                    ForEach(model.remoteConnections) { connection in
+                    ForEach(model.resources.remoteConnections) { connection in
                         resourceRow(
                             title: connection.name,
                             subtitle: "\(connection.username)@\(connection.host):\(connection.port)",
@@ -155,7 +155,7 @@ struct ResourceSidebar: View {
                 sectionHeader(model.localized("远端", english: "Remote"))
             }
 
-            if let remoteError = model.remoteConnectionsError {
+            if let remoteError = model.resources.remoteConnectionsError {
                 Section {
                     VStack(alignment: .leading, spacing: 7) {
                         Label(
@@ -250,16 +250,16 @@ struct ResourceSidebar: View {
             case .createRemoteConnection:
                 RemoteConnectionEditorSheetHost(
                     editingConnection: nil,
-                    connections: model.remoteConnections,
+                    connections: model.resources.remoteConnections,
                     useCase: model.remoteConnectionManagementUseCase,
-                    onSaved: model.registerRemoteConnection
+                    onSaved: model.remoteConnectionSaveHandler
                 )
             case let .editRemoteConnection(id):
                 RemoteConnectionEditorSheetHost(
                     editingConnection: model.remoteConnection(id: id),
-                    connections: model.remoteConnections,
+                    connections: model.resources.remoteConnections,
                     useCase: model.remoteConnectionManagementUseCase,
-                    onSaved: model.registerRemoteConnection
+                    onSaved: model.remoteConnectionSaveHandler
                 )
             }
         }

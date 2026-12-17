@@ -44,18 +44,6 @@ extension AppModel {
         visualSessionMonitor.stop()
     }
 
-    var interfaceDynamicTypeSize: DynamicTypeSize {
-        switch Int(interfaceFontSize.rounded()) {
-        case ...12: .small
-        case 13: .medium
-        case 14: .large
-        case 15: .xLarge
-        case 16: .xxLarge
-        case 17: .xxxLarge
-        default: .accessibility1
-        }
-    }
-
     func toggleVisualSession() {
         guard var visualSession = visualSessionStore.selectedPresentation else { return }
         visualSession.isExpanded.toggle()

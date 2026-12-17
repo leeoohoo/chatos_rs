@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RunInspectorGraph } from "./runInspector";
-import { graphHasActiveTasks, primaryTaskDisplayStatus } from "./runInspector";
+import { primaryTaskDisplayStatus } from "./runInspector";
 
 function graph(displayStatus: RunInspectorGraph["nodes"][number]["display_status"]): RunInspectorGraph {
   return {
+    has_active_tasks: true,
     root_task_ids: ["task-1"],
     nodes: [{
       task: {
@@ -35,10 +36,9 @@ function graph(displayStatus: RunInspectorGraph["nodes"][number]["display_status
 }
 
 describe("run inspector task activity", () => {
-  it("keeps polling while a follow-up is reviewed or awaiting confirmation", () => {
-    expect(graphHasActiveTasks(graph("reviewing_followup"))).toBe(true);
-    expect(graphHasActiveTasks(graph("waiting_confirmation"))).toBe(true);
-    expect(graphHasActiveTasks(graph("succeeded"))).toBe(false);
+  it("shows a project write lock and distinguishes a blocked prerequisite delivery", () => {
+    expect(primaryTaskDisplayStatus(graph("waiting_project_lock"))).toBe("waiting_project_lock");
+    expect(primaryTaskDisplayStatus(graph("dependency_delivery_blocked"))).toBe("dependency_delivery_blocked");
   });
 
   it("prioritizes a confirmation gate over stale running activity", () => {

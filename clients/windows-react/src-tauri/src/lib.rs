@@ -226,7 +226,7 @@ use requirement_survey::{
 };
 use run_inspector::{
     cancel_task_inspector, load_message_task_graph, load_run_inspector, load_task_inspector,
-    restart_task_inspector, retry_task_inspector,
+    restart_task_inspector, retry_task_inspector, start_task_without_terminal,
 };
 use story_studio::{
     abandon_story_media_batch, abandon_story_planning, allow_story_image_retry,
@@ -582,6 +582,7 @@ pub fn run() {
             retry_task_inspector,
             cancel_task_inspector,
             restart_task_inspector,
+            start_task_without_terminal,
             load_conversation_history,
             load_ask_user_prompts,
             submit_ask_user_prompt,

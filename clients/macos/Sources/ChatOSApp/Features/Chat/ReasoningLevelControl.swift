@@ -1,28 +1,29 @@
+import ChatOSCore
 import SwiftUI
 
 struct ReasoningLevelControl: View {
-    @EnvironmentObject private var model: AppModel
-    @ObservedObject var conversation: ConversationSessionViewModel
+    @Environment(\.chatLanguage) private var language
+    let runtime: ConversationRuntimeControls
     @State private var isPresented = false
 
     var body: some View {
         Button {
             isPresented.toggle()
         } label: {
-            Text(model.localized(
-                "推理 \(levelName(conversation.effectiveReasoningLevel))",
-                english: "Reasoning \(englishLevelName(conversation.effectiveReasoningLevel))"
+            Text(language.localized(
+                "推理 \(levelName(runtime.effectiveReasoningLevel))",
+                english: "Reasoning \(englishLevelName(runtime.effectiveReasoningLevel))"
             ))
         }
         .buttonStyle(.borderedProminent)
         .tint(
-            conversation.effectiveReasoningLevel == "none"
+            runtime.effectiveReasoningLevel == "none"
                 ? AppPalette.idleControl
                 : AppPalette.ai
         )
         .disabled(
-            conversation.isUpdatingRuntimeSettings
-                || conversation.reasoningLevels.isEmpty
+            runtime.isUpdatingRuntimeSettings
+                || runtime.reasoningLevels.isEmpty
         )
         .help(reasoningHelp)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
@@ -37,14 +38,14 @@ struct ReasoningLevelControl: View {
                 Spacer().frame(width: 24)
                 VStack(spacing: 3) {
                     HStack(spacing: 3) {
-                        Text(levelName(conversation.effectiveReasoningLevel))
+                        Text(levelName(runtime.effectiveReasoningLevel))
                             .foregroundStyle(AppPalette.ai)
                         Image(systemName: "chevron.right")
                             .appFont(.caption2)
                             .foregroundStyle(.secondary)
                     }
                     .appFont(.headline)
-                    Text(conversation.selectedModelOption?.displayName ?? "")
+                    Text(runtime.selectedModelOption?.displayName ?? "")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -52,31 +53,31 @@ struct ReasoningLevelControl: View {
                 .frame(maxWidth: .infinity)
 
                 Button {
-                    conversation.resetReasoningLevel()
+                    runtime.resetReasoningLevel()
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
                 .disabled(
-                    conversation.isUpdatingRuntimeSettings
-                        || conversation.effectiveReasoningLevel == conversation.defaultReasoningLevel
+                    runtime.isUpdatingRuntimeSettings
+                        || runtime.effectiveReasoningLevel == runtime.defaultReasoningLevel
                 )
-                .help(model.localized(
+                .help(language.localized(
                     "恢复该模型的默认推理等级",
                     english: "Restore this model's default reasoning level"
                 ))
             }
 
             ReasoningLevelSlider(
-                levels: conversation.reasoningLevels,
-                selectedLevel: conversation.effectiveReasoningLevel,
-                isEnabled: !conversation.isUpdatingRuntimeSettings,
-                onSelect: conversation.setReasoningLevel
+                levels: runtime.reasoningLevels,
+                selectedLevel: runtime.effectiveReasoningLevel,
+                isEnabled: !runtime.isUpdatingRuntimeSettings,
+                onSelect: runtime.setReasoningLevel
             )
             .frame(height: 28)
 
-            Text(model.localized(
+            Text(language.localized(
                 "只显示当前模型支持的推理档位",
                 english: "Only reasoning levels supported by the current model are shown"
             ))
@@ -88,13 +89,13 @@ struct ReasoningLevelControl: View {
     }
 
     private var reasoningHelp: String {
-        if conversation.reasoningLevels.isEmpty {
-            return model.localized(
+        if runtime.reasoningLevels.isEmpty {
+            return language.localized(
                 "当前模型未启用推理能力",
                 english: "Reasoning is not enabled for the current model"
             )
         }
-        return model.localized(
+        return language.localized(
             "设置当前模型的推理等级",
             english: "Set the reasoning level for the current model"
         )

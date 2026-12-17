@@ -9,7 +9,7 @@ interface ConversationRealtimeState {
   requestId: number;
   snapshot: ConversationRealtimeSnapshot;
   activate(ownerUserId: string, conversationId: string, conversationVersion: number): void;
-  poll(port: ConversationRealtimePort, onAffected: () => Promise<void>): Promise<void>;
+  poll(port: ConversationRealtimePort, onAffected: (localTurnIds: string[] | null, refreshTranscript: boolean) => Promise<void>): Promise<void>;
   reset(): void;
 }
 
@@ -31,9 +31,8 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
     const conversationId = conversationInput.trim();
     const current = get();
     if (current.ownerUserId === ownerUserId && current.conversationId === conversationId) {
-      if (conversationVersion > current.snapshot.conversationVersion) {
-        set({ snapshot: { ...current.snapshot, conversationVersion } });
-      }
+      // History pagination may observe a newer version before its event is applied.
+      // Only a successful poll can acknowledge changes to this subscription.
       return;
     }
     set((state) => ({
@@ -60,6 +59,10 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
         observedConversationVersion: current.snapshot.conversationVersion,
       });
       if (!accepts(get, ownerUserId, conversationId, requestId)) return;
+      if (result.affected) {
+        await onAffected(result.localTurnIds === undefined ? [] : result.localTurnIds, result.refreshTranscript === true);
+        if (!accepts(get, ownerUserId, conversationId, requestId)) return;
+      }
       set({
         requestId: 0,
         snapshot: {
@@ -68,7 +71,6 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
           error: null,
         },
       });
-      if (result.affected) await onAffected();
     } catch (error) {
       if (!accepts(get, ownerUserId, conversationId, requestId)) return;
       set((state) => ({

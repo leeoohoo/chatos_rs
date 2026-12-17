@@ -140,9 +140,10 @@ struct RootView: View {
             case let .remote(remoteID):
                 RemoteConnectionDetailView(
                     connectionID: remoteID,
-                    useCase: model.remoteConnectionManagementUseCase
+                    useCase: model.remoteConnectionManagementUseCase,
+                    onDeleted: model.remoteConnectionDeletionHandler
                 )
-                    .id(remoteID)
+                    .id("\(remoteID):\(model.workspaceAccountGeneration)")
             case nil:
                 ContentUnavailableView(
                     model.localized("选择一个资源开始", english: "Select a resource to begin"),

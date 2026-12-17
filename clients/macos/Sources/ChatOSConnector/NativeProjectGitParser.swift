@@ -16,7 +16,7 @@ enum NativeProjectGitParser {
             let workTreeStatus = String(decoding: token.dropFirst().prefix(1), as: UTF8.self)
             let path = String(decoding: token.dropFirst(3), as: UTF8.self)
             var originalPath: String?
-            if indexStatus == "R" || indexStatus == "C" {
+            if ["R", "C"].contains(indexStatus) || ["R", "C"].contains(workTreeStatus) {
                 index += 1
                 if index < tokens.count {
                     originalPath = String(decoding: tokens[index], as: UTF8.self)

@@ -90,8 +90,8 @@ struct AgentGroupChatWorkspaceView: View {
             AgentSkillManagementSheet(
                 ownerUserID: ownerUserID,
                 skillLibrary: skillLibrary,
-                initialLanguage: model.contextLanguage,
-                onLanguageChange: { model.contextLanguage = $0 }
+                initialLanguage: model.languages.contextLanguage,
+                onLanguageChange: model.languages.selectContextLanguage
             )
         }
         .sheet(isPresented: $showsCreateTeam) {

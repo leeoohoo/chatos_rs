@@ -25,6 +25,18 @@ public actor NativeRemoteConnectionService: RemoteConnectionServicing,
     private let connectorStateStore: NativeConnectorStateStore?
     private let connectionCacheTTL: TimeInterval
     private var connectionCache: [String: CachedRemoteConnection] = [:]
+    private var cachedScope: UUID?
+
+    // A Host restart or account switch invalidates the previous owner's cache,
+    // even if the new session reuses the same connection IDs.
+    private func synchronizeCacheScope() async -> UUID? {
+        let scope = await (upstream as? NativeLocalAgentRemoteConnectionMetadataService)?.cacheScope
+        if scope != cachedScope {
+            connectionCache.removeAll()
+            cachedScope = scope
+        }
+        return scope
+    }
 
     public init(
         upstream: any RemoteConnectionServicing,
@@ -55,12 +67,16 @@ public actor NativeRemoteConnectionService: RemoteConnectionServicing,
     }
 
     public func listConnections() async throws -> [RemoteConnection] {
+        let scope = await synchronizeCacheScope()
         let connections = try await upstream.listConnections()
         var resolved: [RemoteConnection] = []
         resolved.reserveCapacity(connections.count)
         for connection in connections {
-            resolved.append(await migrateLegacyRouteIfNeeded(connection))
+            try Task.checkCancellation()
+            resolved.append(await migrateLegacyRouteIfNeeded(connection, scope: scope))
         }
+        try Task.checkCancellation()
+        guard await synchronizeCacheScope() == scope else { throw CancellationError() }
         cache(resolved)
         return resolved.map(decorateWithLocalCredentialState)
     }
@@ -317,6 +333,7 @@ public actor NativeRemoteConnectionService: RemoteConnectionServicing,
     }
 
     private func loadConnection(id: String) async throws -> RemoteConnection? {
+        let scope = await synchronizeCacheScope()
         let now = Date()
         pruneExpiredCache(now: now)
         if let cached = connectionCache[id], cached.expiresAt > now {
@@ -326,13 +343,15 @@ public actor NativeRemoteConnectionService: RemoteConnectionServicing,
             connectionCache[id] = nil
             return nil
         }
-        let connection = await migrateLegacyRouteIfNeeded(loaded)
+        let connection = await migrateLegacyRouteIfNeeded(loaded, scope: scope)
+        guard await synchronizeCacheScope() == scope else { throw CancellationError() }
         cache(connection, now: now)
         return connection
     }
 
     private func migrateLegacyRouteIfNeeded(
-        _ connection: RemoteConnection
+        _ connection: RemoteConnection,
+        scope: UUID?
     ) async -> RemoteConnection {
         let route = currentLocalConnectorRoute()
         guard route.deviceID != Self.nativeDeviceID,
@@ -364,7 +383,12 @@ public actor NativeRemoteConnectionService: RemoteConnectionServicing,
             localCredentialReferenceID: nil
         )
         do {
-            let migrated = try await upstream.updateConnection(id: connection.id, draft: draft)
+            let migrated: RemoteConnection
+            if let metadata = upstream as? NativeLocalAgentRemoteConnectionMetadataService, let scope {
+                migrated = try await metadata.updateConnection(id: connection.id, draft: draft, expectedScope: scope)
+            } else {
+                migrated = try await upstream.updateConnection(id: connection.id, draft: draft)
+            }
             Self.logger.info(
                 "已迁移远端连接路由到当前 Local Connector：\(connection.id, privacy: .public)"
             )

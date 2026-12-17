@@ -7,7 +7,6 @@ clients/windows-react/src-tauri/src/remote_connection/ssh.rs	2388	2027-02-28	Spl
 clients/windows-react/src-tauri/src/story_studio/media.rs	2205	2027-02-28	Split existing production responsibilities before expiry
 clients/windows-react/src-tauri/src/story_studio/commands.rs	1900	2027-02-28	Split existing production responsibilities before expiry
 clients/windows-react/src-tauri/src/remote_connection/files.rs	1749	2027-02-28	Split existing production responsibilities before expiry
-clients/windows-react/src-tauri/src/project_git.rs	1720	2027-02-28	Split existing production responsibilities before expiry
 clients/macos/Sources/ChatOSApp/Features/MediaStudio/MediaStudioVideoJobStore.swift	1714	2027-02-28	Split existing production responsibilities before expiry
 clients/windows-react/src-tauri/src/story_studio/tools.rs	1661	2027-02-28	Split existing production responsibilities before expiry
 clients/windows-react/src-tauri/src/story_studio/store.rs	1540	2027-02-28	Split existing production responsibilities before expiry
@@ -57,6 +56,5 @@ clients/windows-react/src-tauri/src/remote_connection/mod.rs	886	2027-02-28	Spli
 clients/windows-react/src-tauri/src/media_studio/video_provider.rs	885	2027-02-28	Split existing production responsibilities before expiry
 clients/macos/Sources/ChatOSApp/Features/Pet/PetQuickChatView.swift	842	2027-02-28	Split existing production responsibilities before expiry
 clients/macos/Sources/ChatOSConnector/NativeAgentPluginToolProvider.swift	840	2027-02-28	Split existing production responsibilities before expiry
-clients/macos/Sources/ChatOSConnector/NativeLocalConnectorService+Plugins.swift	837	2027-02-28	Split existing production responsibilities before expiry
 clients/macos/Sources/ChatOSConnector/NativeSSHConnectionTester.swift	812	2027-02-28	Split existing production responsibilities before expiry
 clients/macos/Sources/ChatOSApp/Features/MediaStudio/Story/StoryVideoGenerationAdapter.swift	806	2027-02-28	Split existing production responsibilities before expiry

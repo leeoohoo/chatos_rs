@@ -13,6 +13,7 @@ const lookup = {
 };
 
 const graph: RunInspectorGraph = {
+  has_active_tasks: true,
   root_task_ids: ["task-1"],
   nodes: [{
     task: {
@@ -103,6 +104,7 @@ function port(): RunInspectorPort {
     loadRun: async () => { throw new Error("not used"); },
     retryTask: async () => { throw new Error("not used"); },
     cancelTask: async () => { throw new Error("not used"); },
+    startWithoutTerminal: async () => { throw new Error("not used"); },
     restartTask: async () => { throw new Error("not used"); },
   };
 }

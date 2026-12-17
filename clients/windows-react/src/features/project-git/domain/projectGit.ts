@@ -72,6 +72,13 @@ export const projectGitRemoteSchema = z.object({
   urlIsRedacted: z.boolean(),
 });
 
+// Sort once per native snapshot, keeping conflicts first as in the macOS workbench.
+const gitPathOrder = new Intl.Collator(undefined, { numeric: true });
+const gitChangesSchema = z.array(projectGitChangeSchema).transform((changes) =>
+  changes.sort((left, right) =>
+    Number(right.kind === "conflicted") - Number(left.kind === "conflicted")
+    || gitPathOrder.compare(left.path, right.path)));
+
 export const projectGitSnapshotSchema = z.object({
   projectId: projectIdentifierSchema,
   isRepository: z.boolean(),
@@ -81,7 +88,7 @@ export const projectGitSnapshotSchema = z.object({
   aheadCount: z.number().int().nonnegative().safe(),
   behindCount: z.number().int().nonnegative().safe(),
   hasHead: z.boolean(),
-  changes: z.array(projectGitChangeSchema),
+  changes: gitChangesSchema,
   branches: z.array(projectGitBranchSchema),
   commits: z.array(projectGitCommitSchema).max(80),
   remotes: z.array(projectGitRemoteSchema),

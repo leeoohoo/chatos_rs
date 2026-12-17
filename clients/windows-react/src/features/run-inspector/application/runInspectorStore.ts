@@ -13,7 +13,7 @@ type ProbePhase =
   | { kind: "unavailable" }
   | { kind: "available"; graph: RunInspectorGraph };
 
-export type InspectorAction = "retry" | "cancel" | "restart";
+export type InspectorAction = "retry" | "cancel" | "restart" | "startWithoutTerminal";
 
 export type OpenInspectorPhase = {
   kind: "open";
@@ -53,6 +53,7 @@ interface RunInspectorState {
   refresh(port: RunInspectorPort): Promise<void>;
   retry(port: RunInspectorPort): Promise<void>;
   cancel(port: RunInspectorPort): Promise<void>;
+  startWithoutTerminal(port: RunInspectorPort): Promise<void>;
   restart(port: RunInspectorPort): Promise<void>;
   close(): void;
   reset(ownerUserId?: string): void;
@@ -73,6 +74,8 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
   async probe(port, lookup, refresh = false) {
     if (get().ownerUserId !== lookup.ownerUserId) get().reset(lookup.ownerUserId);
     const current = get();
+    if (current.probeRequestIds[lookup.userMessageId]
+      || (current.phase.kind === "open" && current.phase.lookup.userMessageId === lookup.userMessageId)) return;
     const existing = current.probes[lookup.userMessageId];
     if ((!refresh && existing && existing.kind !== "idle") || existing?.kind === "loading") return;
     const lifecycleId = current.lifecycleId;
@@ -112,11 +115,15 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
   },
 
   async open(port, lookup) {
-    const probe = get().probes[lookup.userMessageId];
+    const current = get();
+    if (current.ownerUserId !== lookup.ownerUserId) return;
+    const probe = current.probes[lookup.userMessageId];
     if (!probe || probe.kind !== "available") return;
     const selected = preferredTask(probe.graph);
     if (!selected) return;
     set({
+      // The sheet owns refreshes until close. Ignore any older launcher response.
+      probeRequestIds: { ...current.probeRequestIds, [lookup.userMessageId]: 0 },
       phase: {
         kind: "open",
         lookup,
@@ -138,9 +145,13 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
 
   async selectTask(port, taskId) {
     const current = get();
-    if (current.phase.kind !== "open") return;
+    if (current.phase.kind !== "open" || current.phase.action) return;
     const requestId = nextRequest(current);
     const phase = current.phase;
+    // Keep the current pane mounted for background reads of the same revision.
+    const previous = phase.taskDetail;
+    const retain = previous?.task.taskId === taskId && phase.graph.nodes.some(({ task }) =>
+      task.task_id === taskId && task.version === previous.task.version);
     set({
       requestSequence: requestId,
       snapshotRequestId: requestId,
@@ -148,9 +159,9 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       phase: {
         ...phase,
         selectedTaskId: taskId,
-        taskDetail: null,
-        runDetail: null,
-        isLoadingTask: true,
+        taskDetail: retain ? previous : null,
+        runDetail: retain ? phase.runDetail : null,
+        isLoadingTask: !retain,
         isLoadingSection: false,
         isLoadingOlder: false,
         retryInstruction: phase.selectedTaskId === taskId ? phase.retryInstruction : "",
@@ -162,7 +173,13 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       if (!acceptsSnapshot(get, requestId, taskId)) return;
       set((state) => ({
         phase: state.phase.kind === "open"
-          ? { ...state.phase, taskDetail: detail, isLoadingTask: false, error: null }
+          ? {
+              ...state.phase,
+              taskDetail: detail,
+              runDetail: state.phase.runDetail?.run.runId === detail.task.lastRunId ? state.phase.runDetail : null,
+              isLoadingTask: false,
+              error: null,
+            }
           : state.phase,
       }));
       if (getOpenPhase(get)?.section === "run" && detail.task.lastRunId) {
@@ -183,7 +200,7 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
 
   async setSection(port, section) {
     const current = get();
-    if (current.phase.kind !== "open" || current.phase.section === section) return;
+    if (current.phase.kind !== "open" || current.phase.section === section || current.phase.action) return;
     if (!current.phase.taskDetail) {
       const taskId = current.phase.selectedTaskId;
       set({ phase: { ...current.phase, section } });
@@ -221,7 +238,7 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
 
   async loadOlder(port) {
     const current = get();
-    if (current.phase.kind !== "open" || !current.phase.runDetail
+    if (current.phase.kind !== "open" || current.phase.action || current.snapshotRequestId || !current.phase.runDetail
       || current.phase.isLoadingOlder || !current.phase.runDetail.eventsHasMore) return;
     const requestId = nextRequest(current);
     const taskId = current.phase.selectedTaskId;
@@ -262,7 +279,7 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
 
   async refresh(port) {
     const current = get();
-    if (current.phase.kind !== "open" || current.phase.action
+    if (current.phase.kind !== "open" || current.phase.action || current.snapshotRequestId
       || current.phase.isLoadingTask || current.phase.isLoadingSection
       || current.phase.isLoadingOlder) return;
     const phase = current.phase;
@@ -279,14 +296,17 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       const selectedTaskId = graph.nodes.some(({ task }) => task.task_id === phase.selectedTaskId)
         ? phase.selectedTaskId
         : preferredTask(graph)?.task.task_id;
-      if (!selectedTaskId) return;
+      if (!selectedTaskId) {
+        set({ snapshotRequestId: 0 });
+        return;
+      }
       set((state) => ({
         probes: {
           ...state.probes,
           [phase.lookup.userMessageId]: { kind: "available", graph },
         },
         phase: state.phase.kind === "open"
-          ? { ...state.phase, graph, selectedTaskId }
+          ? { ...state.phase, graph }
           : state.phase,
       }));
       await get().selectTask(port, selectedTaskId);
@@ -307,6 +327,10 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
 
   async cancel(port) {
     await mutateSelected(set, get, port, "cancel");
+  },
+
+  async startWithoutTerminal(port) {
+    await mutateSelected(set, get, port, "startWithoutTerminal");
   },
 
   async restart(port) {
@@ -358,7 +382,9 @@ async function loadRunSnapshot(
       : state.phase,
   }));
   try {
-    const detail = await port.loadRun(getOpenPhase(get)!.lookup.ownerUserId, runId, 0);
+    const phase = getOpenPhase(get)!;
+    const visible = phase.runDetail?.run.runId === runId ? phase.runDetail.events.length : undefined;
+    const detail = await port.loadRun(phase.lookup.ownerUserId, runId, 0, visible);
     if (!acceptsSnapshot(get, requestId, taskId)
       || getOpenPhase(get)?.section !== "run") return;
     set((state) => ({
@@ -389,6 +415,11 @@ async function mutateSelected(
   if (current.phase.kind !== "open" || current.phase.action || !current.phase.taskDetail) return;
   const phase = current.phase;
   const taskDetail = current.phase.taskDetail;
+  if (phase.selectedTaskId !== taskDetail.task.taskId) return;
+  if (action === "startWithoutTerminal" && !taskDetail.task.writeLockBlocker?.can_start_without_terminal) return;
+  if (action === "retry" && !taskDetail.task.canRetry) return;
+  if (action === "cancel" && !taskDetail.task.canCancel) return;
+  if (action === "restart" && !taskDetail.task.canForceRestart) return;
   const requestId = nextRequest(current);
   const request = {
     ownerUserId: phase.lookup.ownerUserId,
@@ -404,11 +435,13 @@ async function mutateSelected(
     mutationRequestId: requestId,
     snapshotRequestId: 0,
     paginationRequestId: 0,
-    phase: { ...phase, action, error: null },
+    // Superseded reads cannot clear their own loading flags after the IDs reset.
+    phase: { ...phase, action, isLoadingSection: false, isLoadingOlder: false, error: null },
   });
   try {
     if (action === "retry") await port.retryTask(request);
     else if (action === "cancel") await port.cancelTask(request);
+    else if (action === "startWithoutTerminal") await port.startWithoutTerminal(request);
     else await port.restartTask(request);
     if (!acceptsMutation(get, requestId, phase.selectedTaskId)) return;
     set((state) => ({
@@ -417,6 +450,8 @@ async function mutateSelected(
         ? {
             ...state.phase,
             action: null,
+            taskDetail: null,
+            runDetail: null,
             retryInstruction: action === "retry" ? "" : state.phase.retryInstruction,
             section: action === "retry" || action === "restart" ? "run" : state.phase.section,
           }

@@ -1305,8 +1305,7 @@ async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
     assert_eq!(payload["metadata"]["thread_kind"], "agent_conversation");
 }
 
-#[tokio::test]
-async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation() {
+async fn failed_turn_with_durable_tool() -> (SqliteClientStorage, StartConversationTurnCommand) {
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     create(&storage, "conversation-tool-recovery").await;
     let initial = turn("conversation-tool-recovery", 1, "tool-recovery");
@@ -1360,6 +1359,162 @@ async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation()
     .await
     .unwrap();
 
+    (storage, initial)
+}
+
+#[tokio::test]
+async fn superseded_tool_failure_cannot_reopen_or_block_a_new_turn() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
+    let newer = turn(&initial.conversation_id, 2, "newer");
+    start(&storage, &newer, 2_800).await.unwrap();
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_000)
+            .await
+            .unwrap(),
+        0
+    );
+    let claim = storage
+        .claim_next_run(
+            &idempotency("new-claim"),
+            "user-1",
+            "worker",
+            "token",
+            3_100,
+            60_000,
+            "claimed-new",
+        )
+        .await
+        .unwrap()
+        .expect("new turn remains claimable");
+    assert_eq!(claim.run.run_id, newer.run_id);
+    assert_eq!(
+        storage
+            .get_run(&initial.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        LocalAgentRunStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn mismatched_resume_does_not_block_owner_initialization() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
+    sqlx::query("UPDATE local_agent_runs SET continuation_input_json = ? WHERE run_id = ?")
+        .bind(
+            json!({
+                "reason": "ask_user_submitted",
+                "input": {"source": "ask_user", "tool_call_id": "absent"}
+            })
+            .to_string(),
+        )
+        .bind(&initial.run_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_000)
+            .await
+            .unwrap(),
+        0
+    );
+    let run = storage.get_run(&initial.run_id).await.unwrap().unwrap();
+    assert_eq!(run.status, LocalAgentRunStatus::Failed);
+    assert!(run.terminal_outcome.is_some());
+}
+
+#[tokio::test]
+async fn live_tool_failure_is_repaired_before_recording_the_transition_receipt() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
+    let run = storage.get_run(&initial.run_id).await.unwrap().unwrap();
+    sqlx::query(
+        "UPDATE local_agent_runs SET status = 'model_running', claim_token = 'live', \
+                 claim_until_unix_ms = 60000, terminal_outcome_json = NULL WHERE run_id = ?",
+    )
+    .bind(&initial.run_id)
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+        .bind(&initial.turn_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    let failure = RunTransition {
+        run_id: initial.run_id,
+        claim_token: "live".into(),
+        expected_version: run.version,
+        expected_status: LocalAgentRunStatus::ModelRunning,
+        next_status: LocalAgentRunStatus::Failed,
+        next_model_attempt: 1,
+        next_attempt_at_unix_ms: None,
+        pending_tool_batch: None,
+        tool_batch: None,
+        checkpoint: None,
+        clear_continuation_input: false,
+        terminal_outcome: Some(json!({
+            "reason_code":"missing_tool_output",
+            "error":"供应商未收到工具结果",
+            "detail":{"phase":"model_step"}
+        })),
+        event_id: "live-error".into(),
+        event_type: "run_failed".into(),
+        event_payload: json!({}),
+        occurred_at_unix_ms: 3_000,
+    };
+    let command = idempotency("live-failure");
+    let repaired = storage.apply_transition(&command, &failure).await.unwrap();
+    assert_eq!(repaired.status, LocalAgentRunStatus::ContinuationReady);
+    assert_eq!(
+        repaired.continuation_input.as_ref().unwrap()["invocations"][0]["call_id"],
+        "call-stage"
+    );
+    assert_eq!(
+        storage.apply_transition(&command, &failure).await.unwrap(),
+        repaired
+    );
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 4_000)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn idle_claim_does_not_repair_historical_failures() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
+    let claim = storage
+        .claim_next_run(
+            &idempotency("idle-claim"),
+            "user-1",
+            "worker",
+            "token",
+            3_100,
+            60_000,
+            "claimed-idle",
+        )
+        .await
+        .unwrap();
+    assert!(claim.is_none());
+    assert_eq!(
+        storage
+            .get_run(&initial.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        LocalAgentRunStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
     assert_eq!(
         storage
             .recover_expired_claims("user-1", 3_000)
@@ -1391,4 +1546,54 @@ async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation()
             .await
             .unwrap();
     assert_eq!(invocation_count, 1, "recovery must not duplicate the tool");
+}
+
+#[tokio::test]
+async fn recovery_respects_other_failure_codes_and_does_not_repeat_identical_input() {
+    let (storage, initial) = failed_turn_with_durable_tool().await;
+    let run = storage.get_run(&initial.run_id).await.unwrap().unwrap();
+    let outcome = run.terminal_outcome.unwrap();
+    let mut unrelated = outcome.clone();
+    unrelated["reason_code"] = json!("different_failure");
+    let set_failure = async |value: Value| {
+        sqlx::query(
+            "UPDATE local_agent_runs SET status = 'failed', terminal_outcome_json = ? WHERE run_id = ?",
+        )
+        .bind(value.to_string())
+        .bind(&initial.run_id)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = ?")
+            .bind(&initial.turn_id)
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+    };
+    set_failure(unrelated).await;
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_000)
+            .await
+            .unwrap(),
+        0
+    );
+    set_failure(outcome.clone()).await;
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 4_000)
+            .await
+            .unwrap(),
+        1
+    );
+    set_failure(outcome).await;
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 5_000)
+            .await
+            .unwrap(),
+        0
+    );
+    let run = storage.get_run(&initial.run_id).await.unwrap().unwrap();
+    assert_eq!(run.status, LocalAgentRunStatus::Failed);
 }

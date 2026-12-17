@@ -11,7 +11,6 @@ clients/macos/Tests/ChatOSAppTests/ConversationSessionViewModelTests.swift	2029	
 clients/macos/Tests/ChatOSAppTests/MediaStudioVideoJobStoreTests.swift	1960	2027-02-28	Split existing owned source by responsibility before expiry
 clients/windows-react/src-tauri/src/story_studio/commands.rs	1900	2027-02-28	Split existing owned source by responsibility before expiry
 clients/windows-react/src-tauri/src/remote_connection/files.rs	1749	2027-02-28	Split remote file listing, mutation, transfer, and local selection responsibilities
-clients/windows-react/src-tauri/src/project_git.rs	1720	2027-02-28	Split Git query, mutation, process, and projection responsibilities
 clients/macos/Sources/ChatOSApp/Features/MediaStudio/MediaStudioVideoJobStore.swift	1714	2027-02-28	Split existing owned source by responsibility before expiry
 clients/local_agent_host/src/application/task_tools_tests.rs	1705	2027-02-28	Split task tool tests by command and state transition
 clients/windows-react/src-tauri/src/story_studio/tools.rs	1661	2027-02-28	Split existing owned source by responsibility before expiry
@@ -89,7 +88,6 @@ clients/local_agent_host/src/application/coordinator_worker_tests.rs	882	2027-02
 clients/windows-react/src/features/story-studio/ui/StoryStudioView.test.tsx	845	2027-02-28	Split existing owned source by responsibility before expiry
 clients/macos/Sources/ChatOSApp/Features/Pet/PetQuickChatView.swift	842	2027-02-28	Split existing owned source by responsibility before expiry
 clients/macos/Sources/ChatOSConnector/NativeAgentPluginToolProvider.swift	840	2027-02-28	Extract plugin tool discovery and invocation adapters
-clients/macos/Sources/ChatOSConnector/NativeLocalConnectorService+Plugins.swift	837	2027-02-28	Split existing owned source by responsibility before expiry
 plugins/document/test/mcp.test.mjs	827	2027-02-28	Split existing owned source by responsibility before expiry
 clients/local_agent_host/layers/infrastructure/database/src/tests/run_lifecycle_tests.rs	816	2027-02-28	Split existing owned source by responsibility before expiry
 clients/macos/Sources/ChatOSConnector/NativeSSHConnectionTester.swift	812	2027-02-28	Split existing owned source by responsibility before expiry

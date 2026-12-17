@@ -350,11 +350,7 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeSettingsWindowController() -> NSWindowController {
-        let content = SettingsView()
-            .environmentObject(model)
-            .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
+        let content = ChatOSSettingsSceneView(model: model)
         let hostingController = NSHostingController(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_280, height: 840),

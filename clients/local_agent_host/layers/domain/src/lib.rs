@@ -11,6 +11,7 @@ pub mod memory;
 pub mod recovery;
 pub mod summary;
 pub mod task_callback_display;
+pub mod task_presentation;
 
 /// A completed model step may report a failed or blocked delivery. An uncertain
 /// tool result must always block automatic downstream work.

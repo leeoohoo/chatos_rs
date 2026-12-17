@@ -107,7 +107,7 @@ extension ConversationSessionViewModel {
         selectedTurnID = turn.id
         timelineObservationState.invalidate()
         let sessionID = sessionID
-        let reasoningEnabled = reasoningEnabled
+        let reasoningEnabled = runtimeControls.reasoningEnabled
 
         sendTask = Task { [weak self] in
             let stagedSnapshot = await useCase.stageOptimisticTurn(turn)

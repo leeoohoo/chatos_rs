@@ -4,11 +4,15 @@ import {
   taskExecutionPendingMessage,
 } from "../domain/runInspector";
 
-export function TaskDetailSection({ phase }: { phase: OpenInspectorPhase }) {
+export function TaskDetailSection({ phase, onStartWithoutTerminal }: {
+  phase: OpenInspectorPhase;
+  onStartWithoutTerminal(): void;
+}) {
   const detail = phase.taskDetail;
   if (!detail) return <InspectorState loading={phase.isLoadingTask} message="正在加载任务详情…" />;
   const { task, run } = detail;
   const executionActive = isTaskExecutionActive(task.status);
+  const blocker = task.writeLockBlocker;
   return (
     <div className="inspector-section">
       <InfoCard title="任务目标">
@@ -17,7 +21,20 @@ export function TaskDetailSection({ phase }: { phase: OpenInspectorPhase }) {
       {task.description && task.description !== task.objective ? (
         <InfoCard title="说明"><TextValue value={task.description} /></InfoCard>
       ) : null}
-      {executionActive ? (
+      {blocker ? (
+        <InfoCard tone="attention" title="等待项目写锁">
+          <p>占用任务：{blocker.title.trim() || blocker.task_id}{blocker.paused ? "（已暂停）" : ""}</p>
+          {blocker.can_start_without_terminal ? (
+            <>
+              <p>移除此任务的终端权限后继续运行。</p>
+              <button className="primary-button inspector-action-button" type="button"
+                disabled={phase.action != null} onClick={onStartWithoutTerminal}>
+                {phase.action === "startWithoutTerminal" ? "正在提交…" : "无终端运行"}
+              </button>
+            </>
+          ) : null}
+        </InfoCard>
+      ) : executionActive ? (
         <InfoCard tone="attention" title={statusLabel(task.status)}>
           <TextValue value={taskExecutionPendingMessage(task.status)} />
         </InfoCard>
@@ -29,7 +46,7 @@ export function TaskDetailSection({ phase }: { phase: OpenInspectorPhase }) {
         <InfoCard title="结果摘要"><TextValue value={task.resultSummary} /></InfoCard>
       ) : null}
       <InfoCard title="任务信息">
-        <Definition label="状态" value={statusLabel(task.status)} />
+        <Definition label="状态" value={statusLabel(task.presentationStatus)} />
         <Definition label="模型配置" value={task.modelConfigRef} mono />
         {task.thinkingLevel ? <Definition label="推理级别" value={task.thinkingLevel} /> : null}
         <Definition label="任务 ID" value={task.taskId} mono />
@@ -166,7 +183,7 @@ export function TaskRunSection({
             {detail.eventsHasMore ? (
               <button
                 className="history-more"
-                disabled={phase.isLoadingOlder}
+                disabled={phase.isLoadingOlder || phase.isLoadingSection || phase.action != null}
                 onClick={onLoadOlder}
                 type="button"
               >
@@ -244,6 +261,14 @@ export function statusLabel(status: string) {
     succeeded: "已完成",
     failed: "任务未完成",
     blocked: "已阻塞",
+    waiting_project_lock: "等待项目写锁",
+    dependency_delivery_blocked: "前置任务交付阻塞 · 未启动",
+    dependency_blocked: "前置任务未满足 · 未启动",
+    result_blocked: "执行结束 · 交付阻塞",
+    execution_failed: "执行失败",
+    evidence_incomplete: "部分完成 · 待核验",
+    acceptance_failed: "未通过验收",
+    acceptance_passed: "验收通过",
     cancelled: "已取消",
   };
   return labels[status.trim().toLowerCase()] ?? status;

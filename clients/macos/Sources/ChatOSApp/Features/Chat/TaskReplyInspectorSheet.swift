@@ -2,7 +2,7 @@ import ChatOSCore
 import SwiftUI
 
 struct TaskReplyInlineInspectorView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(\.chatLanguage) private var language
     @StateObject private var viewModel: TaskReplyInspectorViewModel
     let selection: TaskReplySelection
     let requestedSection: TaskReplyInspectorSection
@@ -94,7 +94,7 @@ struct TaskReplyInlineInspectorView: View {
                 .frame(width: 30, height: 30)
                 .background(AppPalette.aiSoft, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.section.title(language: model.interfaceLanguage))
+                Text(viewModel.section.title(language: language))
                     .appFont(.subheadline.weight(.semibold))
                 Text(sectionSubtitle)
                     .appFont(.caption2)
@@ -128,7 +128,7 @@ struct TaskReplyInlineInspectorView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(viewModel.isRestarting || viewModel.isCancelling)
-                .help(model.localized("任务操作", english: "Task Actions"))
+                .help(language.localized("任务操作", english: "Task Actions"))
             }
         }
         .padding(.horizontal, 18)

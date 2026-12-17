@@ -1,17 +1,15 @@
 import ChatOSCore
-import ChatOSConnector
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct ComposerView: View {
-    @EnvironmentObject private var model: AppModel
-    @ObservedObject var conversation: ConversationSessionViewModel
+    @Environment(WorkspaceResourceStore.self) private var resources
+    @Environment(\.chatLanguage) private var language
+    let conversation: ConversationSessionViewModel
     @ObservedObject private var composerState: ConversationComposerState
     @State private var showsFileImporter = false
     @State private var previewedAttachment: ConversationAttachmentDraft?
     @State private var isDropTargeted = false
-    @State private var pluginCapabilityCandidates: [ComposerCapabilityCandidate] = []
-    @State private var capabilityCatalogError: String?
     @State private var highlightedCapabilityID: String?
     @State private var suppressesCapabilitySuggestions = false
 
@@ -22,7 +20,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            controls
+            ComposerControls(runtime: conversation.runtimeControls, showsFileImporter: $showsFileImporter)
             selectedCapabilityChip
             attachmentStrip
             attachmentError
@@ -63,111 +61,16 @@ struct ComposerView: View {
         .sheet(item: $previewedAttachment) { attachment in
             ComposerAttachmentPreview(attachment: attachment)
         }
-        .task(id: capabilityCatalogReloadKey) {
-            await loadPluginCapabilityCandidates()
+        .task(id: resources.account) {
+            resources.loadCapabilitiesIfNeeded()
         }
         .onChange(of: composerState.draft) { _, _ in
             suppressesCapabilitySuggestions = false
             selectFirstCapabilitySuggestion()
         }
-        .onChange(of: pluginCapabilityCandidates) { _, _ in
+        .onChange(of: resources.pluginCandidates) { _, _ in
             selectFirstCapabilitySuggestion()
         }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 8) {
-            Menu(selectedModelDisplayName) {
-                ForEach(conversation.availableModels) { model in
-                    Button {
-                        conversation.setSelectedModelID(model.id)
-                    } label: {
-                        if conversation.selectedModelID == model.id {
-                            Label(model.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(model.displayName)
-                        }
-                    }
-                }
-            }
-            .disabled(conversation.availableModels.isEmpty || conversation.isUpdatingRuntimeSettings)
-            Menu {
-                Button {
-                    conversation.setRemoteConnectionID(nil)
-                } label: {
-                    if conversation.selectedRemoteConnectionID == nil {
-                        Label(
-                            model.localized("不使用远端", english: "No Remote Connection"),
-                            systemImage: "checkmark"
-                        )
-                    } else {
-                        Text(model.localized("不使用远端", english: "No Remote Connection"))
-                    }
-                }
-                if !model.remoteConnections.isEmpty {
-                    Divider()
-                    ForEach(model.remoteConnections) { connection in
-                        Button {
-                            conversation.setRemoteConnectionID(connection.id)
-                        } label: {
-                            if conversation.selectedRemoteConnectionID == connection.id {
-                                Label(connection.name, systemImage: "checkmark")
-                            } else {
-                                Text(connection.name)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label(
-                    selectedRemoteConnectionDisplayName,
-                    systemImage: conversation.selectedRemoteConnectionID == nil
-                        ? "network.slash"
-                        : "network"
-                )
-            }
-            .disabled(conversation.isUpdatingRuntimeSettings)
-            .help(model.localized(
-                "为当前会话绑定远端连接；之后的新任务会默认使用该服务器",
-                english: "Bind a remote connection to this conversation for future tasks"
-            ))
-            Button(model.localized("附件", english: "Attachments"), systemImage: "paperclip") {
-                showsFileImporter = true
-            }
-                .labelStyle(.iconOnly)
-                .help(model.localized(
-                    "添加图片、文档或其他文件；也可以直接粘贴或拖入",
-                    english: "Add images, documents, or other files. You can also paste or drag them here."
-                ))
-            ReasoningLevelControl(conversation: conversation)
-            Spacer()
-        }
-        .controlSize(.small)
-    }
-
-    private var selectedModelDisplayName: String {
-        if let selected = conversation.availableModels.first(where: {
-            $0.id == conversation.selectedModelID
-        }) {
-            return selected.displayName
-        }
-        if let first = conversation.availableModels.first {
-            return first.displayName
-        }
-        return model.localized("选择模型", english: "Select Model")
-    }
-
-    private var selectedRemoteConnectionDisplayName: String {
-        guard let connectionID = conversation.selectedRemoteConnectionID else {
-            return model.localized("未绑定远端", english: "No Remote")
-        }
-        if let connection = model.remoteConnections.first(where: { $0.id == connectionID }) {
-            return model.localized(
-                "远端：\(connection.name)",
-                english: "Remote: \(connection.name)"
-            )
-        }
-        return model.localized("远端不可用", english: "Remote Unavailable")
     }
 
     @ViewBuilder
@@ -187,7 +90,7 @@ struct ComposerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(model.localized("移除所选能力", english: "Remove selected capability"))
+                .help(language.localized("移除所选能力", english: "Remove selected capability"))
             }
             .padding(.leading, 9)
             .padding(.trailing, 4)
@@ -195,7 +98,7 @@ struct ComposerView: View {
             .background(AppPalette.aiSoft, in: Capsule())
             .overlay { Capsule().stroke(AppPalette.ai.opacity(0.18), lineWidth: 1) }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(model.localized(
+            .accessibilityLabel(language.localized(
                 "已选择能力：\(selection.displayName)",
                 english: "Selected capability: \(selection.displayName)"
             ))
@@ -230,7 +133,7 @@ struct ComposerView: View {
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(model.localized("关闭", english: "Dismiss"), systemImage: "xmark") {
+                Button(language.localized("关闭", english: "Dismiss"), systemImage: "xmark") {
                     conversation.clearAttachmentError()
                 }
                 .labelStyle(.iconOnly)
@@ -243,7 +146,7 @@ struct ComposerView: View {
         HStack(alignment: .bottom, spacing: 10) {
             ComposerPasteTextEditor(
                 text: $composerState.draft,
-                placeholder: model.localized(
+                placeholder: language.localized(
                     "输入消息，或粘贴图片、文档和长文本…",
                     english: "Type a message, or paste images, documents, and long text…"
                 ),
@@ -344,14 +247,17 @@ struct ComposerView: View {
                     }
                 }
                 if visibleCapabilityCandidates.isEmpty {
-                    Text(model.localized("没有匹配的能力", english: "No matching capability"))
+                    Text(language.localized("没有匹配的能力", english: "No matching capability"))
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                 }
-                if let capabilityCatalogError {
-                    Text(capabilityCatalogError)
+                if let error = resources.capabilityError {
+                    Text(language.localized(
+                        "插件列表暂时不可用：\(error)",
+                        english: "Plugin list is temporarily unavailable: \(error)"
+                    ))
                         .appFont(.caption2)
                         .foregroundStyle(.orange)
                         .padding(.horizontal, 10)
@@ -368,26 +274,17 @@ struct ComposerView: View {
         }
     }
 
-    private var capabilityCatalogReloadKey: String {
-        let owner = model.localProjectOwnerUserID ?? ""
-        let applications = model.pluginApplications
-            .map(\.id)
-            .sorted()
-            .joined(separator: "|")
-        return "\(owner)|\(applications)"
-    }
-
     private var capabilityCandidates: [ComposerCapabilityCandidate] {
         [ComposerCapabilityCandidate(
-            selection: .requirementSurvey(displayName: model.localized(
+            selection: .requirementSurvey(displayName: language.localized(
                 "需求调研",
                 english: "Requirement Survey"
             )),
-            subtitle: model.localized(
+            subtitle: language.localized(
                 "先澄清目标、范围、偏好和验收标准",
                 english: "Clarify goals, scope, preferences, and acceptance criteria first"
             )
-        )] + pluginCapabilityCandidates
+        )] + resources.pluginCandidates
     }
 
     private var activeCapabilityQuery: ComposerCapabilityQuery? {
@@ -403,39 +300,6 @@ struct ComposerView: View {
                 || candidate.selection.displayName.localizedCaseInsensitiveContains(normalized)
                 || candidate.subtitle.localizedCaseInsensitiveContains(normalized)
                 || candidate.selection.pluginKey?.localizedCaseInsensitiveContains(normalized) == true
-        }
-    }
-
-    @MainActor
-    private func loadPluginCapabilityCandidates() async {
-        guard let ownerUserID = model.localProjectOwnerUserID else {
-            pluginCapabilityCandidates = []
-            capabilityCatalogError = nil
-            return
-        }
-        do {
-            let plugins = try await model.localConnectorService.installedAgentPlugins(
-                ownerUserID: ownerUserID
-            )
-            guard !Task.isCancelled else { return }
-            pluginCapabilityCandidates = plugins.map { plugin in
-                ComposerCapabilityCandidate(
-                    selection: .plugin(
-                        key: plugin.pluginKey,
-                        componentKey: plugin.componentKey,
-                        displayName: plugin.displayName
-                    ),
-                    subtitle: plugin.description
-                )
-            }
-            capabilityCatalogError = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            pluginCapabilityCandidates = []
-            capabilityCatalogError = model.localized(
-                "插件列表暂时不可用：\(error.localizedDescription)",
-                english: "Plugin list is temporarily unavailable: \(error.localizedDescription)"
-            )
         }
     }
 
@@ -502,5 +366,107 @@ struct ComposerView: View {
         case let .longText(text):
             conversation.addLongPastedText(text)
         }
+    }
+}
+
+private struct ComposerControls: View {
+    @Environment(WorkspaceResourceStore.self) private var resources
+    @Environment(\.chatLanguage) private var language
+    let runtime: ConversationRuntimeControls
+    @Binding var showsFileImporter: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Menu(selectedModelDisplayName) {
+                ForEach(runtime.availableModels) { model in
+                    Button {
+                        runtime.setSelectedModelID(model.id)
+                    } label: {
+                        if runtime.selectedModelID == model.id {
+                            Label(model.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(model.displayName)
+                        }
+                    }
+                }
+            }
+            .disabled(runtime.availableModels.isEmpty || runtime.isUpdatingRuntimeSettings)
+            Menu {
+                Button {
+                    runtime.setRemoteConnectionID(nil)
+                } label: {
+                    if runtime.selectedRemoteConnectionID == nil {
+                        Label(
+                            language.localized("不使用远端", english: "No Remote Connection"),
+                            systemImage: "checkmark"
+                        )
+                    } else {
+                        Text(language.localized("不使用远端", english: "No Remote Connection"))
+                    }
+                }
+                if !resources.remoteConnections.isEmpty {
+                    Divider()
+                    ForEach(resources.remoteConnections) { connection in
+                        Button {
+                            runtime.setRemoteConnectionID(connection.id)
+                        } label: {
+                            if runtime.selectedRemoteConnectionID == connection.id {
+                                Label(connection.name, systemImage: "checkmark")
+                            } else {
+                                Text(connection.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    selectedRemoteConnectionDisplayName,
+                    systemImage: runtime.selectedRemoteConnectionID == nil
+                        ? "network.slash"
+                        : "network"
+                )
+            }
+            .disabled(runtime.isUpdatingRuntimeSettings)
+            .help(language.localized(
+                "为当前会话绑定远端连接；之后的新任务会默认使用该服务器",
+                english: "Bind a remote connection to this conversation for future tasks"
+            ))
+            Button(language.localized("附件", english: "Attachments"), systemImage: "paperclip") {
+                showsFileImporter = true
+            }
+                .labelStyle(.iconOnly)
+                .help(language.localized(
+                    "添加图片、文档或其他文件；也可以直接粘贴或拖入",
+                    english: "Add images, documents, or other files. You can also paste or drag them here."
+                ))
+            ReasoningLevelControl(runtime: runtime)
+            Spacer()
+        }
+        .controlSize(.small)
+    }
+
+    private var selectedModelDisplayName: String {
+        if let selected = runtime.availableModels.first(where: {
+            $0.id == runtime.selectedModelID
+        }) {
+            return selected.displayName
+        }
+        if let first = runtime.availableModels.first {
+            return first.displayName
+        }
+        return language.localized("选择模型", english: "Select Model")
+    }
+
+    private var selectedRemoteConnectionDisplayName: String {
+        guard let connectionID = runtime.selectedRemoteConnectionID else {
+            return language.localized("未绑定远端", english: "No Remote")
+        }
+        if let connection = resources.remoteConnections.first(where: { $0.id == connectionID }) {
+            return language.localized(
+                "远端：\(connection.name)",
+                english: "Remote: \(connection.name)"
+            )
+        }
+        return language.localized("远端不可用", english: "Remote Unavailable")
     }
 }

@@ -16,7 +16,7 @@ export function ConversationRealtimeObserver({
   conversationId: string;
   conversationVersion: number;
   port: ConversationRealtimePort;
-  onAffected(): Promise<void>;
+  onAffected(localTurnIds: string[] | null, refreshTranscript: boolean): Promise<void>;
 }) {
   const activate = useConversationRealtimeStore((state) => state.activate);
   const poll = useConversationRealtimeStore((state) => state.poll);

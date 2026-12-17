@@ -101,12 +101,16 @@ export function ConversationHistoryView({
   }, [attachmentPort, conversationId, ownerUserId]);
 
   const reconcile = useCallback(
-    async () => {
-      await Promise.all([
-        refreshLatest(port),
+    async (localTurnIds?: string[] | null, refreshTranscript = false) => {
+      const [applied] = await Promise.all([
+        localTurnIds === null && !refreshTranscript
+          ? true : refreshLatest(port, localTurnIds ?? undefined, refreshTranscript),
         useRunInspectorStore.getState().refresh(runInspectorPort),
         refreshAskUser(askUserPort),
       ]);
+      if (localTurnIds !== undefined && !applied) {
+        throw new Error("会话历史尚未同步，将重试本次更新。");
+      }
     },
     [askUserPort, port, refreshAskUser, refreshLatest, runInspectorPort],
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gitSnapshot } from "../../../test/projectGitFixture";
+import { gitChange, gitSnapshot } from "../../../test/projectGitFixture";
 import {
   parseProjectGitDiff,
   projectGitSnapshotSchema,
@@ -18,6 +18,17 @@ describe("project Git domain", () => {
     });
     expect(snapshot).not.toHaveProperty("repositoryRoot");
     expect(snapshot.changes[0]).not.toHaveProperty("absolutePath");
+  });
+
+  it("keeps conflicts first and sorts numbered filenames naturally", () => {
+    const snapshot = projectGitSnapshotSchema.parse(gitSnapshot({
+      changes: [
+        gitChange({ path: "file10.txt" }),
+        gitChange({ path: "file2.txt" }),
+        gitChange({ path: "z.txt", kind: "conflicted", indexStatus: "U", workTreeStatus: "U", hasWorkingTreeChanges: true }),
+      ],
+    }));
+    expect(snapshot.changes.map(({ path }) => path)).toEqual(["z.txt", "file2.txt", "file10.txt"]);
   });
 
   it("rejects traversal and inconsistent derived change state", () => {

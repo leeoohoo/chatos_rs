@@ -1,29 +1,51 @@
+use chatos_local_agent_domain::task_presentation::{
+    display_status, manual_actions, TaskDependencies,
+};
 use chatos_local_agent_protocol::{
-    LocalAgentEventRecord, LocalAgentRunRecord, LocalRunCapabilityDisclosure, LocalTaskRecord,
+    LocalAgentEventRecord, LocalAgentRunRecord, LocalMessageTaskGraphNode,
+    LocalRunCapabilityDisclosure, LocalTaskRecord,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::models::{
     RunInspectorEvent, RunInspectorProcessEntry, RunInspectorRun, RunInspectorToolCall,
-    TaskInspectorTask,
+    TaskInspectorDetail, TaskInspectorTask,
 };
 
 const PROCESS_TOOL_NAME: &str = "task_run_process_record_process";
 
 pub fn task(
-    record: &LocalTaskRecord,
+    node: &LocalMessageTaskGraphNode,
     run: Option<&LocalAgentRunRecord>,
+    dependencies: &TaskDependencies,
     process_entries: Vec<RunInspectorProcessEntry>,
     completed_events: &[LocalAgentEventRecord],
     requested_events: &[LocalAgentEventRecord],
     disclosures: &[LocalRunCapabilityDisclosure],
-) -> TaskInspectorTask {
+) -> TaskInspectorDetail {
+    let record = &node.task;
     let projected_run = run.map(RunInspectorRun::from_record);
-    TaskInspectorTask {
+    let actions = manual_actions(
+        record,
+        dependencies.has_prerequisite(record),
+        projected_run
+            .as_ref()
+            .and_then(|run| run.error_message.as_deref()),
+    );
+    let task = TaskInspectorTask {
         task_id: record.task_id.clone(),
         title: record.title.clone(),
         status: display_status(record),
+        write_lock_blocker: node.write_lock_blocker.clone(),
+        presentation_status: dependencies.status(
+            node,
+            run.map(|r| r.status),
+            run.and_then(|r| r.terminal_outcome.as_ref()),
+        ),
+        can_retry: actions.can_retry,
+        can_cancel: actions.can_cancel,
+        can_force_restart: actions.can_force_restart,
         version: record.version,
         description: string_field(&record.input, &["description"]),
         objective: string_field(&record.input, &["objective"]),
@@ -35,12 +57,17 @@ pub fn task(
         process_entries,
         last_run_id: run
             .map(|value| value.run_id.clone())
-            .or_else(|| record.active_run_id.clone()),
+            .or_else(|| record.active_run_id.clone())
+            .or_else(|| record.terminal_run_id.clone()),
         model_config_ref: record.model_config_ref.clone(),
         thinking_level: thinking_level(&record.input),
         capability_usage: capability_usage(record, requested_events, completed_events, disclosures),
         created_at_unix_ms: record.created_at_unix_ms,
         updated_at_unix_ms: record.updated_at_unix_ms,
+    };
+    TaskInspectorDetail {
+        task,
+        run: projected_run,
     }
 }
 
@@ -327,20 +354,6 @@ fn process_entry(
     }
 }
 
-pub(crate) fn display_status(task: &LocalTaskRecord) -> String {
-    if matches!(task.status.as_str(), "pending" | "ready" | "running") {
-        match string_field(&task.input, &["followup_review_state"]).as_deref() {
-            Some("pending") => return "reviewing_followup".to_owned(),
-            Some("held") => return "waiting_confirmation".to_owned(),
-            _ => {}
-        }
-    }
-    if task.status.as_str() == "ready" && task.active_run_id.is_some() {
-        return "queued".to_owned();
-    }
-    task.status.as_str().to_owned()
-}
-
 fn thinking_level(input: &Value) -> Option<String> {
     let settings = input.get("runtime_settings")?;
     if settings.get("reasoning_enabled").and_then(Value::as_bool) == Some(false) {
@@ -422,51 +435,8 @@ mod tests {
         assert_eq!(projected.summary.as_deref(), Some("done"));
     }
 
-    #[test]
-    fn followup_gates_override_stale_execution_status() {
-        let task = |status, followup_review_state: &str| LocalTaskRecord {
-            graph_id: "graph-1".to_owned(),
-            owner_user_id: "owner-1".to_owned(),
-            source_entity_type: "conversation_turn".to_owned(),
-            source_entity_id: "turn-1".to_owned(),
-            task_id: "task-1".to_owned(),
-            title: "Task".to_owned(),
-            profile_key: "main_chat".to_owned(),
-            model_config_ref: "model-1".to_owned(),
-            model_config_revision: "revision-1".to_owned(),
-            capability_policy_revision: "policy-1".to_owned(),
-            input: json!({"followup_review_state": followup_review_state}),
-            max_iterations: 8,
-            status,
-            active_run_id: Some("run-1".to_owned()),
-            cancel_reason: None,
-            replacement_task_ids: Vec::new(),
-            cancelled_because_task_id: None,
-            result_summary: None,
-            result_status: None,
-            result_reason: None,
-            version: 1,
-            created_at_unix_ms: 1,
-            updated_at_unix_ms: 2,
-        };
-
-        assert_eq!(
-            display_status(&task(LocalTaskStatus::Running, "pending")),
-            "reviewing_followup"
-        );
-        assert_eq!(
-            display_status(&task(LocalTaskStatus::Pending, "held")),
-            "waiting_confirmation"
-        );
-        assert_eq!(
-            display_status(&task(LocalTaskStatus::Succeeded, "pending")),
-            "succeeded"
-        );
-    }
-
-    #[test]
-    fn capability_usage_projects_counts_without_tool_arguments() {
-        let task = LocalTaskRecord {
+    fn task_record() -> LocalTaskRecord {
+        LocalTaskRecord {
             graph_id: "graph-1".to_owned(),
             owner_user_id: "owner-1".to_owned(),
             source_entity_type: "conversation_turn".to_owned(),
@@ -481,6 +451,8 @@ mod tests {
             max_iterations: 8,
             status: LocalTaskStatus::Succeeded,
             active_run_id: Some("run-1".to_owned()),
+            terminal_run_id: None,
+            terminal_run_status: None,
             cancel_reason: None,
             replacement_task_ids: Vec::new(),
             cancelled_because_task_id: None,
@@ -490,7 +462,125 @@ mod tests {
             version: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 2,
+        }
+    }
+
+    #[test]
+    fn graph_and_detail_agree_on_lock_and_polling_until_terminal() {
+        use super::super::models::MessageTaskGraphProjection;
+        use chatos_local_agent_protocol::{LocalMessageTaskGraph, LocalTaskWriteLockBlocker};
+        let mut record = task_record();
+        record.status = LocalTaskStatus::Ready;
+        record.active_run_id = None;
+        let node = LocalMessageTaskGraphNode {
+            task: record,
+            latest_run: None,
+            write_lock_blocker: Some(LocalTaskWriteLockBlocker {
+                task_id: "writer".into(),
+                title: "Writer".into(),
+                paused: true,
+                can_start_without_terminal: true,
+            }),
+            depth: 0,
+            is_current_message: true,
+            is_root: true,
         };
+        let mut graph = LocalMessageTaskGraph {
+            root_task_ids: vec!["task-1".into()],
+            nodes: vec![node],
+            edges: vec![],
+            source_conversation_id: "conversation".into(),
+            source_turn_id: "turn".into(),
+            source_user_message_id: None,
+        };
+        let projected = MessageTaskGraphProjection::from_graph(graph.clone());
+        assert!(projected.has_active_tasks);
+        assert_eq!(projected.nodes[0].display_status, "waiting_project_lock");
+        let detail = serde_json::to_value(task(
+            &graph.nodes[0],
+            None,
+            &TaskDependencies::new(&graph.nodes, &graph.edges),
+            vec![],
+            &[],
+            &[],
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(
+            detail["task"]["presentationStatus"],
+            projected.nodes[0].display_status
+        );
+        let lock = &detail["task"]["writeLockBlocker"];
+        assert_eq!(lock["task_id"], "writer");
+        assert_eq!(lock["paused"], true);
+        assert_eq!(lock["can_start_without_terminal"], true);
+        graph.nodes[0].write_lock_blocker = None;
+        for gate in ["pending", "held"] {
+            graph.nodes[0].task.input["followup_review_state"] = json!(gate);
+            assert!(MessageTaskGraphProjection::from_graph(graph.clone()).has_active_tasks);
+        }
+        graph.nodes[0].task.status = LocalTaskStatus::Succeeded;
+        assert!(!MessageTaskGraphProjection::from_graph(graph).has_active_tasks);
+    }
+
+    #[test]
+    fn inspector_uses_linked_run_and_serializes_manual_actions() {
+        let mut record = task_record();
+        record.status = LocalTaskStatus::Blocked;
+        record.active_run_id = None;
+        let project = |record: &LocalTaskRecord, run: Option<&LocalAgentRunRecord>| {
+            let node = LocalMessageTaskGraphNode {
+                task: record.clone(),
+                latest_run: None,
+                write_lock_blocker: None,
+                depth: 1,
+                is_current_message: true,
+                is_root: false,
+            };
+            let edges = [chatos_local_agent_protocol::LocalMessageTaskGraphEdge {
+                kind: "prerequisite".into(),
+                source_task_id: "root".into(),
+                target_task_id: record.task_id.clone(),
+            }];
+            serde_json::to_value(task(
+                &node,
+                run,
+                &TaskDependencies::new(&[], &edges),
+                vec![],
+                &[],
+                &[],
+                &[],
+            ))
+            .unwrap()
+        };
+        let blocked = project(&record, None);
+        assert_eq!(blocked["task"]["presentationStatus"], "dependency_blocked");
+        assert_eq!(blocked["task"]["canRetry"], false);
+        record.terminal_run_id = Some("run-1".into());
+        let run: LocalAgentRunRecord = serde_json::from_value(json!({
+            "run_id":"run-1", "owner_user_id":"owner-1", "owner_entity_type":"task",
+            "owner_entity_id":"task-1", "profile_key":"task_execution", "model_config_ref":"model-1",
+            "model_config_revision":"r", "capability_policy_revision":"p", "input":{},
+            "status":"needs_review", "iteration":1, "model_attempt":1, "max_iterations":8,
+            "version":1, "checkpoint":{}, "created_at_unix_ms":1, "updated_at_unix_ms":2,
+            "terminal_outcome":{"reason_code":"execution_interrupted"}
+        })).unwrap();
+        assert_eq!(super::super::linked_run_id(&record), Some("run-1"));
+        assert!(super::super::validate_task_run(&run, "owner-1", "task-1").is_ok());
+        assert!(super::super::validate_task_run(&run, "other", "task-1").is_err());
+        assert!(super::super::validate_task_run(&run, "owner-1", "task-2").is_err());
+        let interrupted = project(&record, Some(&run));
+        assert_eq!(interrupted["task"]["lastRunId"], "run-1");
+        assert_eq!(interrupted["task"]["canRetry"], true);
+        assert_eq!(interrupted["task"]["canForceRestart"], true);
+        assert_eq!(interrupted["task"]["canCancel"], false);
+        record.active_run_id = Some("run-2".into());
+        assert_eq!(super::super::linked_run_id(&record), Some("run-2"));
+    }
+
+    #[test]
+    fn capability_usage_projects_counts_without_tool_arguments() {
+        let task = task_record();
         let requested = vec![LocalAgentEventRecord {
             cursor: 1,
             event_id: "requested".to_owned(),

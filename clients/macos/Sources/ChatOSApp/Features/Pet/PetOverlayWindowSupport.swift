@@ -170,9 +170,10 @@ struct PetLocalizedRoot<Content: View>: View {
     var body: some View {
         content
             .environmentObject(model)
+            .environment(model.resources)
             .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
+            .environment(\.interfaceFontScale, model.localPreferences.interfaceFontScale)
+            .dynamicTypeSize(model.localPreferences.interfaceDynamicTypeSize)
     }
 }
 

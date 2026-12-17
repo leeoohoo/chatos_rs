@@ -77,7 +77,7 @@ pub(crate) fn project_read_tool_schemas() -> Vec<Value> {
     vec![
         function(
             "project_git_snapshot",
-            "读取当前项目的受限 Git 快照，包括分支、upstream、脱敏远端以及 staged、unstaged、untracked 变更。不会访问网络或修改仓库。",
+            "读取当前项目的受限 Git 快照，包括 HEAD、最近本地提交、分支、upstream、脱敏远端和工作区变更。不会访问网络或修改仓库。",
             json!({}),
             &[],
         ),
@@ -85,7 +85,7 @@ pub(crate) fn project_read_tool_schemas() -> Vec<Value> {
             "project_git_diff",
             "读取当前 Git 快照中一个变更文件的受限 diff。path 必须精确来自 project_git_snapshot；不接受任意 Git 参数、ref 或命令。",
             json!({
-                "path": {"type": "string", "minLength": 1, "maxLength": 16_384},
+                "path": {"type": "string", "minLength": 1, "maxLength": crate::project_git::MAXIMUM_PORTABLE_PATH_BYTES},
                 "staged": {"type": "boolean"}
             }),
             &["path", "staged"],

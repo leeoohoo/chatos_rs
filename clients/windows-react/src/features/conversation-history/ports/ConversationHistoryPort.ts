@@ -5,5 +5,6 @@ export interface ConversationHistoryPort {
     ownerUserId: string,
     conversationId: string,
     beforeCursor?: string,
+    localTurnIds?: string[],
   ): Promise<ConversationHistorySnapshot>;
 }

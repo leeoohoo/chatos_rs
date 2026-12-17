@@ -1,5 +1,7 @@
+use chatos_local_agent_domain::task_presentation::{is_active, TaskDependencies};
 use chatos_local_agent_protocol::{
     LocalAgentRunRecord, LocalMessageTaskGraph, LocalMessageTaskGraphEdge, LocalTaskRecord,
+    LocalTaskWriteLockBlocker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,6 +37,7 @@ pub struct TaskMutationInput {
 
 #[derive(Debug, Serialize)]
 pub struct MessageTaskGraphProjection {
+    pub has_active_tasks: bool,
     pub root_task_ids: Vec<String>,
     pub nodes: Vec<MessageTaskGraphNodeProjection>,
     pub edges: Vec<LocalMessageTaskGraphEdge>,
@@ -54,13 +57,23 @@ pub struct MessageTaskGraphNodeProjection {
 
 impl MessageTaskGraphProjection {
     pub fn from_graph(graph: LocalMessageTaskGraph) -> Self {
+        let dependencies = TaskDependencies::new(&graph.nodes, &graph.edges);
         Self {
+            has_active_tasks: graph.nodes.iter().any(|node| is_active(&node.task)),
             root_task_ids: graph.root_task_ids,
             nodes: graph
                 .nodes
                 .into_iter()
                 .map(|node| {
-                    let display_status = super::projection::display_status(&node.task);
+                    let run = node.latest_run.as_ref().filter(|run| {
+                        run.owner_entity_id == node.task.task_id
+                            && super::linked_run_id(&node.task) == Some(run.run_id.as_str())
+                    });
+                    let display_status = dependencies.status(
+                        &node,
+                        run.map(|r| r.status),
+                        run.and_then(|r| r.terminal_outcome.as_ref()),
+                    );
                     MessageTaskGraphNodeProjection {
                         task: node.task,
                         display_status,
@@ -91,6 +104,11 @@ pub struct TaskInspectorTask {
     pub task_id: String,
     pub title: String,
     pub status: String,
+    pub presentation_status: String,
+    pub write_lock_blocker: Option<LocalTaskWriteLockBlocker>,
+    pub can_retry: bool,
+    pub can_cancel: bool,
+    pub can_force_restart: bool,
     pub version: u64,
     pub description: Option<String>,
     pub objective: Option<String>,

@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
 import { TaskDetailSection } from "./RunInspectorSections";
 
@@ -12,6 +12,7 @@ const phase: OpenInspectorPhase = {
     userMessageId: "message-1",
   },
   graph: {
+    has_active_tasks: true,
     root_task_ids: [],
     nodes: [],
     edges: [],
@@ -31,6 +32,11 @@ const phase: OpenInspectorPhase = {
       objective: "Review the follow-up",
       resultSummary: "stale task summary",
       processEntries: [],
+      presentationStatus: "reviewing_followup",
+      canRetry: false,
+      canCancel: true,
+      writeLockBlocker: null,
+      canForceRestart: false,
       lastRunId: "run-1",
       modelConfigRef: "model-1",
       thinkingLevel: null,
@@ -63,8 +69,35 @@ const phase: OpenInspectorPhase = {
 describe("Run Inspector task detail", () => {
   afterEach(cleanup);
 
+  it("shows the paused lock owner and only offers the permitted action", () => {
+    const start = vi.fn();
+    const detail = phase.taskDetail!;
+    const section = (allowed: boolean) => (
+      <TaskDetailSection onStartWithoutTerminal={start} phase={{ ...phase, taskDetail: {
+        ...detail,
+        task: { ...detail.task, status: "ready", presentationStatus: "waiting_project_lock",
+          writeLockBlocker: { task_id: "writer-1", title: "", paused: true, can_start_without_terminal: allowed } },
+      } }} />
+    );
+    const { rerender } = render(section(false));
+    expect(screen.getByText("占用任务：writer-1（已暂停）")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "无终端运行" })).toBeNull();
+    rerender(section(true));
+    fireEvent.click(screen.getByRole("button", { name: "无终端运行" }));
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("shows the detail verdict even when the graph has no matching snapshot", () => {
+    const detail = phase.taskDetail!;
+    render(<TaskDetailSection onStartWithoutTerminal={() => {}} phase={{ ...phase, taskDetail: {
+      ...detail,
+      task: { ...detail.task, status: "failed", presentationStatus: "evidence_incomplete" },
+    } }} />);
+    expect(screen.getByText("部分完成 · 待核验")).toBeInTheDocument();
+  });
+
   it("prioritizes a follow-up gate over stale run output", () => {
-    render(<TaskDetailSection phase={phase} />);
+    render(<TaskDetailSection onStartWithoutTerminal={() => {}} phase={phase} />);
     expect(screen.getByRole("heading", { name: "审查追加要求" })).toBeInTheDocument();
     expect(screen.getByText("后续执行已暂停，正在审查追加要求。")).toBeInTheDocument();
     expect(screen.queryByText("stale model output")).not.toBeInTheDocument();

@@ -64,6 +64,9 @@ struct PluginApplicationsLoadStateTests {
         let loaded = try await useCase.load()
 
         #expect(loaded == applications)
+        await #expect(throws: CancellationError.self) {
+            try await useCase.load(ownerUserID: "different-owner")
+        }
     }
 }
 

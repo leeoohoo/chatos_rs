@@ -15,6 +15,7 @@ extension NativeLocalConnectorService {
             throw NativePluginRuntimeError.invalidRequest("本机 Plugin 不属于当前账户")
         }
         await repairLegacyPluginIntegrityRecordsIfNeeded()
+        guard state.user?.id == ownerUserID else { throw CancellationError() }
         var plugins: [NativeInstalledAgentPlugin] = []
         var seenComponents = Set<String>()
         let records = (state.installedPluginRecords ?? [:]).values.sorted {
@@ -97,6 +98,7 @@ extension NativeLocalConnectorService {
             )
             if seenComponents.insert(selectionID).inserted { plugins.append(plugin) }
         }
+        guard state.user?.id == ownerUserID else { throw CancellationError() }
         return plugins.sorted {
             if $0.displayName != $1.displayName {
                 return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending

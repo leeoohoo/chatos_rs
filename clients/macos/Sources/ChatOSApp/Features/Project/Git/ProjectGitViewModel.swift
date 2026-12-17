@@ -52,6 +52,16 @@ final class ProjectGitViewModel: ObservableObject {
             let snapshot = try await useCase.snapshot(projectRoot: projectRoot)
             guard activeLoadRequest == request else { return }
             self.snapshot = snapshot
+            // A newer click wins over refresh, even if its diff has already arrived.
+            guard requestSequence == request, let selectedDiff else { return }
+            guard let change = snapshot.changes.first(where: {
+                $0.path == selectedDiff.path &&
+                    (selectedDiff.isStaged ? $0.hasStagedChanges : $0.hasWorkingTreeChanges)
+            }) else {
+                clearDiff()
+                return
+            }
+            await showDiff(for: change, staged: selectedDiff.isStaged)
         } catch {
             guard activeLoadRequest == request else { return }
             errorMessage = error.localizedDescription
@@ -80,6 +90,7 @@ final class ProjectGitViewModel: ObservableObject {
             selectedDiff = diff
         } catch {
             guard activeDiffRequest == request else { return }
+            selectedDiff = nil
             errorMessage = error.localizedDescription
         }
         if activeDiffRequest == request { activeDiffRequest = nil }

@@ -2,7 +2,7 @@ import ChatOSCore
 import SwiftUI
 
 struct AskUserPromptCardView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(\.chatLanguage) private var language
     @ObservedObject var conversation: ConversationSessionViewModel
     let prompt: AskUserPrompt
 
@@ -42,7 +42,7 @@ struct AskUserPromptCardView: View {
 
             if hasUnsupportedSensitiveFields {
                 Label(
-                    model.localized(
+                    language.localized(
                         "此请求包含密码、令牌或其他凭据。为防止凭据进入 Local Agent IPC 或数据库，客户端不会显示或提交这些字段。请取消请求，在目标页面中自行完成登录后，让任务继续。",
                         english: "This request contains a password, token, or other credential. To keep credentials out of Local Agent IPC and its database, these fields cannot be displayed or submitted. Cancel the request, authenticate directly in the target UI, then continue the task."
                     ),
@@ -88,15 +88,15 @@ struct AskUserPromptCardView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(prompt.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? model.localized("需要你的输入", english: "Your input is needed")
+                     ? language.localized("需要你的输入", english: "Your input is needed")
                      : prompt.title)
                     .appFont(.headline)
-                Text(model.localized("任务正在等待你的答复", english: "The task is waiting for your response"))
+                Text(language.localized("任务正在等待你的答复", english: "The task is waiting for your response"))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            StatusCapsule(title: model.localized("待处理", english: "Pending"), color: AppPalette.ai)
+            StatusCapsule(title: language.localized("待处理", english: "Pending"), color: AppPalette.ai)
         }
     }
 
@@ -159,8 +159,8 @@ struct AskUserPromptCardView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Text(choice.allowsMultiple
-                     ? model.localized("请选择（可多选）", english: "Select one or more")
-                     : model.localized("请选择", english: "Select one"))
+                     ? language.localized("请选择（可多选）", english: "Select one or more")
+                     : language.localized("请选择", english: "Select one"))
                     .appFont(.subheadline.weight(.medium))
                 if choice.minimumSelectionCount > 0 {
                     Text(selectionHint(choice))
@@ -221,7 +221,7 @@ struct AskUserPromptCardView: View {
     private var actions: some View {
         HStack(spacing: 10) {
             if prompt.allowsCancel || hasUnsupportedSensitiveFields {
-                Button(model.localized("取消请求", english: "Cancel Request")) {
+                Button(language.localized("取消请求", english: "Cancel Request")) {
                     conversation.cancelAskUserPrompt(prompt)
                 }
                 .buttonStyle(.bordered)
@@ -235,7 +235,7 @@ struct AskUserPromptCardView: View {
                     if isSubmitting {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label(model.localized("确认提交", english: "Submit"), systemImage: "checkmark")
+                        Label(language.localized("确认提交", english: "Submit"), systemImage: "checkmark")
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -252,7 +252,7 @@ struct AskUserPromptCardView: View {
                 .appFont(.system(size: 16, weight: .semibold))
             VStack(alignment: .leading, spacing: 2) {
                 Text(prompt.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? model.localized("交互请求", english: "Interactive Request")
+                     ? language.localized("交互请求", english: "Interactive Request")
                      : prompt.title)
                     .appFont(.subheadline.weight(.medium))
                 Text(resolvedTitle)
@@ -304,12 +304,12 @@ struct AskUserPromptCardView: View {
 
     private func selectionHint(_ choice: AskUserChoice) -> String {
         if choice.minimumSelectionCount == choice.maximumSelectionCount {
-            return model.localized(
+            return language.localized(
                 "选择 \(choice.minimumSelectionCount) 项",
                 english: "Select \(choice.minimumSelectionCount)"
             )
         }
-        return model.localized(
+        return language.localized(
             "选择 \(choice.minimumSelectionCount)–\(choice.maximumSelectionCount) 项",
             english: "Select \(choice.minimumSelectionCount)–\(choice.maximumSelectionCount)"
         )
@@ -317,11 +317,11 @@ struct AskUserPromptCardView: View {
 
     private var resolvedTitle: String {
         switch prompt.status {
-        case .ok: model.localized("已提交，任务将继续执行", english: "Submitted. The task will continue.")
-        case .canceled: model.localized("已取消", english: "Canceled")
-        case .timeout: model.localized("已超时", english: "Timed out")
-        case .failed: model.localized("处理失败", english: "Failed")
-        case .pending: model.localized("待处理", english: "Pending")
+        case .ok: language.localized("已提交，任务将继续执行", english: "Submitted. The task will continue.")
+        case .canceled: language.localized("已取消", english: "Canceled")
+        case .timeout: language.localized("已超时", english: "Timed out")
+        case .failed: language.localized("处理失败", english: "Failed")
+        case .pending: language.localized("待处理", english: "Pending")
         }
     }
 

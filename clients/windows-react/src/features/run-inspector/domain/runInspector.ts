@@ -5,6 +5,7 @@ import {
 } from "../../../contracts/conversationRunContract";
 
 export const runInspectorGraphSchema = messageTaskGraphSchema.extend({
+  has_active_tasks: z.boolean(),
   nodes: z.array(messageTaskGraphSchema.shape.nodes.element.extend({
     display_status: taskDisplayStatusSchema,
   })),
@@ -61,6 +62,16 @@ export const taskInspectorDetailSchema = z.object({
     taskId: z.string().min(1),
     title: z.string().min(1),
     status: z.string().min(1),
+    presentationStatus: taskDisplayStatusSchema,
+    writeLockBlocker: z.object({
+      task_id: z.string().min(1),
+      title: z.string(),
+      paused: z.boolean(),
+      can_start_without_terminal: z.boolean(),
+    }).nullable(),
+    canRetry: z.boolean(),
+    canCancel: z.boolean(),
+    canForceRestart: z.boolean(),
     version: z.number().int().positive(),
     description: z.string().nullable(),
     objective: z.string().nullable(),
@@ -109,37 +120,24 @@ export type TaskInspectorDetail = z.infer<typeof taskInspectorDetailSchema>;
 export type RunInspectorDetail = z.infer<typeof runInspectorDetailSchema>;
 export type TaskMutationReceipt = z.infer<typeof taskMutationReceiptSchema>;
 
-export function isCancellableTaskStatus(status: string) {
-  return [
-    "pending", "ready", "queued", "running", "processing", "in_progress", "doing",
-    "blocked", "reviewing_followup", "waiting_confirmation",
-  ].includes(status.trim().toLowerCase());
-}
-
-export function isRetryableTaskStatus(status: string) {
-  return ["blocked", "failed"].includes(status.trim().toLowerCase());
-}
-
-export function isRecoverableTaskStatus(status: string) {
-  return ["failed", "cancelled", "canceled", "stopped"].includes(status.trim().toLowerCase());
-}
-
-export function graphHasActiveTasks(graph: RunInspectorGraph) {
-  return graph.nodes.some(({ display_status: status }) => [
-    "pending", "ready", "queued", "running", "reviewing_followup", "waiting_confirmation",
-  ].includes(normalizedTaskStatus(status)));
-}
-
 const taskTimelinePriority = [
   "waiting_confirmation",
   "reviewing_followup",
+  "result_blocked",
+  "dependency_delivery_blocked",
+  "dependency_blocked",
   "blocked",
+  "execution_failed",
+  "acceptance_failed",
+  "evidence_incomplete",
   "failed",
+  "waiting_project_lock",
   "running",
   "queued",
   "ready",
   "pending",
   "succeeded",
+  "acceptance_passed",
   "cancelled",
 ] as const;
 
@@ -169,5 +167,5 @@ export function taskExecutionPendingMessage(status: string) {
 }
 
 export function isTaskAttentionStatus(status: string) {
-  return ["reviewing_followup", "waiting_confirmation"].includes(normalizedTaskStatus(status));
+  return ["reviewing_followup", "waiting_confirmation", "waiting_project_lock"].includes(normalizedTaskStatus(status));
 }

@@ -57,6 +57,19 @@ describe("conversation timeline viewport", () => {
     expect(screen.queryByRole("button", { name: "1 条新任务动态" })).not.toBeInTheDocument();
   });
 
+  it("counts a late reply inserted into an older turn exactly once", () => {
+    const props = { clientHeight: 300, isLoadingOlder: false, loadOlder: vi.fn(), scrollHeight: 1_000 };
+    const { rerender } = render(<ViewportHarness {...props} messages={[message(1), message(200)]} />);
+    const viewport = screen.getByTestId("viewport");
+    viewport.scrollTop = 200;
+    fireEvent.scroll(viewport);
+    for (let i = 0; i < 2; i++) {
+      rerender(<ViewportHarness {...props} messages={[message(1), message(3), message(200)]} />);
+    }
+    expect(viewport.scrollTop).toBe(200);
+    expect(screen.getByRole("button", { name: "1 条新任务动态" })).toBeVisible();
+  });
+
   it("counts an updated latest message while the reader is away from the bottom", () => {
     const loadOlder = vi.fn();
     const { rerender } = render(

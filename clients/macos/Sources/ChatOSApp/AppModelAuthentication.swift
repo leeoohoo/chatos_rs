@@ -26,7 +26,7 @@ extension AppModel {
                 stopLocalAgentHost()
                 clearAccountResources()
             }
-            authenticatedUserID = session.user.id
+            resources.bind(.init(ownerUserID: session.user.id, generation: workspaceAccountGeneration))
             hostLifecycle.bind(ownerUserID: session.user.id, accountGeneration: workspaceAccountGeneration)
             restartTemporaryFileMaintenance(ownerUserID: session.user.id)
             // Authentication and Local Connector pairing can be restored in either order.
@@ -37,7 +37,7 @@ extension AppModel {
             restartAgentHeartbeatCoordinator()
             restartAgentArtifactStorageCoordinator()
             mediaStudio.bindAccount(userID: session.user.id)
-            loadLanguagePreferences()
+            languages.bind(owner: session.user.id)
             localConnectorControl.activate(
                 pairIfNeeded: true,
                 expectedOwnerUserID: session.user.id
@@ -46,7 +46,7 @@ extension AppModel {
         case .signedOut:
             workspaceAccountGeneration += 1
             cancelAccountScopedBackgroundTasks()
-            authenticatedUserID = nil
+            resources.bind(nil)
             restartTemporaryFileMaintenance()
             stopLocalAgentHost()
             localConnectorControl.resetForSignedOut()
@@ -63,12 +63,8 @@ extension AppModel {
         workspaceProjects = []
         workspaceContacts = []
         workspaceConversations = []
-        remoteConnections = []
-        remoteConnectionsError = nil
         terminalWorkspace.closeAllTerminals()
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
-        pluginApplications = []
-        pluginApplicationsError = nil
         agentWorkspaceViewModels.removeAll()
         conversations.deactivateAll()
         projectConversation = nil
@@ -199,18 +195,12 @@ extension AppModel {
     private func cancelAccountScopedBackgroundTasks() {
         workspaceLoad.stop()
         isWorkspaceLoading = false
-        remoteConnectionsLoad.stop()
-        isRemoteConnectionsLoading = false
-        pluginApplicationsLoad.stop()
-        isPluginApplicationsLoading = false
+        resources.stop()
         connectorLifecycle.stop()
         prepareProjectConversationUseCase?.cancelAll()
         projectConversationPreparationState.reset()
         conversations.cancelPreparations()
-        languagePreferencesCoordinator.stop()
-        isLanguagePreferencesLoading = false
-        isLanguagePreferencesSaving = false
-        languagePreferencesError = nil
+        languages.stop()
         agentRuntimeCoordinator.stop()
         artifactStorageCoordinator.stop()
     }
@@ -331,56 +321,4 @@ extension AppModel {
         }
         return true
     }
-
-    func loadLanguagePreferences() {
-        guard let authenticatedUserID else { return }
-        updateLanguagePreferences(owner: authenticatedUserID, edit: nil)
-    }
-
-    func languagePreferenceDidChange() {
-        persistLanguagePreferencesLocally()
-        guard !isApplyingLanguagePreferences, let authenticatedUserID else { return }
-        updateLanguagePreferences(owner: authenticatedUserID, edit: UserLanguagePreferences(
-            interfaceLanguage: interfaceLanguage,
-            internalContextLanguage: contextLanguage
-        ))
-    }
-
-    private func updateLanguagePreferences(owner: String, edit: UserLanguagePreferences?) {
-        let account = workspaceAccountGeneration
-        languagePreferencesCoordinator.perform(owner: owner, edit: edit) { [weak self] state in
-            guard let self, workspaceAccountGeneration == account, authenticatedUserID == owner else { return }
-            isLanguagePreferencesLoading = state == .loading
-            isLanguagePreferencesSaving = state == .saving
-            languagePreferencesError = nil
-            switch state {
-            case .loaded(let preferences):
-                applyLanguagePreferences(preferences)
-            case .failed(let message):
-                languagePreferencesError = message
-            case .loading, .debouncing, .saving, .idle:
-                break
-            }
-        }
-    }
-
-    func applyLanguagePreferences(_ preferences: UserLanguagePreferences) {
-        isApplyingLanguagePreferences = true
-        interfaceLanguage = preferences.interfaceLanguage
-        contextLanguage = preferences.internalContextLanguage
-        isApplyingLanguagePreferences = false
-        persistLanguagePreferencesLocally()
-    }
-
-    func persistLanguagePreferencesLocally() {
-        UserDefaults.standard.set(
-            interfaceLanguage.rawValue,
-            forKey: "ChatOS.interfaceLanguage"
-        )
-        UserDefaults.standard.set(
-            contextLanguage.rawValue,
-            forKey: "ChatOS.internalContextLanguage"
-        )
-    }
-
 }

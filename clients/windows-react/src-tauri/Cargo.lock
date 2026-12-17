@@ -619,6 +619,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chatos_ai_runtime",
+ "chatos_local_agent_domain",
  "chatos_local_agent_protocol",
  "chatos_plugin_management_sdk",
  "chatos_service_runtime",
@@ -701,6 +702,14 @@ dependencies = [
  "jsonwebtoken",
  "serde",
  "uuid",
+]
+
+[[package]]
+name = "chatos_local_agent_domain"
+version = "0.1.0"
+dependencies = [
+ "chatos_local_agent_protocol",
+ "serde_json",
 ]
 
 [[package]]

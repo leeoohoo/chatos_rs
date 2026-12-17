@@ -102,6 +102,17 @@ describe("ProjectGitView", () => {
     expect(screen.getByRole("textbox", { name: "Git 提交说明" })).toHaveValue("");
   });
 
+  it("drops the previous project’s open branch dialog on a project switch", async () => {
+    const port = stubProjectGitPort();
+    const view = renderView(port);
+    fireEvent.click(await screen.findByRole("button", { name: "新建 Git 分支" }));
+    expect(screen.getByRole("textbox", { name: "Git 分支名称" })).toBeInTheDocument();
+    port.loadSnapshot = async () => gitSnapshot({ projectId: "project-2" });
+    view.rerender(<ProjectGitView ownerUserId="owner-1" projectId="project-2" port={port} onOpenFile={vi.fn()} />);
+    await screen.findByRole("button", { name: "新建 Git 分支" });
+    expect(screen.queryByRole("textbox", { name: "Git 分支名称" })).not.toBeInTheDocument();
+  });
+
   it("creates branches and adds remotes through Apple-style sheets", async () => {
     const port = stubProjectGitPort();
     port.createBranch = vi.fn(async () => gitMutationResult());

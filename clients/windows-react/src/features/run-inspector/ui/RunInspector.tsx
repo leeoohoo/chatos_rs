@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useRunInspectorStore } from "../application/runInspectorStore";
 import {
-  graphHasActiveTasks,
   isTaskAttentionStatus,
   primaryTaskDisplayStatus,
   type RunInspectorSection,
@@ -33,6 +32,8 @@ export function RunInspectorLauncher({
   port: RunInspectorPort;
 }) {
   const phase = useRunInspectorStore((state) => state.probes[lookup.userMessageId]);
+  const sheetOpen = useRunInspectorStore((state) =>
+    state.phase.kind === "open" && state.phase.lookup.userMessageId === lookup.userMessageId);
   const probe = useRunInspectorStore((state) => state.probe);
   const open = useRunInspectorStore((state) => state.open);
 
@@ -40,16 +41,14 @@ export function RunInspectorLauncher({
     void probe(port, lookup);
   }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId, port, probe]);
 
-  const pollingKey = phase?.kind === "available" && graphHasActiveTasks(phase.graph)
-    ? phase.graph.nodes.map(({ task, display_status: status }) => `${task.task_id}:${status}`).join("|")
-    : null;
+  const shouldPoll = !sheetOpen && phase?.kind === "available" && phase.graph.has_active_tasks;
   useEffect(() => {
-    if (!pollingKey) return;
+    if (!shouldPoll) return;
     const timer = window.setInterval(() => {
       void probe(port, lookup, true);
     }, POLL_INTERVAL_MILLISECONDS);
     return () => window.clearInterval(timer);
-  }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId, pollingKey, port, probe]);
+  }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId, shouldPoll, port, probe]);
 
   if (phase?.kind !== "available") return null;
   const displayStatus = primaryTaskDisplayStatus(phase.graph);
@@ -76,12 +75,13 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
   const refresh = useRunInspectorStore((state) => state.refresh);
   const retry = useRunInspectorStore((state) => state.retry);
   const cancel = useRunInspectorStore((state) => state.cancel);
+  const startWithoutTerminal = useRunInspectorStore((state) => state.startWithoutTerminal);
   const restart = useRunInspectorStore((state) => state.restart);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const tabRefs = useRef<Partial<Record<RunInspectorSection, HTMLButtonElement | null>>>({});
-  const pollingKey = phase.kind === "open" && graphHasActiveTasks(phase.graph)
+  const pollingKey = phase.kind === "open" && phase.graph.has_active_tasks
     ? `${phase.lookup.userMessageId}:${phase.selectedTaskId}`
     : null;
 
@@ -161,6 +161,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
                 ].filter(Boolean).join(" ")}
                 aria-current={task.task_id === phase.selectedTaskId ? "true" : undefined}
                 aria-label={`${task.title}，${statusLabel(displayStatus)}`}
+                disabled={phase.action != null}
                 key={task.task_id}
                 onClick={() => void selectTask(port, task.task_id)}
                 style={{ paddingLeft: 10 + Math.min(depth, 4) * 12 }}
@@ -175,7 +176,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
             <div className="run-detail__summary">
               <div>
                 <h3>{selected?.title ?? phase.graph.nodes.find(({ task }) => task.task_id === phase.selectedTaskId)?.task.title ?? "任务"}</h3>
-                <p>{statusLabel(selected?.status ?? "loading")}</p>
+                <p>{statusLabel(selected?.presentationStatus ?? "loading")}</p>
               </div>
               {phase.taskDetail?.run ? (
                 <span className="run-iteration">
@@ -189,6 +190,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
                   aria-controls={`run-inspector-panel-${section.id}`}
                   aria-selected={phase.section === section.id}
                   className={phase.section === section.id ? "is-selected" : undefined}
+                  disabled={phase.action != null}
                   id={`run-inspector-tab-${section.id}`}
                   key={section.id}
                   onClick={() => void setSection(port, section.id)}
@@ -229,7 +231,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
               {phase.isLoadingTask && !phase.taskDetail ? (
                 <InspectorState loading message="正在加载任务基础详情…" />
               ) : phase.section === "detail" ? (
-                <TaskDetailSection phase={phase} />
+                <TaskDetailSection phase={phase} onStartWithoutTerminal={() => void startWithoutTerminal(port)} />
               ) : phase.section === "process" ? (
                 <TaskProcessSection phase={phase} />
               ) : phase.section === "capabilities" ? (

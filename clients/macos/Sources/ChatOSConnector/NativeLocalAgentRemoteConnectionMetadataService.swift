@@ -4,6 +4,7 @@ import Foundation
 public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionServicing {
     private let client: NativeLocalAgentRemoteConnectionClient?
     private var ownerUserID: String?
+    private(set) var cacheScope = UUID()
     private var versions: [String: UInt64] = [:]
 
     public init(host: (any LocalAgentHostClientServicing)?) {
@@ -12,18 +13,42 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
 
     public func configure(ownerUserID: String) {
         self.ownerUserID = ownerUserID
+        cacheScope = UUID()
         versions.removeAll()
     }
 
     public func reset() {
         ownerUserID = nil
+        cacheScope = UUID()
         versions.removeAll()
+    }
+
+    public func scope(for owner: String) throws -> UUID {
+        guard owner == ownerUserID else { throw CancellationError() }
+        return cacheScope
+    }
+
+    private func check(_ context: Context) throws {
+        guard context.scope == cacheScope else { throw CancellationError() }
+    }
+
+    private func accept(_ record: LocalRemoteConnectionRecord, id: String? = nil, context: Context) throws {
+        try check(context)
+        guard record.ownerUserID == context.ownerUserID, id == nil || record.connectionID == id else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        versions[record.connectionID] = max(versions[record.connectionID] ?? 0, record.version)
     }
 
     public func listConnections() async throws -> [RemoteConnection] {
         let context = try requireContext()
         let records = try await context.client.list(ownerUserID: context.ownerUserID)
-        records.forEach { versions[$0.connectionID] = $0.version }
+        try check(context)
+        try Task.checkCancellation()
+        guard records.allSatisfy({ $0.ownerUserID == context.ownerUserID }) else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        records.forEach { versions[$0.connectionID] = max(versions[$0.connectionID] ?? 0, $0.version) }
         return records.map(Self.domain)
     }
 
@@ -33,14 +58,14 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
             ownerUserID: context.ownerUserID,
             connectionID: id
         ) else { return nil }
-        versions[id] = record.version
+        try accept(record, id: id, context: context)
         return Self.domain(record)
     }
 
     public func createConnection(_ draft: RemoteConnectionDraft) async throws -> RemoteConnection {
         let context = try requireContext()
         let record = try await context.client.create(ownerUserID: context.ownerUserID, draft: draft)
-        versions[record.connectionID] = record.version
+        try accept(record, context: context)
         return Self.domain(record)
     }
 
@@ -48,15 +73,25 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
         id: String,
         draft: RemoteConnectionDraft
     ) async throws -> RemoteConnection {
+        try await updateConnection(id: id, draft: draft, expectedScope: cacheScope)
+    }
+
+    func updateConnection(
+        id: String,
+        draft: RemoteConnectionDraft,
+        expectedScope: UUID
+    ) async throws -> RemoteConnection {
+        guard expectedScope == cacheScope else { throw CancellationError() }
         let context = try requireContext()
         let version = try await version(id: id, context: context)
+        try check(context)
         let record = try await context.client.update(
             ownerUserID: context.ownerUserID,
             connectionID: id,
             expectedVersion: version,
             draft: draft
         )
-        versions[id] = record.version
+        try accept(record, id: id, context: context)
         return Self.domain(record)
     }
 
@@ -67,6 +102,7 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
             connectionID: id,
             expectedVersion: try await version(id: id, context: context)
         )
+        try check(context)
         versions[id] = nil
     }
 
@@ -90,7 +126,7 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
             ownerUserID: context.ownerUserID,
             connectionID: id
         ) else { throw NativeLocalAgentRemoteConnectionMetadataError.notFound }
-        versions[id] = record.version
+        try accept(record, id: id, context: context)
         return record.version
     }
 
@@ -98,7 +134,7 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
         guard let client, let ownerUserID else {
             throw NativeLocalAgentRemoteConnectionMetadataError.notConfigured
         }
-        return Context(client: client, ownerUserID: ownerUserID)
+        return Context(client: client, ownerUserID: ownerUserID, scope: cacheScope)
     }
 
     private static func domain(_ record: LocalRemoteConnectionRecord) -> RemoteConnection {
@@ -133,6 +169,7 @@ public actor NativeLocalAgentRemoteConnectionMetadataService: RemoteConnectionSe
     private struct Context: Sendable {
         let client: NativeLocalAgentRemoteConnectionClient
         let ownerUserID: String
+        let scope: UUID
     }
 }
 

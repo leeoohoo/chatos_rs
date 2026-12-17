@@ -100,6 +100,8 @@ const taskSchema = z.object({
 export const taskDisplayStatusSchema = z.enum([
   "pending", "ready", "queued", "running", "succeeded", "failed", "cancelled", "blocked",
   "reviewing_followup", "waiting_confirmation",
+  "execution_failed", "dependency_blocked", "result_blocked", "waiting_project_lock", "dependency_delivery_blocked",
+  "acceptance_failed", "acceptance_passed", "evidence_incomplete",
 ]);
 
 export const messageTaskGraphSchema = z.object({

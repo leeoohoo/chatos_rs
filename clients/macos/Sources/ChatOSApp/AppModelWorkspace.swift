@@ -171,31 +171,13 @@ extension AppModel {
     }
 
     func refreshPluginApplications() {
-        guard let owner = authenticatedUserID else {
-            pluginApplicationsLoad.stop()
-            isPluginApplicationsLoading = false
-            return
-        }
-        isPluginApplicationsLoading = true
-        pluginApplicationsError = nil
-        let useCase = pluginApplicationListUseCase
-        pluginApplicationsLoad.load(ownerUserID: owner, accountGeneration: workspaceAccountGeneration) { _ in
-            try await useCase.load()
-        } completion: { [weak self] result in
-            guard let self else { return }
-            isPluginApplicationsLoading = false
-            switch result {
-            case let .success(applications):
-                pluginApplications = applications
-                reconcilePluginApplicationSelection()
-            case let .failure(error):
-                if !(error is CancellationError) { pluginApplicationsError = error.localizedDescription }
-            }
+        resources.refreshPlugins { [weak self] in
+            self?.reconcilePluginApplicationSelection()
         }
     }
 
     func pluginApplication(pluginID: String, componentKey: String) -> LocalConnectorPluginApplication? {
-        pluginApplications.first {
+        resources.pluginApplications.first {
             $0.pluginID == pluginID && $0.componentKey == componentKey
         }
     }

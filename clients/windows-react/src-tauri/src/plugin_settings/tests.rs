@@ -460,7 +460,14 @@ fn plugin_secret_references_are_opaque_owner_and_plugin_scoped() {
 fn platform_gate_only_accepts_windows_or_universal_plugins() {
     assert!(windows_compatible(&[]));
     assert!(windows_compatible(&["windows".into()]));
-    assert!(windows_compatible(&["windows-x86_64".into()]));
+    assert_eq!(
+        windows_compatible(&["windows-x86_64".into()]),
+        cfg!(target_arch = "x86_64")
+    );
+    assert_eq!(
+        windows_compatible(&["windows-arm64".into()]),
+        cfg!(target_arch = "aarch64")
+    );
     assert!(!windows_compatible(&["macos-arm64".into(), "linux".into()]));
 }
 

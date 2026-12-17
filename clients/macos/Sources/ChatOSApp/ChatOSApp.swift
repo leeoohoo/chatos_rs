@@ -7,6 +7,7 @@ struct ChatOSApp: App {
     var body: some Scene {
         Settings {
             ChatOSSettingsSceneView(model: appDelegate.model)
+                .background(CompactWindowChromeConfigurator())
                 .frame(minWidth: 1_180, minHeight: 760)
         }
         .windowToolbarStyle(.unifiedCompact)
@@ -34,24 +35,25 @@ struct ChatOSMainSceneView: View {
     var body: some View {
         RootView()
             .environmentObject(model)
+            .environment(model.resources)
             .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
+            .environment(\.interfaceFontScale, model.localPreferences.interfaceFontScale)
+            .dynamicTypeSize(model.localPreferences.interfaceDynamicTypeSize)
             .frame(minWidth: 1_100, minHeight: 720)
             .background(CompactWindowChromeConfigurator())
     }
 }
 
-private struct ChatOSSettingsSceneView: View {
+struct ChatOSSettingsSceneView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         SettingsView()
             .environmentObject(model)
+            .environment(model.resources)
             .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
-            .background(CompactWindowChromeConfigurator())
+            .environment(\.interfaceFontScale, model.localPreferences.interfaceFontScale)
+            .dynamicTypeSize(model.localPreferences.interfaceDynamicTypeSize)
     }
 }
 

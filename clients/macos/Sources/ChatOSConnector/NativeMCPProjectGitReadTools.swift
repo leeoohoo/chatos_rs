@@ -57,17 +57,11 @@ enum NativeMCPProjectGitReadTools {
                   !path.isEmpty else {
                 throw NativeMCPProjectGitReadError.invalidArguments
             }
-            let snapshot = try await service.snapshot(projectRoot: projectRoot.path)
-            guard snapshot.isRepository,
-                  let change = snapshot.changes.first(where: { $0.path == path }),
-                  staged ? change.hasStagedChanges : change.hasWorkingTreeChanges else {
+            guard let diff = try await service.currentDiff(
+                projectRoot: projectRoot.path, path: path, staged: staged
+            ) else {
                 throw NativeMCPProjectGitReadError.changeNotInSnapshot
             }
-            let diff = try await service.diff(
-                projectRoot: projectRoot.path,
-                change: change,
-                staged: staged
-            )
             let bounded = boundedUTF8(diff.content, maximumBytes: maximumModelDiffBytes)
             return .object([
                 "path": .string(diff.path),
@@ -161,8 +155,8 @@ enum NativeMCPProjectGitReadTools {
                 return (result, true)
             }
         }
-        if withoutSuffix.hasPrefix("/") || withoutSuffix.hasPrefix("~")
-            || (withoutSuffix.utf8.count > 1 && withoutSuffix[withoutSuffix.index(after: withoutSuffix.startIndex)] == ":") {
+        if withoutSuffix.hasPrefix("/") || withoutSuffix.hasPrefix("~") || withoutSuffix.hasPrefix("\\")
+            || (withoutSuffix.utf8.dropFirst().first == 0x3a) {
             return ("[local remote URL redacted]", true)
         }
         return (withoutSuffix, withoutSuffix != value)
@@ -170,8 +164,12 @@ enum NativeMCPProjectGitReadTools {
 
     private static func boundedUTF8(_ value: String, maximumBytes: Int) -> (value: String, truncated: Bool) {
         guard value.utf8.count > maximumBytes else { return (value, false) }
-        let end = value.utf8.index(value.utf8.startIndex, offsetBy: maximumBytes)
-        return (String(decoding: value.utf8[..<end], as: UTF8.self), true)
+        let bytes = value.utf8
+        var end = bytes.index(bytes.startIndex, offsetBy: maximumBytes)
+        while end > bytes.startIndex && (bytes[end] & 0xc0) == 0x80 {
+            bytes.formIndex(before: &end)
+        }
+        return (String(decoding: bytes[..<end], as: UTF8.self), true)
     }
 
     private static func optional(_ value: String?) -> NativeJSONValue {
