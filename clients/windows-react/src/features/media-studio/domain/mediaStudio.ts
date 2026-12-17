@@ -234,6 +234,7 @@ export const mediaStudioVideoJobStatusSchema = z.enum([
   "downloading",
   "saving",
   "failed",
+  "submission_uncertain",
   "completed",
   "cancelled",
 ]);
@@ -251,6 +252,10 @@ export const mediaStudioVideoJobSnapshotSchema = z.object({
 }).strict().superRefine((snapshot, context) => {
   if (snapshot.result != null && (snapshot.status !== "completed" || !snapshot.terminal)) {
     context.addIssue({ code: "custom", message: "视频结果只能出现在已完成的终态任务中。" });
+  }
+  if (snapshot.status === "submission_uncertain"
+      && (!snapshot.terminal || snapshot.providerJobId != null || snapshot.errorMessage == null)) {
+    context.addIssue({ code: "custom", message: "待核对的视频提交状态无效。" });
   }
   if ((snapshot.status === "failed" || snapshot.status === "cancelled") && !snapshot.terminal) {
     context.addIssue({ code: "custom", message: "视频失败或取消状态必须是终态。" });

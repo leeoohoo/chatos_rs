@@ -73,6 +73,9 @@ export interface MediaStudioPort {
     ownerUserId: string;
     request: MediaStudioGenerationRequest;
   }): Promise<MediaStudioGenerationOutcome>;
+  recoverVideoGeneration(
+    request: MediaStudioPresentationScope,
+  ): Promise<MediaStudioVideoJobSnapshot | null>;
   startVideoGeneration(request: {
     ownerUserId: string;
     request: MediaStudioVideoGenerationRequest;

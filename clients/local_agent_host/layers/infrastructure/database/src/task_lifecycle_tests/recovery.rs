@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use super::*;
+
+#[tokio::test]
+async fn future_contact_async_task_waits_until_its_run_at_deadline() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    let mut scheduled = graph();
+    scheduled.graph_id = "graph-scheduled".to_string();
+    scheduled.tasks.truncate(1);
+    scheduled.dependencies.clear();
+    scheduled.tasks[0].input["schedule"] = json!({
+        "mode": "contact_async",
+        "run_at": "1970-01-01T00:00:05Z",
+        "run_at_unix_ms": 5_000,
+    });
+    storage
+        .create_task_graph(&command("create-scheduled-graph"), &scheduled, 1_000)
+        .await
+        .expect("create scheduled graph");
+
+    assert!(storage
+        .start_next_task_run("user-1", "run-too-early", "event-too-early", 4_999)
+        .await
+        .expect("check early schedule")
+        .is_none());
+    let run = storage
+        .start_next_task_run("user-1", "run-on-time", "event-on-time", 5_000)
+        .await
+        .expect("start due schedule")
+        .expect("scheduled Task is due");
+    assert_eq!(run.owner_entity_id, "task-a");
+}
+
+#[tokio::test]
+async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    let mut task_graph = graph();
+    task_graph.tasks[0].input["acceptance_report_version"] = json!(1);
+    task_graph.tasks[0].input["acceptance_criteria"] = json!(["Inspect protected host"]);
+    storage
+        .create_task_graph(&command("create-reported-graph"), &task_graph, 1_000)
+        .await
+        .expect("create graph");
+    storage
+        .start_next_task_run(
+            "user-1",
+            "run-reported-blocked",
+            "event-start-reported",
+            2_000,
+        )
+        .await
+        .expect("start task")
+        .expect("ready task");
+    let claim = storage
+        .claim_next_run(
+            &command("claim-reported"),
+            "user-1",
+            "worker-1",
+            "token-reported",
+            2_001,
+            12_000,
+            "event-claim-reported",
+        )
+        .await
+        .expect("claim")
+        .expect("run claim");
+    sqlx::query(
+        "INSERT INTO local_agent_tool_invocations(\
+             invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
+             side_effecting, requires_approval, approval_status, status, result_json, error_text, \
+             version, created_at_unix_ms, updated_at_unix_ms) \
+             VALUES('outcome-1', ?, 'batch-1', 'call-1', ?, ?, 0, 0, 'not_required', \
+             'succeeded', '{\"reported\":true}', NULL, 2, 2002, 2002)",
+    )
+    .bind(&claim.run.run_id)
+    .bind(TASK_OUTCOME_REPORT_TOOL)
+    .bind(r#"{"result_status":"blocked","reason":"Waiting for a required credential.","final_response":"Blocked pending credentials.","acceptance_checks":[{"criterion_index":0,"status":"blocked","evidence":"User must supply the required credential"}]}"#)
+    .execute(&storage.pool)
+    .await
+    .expect("store reported outcome");
+    let run_id = claim.run.run_id.clone();
+    storage
+        .apply_transition(
+            &command("finish-reported"),
+            &RunTransition {
+                run_id: run_id.clone(),
+                claim_token: claim.claim_token,
+                expected_version: claim.run.version,
+                expected_status: LocalAgentRunStatus::ModelRunning,
+                next_status: LocalAgentRunStatus::Succeeded,
+                next_model_attempt: 1,
+                next_attempt_at_unix_ms: None,
+                pending_tool_batch: None,
+                tool_batch: None,
+                checkpoint: None,
+                clear_continuation_input: true,
+                terminal_outcome: Some(json!({"content": "Model response"})),
+                event_id: "event-finish-reported".to_string(),
+                event_type: "run_succeeded".to_string(),
+                event_payload: json!({"status": "succeeded"}),
+                occurred_at_unix_ms: 2_003,
+            },
+        )
+        .await
+        .expect("finish run");
+
+    let graph = storage
+        .get_task_graph("user-1", "graph-lifecycle")
+        .await
+        .expect("get graph")
+        .expect("graph");
+    assert_eq!(graph.tasks[0].status, LocalTaskStatus::Blocked);
+    assert_eq!(graph.tasks[0].result_status.as_deref(), Some("blocked"));
+    assert_eq!(
+        graph.tasks[0].result_reason.as_deref(),
+        Some("Waiting for a required credential.")
+    );
+    assert!(graph.tasks[1..]
+        .iter()
+        .all(|task| task.status == LocalTaskStatus::Blocked));
+    let events = storage
+        .list_events(0, 100, Some(&run_id))
+        .await
+        .expect("list reconciliation events");
+    let reconciliation = events
+        .iter()
+        .find(|event| event.event_type == "task_state_reconciled")
+        .expect("task reconciliation event");
+    assert_eq!(reconciliation.payload["status"], "blocked");
+    assert_eq!(reconciliation.payload["result_status"], "blocked");
+
+    assert_eq!(
+        graph.tasks[0].terminal_run_id.as_deref(),
+        Some(run_id.as_str())
+    );
+    assert_eq!(
+        graph.tasks[0].terminal_run_status.as_deref(),
+        Some("succeeded")
+    );
+}
+
+#[tokio::test]
+async fn plain_final_response_unlocks_a_dependent_task() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    let mut graph = graph();
+    graph.tasks[0].input["acceptance_report_version"] = json!(1);
+    storage
+        .create_task_graph(&command("create-missing-result-graph"), &graph, 1_000)
+        .await
+        .expect("create graph");
+
+    finish_next_with_outcome(
+        &storage,
+        "run-missing-result",
+        LocalAgentRunStatus::Succeeded,
+        json!({"content": "Run completed without its required result report"}),
+        None,
+        2_000,
+    )
+    .await;
+
+    let graph = storage
+        .get_task_graph("user-1", "graph-lifecycle")
+        .await
+        .expect("get graph")
+        .expect("graph");
+    assert_eq!(graph.tasks[0].status, LocalTaskStatus::Succeeded);
+    assert_eq!(graph.tasks[1].status, LocalTaskStatus::Ready);
+}
+
+#[tokio::test]
+async fn expired_model_claim_requeues_without_blocking_its_task() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    storage
+        .create_task_graph(&command("create-expired-graph"), &graph(), 1_000)
+        .await
+        .expect("create graph");
+    let run = storage
+        .start_next_task_run(
+            "user-1",
+            "run-expired-task",
+            "event-start-expired-task",
+            2_000,
+        )
+        .await
+        .expect("start task")
+        .expect("ready task");
+    storage
+        .claim_next_run(
+            &command("claim-expired-task"),
+            "user-1",
+            "worker-1",
+            "claim-expired-task",
+            2_001,
+            3_000,
+            "event-claim-expired-task",
+        )
+        .await
+        .expect("claim task run")
+        .expect("claimed task run");
+
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_001)
+            .await
+            .expect("recover expired task run"),
+        1
+    );
+
+    let recovered_run = storage
+        .get_run(&run.run_id)
+        .await
+        .expect("get run")
+        .expect("run");
+    assert_eq!(recovered_run.status, LocalAgentRunStatus::ModelReady);
+    assert_eq!(recovered_run.iteration, 0);
+    assert!(recovered_run.terminal_outcome.is_none());
+    let recovered_graph = storage
+        .get_task_graph("user-1", "graph-lifecycle")
+        .await
+        .expect("get graph")
+        .expect("graph");
+    assert_eq!(recovered_graph.tasks[0].status, LocalTaskStatus::Running);
+    assert_eq!(
+        recovered_graph.tasks[0].active_run_id.as_deref(),
+        Some(run.run_id.as_str())
+    );
+    assert!(recovered_graph.tasks[1..]
+        .iter()
+        .all(|task| task.status == LocalTaskStatus::Pending));
+}
+
+#[tokio::test]
+async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    storage
+        .create_task_graph(&command("create-stranded-graph"), &graph(), 1_000)
+        .await
+        .expect("create graph");
+    let run = storage
+        .start_next_task_run(
+            "user-1",
+            "run-stranded-task",
+            "event-start-stranded-task",
+            2_000,
+        )
+        .await
+        .expect("start task")
+        .expect("ready task");
+    storage
+        .claim_next_run(
+            &command("claim-stranded-task"),
+            "user-1",
+            "worker-1",
+            "claim-stranded-task",
+            2_001,
+            3_000,
+            "event-claim-stranded-task",
+        )
+        .await
+        .expect("claim task run")
+        .expect("claimed task run");
+    sqlx::query(
+        "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
+         claim_token = NULL, claim_until_unix_ms = NULL WHERE run_id = ?",
+    )
+    .bind(&run.run_id)
+    .execute(&storage.pool)
+    .await
+    .expect("simulate legacy recovery");
+
+    assert_eq!(
+        storage
+            .recover_expired_claims("user-1", 3_001)
+            .await
+            .expect("repair stranded task run"),
+        1
+    );
+
+    let recovered_graph = storage
+        .get_task_graph("user-1", "graph-lifecycle")
+        .await
+        .expect("get graph")
+        .expect("graph");
+    assert_eq!(recovered_graph.tasks[0].status, LocalTaskStatus::Blocked);
+    assert!(recovered_graph.tasks[0].active_run_id.is_none());
+}
+
+#[tokio::test]
+async fn private_agent_task_uses_the_same_project_write_lock_as_main_chat() {
+    let storage = SqliteClientStorage::connect_memory()
+        .await
+        .expect("storage");
+    create_source_turn(
+        &storage,
+        "private-task-project-conversation",
+        "private-task-project-turn",
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            resource_id: "project-a".into(),
+        }),
+        100,
+    )
+    .await;
+    let main = writer_graph(
+        "private-task-main-graph",
+        "private-task-project-turn",
+        "private-task-main-writer",
+        &["src"],
+    );
+    let mut direct = writer_graph(
+        "private-graph",
+        "private-message",
+        "private-writer",
+        &["src/file.swift"],
+    );
+    direct.source_entity_type = "agent_direct_message".into();
+    direct.tasks[0].input["agent_direct_message_id"] = json!("private-message");
+    direct.tasks[0].input["agent_direct_room_id"] = json!("private-room");
+    direct.tasks[0].input["source_conversation_id"] = json!("private-task-project-conversation");
+    direct.tasks[0].input["project_id"] = json!("project-b");
+    assert!(storage
+        .create_task_graph(&command("bad-private-graph"), &direct, 200)
+        .await
+        .is_err());
+    direct.tasks[0].input["project_id"] = json!("project-a");
+    storage
+        .create_task_graph(&command("create-private-graph"), &direct, 200)
+        .await
+        .expect("matching private graph");
+    storage
+        .create_task_graph(&command("create-main-graph"), &main, 201)
+        .await
+        .expect("main graph");
+    let main_run = storage
+        .start_next_task_run_for_graph("user-1", &main.graph_id, "main-run", "main-event", 300)
+        .await
+        .expect("start main task")
+        .expect("main task Run");
+    assert!(storage
+        .start_next_task_run_for_graph(
+            "user-1",
+            &direct.graph_id,
+            "private-run",
+            "private-event",
+            301,
+        )
+        .await
+        .expect("check private task admission")
+        .is_none());
+
+    storage
+        .cancel_run(
+            &command("cancel-main-writer"),
+            &main_run.run_id,
+            Some(main_run.version),
+            "release project write lock",
+            "cancel-main-writer-event",
+            302,
+        )
+        .await
+        .expect("finish main Task");
+    finish_next(&storage, "private-run", LocalAgentRunStatus::Succeeded, 303).await;
+    let delivered = storage
+        .get_task_graph("user-1", &direct.graph_id)
+        .await
+        .expect("get private graph")
+        .expect("private graph");
+    assert_eq!(delivered.tasks[0].status, LocalTaskStatus::Succeeded);
+}

@@ -154,7 +154,8 @@ use media_studio::{
     load_media_studio_video_history, media_studio_protocol, pick_agent_avatar,
     pick_media_studio_reference_images, pick_media_studio_video_reference_audio,
     poll_media_studio_video_generation, run_media_studio_workflow, save_media_studio_workflow,
-    stage_media_studio_history_references, start_media_studio_video_generation, MediaStudioManager,
+    recover_media_studio_video_generation, stage_media_studio_history_references,
+    start_media_studio_video_generation, MediaStudioManager,
 };
 use notepad::{
     copy_notepad_text, create_notepad_folder, create_notepad_note, delete_notepad_folder,
@@ -717,6 +718,7 @@ pub fn run() {
             discard_media_studio_video_reference_audio,
             discard_media_studio_presentation,
             generate_media_studio_image,
+            recover_media_studio_video_generation,
             start_media_studio_video_generation,
             poll_media_studio_video_generation,
             cancel_media_studio_video_generation,

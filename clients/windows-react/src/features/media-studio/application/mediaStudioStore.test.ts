@@ -1,3 +1,5 @@
+import recoveryReview from "../../../../../fixtures/media-studio-recovery.json";
+import { mediaStudioVideoJobSnapshotSchema } from "../domain/mediaStudio";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   MediaStudioGenerationOutcome,
@@ -231,6 +233,45 @@ describe("media studio store", () => {
     }));
   });
 
+  it("resumes only by polling the saved job, once per presentation", async () => {
+    const adapter = port({
+      recoverVideoGeneration: vi.fn(async () => videoSnapshot("original")),
+      pollVideoGeneration: vi.fn(async () => videoSnapshot("original", {
+        terminal: true, status: "completed", result: videoItem(RECORD_NEW, 1), revision: 2,
+      })),
+    });
+    await useMediaStudioStore.getState().activate(adapter, "alice");
+    await useMediaStudioStore.getState().activate(adapter, "alice");
+    expect(adapter.recoverVideoGeneration).toHaveBeenCalledTimes(1);
+    expect(adapter.startVideoGeneration).not.toHaveBeenCalled();
+    expect(adapter.pollVideoGeneration).toHaveBeenCalledWith(expect.objectContaining({
+      ownerUserId: "alice", clientRequestId: "original", jobId: videoSnapshot("original").jobId,
+    }));
+    expect(useMediaStudioStore.getState().videoHistory[0].id).toBe(RECORD_NEW);
+  });
+
+  it("ignores recovery from the previous account and never resubmits uncertain jobs", async () => {
+    const recovery = deferred<MediaStudioVideoJobSnapshot>();
+    const adapter = port({
+      recoverVideoGeneration: vi.fn(async ({ ownerUserId }) => {
+        if (ownerUserId === "alice") return recovery.promise;
+        return mediaStudioVideoJobSnapshotSchema.parse({ ...videoSnapshot("unconfirmed"), ...recoveryReview });
+      }),
+    });
+    const pending = useMediaStudioStore.getState().activate(adapter, "alice");
+    await vi.waitFor(() => expect(adapter.recoverVideoGeneration).toHaveBeenCalledTimes(1));
+    await useMediaStudioStore.getState().activate(adapter, "bob");
+    recovery.resolve(videoSnapshot("alice-request"));
+    await pending;
+    expect(mediaStudioVideoCanvasState(useMediaStudioStore.getState())).toEqual({
+      kind: "review", message: recoveryReview.errorMessage,
+    });
+    expect(useMediaStudioStore.getState().videoGenerationErrorMessage).toContain("不会自动重发");
+    expect(useMediaStudioStore.getState().isRecoveringVideo).toBe(false);
+    expect(adapter.startVideoGeneration).not.toHaveBeenCalled();
+    expect(adapter.pollVideoGeneration).not.toHaveBeenCalled();
+  });
+
   it("freezes video settings, polls the native job, and prepends the completed video", async () => {
     const started = deferred<MediaStudioVideoJobSnapshot>();
     let clientRequestId = "";
@@ -387,6 +428,7 @@ function port(overrides: Partial<MediaStudioPort> = {}): MediaStudioPort {
       status: "saved" as const,
       item: historyItem(RECORD_NEW, 100),
     })),
+    recoverVideoGeneration: vi.fn(async () => null),
     startVideoGeneration: vi.fn(async ({ request }) => ({
       jobId: "44444444-4444-4444-8444-444444444444",
       clientRequestId: request.clientRequestId,

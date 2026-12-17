@@ -16,15 +16,15 @@ struct ProjectFilesystemWorkerMutator {
             return try write(
                 path: requiredString(arguments, "path"),
                 content: requiredString(arguments, "content"),
-                createOnly: arguments.bool("create_only") ?? false
+                createOnly: arguments.boolValue("create_only") ?? false
             )
         case "project_create_directory_v1":
             return try createDirectory(
                 path: requiredString(arguments, "path"),
-                createOnly: arguments.bool("create_only") ?? false
+                createOnly: arguments.boolValue("create_only") ?? false
             )
         case "project_delete_entry_v1":
-            guard let recursive = arguments.bool("recursive") else {
+            guard let recursive = arguments.boolValue("recursive") else {
                 throw CodeReadWorkerCoreError.invalidRequest("缺少布尔字段：recursive")
             }
             return try delete(
@@ -332,7 +332,7 @@ struct ProjectFilesystemWorkerMutator {
         _ arguments: [String: CodeReadWorkerJSONValue],
         _ key: String
     ) throws -> String {
-        guard let value = arguments.string(key) else {
+        guard let value = arguments.stringValue(key) else {
             throw CodeReadWorkerCoreError.invalidRequest("缺少字符串字段：\(key)")
         }
         return value
@@ -341,8 +341,8 @@ struct ProjectFilesystemWorkerMutator {
     private func optionalIdentity(
         _ arguments: [String: CodeReadWorkerJSONValue]
     ) throws -> CodeReadWorkerFileIdentity? {
-        let device = arguments.string("expected_device")
-        let inode = arguments.string("expected_inode")
+        let device = arguments.stringValue("expected_device")
+        let inode = arguments.stringValue("expected_inode")
         guard device != nil || inode != nil else { return nil }
         guard let device, let inode,
               let parsedDevice = UInt64(device),
@@ -410,17 +410,5 @@ struct ProjectFilesystemWorkerMutator {
               current.st_ino == expected.st_ino else {
             throw CodeReadWorkerCoreError.filesystemFailure("目标在操作期间发生变化")
         }
-    }
-}
-
-private extension Dictionary where Key == String, Value == CodeReadWorkerJSONValue {
-    func string(_ key: String) -> String? {
-        guard case let .string(value)? = self[key] else { return nil }
-        return value
-    }
-
-    func bool(_ key: String) -> Bool? {
-        guard case let .bool(value)? = self[key] else { return nil }
-        return value
     }
 }

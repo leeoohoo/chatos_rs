@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { AuthSession } from "../features/authentication/domain/authentication";
 import type { AskUserPort } from "../features/ask-user/ports/AskUserPort";
 import type { ConversationHistoryPort } from "../features/conversation-history/ports/ConversationHistoryPort";
@@ -35,270 +35,31 @@ import type { QuickSearchNavigationPort } from "../features/quick-search/ports/Q
 import { WorkspaceSidebar } from "../features/workspace-index/ui/WorkspaceSidebar";
 import { interfaceText } from "../shared/interfaceLocale";
 import { PetRequestedSurface } from "./PetRequestedSurface";
-import { getFocusableModalElements } from "./settingsAccessibility";
-
-const LocalTerminalWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/local-terminal/adapters/TauriLocalTerminalAdapter"),
-    import("../features/local-terminal/ui/LocalTerminalWorkspace"),
-  ]);
-  const port = new adapterModule.TauriLocalTerminalAdapter();
-  return {
-    default: ({ hostReady, ownerUserId }: { hostReady: boolean; ownerUserId: string }) => (
-      <viewModule.LocalTerminalWorkspace
-        hostReady={hostReady}
-        ownerUserId={ownerUserId}
-        port={port}
-      />
-    ),
-  };
-});
-
-const AgentManagementWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/agent-management/adapters/TauriAgentManagementAdapter"),
-    import("../features/agent-management/ui/AgentManagementView"),
-  ]);
-  const port = new adapterModule.TauriAgentManagementAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.AgentManagementView>, "port">;
-  return {
-    default: (props: Props) => (
-      <viewModule.AgentManagementView {...props} port={port} />
-    ),
-  };
-});
-
-const RequirementSurveyWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/requirement-surveys/adapters/TauriRequirementSurveyAdapter"),
-    import("../features/requirement-surveys/ui/RequirementSurveyCenterView"),
-  ]);
-  const port = new adapterModule.TauriRequirementSurveyAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.RequirementSurveyCenterView>, "port">;
-  return {
-    default: (props: Props) => (
-      <viewModule.RequirementSurveyCenterView {...props} port={port} />
-    ),
-  };
-});
-
-const MediaStudioWorkspace = lazy(async () => {
-  const [mediaAdapterModule, storyAdapterModule, viewModule] = await Promise.all([
-    import("../features/media-studio/adapters/TauriMediaStudioAdapter"),
-    import("../features/story-studio/adapters/TauriStoryStudioAdapter"),
-    import("../features/media-studio/ui/MediaStudioView"),
-  ]);
-  const mediaPort = new mediaAdapterModule.TauriMediaStudioAdapter();
-  const storyPort = new storyAdapterModule.TauriStoryStudioAdapter();
-  return {
-    default: ({ ownerUserId }: { ownerUserId: string }) => (
-      <viewModule.MediaStudioView
-        ownerUserId={ownerUserId}
-        port={mediaPort}
-        storyPort={storyPort}
-      />
-    ),
-  };
-});
-
-const AccessControlWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/access-control/adapters/TauriAccessControlAdapter"),
-    import("../features/access-control/ui/AccessControlView"),
-  ]);
-  const port = new adapterModule.TauriAccessControlAdapter();
-  return {
-    default: ({ hostReady, ownerUserId }: { hostReady: boolean; ownerUserId: string }) => (
-      <viewModule.AccessControlView
-        hostReady={hostReady}
-        ownerUserId={ownerUserId}
-        port={port}
-      />
-    ),
-  };
-});
-
-const GeneralSettingsWorkspace = lazy(async () => {
-  const viewModule = await import("../features/general-settings/ui/GeneralSettingsView");
-  return { default: viewModule.GeneralSettingsView };
-});
-
-const WeChatCompanionWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/wechat-companion/adapters/TauriWeChatCompanionAdapter"),
-    import("../features/wechat-companion/ui/WeChatCompanionView"),
-  ]);
-  const port = new adapterModule.TauriWeChatCompanionAdapter();
-  return {
-    default: ({ ownerUserId }: { ownerUserId: string }) => (
-      <viewModule.WeChatCompanionView ownerUserId={ownerUserId} port={port} />
-    ),
-  };
-});
-
-const PetSettingsWorkspace = lazy(async () => {
-  const viewModule = await import("../features/pet/ui/PetSettingsView");
-  return { default: viewModule.PetSettingsView };
-});
-
-const GlobalUtilitiesSettingsWorkspace = lazy(async () => {
-  const viewModule = await import("../features/global-utilities/ui/GlobalUtilitiesSettingsView");
-  return { default: viewModule.GlobalUtilitiesSettingsView };
-});
-
-const AiModelSettingsWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/ai-model-settings/adapters/TauriAiModelSettingsAdapter"),
-    import("../features/ai-model-settings/ui/AiModelSettingsView"),
-  ]);
-  const port = new adapterModule.TauriAiModelSettingsAdapter();
-  return {
-    default: ({ ownerUserId }: { ownerUserId: string }) => (
-      <viewModule.AiModelSettingsView ownerUserId={ownerUserId} port={port} />
-    ),
-  };
-});
-
-const DeviceGatewayWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/device-gateway/adapters/TauriDeviceGatewayAdapter"),
-    import("../features/device-gateway/ui/DeviceGatewayView"),
-  ]);
-  const port = new adapterModule.TauriDeviceGatewayAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.DeviceGatewayView>, "port">;
-  return {
-    default: (props: Props) => <viewModule.DeviceGatewayView {...props} port={port} />,
-  };
-});
-
-const PluginSettingsWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/plugin-settings/adapters/TauriPluginSettingsAdapter"),
-    import("../features/plugin-settings/ui/PluginSettingsView"),
-  ]);
-  const port = new adapterModule.TauriPluginSettingsAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.PluginSettingsView>, "port">;
-  return {
-    default: (props: Props) => <viewModule.PluginSettingsView {...props} port={port} />,
-  };
-});
-
-const SystemPermissionsWorkspace = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/runtime-permissions/adapters/TauriSystemPermissionsAdapter"),
-    import("../features/runtime-permissions/ui/SystemPermissionsView"),
-  ]);
-  const port = new adapterModule.TauriSystemPermissionsAdapter();
-  return {
-    default: ({ hostReady, ownerUserId }: { hostReady: boolean; ownerUserId: string }) => (
-      <viewModule.SystemPermissionsView
-        hostReady={hostReady}
-        ownerUserId={ownerUserId}
-        port={port}
-      />
-    ),
-  };
-});
-
-const ToolApprovalSettingsView = lazy(async () => {
-  const module = await import("../features/tool-approval/ui/ToolApprovalSettingsView");
-  return { default: module.ToolApprovalSettingsView };
-});
-
-const PluginApplicationsView = lazy(async () => {
-  const module = await import("../features/plugin-applications/ui/PluginApplicationsView");
-  return { default: module.PluginApplicationsView };
-});
-
-const PluginApplicationHostView = lazy(async () => {
-  const module = await import("../features/plugin-applications/ui/PluginApplicationsView");
-  return { default: module.PluginApplicationHostView };
-});
-
-const RemoteConnectionDetailWorkspace = lazy(async () => {
-  const [fileAdapterModule, terminalAdapterModule, viewModule] = await Promise.all([
-    import("../features/remote-files/adapters/TauriRemoteFileAdapter"),
-    import("../features/remote-terminal/adapters/TauriRemoteTerminalAdapter"),
-    import("../features/remote-connection/ui/RemoteConnectionDetailView"),
-  ]);
-  const remoteFilePort = new fileAdapterModule.TauriRemoteFileAdapter();
-  const remoteTerminalPort = new terminalAdapterModule.TauriRemoteTerminalAdapter();
-  type Props = Omit<
-    ComponentProps<typeof viewModule.RemoteConnectionDetailView>,
-    "remoteFilePort" | "remoteTerminalPort"
-  >;
-  return {
-    default: (props: Props) => (
-      <viewModule.RemoteConnectionDetailView
-        {...props}
-        remoteFilePort={remoteFilePort}
-        remoteTerminalPort={remoteTerminalPort}
-      />
-    ),
-  };
-});
-
-const ProjectWorkspaceSurface = lazy(async () => {
-  const [directoryAdapterModule, gitAdapterModule, runAdapterModule, viewModule] = await Promise.all([
-    import("../features/project-directory/adapters/TauriProjectDirectoryAdapter"),
-    import("../features/project-git/adapters/TauriProjectGitAdapter"),
-    import("../features/project-run/adapters/TauriProjectRunAdapter"),
-    import("../features/project-directory/ui/ProjectWorkspaceSurface"),
-  ]);
-  const directoryPort = new directoryAdapterModule.TauriProjectDirectoryAdapter();
-  const gitPort = new gitAdapterModule.TauriProjectGitAdapter();
-  const runPort = new runAdapterModule.TauriProjectRunAdapter();
-  type Props = Omit<
-    ComponentProps<typeof viewModule.ProjectWorkspaceSurface>,
-    "directoryPort" | "gitPort" | "runPort"
-  >;
-  return {
-    default: (props: Props) => (
-      <viewModule.ProjectWorkspaceSurface
-        {...props}
-        directoryPort={directoryPort}
-        gitPort={gitPort}
-        runPort={runPort}
-      />
-    ),
-  };
-});
-
-const ProjectConversationPlaceholder = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/project-conversation/adapters/TauriProjectConversationAdapter"),
-    import("../features/project-conversation/ui/ProjectConversationPlaceholder"),
-  ]);
-  const port = new adapterModule.TauriProjectConversationAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.ProjectConversationPlaceholder>, "port">;
-  return {
-    default: (props: Props) => (
-      <viewModule.ProjectConversationPlaceholder {...props} port={port} />
-    ),
-  };
-});
-
-const ContactConversationView = lazy(async () => {
-  const module = await import("../features/contact-conversation/ui/ContactConversationView");
-  return { default: module.ContactConversationView };
-});
-
-const CreateProjectSheet = lazy(async () => {
-  const [adapterModule, viewModule] = await Promise.all([
-    import("../features/project-creation/adapters/TauriProjectCreationAdapter"),
-    import("../features/project-creation/ui/CreateProjectSheet"),
-  ]);
-  const port = new adapterModule.TauriProjectCreationAdapter();
-  type Props = Omit<ComponentProps<typeof viewModule.CreateProjectSheet>, "port">;
-  return {
-    default: (props: Props) => <viewModule.CreateProjectSheet {...props} port={port} />,
-  };
-});
-
-const RemoteConnectionEditorSheet = lazy(async () => {
-  const module = await import("../features/remote-connection/ui/RemoteConnectionEditorSheet");
-  return { default: module.RemoteConnectionEditorSheet };
-});
+import { useWorkspaceFocus } from "./useWorkspaceFocus";
+import {
+  LocalTerminalWorkspace,
+  AgentManagementWorkspace,
+  RequirementSurveyWorkspace,
+  MediaStudioWorkspace,
+  AccessControlWorkspace,
+  GeneralSettingsWorkspace,
+  WeChatCompanionWorkspace,
+  PetSettingsWorkspace,
+  GlobalUtilitiesSettingsWorkspace,
+  AiModelSettingsWorkspace,
+  DeviceGatewayWorkspace,
+  PluginSettingsWorkspace,
+  SystemPermissionsWorkspace,
+  ToolApprovalSettingsView,
+  PluginApplicationsView,
+  PluginApplicationHostView,
+  RemoteConnectionDetailWorkspace,
+  ProjectWorkspaceSurface,
+  ProjectConversationPlaceholder,
+  ContactConversationView,
+  CreateProjectSheet,
+  RemoteConnectionEditorSheet,
+} from "./WorkspaceSurfaces";
 
 interface AppShellProps {
   hostLifecycle: HostLifecyclePort;
@@ -385,116 +146,8 @@ export function AppShell({
   const sessionStartedAt = useRef(Date.now());
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [remoteEditorTarget, setRemoteEditorTarget] = useState<"create" | string | null>(null);
-  const settingsSurfaceRef = useRef<HTMLElement | null>(null);
-  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
-  const settingsOpenRef = useRef(false);
-
+  const { settingsSurfaceRef, settingsOpen } = useWorkspaceFocus(activeSurface, setActiveSurface);
   const text = (key: Parameters<typeof interfaceText>[1]) => interfaceText(interfaceLanguage, key);
-  const settingsOpen = activeSurface !== "workspace";
-
-  useEffect(() => {
-    if (!settingsOpen) {
-      if (settingsOpenRef.current) {
-        settingsOpenRef.current = false;
-        const returnFocus = settingsReturnFocusRef.current;
-        settingsReturnFocusRef.current = null;
-        if (returnFocus?.isConnected) {
-          window.requestAnimationFrame(() => returnFocus.focus({ preventScroll: true }));
-        }
-      }
-      return undefined;
-    }
-
-    const surface = settingsSurfaceRef.current;
-    if (!surface) return undefined;
-    if (!settingsOpenRef.current) {
-      const activeElement = document.activeElement;
-      if (activeElement instanceof HTMLElement && !surface.contains(activeElement)) {
-        settingsReturnFocusRef.current = activeElement;
-      }
-      settingsOpenRef.current = true;
-    }
-
-    const focusable = getFocusableModalElements(surface);
-    const initialFocus = focusable.find((element) => element.getAttribute("aria-current") === "page")
-      ?? focusable[0];
-    (initialFocus ?? surface).focus({ preventScroll: true });
-
-    const handleSettingsKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setActiveSurface("workspace");
-    };
-    surface.addEventListener("keydown", handleSettingsKeyDown);
-    return () => surface.removeEventListener("keydown", handleSettingsKeyDown);
-  }, [activeSurface, settingsOpen]);
-
-  useEffect(() => {
-    const visibleModal = () => Array.from(document.querySelectorAll<HTMLElement>("[aria-modal=\"true\"]"))
-      .filter((modal) => !modal.hidden && modal.getAttribute("aria-hidden") !== "true")
-      .filter((modal) => {
-        const style = window.getComputedStyle(modal);
-        return style.display !== "none" && style.visibility !== "hidden";
-      })
-      .at(-1);
-
-    const focusNewModal = () => {
-      const modal = visibleModal();
-      if (!modal || modal.contains(document.activeElement)) return;
-      const focusable = getFocusableModalElements(modal);
-      (focusable.find((element) => element.hasAttribute("autofocus")) ?? focusable[0] ?? modal)
-        .focus({ preventScroll: true });
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
-      const modal = visibleModal();
-      if (!modal) return;
-      const focusable = getFocusableModalElements(modal);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        modal.focus({ preventScroll: true });
-        return;
-      }
-      if (!modal.contains(document.activeElement)) {
-        event.preventDefault();
-        focusable[0].focus({ preventScroll: true });
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
-    };
-
-    const knownModals = new Set<HTMLElement>();
-    const syncModals = () => {
-      const currentModals = Array.from(document.querySelectorAll<HTMLElement>("[aria-modal=\"true\"]"));
-      for (const modal of currentModals) {
-        if (!knownModals.has(modal)) {
-          knownModals.add(modal);
-          focusNewModal();
-        }
-      }
-      for (const modal of knownModals) {
-        if (!currentModals.includes(modal)) knownModals.delete(modal);
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown, true);
-    const observer = new MutationObserver(syncModals);
-    observer.observe(document.body, { attributes: true, attributeFilter: ["aria-modal", "aria-hidden", "hidden"], childList: true, subtree: true });
-    syncModals();
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown, true);
-      observer.disconnect();
-    };
-  }, []);
 
   useEffect(() => {
     void start(hostLifecycle, session.user.id);

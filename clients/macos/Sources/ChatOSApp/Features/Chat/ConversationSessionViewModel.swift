@@ -3,58 +3,6 @@ import ChatOSConnector
 import ChatOSMediaWorkerClient
 import Foundation
 
-typealias ConversationRuntimeSettingsLoadRequest = (
-    token: ConversationRuntimeSettingsLoadToken,
-    task: Task<(ConversationRuntimeSettings, [ConversationModelOption]), Error>
-)
-
-private func awaitRuntimeSettingsLoad(
-    _ task: Task<(ConversationRuntimeSettings, [ConversationModelOption]), Error>
-) async -> Result<(ConversationRuntimeSettings, [ConversationModelOption]), Error> {
-    do {
-        let value = try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        try Task.checkCancellation()
-        return .success(value)
-    } catch {
-        return .failure(error)
-    }
-}
-
-private func awaitRuntimeSettingsLoadRequest(
-    _ request: ConversationRuntimeSettingsLoadRequest?
-) async -> Result<(ConversationRuntimeSettings, [ConversationModelOption]), Error>? {
-    guard let request else { return nil }
-    return await awaitRuntimeSettingsLoad(request.task)
-}
-
-@MainActor
-final class ConversationComposerState: ObservableObject {
-    @Published var isSending = false
-    @Published var draft = ""
-    @Published var attachments: [ConversationAttachmentDraft] = []
-    @Published var attachmentError: String?
-    @Published var selectedCapability: ConversationExplicitCapabilitySelection? {
-        didSet {
-            if oldValue != selectedCapability { pluginDesignSelection = nil }
-        }
-    }
-    var pluginDesignSelection: PluginDesignSelection?
-}
-
-@MainActor
-final class ConversationTimelineObservationState: ObservableObject {
-    private(set) var revision = 0
-
-    func invalidate() {
-        objectWillChange.send()
-        revision &+= 1
-    }
-}
-
 @MainActor
 final class ConversationSessionViewModel: ObservableObject {
     let sessionID: String
@@ -124,20 +72,20 @@ final class ConversationSessionViewModel: ObservableObject {
     let pastedImageMediaWorker: any MediaWorkerImageNormalizing
     let sendUseCase: ConversationSendUseCase?
     let viewportUseCase: ConversationViewportUseCase
-    private let turnProcessService: (any TurnProcessServicing)?
-    private let messageTaskGraphService: (any MessageTaskGraphServicing)?
-    private let messageTaskGraphUseCase: MessageTaskGraphUseCase?
-    private let historyUseCase: ConversationHistoryUseCase?
-    private let realtimeService: (any ConversationRealtimeStreaming)?
-    private let realtimeUseCase: ConversationRealtimeUseCase?
+    let turnProcessService: (any TurnProcessServicing)?
+    let messageTaskGraphService: (any MessageTaskGraphServicing)?
+    let messageTaskGraphUseCase: MessageTaskGraphUseCase?
+    let historyUseCase: ConversationHistoryUseCase?
+    let realtimeService: (any ConversationRealtimeStreaming)?
+    let realtimeUseCase: ConversationRealtimeUseCase?
     let askUserPromptUseCase: ConversationAskUserPromptUseCase?
     private var olderCursor: String?
-    private var requestGeneration: Int64 = 0
+    var requestGeneration: Int64 = 0
     private var inFlightOlderCursor: String?
-    private var realtimeTask: Task<Void, Never>?
-    private var liveHistoryTask: Task<Void, Never>?
-    private var liveHistoryNeedsReconcile = false
-    private var liveHistoryTurnIDs: Set<String> = []
+    var realtimeTask: Task<Void, Never>?
+    var liveHistoryTask: Task<Void, Never>?
+    var liveHistoryNeedsReconcile = false
+    var liveHistoryTurnIDs: Set<String> = []
     private var presentedHistorySequence: UInt64 = 0
     private var bootstrapTask: Task<Void, Never>?
     var bootstrapState = ConversationBootstrapState()
@@ -147,7 +95,7 @@ final class ConversationSessionViewModel: ObservableObject {
     private var olderHistoryLoadTask: Task<Void, Never>?
     private var latestRefreshState = ConversationLatestRefreshState()
     var historyRetryState = ConversationHistoryRetryState()
-    private var viewportMutationTasks: [
+    var viewportMutationTasks: [
         ConversationViewportMutationKind: Task<Void, Never>
     ] = [:]
     var viewportMutationState = ConversationViewportMutationState()
@@ -165,12 +113,12 @@ final class ConversationSessionViewModel: ObservableObject {
     var activeSendSubmission: ConversationDraftSubmission?
     var activeSendOptimisticTurnID: String?
     var askUserPromptLifecycleState = ConversationAskUserPromptLifecycleState()
-    private var askUserPromptActivationTask: Task<Void, Never>?
+    var askUserPromptActivationTask: Task<Void, Never>?
     var askUserPromptRefreshTask: Task<[AskUserPrompt], Error>?
     var askUserPromptActionTasks: [String: Task<Void, Never>] = [:]
-    private var taskCancellationTasks: [String: Task<Void, Never>] = [:]
-    private var taskRecoveryTasks: [String: Task<Void, Never>] = [:]
-    private var focusAfterPromptRefreshTask: Task<Void, Never>?
+    var taskCancellationTasks: [String: Task<Void, Never>] = [:]
+    var taskRecoveryTasks: [String: Task<Void, Never>] = [:]
+    var focusAfterPromptRefreshTask: Task<Void, Never>?
     var focusRefreshState = ConversationFocusRefreshState()
     var activationState = ConversationSessionActivationState()
     private var isActive = false
@@ -628,119 +576,6 @@ final class ConversationSessionViewModel: ObservableObject {
         }
     }
 
-    func markNewerContentRead() {
-        guard let activation = activationState.activeSession else { return }
-        let kind = ConversationViewportMutationKind.markNewerContentRead
-        viewportMutationTasks[kind]?.cancel()
-        let token = viewportMutationState.begin(kind)
-        let viewportUseCase = viewportUseCase
-        let sessionID = sessionID
-        viewportMutationTasks[kind] = Task { [weak self] in
-            let snapshot = await viewportUseCase.markNewerContentRead(
-                sessionID: sessionID
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  self.activationState.accepts(activation),
-                  self.viewportMutationState.accepts(token) else { return }
-            self.applyHistorySnapshot(snapshot)
-            self.finishViewportMutation(token)
-        }
-    }
-
-    func focus(
-        turnID: String?,
-        promptID: String?,
-        taskID: String?,
-        runID: String?
-    ) {
-        selectedTurnID = turnID
-        focusRequest = ConversationFocusRequest(
-            turnID: turnID,
-            promptID: promptID,
-            taskID: taskID,
-            runID: runID
-        )
-        timelineObservationState.invalidate()
-    }
-
-    func focusAfterRefreshingAskUserPrompts(
-        turnID: String?,
-        promptID: String?,
-        taskID: String?,
-        runID: String?
-    ) {
-        focusAfterPromptRefreshTask?.cancel()
-        let token = focusRefreshState.begin()
-        guard promptID != nil,
-              let promptRequest = beginAskUserPromptRefresh() else {
-            focus(turnID: turnID, promptID: promptID, taskID: taskID, runID: runID)
-            finishFocusRefresh(token)
-            return
-        }
-
-        focusAfterPromptRefreshTask = Task { [weak self] in
-            let result = await awaitAskUserPromptRefresh(promptRequest.task)
-            guard !Task.isCancelled,
-                  let self,
-                  self.focusRefreshState.accepts(token) else { return }
-            self.finishAskUserPromptRefresh(result, token: promptRequest.token)
-            guard self.focusRefreshState.accepts(token) else { return }
-            self.focus(
-                turnID: turnID,
-                promptID: promptID,
-                taskID: taskID,
-                runID: runID
-            )
-            self.finishFocusRefresh(token)
-        }
-    }
-
-    private func finishFocusRefresh(_ token: ConversationFocusRefreshToken) {
-        guard focusRefreshState.finish(token) else { return }
-        focusAfterPromptRefreshTask = nil
-    }
-
-    func consumeFocusRequest(id: UUID) {
-        guard focusRequest?.id == id else { return }
-        focusRequest = nil
-        timelineObservationState.invalidate()
-    }
-
-    func setTimelinePinnedToBottom(_ isPinned: Bool) {
-        guard let activation = activationState.activeSession else { return }
-        let kind = ConversationViewportMutationKind.timelineAnchor
-        let latestTurnID = turns.last?.id
-        viewportMutationTasks[kind]?.cancel()
-        let token = viewportMutationState.begin(kind)
-        let viewportUseCase = viewportUseCase
-        let sessionID = sessionID
-        viewportMutationTasks[kind] = Task { [weak self] in
-            let snapshot = await viewportUseCase.updateTimelineAnchor(
-                sessionID: sessionID,
-                latestTurnID: latestTurnID,
-                isPinnedToBottom: isPinned
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  self.activationState.accepts(activation),
-                  self.viewportMutationState.accepts(token) else { return }
-            self.applyHistorySnapshot(snapshot)
-            self.finishViewportMutation(token)
-        }
-    }
-
-    private func finishViewportMutation(_ token: ConversationViewportMutationToken) {
-        guard viewportMutationState.finish(token) else { return }
-        viewportMutationTasks[token.kind] = nil
-    }
-
-    private func cancelViewportMutations() {
-        viewportMutationState.reset()
-        viewportMutationTasks.values.forEach { $0.cancel() }
-        viewportMutationTasks.removeAll()
-    }
-
     func hasTaskGraph(for turn: ConversationTurn) -> Bool {
         taskGraphAvailability[turn.id] == true
     }
@@ -831,276 +666,6 @@ final class ConversationSessionViewModel: ObservableObject {
         }
     }
 
-    func makeTurnProcessViewModel(
-        for turn: ConversationTurn
-    ) -> TurnProcessViewModel? {
-        turnProcessService.map {
-            TurnProcessViewModel(turn: turn, service: $0)
-        }
-    }
-
-    func makeMessageTaskWorkspaceViewModel(
-        for turn: ConversationTurn,
-        initialTaskID: String?,
-        initialRunID: String?
-    ) -> MessageTaskWorkspaceViewModel? {
-        messageTaskGraphService.map {
-            MessageTaskWorkspaceViewModel(
-                turn: turn,
-                graphService: $0,
-                realtimeService: realtimeService,
-                initialTaskID: initialTaskID,
-                initialRunID: initialRunID
-            )
-        }
-    }
-
-    func isCancellingTask(_ taskID: String) -> Bool {
-        cancellingTaskIDs.contains(taskID)
-    }
-
-    func isRecoveringTask(_ taskID: String) -> Bool {
-        recoveringTaskIDs.contains(taskID)
-    }
-
-    func cancelTask(for turn: ConversationTurn, reply: ConversationAssistantReply) {
-        guard let callback = reply.taskCallback,
-              let messageTaskGraphUseCase,
-              !cancellingTaskIDs.contains(callback.taskID) else { return }
-        let fallbackLookup = turn.resolvedMessageTaskLookup
-        let lookup = MessageTaskLookup(
-            sessionID: callback.sourceSessionID ?? fallbackLookup.sessionID,
-            turnID: callback.sourceTurnID ?? fallbackLookup.turnID,
-            sourceUserMessageID: callback.sourceUserMessageID
-                ?? fallbackLookup.sourceUserMessageID
-        )
-        let taskID = callback.taskID
-        cancellingTaskIDs.insert(taskID)
-        taskCancellationError = nil
-        taskCancellationTasks[taskID] = Task { [weak self] in
-            do {
-                try await messageTaskGraphUseCase.cancelTask(
-                    messageID: turn.userMessage.id,
-                    taskID: taskID,
-                    lookup: lookup,
-                    reason: "user requested cancellation from main chat"
-                )
-                guard !Task.isCancelled, let self else { return }
-                self.refreshLatest()
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.taskCancellationError = error.localizedDescription
-            }
-            guard let self else { return }
-            self.cancellingTaskIDs.remove(taskID)
-            self.taskCancellationTasks[taskID] = nil
-        }
-    }
-
-    func recoverTask(for turn: ConversationTurn, reply: ConversationAssistantReply) {
-        guard let callback = reply.taskCallback,
-              let messageTaskGraphUseCase,
-              !recoveringTaskIDs.contains(callback.taskID),
-              !cancellingTaskIDs.contains(callback.taskID) else { return }
-        let fallbackLookup = turn.resolvedMessageTaskLookup
-        let lookup = MessageTaskLookup(
-            sessionID: callback.sourceSessionID ?? fallbackLookup.sessionID,
-            turnID: callback.sourceTurnID ?? fallbackLookup.turnID,
-            sourceUserMessageID: callback.sourceUserMessageID
-                ?? fallbackLookup.sourceUserMessageID
-        )
-        let taskID = callback.taskID
-        recoveringTaskIDs.insert(taskID)
-        taskRecoveryError = nil
-        taskRecoveryTasks[taskID] = Task { [weak self] in
-            do {
-                try await messageTaskGraphUseCase.restartTask(
-                    messageID: turn.userMessage.id,
-                    taskID: taskID,
-                    lookup: lookup,
-                    reason: "user confirmed recovery after checking possible side effects"
-                )
-                guard !Task.isCancelled, let self else { return }
-                self.refreshLatest()
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.taskRecoveryError = error.localizedDescription
-            }
-            guard let self else { return }
-            self.recoveringTaskIDs.remove(taskID)
-            self.taskRecoveryTasks[taskID] = nil
-        }
-    }
-
-    func makeTaskReplyInspectorViewModel(
-        selection: TaskReplySelection
-    ) -> TaskReplyInspectorViewModel? {
-        messageTaskGraphService.map {
-            TaskReplyInspectorViewModel(
-                selection: selection,
-                service: $0,
-                realtimeService: realtimeService
-            )
-        }
-    }
-
-    private func startRealtime(activation: ConversationSessionActivation) {
-        guard activationState.accepts(activation),
-              let realtimeUseCase,
-              realtimeTask == nil else { return }
-        let sessionID = sessionID
-
-        realtimeTask = Task { [weak self] in
-            var retryDelay: Duration = .seconds(1)
-            var streamError: String?
-            while !Task.isCancelled, self?.acceptsRealtime(activation) == true {
-                let stream = await realtimeUseCase.events(sessionID: sessionID)
-                do {
-                    for try await signal in stream {
-                        guard !Task.isCancelled,
-                              let self, self.acceptsRealtime(activation) else { return }
-                        retryDelay = .seconds(1)
-                        if let streamError, self.historyError == streamError {
-                            self.historyError = nil
-                        }
-                        streamError = nil
-                        switch realtimeUseCase.action(for: signal) {
-                        case .refreshAskUserPrompts:
-                            self.scheduleRealtimePromptRefresh(activation: activation)
-                        case let .failure(message):
-                            self.sendError = message
-                            self.refreshLatestSilently()
-                        case .refreshHistory:
-                            if let turnIDs = signal.localHistoryTurnIDs {
-                                self.enqueueLiveHistoryRefresh(turnIDs, activation: activation)
-                                if signal.eventName == "local_conversation_reconcile",
-                                   self.askUserPromptActivationTask == nil {
-                                    self.scheduleRealtimePromptRefresh(activation: activation)
-                                }
-                            } else {
-                                self.refreshLatestSilently()
-                            }
-                        case .ignore:
-                            break
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled, self?.acceptsRealtime(activation) == true else { return }
-                    streamError = error.localizedDescription
-                    self?.historyError = streamError
-                }
-                do {
-                    try await Task.sleep(for: retryDelay)
-                } catch {
-                    return
-                }
-                retryDelay = min(retryDelay * 2, .seconds(8))
-            }
-        }
-    }
-
-    private func acceptsRealtime(_ activation: ConversationSessionActivation) -> Bool {
-        activationState.accepts(activation) && isLocalAgentRuntimeReady
-    }
-
-    private func scheduleRealtimePromptRefresh(activation: ConversationSessionActivation) {
-        askUserPromptActivationTask?.cancel()
-        guard let request = beginAskUserPromptRefresh() else { return }
-        askUserPromptActivationTask = Task { [weak self] in
-            let result = await awaitAskUserPromptRefresh(request.task)
-            guard !Task.isCancelled, let self, self.acceptsRealtime(activation) else { return }
-            self.finishAskUserPromptRefresh(result, token: request.token)
-            self.askUserPromptActivationTask = nil
-        }
-    }
-
-    private func enqueueLiveHistoryRefresh(
-        _ turnIDs: Set<String>,
-        activation: ConversationSessionActivation
-    ) {
-        liveHistoryNeedsReconcile = liveHistoryNeedsReconcile || turnIDs.isEmpty
-        liveHistoryTurnIDs.formUnion(turnIDs)
-        guard liveHistoryTask == nil, let historyUseCase else { return }
-        let sessionID = sessionID
-        liveHistoryTask = Task { [weak self] in
-            var delay: Duration = .milliseconds(35)
-            while !Task.isCancelled {
-                do {
-                    // Fix the coalescing window when the first event arrives.
-                    try await Task.sleep(for: delay)
-                } catch {
-                    return
-                }
-                guard self?.acceptsRealtime(activation) == true,
-                      let batches = self?.takeLiveHistoryBatches(),
-                      !batches.isEmpty else { break }
-                do {
-                    for turnIDs in batches {
-                        guard !Task.isCancelled,
-                              let generation = self?.nextHistoryRequestGeneration() else { return }
-                        let snapshot = try await historyUseCase.loadLive(
-                            sessionID: sessionID,
-                            turnIDs: turnIDs,
-                            requestGeneration: generation
-                        )
-                        guard !Task.isCancelled, let self,
-                              self.acceptsRealtime(activation) else { return }
-                        self.applyHistorySnapshot(snapshot)
-                    }
-                    delay = .milliseconds(35)
-                } catch ConversationHistoryRefreshError.notFound {
-                    // The normal initial-history request owns conversation creation.
-                } catch {
-                    guard !Task.isCancelled, let self,
-                          self.acceptsRealtime(activation) else { return }
-                    self.liveHistoryNeedsReconcile = self.liveHistoryNeedsReconcile
-                        || batches.contains(where: \.isEmpty)
-                    self.liveHistoryTurnIDs.formUnion(batches.joined())
-                    delay = max(.seconds(1), min(delay * 2, .seconds(8)))
-                }
-                guard self?.hasPendingLiveHistory == true else { break }
-            }
-            guard !Task.isCancelled, self?.acceptsRealtime(activation) == true else { return }
-            self?.liveHistoryTask = nil
-        }
-    }
-
-    private var hasPendingLiveHistory: Bool {
-        liveHistoryNeedsReconcile || !liveHistoryTurnIDs.isEmpty
-    }
-
-    private func takeLiveHistoryBatches() -> [[String]] {
-        var turnIDs = liveHistoryTurnIDs
-        var batches: [[String]] = []
-        if liveHistoryNeedsReconcile {
-            batches.append([])
-            turnIDs.formUnion(turns.filter { $0.revision > 0 }.map(\.id))
-        }
-        cancelPendingLiveHistory()
-        let sortedTurnIDs = turnIDs.sorted()
-        let maximumBatchSize = 100
-        for start in stride(from: 0, to: sortedTurnIDs.count, by: maximumBatchSize) {
-            batches.append(Array(sortedTurnIDs[start..<min(start + maximumBatchSize, sortedTurnIDs.count)]))
-        }
-        return batches
-    }
-
-    private func nextHistoryRequestGeneration() -> Int64 {
-        requestGeneration += 1
-        return requestGeneration
-    }
-
-    private func cancelLiveHistoryRefresh() {
-        liveHistoryTask?.cancel()
-        liveHistoryTask = nil
-        cancelPendingLiveHistory()
-    }
-
-    private func cancelPendingLiveHistory() {
-        liveHistoryNeedsReconcile = false
-        liveHistoryTurnIDs.removeAll()
-    }
-
     func refreshSnapshot() async {
         let snapshot = await historyStore.snapshot(sessionID: sessionID)
         applyHistorySnapshot(snapshot)
@@ -1169,5 +734,35 @@ final class ConversationSessionViewModel: ObservableObject {
         for turn in turns {
             resolveTaskGraphAvailability(for: turn)
         }
+    }
+
+    func setTaskCancelling(_ id: String, _ active: Bool) {
+        if active { cancellingTaskIDs.insert(id) } else { cancellingTaskIDs.remove(id) }
+    }
+
+    func setTaskRecovering(_ id: String, _ active: Bool) {
+        if active { recoveringTaskIDs.insert(id) } else { recoveringTaskIDs.remove(id) }
+    }
+
+    func focus(
+        turnID: String?,
+        promptID: String?,
+        taskID: String?,
+        runID: String?
+    ) {
+        selectedTurnID = turnID
+        focusRequest = ConversationFocusRequest(
+            turnID: turnID,
+            promptID: promptID,
+            taskID: taskID,
+            runID: runID
+        )
+        timelineObservationState.invalidate()
+    }
+
+    func consumeFocusRequest(id: UUID) {
+        guard focusRequest?.id == id else { return }
+        focusRequest = nil
+        timelineObservationState.invalidate()
     }
 }

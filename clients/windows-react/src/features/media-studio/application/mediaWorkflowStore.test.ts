@@ -223,6 +223,7 @@ function mediaPort(workflows: ReturnType<typeof newMediaWorkflow>[]): MediaStudi
     discardVideoReferenceAudio: vi.fn(async () => undefined),
     discardPresentation: vi.fn(async () => undefined),
     generateImage: vi.fn(),
+    recoverVideoGeneration: vi.fn(async () => null),
     startVideoGeneration: vi.fn(),
     pollVideoGeneration: vi.fn(),
     cancelVideoGeneration: vi.fn(),

@@ -7,32 +7,9 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         let run: MessageTaskRun
     }
 
-    private struct TaskPluginDescriptor: Sendable {
-        let id: String
-        let key: String
-        let componentKey: String?
-        let displayName: String
-    }
-
-    private struct TaskToolCall: Sendable {
-        let callID: String
-        let name: String
-        let displayName: String
-        let route: String
-        let pluginID: String?
-        let pluginName: String?
-        let status: String
-        let occurredAtUnixMs: Int64
-    }
-
-    private static let taskProcessRecordTool = "task_run_process_record_process"
-    private static let taskOutcomeReportTool = "task_run_process_report_outcome"
-    private static let eventPageLimit: UInt32 = 500
-    private static let maximumProcessEventPages = 10
-
-    private let client: NativeLocalAgentTaskClient
-    private let toolClient: NativeLocalAgentToolClient
-    private let controlPlane: NativeLocalAgentControlPlaneClient
+    let client: NativeLocalAgentTaskClient
+    let toolClient: NativeLocalAgentToolClient
+    let controlPlane: NativeLocalAgentControlPlaneClient
     private let beforeRetry: @Sendable (String) async -> Void
     private let afterRetry: @Sendable () async -> Void
     private let afterCancel: @Sendable (String) async -> Void
@@ -219,7 +196,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         return (linked.taskID, run)
     }
 
-    private static func loadPendingApprovals(
+    static func loadPendingApprovals(
         client: NativeLocalAgentToolClient,
         ownerUserID: String,
         required: Bool
@@ -379,7 +356,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
                 taskID: current.taskID,
                 expectedVersion: current.version,
                 retryInstruction: instruction?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .nilIfEmpty
+                    .nonEmptyTaskGraphValue
             )
         } catch let NativeLocalAgentHostError.hostError(code, message, _)
             where code == "conflict" && message.contains("task prerequisites are not satisfied") {
@@ -410,7 +387,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             taskID: taskID,
             expectedVersion: task.version,
             reason: reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .nilIfEmpty ?? "user requested cancellation"
+                .nonEmptyTaskGraphValue ?? "user requested cancellation"
         )
         if let runID = task.activeRunID {
             // Do not wait for the realtime event loop to observe run_cancelled before
@@ -451,7 +428,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             taskID: current.taskID,
             expectedVersion: current.version,
             reason: reason.trimmingCharacters(in: .whitespacesAndNewlines)
-                .nilIfEmpty ?? "user requested recovery"
+                .nonEmptyTaskGraphValue ?? "user requested recovery"
         )
         // restart_task atomically cancels the old durable Run and resets the Task. Release
         // its live Plugin only after that state transition succeeds, then wake scheduling.
@@ -468,344 +445,6 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             status: restarted.status,
             startedAt: Self.date(restarted.updatedAtUnixMs)
         )
-    }
-
-    private func messageGraph(
-        lookup: MessageTaskLookup?
-    ) async throws -> LocalAgentMessageTaskGraph? {
-        guard let conversationID = lookup?.sessionID?.nilIfEmpty,
-              let turnID = lookup?.turnID?.nilIfEmpty else { return nil }
-        return try await client.messageGraph(
-            ownerUserID: requireOwner(),
-            sourceConversationID: conversationID,
-            sourceTurnID: turnID,
-            sourceUserMessageID: lookup?.sourceUserMessageID
-        )
-    }
-
-    private func mapMessageGraph(
-        _ graph: LocalAgentMessageTaskGraph,
-        messageID: String,
-        lookup: MessageTaskLookup?,
-        pendingApprovals: [LocalAgentToolInvocationRecord],
-        livePluginActivities: [String: MessageTaskRunActivity] = [:]
-    ) -> MessageTaskGraphSnapshot {
-        let prerequisiteIDsByTask = Dictionary(grouping: graph.edges.filter {
-            $0.kind == "prerequisite"
-        }, by: \.targetTaskID)
-        let tasksByID = Dictionary(uniqueKeysWithValues: graph.nodes.map {
-            ($0.task.taskID, $0.task)
-        })
-        var nodes: [MessageTaskGraphNode] = []
-        nodes.reserveCapacity(graph.nodes.count)
-        for node in graph.nodes {
-            var task = mapTaskWithoutRun(
-                node.task,
-                dependencies: (prerequisiteIDsByTask[node.task.taskID] ?? []).map {
-                    LocalAgentTaskDependency(
-                        taskID: $0.targetTaskID,
-                        prerequisiteTaskID: $0.sourceTaskID
-                    )
-                }
-            )
-            task.writeLockBlocker = node.writeLockBlocker
-            task.prerequisiteTasks = task.prerequisiteTaskIDs.compactMap { taskID in
-                tasksByID[taskID].map {
-                    MessageTaskReference(
-                        id: taskID,
-                        title: $0.title,
-                        status: Self.taskDisplayStatus($0)
-                    )
-                }
-            }
-            if let run = node.latestRun {
-                task = task.merging(run: mapRun(
-                    run,
-                    pendingApprovals: pendingApprovals,
-                    livePluginActivity: livePluginActivities[run.runID]
-                ))
-            }
-            nodes.append(MessageTaskGraphNode(
-                task: task,
-                depth: Int(node.depth),
-                isRoot: node.isRoot,
-                isCurrentMessage: node.isCurrentMessage
-            ))
-        }
-        return MessageTaskGraphSnapshot(
-            rootTaskIDs: graph.rootTaskIDs,
-            nodes: nodes,
-            edges: graph.edges.map { edge in
-                MessageTaskGraphEdge(
-                    id: "\(edge.sourceTaskID)->\(edge.targetTaskID)",
-                    sourceID: edge.sourceTaskID,
-                    targetID: edge.targetTaskID,
-                    kind: edge.kind
-                )
-            },
-            goal: graph.nodes.lazy.compactMap {
-                Self.string("graph_goal", in: $0.task.input)
-            }.first,
-            decompositionRationale: graph.nodes.lazy.compactMap {
-                Self.string("decomposition_rationale", in: $0.task.input)
-            }.first,
-            finalDeliveryTaskID: graph.nodes.first(where: {
-                Self.bool("final_delivery", in: $0.task.input) == true
-            })?.task.taskID,
-            sourceSessionID: graph.sourceConversationID,
-            sourceTurnID: graph.sourceTurnID,
-            sourceUserMessageID: graph.sourceUserMessageID
-                ?? lookup?.sourceUserMessageID
-                ?? messageID
-        )
-    }
-
-    private func taskRecord(_ taskID: String, lookup: MessageTaskLookup?) async throws -> LocalAgentTaskRecord {
-        if let graph = try await messageGraph(lookup: lookup) {
-            guard let task = graph.nodes.lazy.map(\.task).first(where: { $0.taskID == taskID }) else {
-                throw NativeLocalAgentMessageTaskGraphServiceError.taskNotFound
-            }
-            return task
-        }
-        return try await graphTask(taskID, lookup: lookup).task
-    }
-
-    private func graphTask(
-        _ taskID: String,
-        lookup: MessageTaskLookup?
-    ) async throws -> (graph: LocalAgentTaskGraph, task: LocalAgentTaskRecord) {
-        let graph: LocalAgentTaskGraph
-        do {
-            graph = try await client.graph(ownerUserID: requireOwner(), containingTaskID: taskID)
-        } catch let NativeLocalAgentHostError.hostError(code, _, _) where code == "not_found" {
-            throw NativeLocalAgentMessageTaskGraphServiceError.taskNotFound
-        }
-        if let turnID = lookup?.turnID,
-           graph.sourceEntityType != "conversation_turn" || graph.sourceEntityID != turnID {
-            throw NativeLocalAgentMessageTaskGraphServiceError.taskNotFound
-        }
-        guard let task = graph.tasks.first(where: { $0.taskID == taskID }) else {
-            throw NativeLocalAgentMessageTaskGraphServiceError.taskNotFound
-        }
-        return (graph, task)
-    }
-
-    private func matchingGraphs(lookup: MessageTaskLookup?) async throws -> [LocalAgentTaskGraph] {
-        let owner = try requireOwner()
-        var summaries: [LocalAgentTaskGraphSummary] = []
-        var beforeTimestamp: Int64?
-        var beforeID: String?
-        repeat {
-            let page = try await client.listGraphs(
-                ownerUserID: owner,
-                sourceEntityType: lookup?.turnID == nil ? nil : "conversation_turn",
-                sourceEntityID: lookup?.turnID,
-                beforeUpdatedAtUnixMs: beforeTimestamp,
-                beforeGraphID: beforeID
-            )
-            summaries.append(contentsOf: page.graphs)
-            beforeTimestamp = page.nextBeforeUpdatedAtUnixMs
-            beforeID = page.nextBeforeGraphID
-        } while beforeTimestamp != nil && summaries.count < 500
-
-        var graphs: [LocalAgentTaskGraph] = []
-        for summary in summaries {
-            let graph = try await client.graph(ownerUserID: owner, graphID: summary.graphID)
-            graphs.append(graph)
-        }
-        return graphs
-    }
-
-    private func mapGraphs(
-        _ graphs: [LocalAgentTaskGraph],
-        messageID: String,
-        lookup: MessageTaskLookup?
-    ) -> MessageTaskGraphSnapshot {
-        let tasks = graphs.flatMap(\.tasks)
-        let dependencies = graphs.flatMap(\.dependencies)
-        let prerequisiteIDs = Set(dependencies.map(\.taskID))
-        let roots = tasks.map(\.taskID).filter { !prerequisiteIDs.contains($0) }
-        let depths = Self.depths(tasks: tasks, dependencies: dependencies)
-        let tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.taskID, $0) })
-        let mappedTasks = tasks.map { record in
-            var task = mapTaskWithoutRun(record, dependencies: dependencies)
-            task.prerequisiteTasks = task.prerequisiteTaskIDs.compactMap { taskID in
-                tasksByID[taskID].map {
-                    MessageTaskReference(
-                        id: taskID,
-                        title: $0.title,
-                        status: Self.taskDisplayStatus($0)
-                    )
-                }
-            }
-            return task
-        }
-        let nodes = mappedTasks.map { task in
-            MessageTaskGraphNode(
-                task: task,
-                depth: depths[task.id] ?? 0,
-                isRoot: roots.contains(task.id),
-                isCurrentMessage: true
-            )
-        }
-        var edges = dependencies.map { dependency in
-            MessageTaskGraphEdge(
-                id: "\(dependency.prerequisiteTaskID)->\(dependency.taskID)",
-                sourceID: dependency.prerequisiteTaskID,
-                targetID: dependency.taskID
-            )
-        }
-        var edgeIDs = Set(edges.map(\.id))
-        for graph in graphs {
-            let graphTasks = graph.tasks.map { mapTaskWithoutRun($0) }
-            var taskIDByClientRef: [String: String] = [:]
-            for task in graphTasks {
-                if let clientRef = task.executionClientRef {
-                    taskIDByClientRef[clientRef] = task.id
-                }
-            }
-            for task in graphTasks {
-                for contextRef in task.dependencyContextRefs {
-                    guard let sourceID = taskIDByClientRef[contextRef], sourceID != task.id else {
-                        continue
-                    }
-                    let edgeID = "\(sourceID)->\(task.id)"
-                    guard edgeIDs.insert(edgeID).inserted else { continue }
-                    edges.append(MessageTaskGraphEdge(
-                        id: edgeID,
-                        sourceID: sourceID,
-                        targetID: task.id,
-                        kind: "context"
-                    ))
-                }
-            }
-        }
-        return MessageTaskGraphSnapshot(
-            rootTaskIDs: roots,
-            nodes: nodes,
-            edges: edges,
-            goal: tasks.lazy.compactMap {
-                Self.string("graph_goal", in: $0.input)
-            }.first,
-            decompositionRationale: tasks.lazy.compactMap {
-                Self.string("decomposition_rationale", in: $0.input)
-            }.first,
-            finalDeliveryTaskID: tasks.first(where: {
-                Self.bool("final_delivery", in: $0.input) == true
-            })?.taskID,
-            sourceSessionID: lookup?.sessionID,
-            sourceTurnID: lookup?.turnID,
-            sourceUserMessageID: lookup?.sourceUserMessageID ?? messageID
-        )
-    }
-
-    private func mapTask(
-        _ task: LocalAgentTaskRecord,
-        dependencies: [LocalAgentTaskDependency],
-        run requestedRun: LocalAgentRunRecord?
-    ) async throws -> (task: MessageTask, run: MessageTaskRun?) {
-        var mapped = mapTaskWithoutRun(task, dependencies: dependencies)
-        let owner = try requireOwner()
-        let run: LocalAgentRunRecord?
-        if let requestedRun {
-            run = requestedRun
-        } else if let runID = task.activeRunID ?? task.terminalRunID {
-            run = try await client.run(ownerUserID: owner, runID: runID)
-        } else {
-            run = nil
-        }
-        if let run, run.ownerUserID != owner || run.ownerEntityType != "task" || run.ownerEntityID != task.taskID {
-            throw NativeLocalAgentHostError.invalidResponse
-        }
-        if let revision = task.modelConfigRevision,
-           let snapshot = try? await controlPlane.model(
-            ownerUserID: owner,
-            modelConfigRef: task.modelConfigRef,
-            modelConfigRevision: revision
-           ) {
-            mapped.defaultModelConfig = MessageTaskModelConfigSummary(
-                id: snapshot.modelConfigRef,
-                provider: snapshot.provider,
-                model: snapshot.model
-            )
-            if mapped.thinkingLevel == nil {
-                mapped.thinkingLevel = snapshot.thinkingLevel
-            }
-        }
-        guard let run else { return (mapped, nil) }
-        let pendingApprovals = await Self.loadPendingApprovals(
-            client: toolClient,
-            ownerUserID: owner,
-            required: ["waiting_tool_result", "needs_review"].contains(run.status)
-        )
-        var mappedRun = await mapRunWithLiveActivity(run, pendingApprovals: pendingApprovals)
-        if mappedRun.errorMessage == nil, run.status == "needs_review" {
-            mappedRun.errorMessage = try? await needsReviewError(
-                ownerUserID: owner,
-                runID: run.runID
-            )
-        }
-        mapped = mapped.merging(run: mappedRun)
-        if requestedRun != nil {
-            mapped.resultSummary = mappedRun.resultSummary ?? mappedRun.reportContent
-        }
-        let completedToolEvents = (try? await events(
-            ownerUserID: owner,
-            runID: run.runID,
-            eventType: "tool_batch_completed"
-        )) ?? []
-        mapped.processLog = Self.processLog(from: completedToolEvents)
-        mapped.acceptanceProgress = Self.acceptanceProgress(from: completedToolEvents)
-        mapped.taskToolStateJSON = try? await taskToolUsageJSON(
-            ownerUserID: owner,
-            runID: run.runID,
-            taskInput: task.input,
-            completedEvents: completedToolEvents
-        )
-        return (mapped, mappedRun)
-    }
-
-    private func mapTaskWithoutRun(
-        _ task: LocalAgentTaskRecord,
-        dependencies: [LocalAgentTaskDependency] = []
-    ) -> MessageTask {
-        let inputPayload = Self.value("input_payload", in: task.input)
-        return MessageTask(
-            id: task.taskID,
-            title: task.title,
-            description: Self.string("description", in: task.input),
-            objective: Self.string("objective", in: task.input),
-            acceptanceCriteria: Self.strings("acceptance_criteria", in: task.input),
-            status: Self.taskDisplayStatus(task),
-            defaultModelConfigID: task.modelConfigRef,
-            thinkingLevel: Self.taskThinkingLevel(in: task.input),
-            resultSummary: task.resultSummary,
-            lastRunID: task.activeRunID ?? task.terminalRunID,
-            sourceTurnID: task.sourceEntityType == "conversation_turn"
-                ? task.sourceEntityID : nil,
-            prerequisiteTaskIDs: dependencies.filter { $0.taskID == task.taskID }
-                .map(\.prerequisiteTaskID),
-            executionClientRef: inputPayload.flatMap {
-                Self.string("execution_client_ref", in: $0)
-            } ?? Self.string("client_ref", in: task.input),
-            dependencyContextRefs: inputPayload.map {
-                Self.strings("dependency_context_refs", in: $0)
-            } ?? [],
-            inputPayloadJSON: Self.json(task.input),
-            createdAt: Self.date(task.createdAtUnixMs),
-            updatedAt: Self.date(task.updatedAtUnixMs)
-        )
-    }
-
-    static func taskDisplayStatus(_ task: LocalAgentTaskRecord) -> String {
-        if ["pending", "ready", "running"].contains(task.status) {
-            switch Self.string("followup_review_state", in: task.input) {
-            case "pending": return "reviewing_followup"
-            case "held": return "waiting_confirmation"
-            default: break
-            }
-        }
-        return task.status == "ready" && task.activeRunID != nil ? "queued" : task.status
     }
 
     private func mapRun(
@@ -838,7 +477,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         )
     }
 
-    private func mapRun(
+    func mapRun(
         _ run: LocalAgentMessageTaskGraphRunSummary,
         pendingApprovals: [LocalAgentToolInvocationRecord] = [],
         livePluginActivity: MessageTaskRunActivity? = nil
@@ -868,7 +507,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         )
     }
 
-    private func mapRunWithLiveActivity(
+    func mapRunWithLiveActivity(
         _ run: LocalAgentRunRecord,
         pendingApprovals: [LocalAgentToolInvocationRecord] = []
     ) async -> MessageTaskRun {
@@ -935,424 +574,25 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         }
     }
 
-    static func executionError(_ outcome: LocalAgentJSONValue) -> String? {
-        if string("reason_code", in: outcome) == "execution_interrupted" {
-            return NSLocalizedString("任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。", comment: "Interrupted task execution")
-        }
-        return string("error", in: outcome) ?? string("reason", in: outcome)
-    }
-
-    private static func modelOutput(_ outcome: LocalAgentJSONValue) -> String? {
-        string("content", in: outcome)
-            ?? string("answer", in: outcome)
-            ?? string("text", in: outcome)
-            ?? string("output", in: outcome)
-    }
-
-    private static func taskThinkingLevel(in input: LocalAgentJSONValue) -> String? {
-        guard let settings = value("runtime_settings", in: input) else { return nil }
-        if bool("reasoning_enabled", in: settings) == false { return "none" }
-        return string("selected_thinking_level", in: settings)
-    }
-
-    static func processLog(from events: [LocalAgentEventRecord]) -> String? {
-        let formatter = ISO8601DateFormatter()
-        var entries: [(text: String, isTerminalInspection: Bool)] = []
-        for event in events.sorted(by: { $0.cursor < $1.cursor }) {
-            guard event.eventType == "tool_batch_completed",
-                  case let .object(payload)? = event.payload,
-                  case let .array(invocations)? = payload["invocations"] else { continue }
-            for invocation in invocations {
-                guard case let .object(record) = invocation,
-                      case let .string(toolName)? = record["tool_name"],
-                      case let .string(status)? = record["status"],
-                      status == "succeeded" else { continue }
-                let timestamp = formatter.string(from: date(event.createdAtUnixMs))
-                if toolName == "process_wait",
-                   case let .string(reason)? = record["terminal_inspection"],
-                   ["checkpoint", "inspection_requested"].contains(reason) {
-                    let detail = reason == "checkpoint"
-                        ? NSLocalizedString("后台进程仍在运行，已把当前状态交回 Agent 检查。", comment: "Automatic terminal inspection")
-                        : NSLocalizedString("收到检查请求，已把后台进程状态交回 Agent。", comment: "Requested terminal inspection")
-                    let heading = NSLocalizedString("终端状态已交回 Agent", comment: "Terminal inspection timeline heading")
-                    entries.append(("[\(timestamp)] \(heading)\n\(detail)", true))
-                    continue
-                }
-                guard toolName == taskProcessRecordTool,
-                      case let .object(arguments)? = record["arguments"] else { continue }
-                let argumentValue = LocalAgentJSONValue.object(arguments)
-                let operation = string("operation", in: argumentValue) ?? "append"
-                let heading = string("heading", in: argumentValue)
-                let content = string("content", in: argumentValue)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                switch operation {
-                case "clear":
-                    entries.removeAll { !$0.isTerminalInspection }
-                case "replace":
-                    entries.removeAll { !$0.isTerminalInspection }
-                    if let content = content?.nilIfEmpty { entries.append((content, false)) }
-                case "append":
-                    guard let content = content?.nilIfEmpty else { continue }
-                    let title = heading?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        .nilIfEmpty
-                    let entry = title.map { "[\(timestamp)] \($0)\n\(content)" }
-                        ?? "[\(timestamp)]\n\(content)"
-                    entries.append((entry, false))
-                default:
-                    continue
-                }
-            }
-        }
-        return entries.isEmpty ? nil : entries.map(\.text).joined(separator: "\n\n")
-    }
-
-    static func acceptanceProgress(
-        from events: [LocalAgentEventRecord]
-    ) -> [MessageTaskAcceptanceReport.Check] {
-        var latestByIndex: [Int: MessageTaskAcceptanceReport.Check] = [:]
-        for event in events.sorted(by: { $0.cursor < $1.cursor }) {
-            guard event.eventType == "tool_batch_completed",
-                  case let .object(payload)? = event.payload,
-                  case let .array(invocations)? = payload["invocations"] else { continue }
-            for invocation in invocations {
-                guard case let .object(record) = invocation,
-                      case let .string(toolName)? = record["tool_name"],
-                      [taskProcessRecordTool, taskOutcomeReportTool].contains(toolName),
-                      case let .string(invocationStatus)? = record["status"],
-                      invocationStatus == "succeeded",
-                      case let .object(arguments)? = record["arguments"],
-                      case let .array(checks)? = arguments["acceptance_checks"] else { continue }
-                for rawCheck in checks {
-                    guard case let .object(check) = rawCheck,
-                          case let .number(rawIndex)? = check["criterion_index"],
-                          let index = Int(exactly: rawIndex),
-                          case let .string(rawStatus)? = check["status"],
-                          let status = AgentExecutionAcceptanceStatus(rawValue: rawStatus) else {
-                        continue
-                    }
-                    let evidence: String
-                    if case let .string(value)? = check["evidence"] {
-                        evidence = value
-                    } else {
-                        evidence = ""
-                    }
-                    latestByIndex[index] = .init(
-                        criterionIndex: index,
-                        status: status,
-                        evidence: evidence
-                    )
-                }
-            }
-        }
-        return latestByIndex.values.sorted { $0.criterionIndex < $1.criterionIndex }
-    }
-
-    private func taskToolUsageJSON(
-        ownerUserID: String,
-        runID: String,
-        taskInput: LocalAgentJSONValue,
-        completedEvents: [LocalAgentEventRecord]
-    ) async throws -> String? {
-        async let requestedEvents = events(
-            ownerUserID: ownerUserID,
-            runID: runID,
-            eventType: "tool_batch_requested"
-        )
-        async let disclosureRequest = try? toolClient.capabilityDisclosures(
-            ownerUserID: ownerUserID,
-            runID: runID
-        )
-        let (requested, disclosures) = try await (
-            requestedEvents,
-            disclosureRequest
-        )
-
-        let configuredPlugins = Self.configuredPlugins(in: taskInput)
-        let pluginsByID = configuredPlugins.reduce(into: [String: TaskPluginDescriptor]()) {
-            $0[$1.id] = $1
-        }
-        let pluginsByKey = configuredPlugins.reduce(into: [String: TaskPluginDescriptor]()) {
-            $0[$1.key] = $1
-        }
-        let completionByCallID = Self.toolCompletionStatuses(from: completedEvents)
-        var calls: [TaskToolCall] = []
-        for event in requested.sorted(by: { $0.cursor < $1.cursor }) {
-            guard case let .object(payload)? = event.payload,
-                  case let .array(toolCalls)? = payload["tool_calls"] ?? payload["calls"] else {
-                continue
-            }
-            for rawCall in toolCalls {
-                guard case let .object(call) = rawCall,
-                      case let .string(callID)? = call["call_id"],
-                      case let .string(toolName)? = call["tool_name"] else { continue }
-                let arguments: [String: LocalAgentJSONValue]
-                if case let .object(value)? = call["arguments"] { arguments = value } else { arguments = [:] }
-                var pluginID: String?
-                var pluginName: String?
-                var displayName = Self.humanizedToolName(toolName)
-                if toolName == "capability_invoke",
-                   case let .string(pluginOption)? = arguments["plugin_option"],
-                   case let .string(toolOption)? = arguments["tool_option"],
-                   let disclosure = disclosures?.first(where: {
-                       $0.pluginOption == pluginOption && $0.toolOption == toolOption
-                   }) {
-                    let resolvedID = disclosure.providerID.hasPrefix("plugin:")
-                        ? String(disclosure.providerID.dropFirst("plugin:".count))
-                        : disclosure.providerID
-                    pluginID = resolvedID
-                    pluginName = pluginsByID[resolvedID]?.displayName
-                        ?? pluginsByKey[resolvedID]?.displayName
-                        ?? resolvedID
-                    displayName = Self.humanizedToolName(disclosure.toolName ?? toolOption)
-                }
-                let completion = completionByCallID[callID]
-                calls.append(TaskToolCall(
-                    callID: callID,
-                    name: toolName,
-                    displayName: displayName,
-                    route: completion?.route ?? "platform",
-                    pluginID: pluginID,
-                    pluginName: pluginName,
-                    status: completion?.status ?? "running",
-                    occurredAtUnixMs: event.createdAtUnixMs
-                ))
-            }
-        }
-
-        guard !configuredPlugins.isEmpty || !calls.isEmpty else { return nil }
-        var pluginCallCounts: [String: Int] = [:]
-        for call in calls {
-            if let pluginID = call.pluginID { pluginCallCounts[pluginID, default: 0] += 1 }
-        }
-        let pluginValues = configuredPlugins.map { plugin in
-            LocalAgentJSONValue.object([
-                "id": .string(plugin.id),
-                "key": .string(plugin.key),
-                "component_key": plugin.componentKey.map(LocalAgentJSONValue.string) ?? .null,
-                "display_name": .string(plugin.displayName),
-                "call_count": .number(Double(pluginCallCounts[plugin.id, default: 0])),
-                "status": .string(pluginCallCounts[plugin.id, default: 0] > 0 ? "used" : "available"),
-            ])
-        }
-        let toolValues = Dictionary(grouping: calls, by: {
-            "\($0.pluginID ?? "builtin"):\($0.displayName):\($0.status)"
-        }).values.compactMap { grouped -> LocalAgentJSONValue? in
-            guard let latest = grouped.max(by: { $0.occurredAtUnixMs < $1.occurredAtUnixMs }) else {
-                return nil
-            }
-            return .object([
-                "name": .string(latest.name),
-                "display_name": .string(latest.displayName),
-                "route": .string(latest.route),
-                "plugin_id": latest.pluginID.map(LocalAgentJSONValue.string) ?? .null,
-                "plugin_name": latest.pluginName.map(LocalAgentJSONValue.string) ?? .null,
-                "status": .string(latest.status),
-                "call_count": .number(Double(grouped.count)),
-                "latest_at_unix_ms": .number(Double(latest.occurredAtUnixMs)),
-            ])
-        }.sorted { lhs, rhs in
-            Self.number("latest_at_unix_ms", in: lhs) > Self.number("latest_at_unix_ms", in: rhs)
-        }
-        return Self.json(.object([
-            "version": .number(1),
-            "plugins": .array(pluginValues),
-            "tools": .array(toolValues),
-        ]))
-    }
-
-    private func events(
-        ownerUserID: String,
-        runID: String,
-        eventType: String
-    ) async throws -> [LocalAgentEventRecord] {
-        var result: [LocalAgentEventRecord] = []
-        var cursor: Int64 = 0
-        for _ in 0..<Self.maximumProcessEventPages {
-            let page = try await client.events(
-                ownerUserID: ownerUserID,
-                runID: runID,
-                afterCursor: cursor,
-                limit: Self.eventPageLimit,
-                eventType: eventType
-            )
-            result.append(contentsOf: page.events)
-            guard page.events.count == Int(Self.eventPageLimit), page.nextCursor > cursor else { break }
-            cursor = page.nextCursor
-        }
-        return result
-    }
-
-    private static func configuredPlugins(in taskInput: LocalAgentJSONValue) -> [TaskPluginDescriptor] {
-        guard case let .object(root) = taskInput else { return [] }
-        let toolOptions: [String: LocalAgentJSONValue]
-        if case let .object(value)? = root["tool_options"] { toolOptions = value } else { toolOptions = [:] }
-        var releasesByKey: [String: (id: String, component: String?)] = [:]
-        if case let .array(snapshots)? = toolOptions["release_snapshots"] ?? root["release_snapshots"] {
-            for snapshot in snapshots {
-                guard case let .object(value) = snapshot,
-                      case let .string(key)? = value["plugin_key"] else { continue }
-                let id = Self.stringValue(value["plugin_id"]) ?? key
-                releasesByKey[key] = (id, Self.stringValue(value["component_key"]))
-            }
-        }
-        guard case let .array(hints)? = toolOptions["plugin_hints"] else { return [] }
-        var seen = Set<String>()
-        return hints.compactMap { hint in
-            guard case let .object(value) = hint,
-                  let key = Self.stringValue(value["plugin_key"]),
-                  seen.insert(key).inserted else { return nil }
-            let release = releasesByKey[key]
-            let component = Self.stringValue(value["component_key"]) ?? release?.component
-            return TaskPluginDescriptor(
-                id: release?.id ?? key,
-                key: key,
-                componentKey: component,
-                displayName: Self.humanizedPluginName(key)
-            )
-        }
-    }
-
-    private static func toolCompletionStatuses(
-        from events: [LocalAgentEventRecord]
-    ) -> [String: (status: String, route: String)] {
-        var result: [String: (status: String, route: String)] = [:]
-        for event in events.sorted(by: { $0.cursor < $1.cursor }) {
-            guard case let .object(payload)? = event.payload,
-                  case let .array(invocations)? = payload["invocations"] else { continue }
-            for invocation in invocations {
-                guard case let .object(value) = invocation,
-                      let callID = stringValue(value["call_id"]) else { continue }
-                result[callID] = (
-                    stringValue(value["status"]) ?? "completed",
-                    stringValue(value["execution_route"]) ?? "platform"
-                )
-            }
-        }
-        return result
-    }
-
-    private static func humanizedToolName(_ value: String) -> String {
-        value.replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-            .split(separator: " ")
-            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-            .joined(separator: " ")
-    }
-
-    private static func humanizedPluginName(_ value: String) -> String {
-        value.replacingOccurrences(of: "-", with: " ")
-            .replacingOccurrences(of: "_", with: " ")
-            .split(separator: " ")
-            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-            .joined(separator: " ")
-    }
-
-    private static func stringValue(_ value: LocalAgentJSONValue?) -> String? {
-        guard case let .string(result)? = value else { return nil }
-        return result
-    }
-
-    private static func number(_ key: String, in value: LocalAgentJSONValue) -> Double {
-        guard case let .object(object) = value,
-              case let .number(result)? = object[key] else { return 0 }
-        return result
-    }
-
-    static func needsReviewError(from events: [LocalAgentEventRecord]) -> String? {
-        let newest = events.sorted(by: { $0.cursor > $1.cursor })
-        for event in newest {
-            guard let payload = event.payload else { continue }
-            if event.eventType == "run_needs_review" {
-                if case let .object(object) = payload,
-                   let detail = object["detail"],
-                   let error = string("error", in: detail)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                    return error
-                }
-                if let error = string("error", in: payload)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                    return error
-                }
-            } else if event.eventType == "tool_invocation_completed",
-                      string("status", in: payload) == "needs_review",
-                      let error = string("error", in: payload)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                return error
-            }
-        }
-        return newest.lazy.filter { $0.eventType == "run_needs_review" }
-            .compactMap { $0.payload.flatMap { string("reason", in: $0) }?
-                .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }.first
-    }
-
-    private func needsReviewError(ownerUserID: String, runID: String) async throws -> String? {
-        async let runEvents = client.events(
-            ownerUserID: ownerUserID,
-            runID: runID,
-            limit: 20,
-            eventType: "run_needs_review",
-            newestFirst: true
-        )
-        async let toolEvents = client.events(
-            ownerUserID: ownerUserID,
-            runID: runID,
-            limit: 20,
-            eventType: "tool_invocation_completed",
-            newestFirst: true
-        )
-        let pages = try await (runEvents, toolEvents)
-        return Self.needsReviewError(from: pages.0.events + pages.1.events)
-    }
-
-    private func mapEvent(_ event: LocalAgentEventRecord) -> MessageTaskRunEvent {
-        MessageTaskRunEvent(
-            id: event.eventID,
-            eventType: event.eventType,
-            message: Self.needsReviewError(from: [event]) ?? event.payload.flatMap {
-                Self.string("message", in: $0) ?? Self.string("reason", in: $0)
-            },
-            createdAt: Self.date(event.createdAtUnixMs)
-        )
-    }
-
-    private func requireOwner() throws -> String {
+    func requireOwner() throws -> String {
         guard let ownerUserID else {
             throw NativeLocalAgentMessageTaskGraphServiceError.notConfigured
         }
         return ownerUserID
     }
 
-    private static func depths(
-        tasks: [LocalAgentTaskRecord],
-        dependencies: [LocalAgentTaskDependency]
-    ) -> [String: Int] {
-        var result = Dictionary(uniqueKeysWithValues: tasks.map { ($0.taskID, 0) })
-        for _ in tasks.indices {
-            var changed = false
-            for dependency in dependencies {
-                let depth = (result[dependency.prerequisiteTaskID] ?? 0) + 1
-                if depth > (result[dependency.taskID] ?? 0) {
-                    result[dependency.taskID] = depth
-                    changed = true
-                }
-            }
-            if !changed { break }
-        }
-        return result
-    }
-
-    private static func string(_ key: String, in value: LocalAgentJSONValue) -> String? {
+    static func string(_ key: String, in value: LocalAgentJSONValue) -> String? {
         guard case let .object(object) = value,
               case let .string(result)? = object[key] else { return nil }
         return result
     }
 
-    private static func value(_ key: String, in value: LocalAgentJSONValue) -> LocalAgentJSONValue? {
+    static func value(_ key: String, in value: LocalAgentJSONValue) -> LocalAgentJSONValue? {
         guard case let .object(object) = value else { return nil }
         return object[key]
     }
 
-    private static func strings(_ key: String, in value: LocalAgentJSONValue) -> [String] {
+    static func strings(_ key: String, in value: LocalAgentJSONValue) -> [String] {
         guard case let .object(object) = value,
               case let .array(values)? = object[key] else { return [] }
         return values.compactMap { value in
@@ -1361,18 +601,18 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         }
     }
 
-    private static func bool(_ key: String, in value: LocalAgentJSONValue) -> Bool? {
+    static func bool(_ key: String, in value: LocalAgentJSONValue) -> Bool? {
         guard case let .object(object) = value,
               case let .bool(result)? = object[key] else { return nil }
         return result
     }
 
-    private static func json(_ value: LocalAgentJSONValue) -> String? {
+    static func json(_ value: LocalAgentJSONValue) -> String? {
         guard let data = try? JSONEncoder().encode(value) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    private static func date(_ milliseconds: Int64) -> Date {
+    static func date(_ milliseconds: Int64) -> Date {
         Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
     }
 
@@ -1395,6 +635,6 @@ public enum NativeLocalAgentMessageTaskGraphServiceError: LocalizedError {
     }
 }
 
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
+extension String {
+    var nonEmptyTaskGraphValue: String? { isEmpty ? nil : self }
 }

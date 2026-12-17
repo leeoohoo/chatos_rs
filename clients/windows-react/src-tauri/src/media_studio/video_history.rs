@@ -87,6 +87,7 @@ impl MediaStudioVideoHistoryStore {
         self.root.clone()
     }
 
+    #[cfg(test)]
     pub(super) fn persist_video(
         &self,
         owner_user_id: &str,
@@ -94,18 +95,53 @@ impl MediaStudioVideoHistoryStore {
         result: &VideoGenerationResult,
         cancelled: &AtomicBool,
     ) -> Result<VideoHistoryItem, String> {
-        if cancelled.load(Ordering::Acquire)
+        self.persist_record(
+            owner_user_id,
+            Uuid::new_v4().to_string(),
+            prompt,
+            result,
+            cancelled,
+        )
+    }
+
+    pub(super) fn persist_record(
+        &self,
+        owner_user_id: &str,
+        record_id: String,
+        prompt: &str,
+        result: &VideoGenerationResult,
+        cancelled: &AtomicBool,
+    ) -> Result<VideoHistoryItem, String> {
+        if !valid_uuid(&record_id)
+            || cancelled.load(Ordering::Acquire)
             || result.video_data.is_empty()
             || result.video_data.len() > MAXIMUM_VIDEO_BYTES
             || !safe_video_mime_type(&result.mime_type)
         {
             return Err(video_history_error());
         }
-        let record_id = Uuid::new_v4().to_string();
         let account_directory = self.root.join(owner_hash(owner_user_id));
         let record_directory = account_directory.join(&record_id);
         ensure_private_directory(&account_directory)?;
-        fs::create_dir(&record_directory).map_err(|_| video_history_error())?;
+        match fs::create_dir(&record_directory) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                validate_private_directory(&record_directory)?;
+                // A crash may leave a finished manifest or only an incomplete asset.
+                match fs::symlink_metadata(record_directory.join("record.json")) {
+                    Ok(_) => {
+                        let manifest = load_manifest(&record_directory, &record_id)?;
+                        if manifest.asset.id != result.id {
+                            return Err(video_history_error());
+                        }
+                        return Ok(video_history_item(&manifest));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    _ => return Err(video_history_error()),
+                }
+            }
+            Err(_) => return Err(video_history_error()),
+        }
         let content_token = Uuid::new_v4().simple().to_string();
         let extension = if result.mime_type == "video/quicktime" {
             "mov"
@@ -114,14 +150,20 @@ impl MediaStudioVideoHistoryStore {
         };
         let filename = format!("{content_token}.{extension}");
         let asset_path = record_directory.join(&filename);
+        // Only remove the asset owned by this attempt. An interrupted earlier
+        // finalization may have left other files in the durable job directory.
+        let discard_asset = || {
+            let _ = fs::remove_file(&asset_path);
+            let _ = fs::remove_dir(&record_directory);
+        };
         if let Err(error) =
             write_private_file_cancellable(&asset_path, &result.video_data, cancelled)
         {
-            let _ = fs::remove_dir_all(&record_directory);
+            discard_asset();
             return Err(error);
         }
         if cancelled.load(Ordering::Acquire) {
-            let _ = fs::remove_dir_all(&record_directory);
+            discard_asset();
             return Err("视频生成已取消。".into());
         }
         let manifest = VideoManifest {
@@ -139,7 +181,7 @@ impl MediaStudioVideoHistoryStore {
             },
         };
         if let Err(error) = commit_manifest(&record_directory, &manifest, cancelled) {
-            let _ = fs::remove_dir_all(&record_directory);
+            discard_asset();
             return Err(error);
         }
         Ok(video_history_item(&manifest))
@@ -424,10 +466,11 @@ fn write_private_file_cancellable(
     file.sync_all().map_err(|_| video_history_error())
 }
 
-fn read_private_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, String> {
+pub(super) fn read_private_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, String> {
     let link_metadata = fs::symlink_metadata(path).map_err(|_| video_history_error())?;
     if !link_metadata.file_type().is_file()
         || link_metadata.file_type().is_symlink()
+        || crate::secure_file::is_windows_reparse_point(&link_metadata)
         || link_metadata.len() == 0
         || link_metadata.len() > maximum_bytes as u64
     {
@@ -448,6 +491,12 @@ fn read_private_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, Strin
     }
     let mut file = options.open(path).map_err(|_| video_history_error())?;
     let before = file.metadata().map_err(|_| video_history_error())?;
+    if !before.is_file()
+        || crate::secure_file::is_windows_reparse_point(&before)
+        || before.len() != link_metadata.len()
+    {
+        return Err(video_history_error());
+    }
     let mut bytes = Vec::with_capacity(before.len() as usize);
     (&mut file)
         .take((maximum_bytes + 1) as u64)
@@ -467,7 +516,10 @@ fn read_private_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, Strin
 fn ensure_private_directory(path: &Path) -> Result<(), String> {
     ensure_owned_directory(path).map_err(|_| video_history_error())?;
     let metadata = fs::symlink_metadata(path).map_err(|_| video_history_error())?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_dir()
+        || metadata.file_type().is_symlink()
+        || crate::secure_file::is_windows_reparse_point(&metadata)
+    {
         return Err(video_history_error());
     }
     #[cfg(unix)]
@@ -481,7 +533,10 @@ fn ensure_private_directory(path: &Path) -> Result<(), String> {
 
 fn validate_private_directory(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| video_history_error())?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_dir()
+        || metadata.file_type().is_symlink()
+        || crate::secure_file::is_windows_reparse_point(&metadata)
+    {
         return Err(video_history_error());
     }
     Ok(())
@@ -548,6 +603,29 @@ mod tests {
             mime_type: "video/mp4".into(),
             video_data: format!("video-{id}").into_bytes(),
         }
+    }
+
+    #[test]
+    fn repeating_finalization_reuses_the_saved_record_and_rejects_another_job() {
+        let root = tempdir().unwrap();
+        let store = MediaStudioVideoHistoryStore::for_tests(root.path().to_path_buf());
+        let id = Uuid::new_v4().to_string();
+        let save = |job| {
+            store.persist_record(
+                "alice",
+                id.clone(),
+                "clip",
+                &result(job),
+                &AtomicBool::new(false),
+            )
+        };
+        let first = save("job-1").unwrap();
+        assert_eq!(save("job-1").unwrap(), first);
+        assert!(save("job-2").is_err());
+        assert_eq!(
+            store.load_page("alice", None, 10).unwrap().items,
+            vec![first]
+        );
     }
 
     #[test]

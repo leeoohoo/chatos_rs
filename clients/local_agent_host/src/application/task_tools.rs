@@ -4,6 +4,10 @@
 #[path = "task_creation.rs"]
 mod task_creation;
 
+mod creation_args;
+use creation_args::*;
+pub(in crate::application) use creation_args::ConfirmedPlanRef;
+
 use self::task_creation::{
     normalize_task_owned_paths,
     task_graph_builder::{create_batch_graph, create_single_graph, source_task_request_sha256},
@@ -740,163 +744,6 @@ pub(super) struct CancelTaskArgs {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyArgs {}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateTaskArgs {
-    #[serde(default)]
-    task_kind: TaskKind,
-    #[serde(default)]
-    use_confirmed_plan: bool,
-    #[serde(default)]
-    confirmed_plan_ref: Option<ConfirmedPlanRef>,
-    #[serde(default)]
-    after_plan_confirmation: AfterPlanConfirmation,
-    requirements: Vec<TaskRequirement>,
-    #[serde(default)]
-    title: Option<String>,
-    objective: String,
-    expected_outputs: Vec<String>,
-    #[serde(default)]
-    acceptance_criteria: Vec<String>,
-    #[serde(default)]
-    final_response_max_chars: Option<u64>,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    context_summary: Option<String>,
-    #[serde(default)]
-    attachment_refs: Vec<String>,
-    #[serde(skip)]
-    selected_attachments: Vec<LocalConversationAttachmentSpec>,
-    #[serde(default)]
-    input_payload: Value,
-    // Older tool calls can still include the retired model override.
-    #[serde(default, rename = "default_model_config_id", skip_serializing)]
-    _legacy_model_override: Option<String>,
-    #[serde(default)]
-    thinking_level: Option<String>,
-    #[serde(default)]
-    requires_execution: Option<bool>,
-    #[serde(default)]
-    verification_contract: Option<TaskVerificationContract>,
-    #[serde(default)]
-    git_evidence: Option<GitEvidenceRequirement>,
-    #[serde(default)]
-    enabled_builtin_kinds: Vec<String>,
-    #[serde(default, rename = "notepad_user_request_quote", skip_serializing)]
-    _legacy_notepad_user_request_quote: Option<String>,
-    #[serde(default)]
-    external_mcp_config_ids: Vec<String>,
-    #[serde(default)]
-    plugin_hints: Vec<TaskPluginHint>,
-    #[serde(skip)]
-    plugin_release_snapshots: Option<Vec<TaskPluginReleaseSnapshot>>,
-    #[serde(default)]
-    priority: Option<i64>,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    owned_paths: Vec<String>,
-    #[serde(default)]
-    prerequisite_task_ids: Vec<String>,
-    #[serde(default)]
-    schedule: Option<TaskScheduleArgs>,
-    #[serde(default)]
-    supersedes_task_ids: Vec<String>,
-}
-
-impl CreateTaskArgs {
-    fn requires_execution(&self) -> bool {
-        self.requires_execution.unwrap_or_else(|| {
-            let needs_execution_capability = self
-                .enabled_builtin_kinds
-                .iter()
-                .any(|kind| builtin_requires_execution(kind));
-            needs_execution_capability
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum TaskKind {
-    Planning,
-    #[default]
-    Execution,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum AfterPlanConfirmation {
-    #[default]
-    DeliverPlan,
-    ExecutePlan,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateTasksArgs {
-    #[serde(default)]
-    use_confirmed_plan: bool,
-    #[serde(default)]
-    confirmed_plan_ref: Option<ConfirmedPlanRef>,
-    requirements: Vec<TaskRequirement>,
-    graph_goal: String,
-    decomposition_rationale: String,
-    #[serde(default)]
-    notification_policy: LocalTaskGraphNotificationPolicy,
-    #[serde(default, rename = "final_delivery_ref", skip_serializing)]
-    _legacy_final_delivery_ref: Option<String>,
-    tasks: Vec<CreateTaskItem>,
-    #[serde(default)]
-    supersedes_task_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::application) struct ConfirmedPlanRef {
-    plan_id: String,
-    revision: u64,
-}
-
-fn confirmed_plan_reference(
-    parent: &LocalAgentRunRecord,
-    use_confirmed_plan: bool,
-    requested: Option<ConfirmedPlanRef>,
-) -> Result<Option<ConfirmedPlanRef>, String> {
-    if let Some(requested) = requested {
-        return Ok(Some(requested));
-    }
-    let resumed = parent.input.pointer("/requirement_plan_binding/confirmed_for_this_run")
-        == Some(&Value::Bool(true));
-    if !use_confirmed_plan && !resumed {
-        return Ok(None);
-    }
-    let plan = &parent.input["requirement_plan"];
-    let (Some(plan_id), Some(revision), Some(_)) = (
-        plan["plan_id"].as_str(),
-        plan["revision"].as_u64(),
-        plan["confirmed_at_unix_ms"].as_i64(),
-    ) else {
-        return Err("No confirmed plan is bound to this turn".into());
-    };
-    Ok(Some(ConfirmedPlanRef {
-        plan_id: plan_id.to_owned(),
-        revision,
-    }))
-}
-
-fn matches_task_plan(task: &LocalTaskRecord, reference: Option<&ConfirmedPlanRef>) -> bool {
-    let bound = task.input.pointer("/requirement_plan/snapshot");
-    match reference {
-        Some(reference) => bound.is_some_and(|bound| {
-            bound["plan_id"].as_str() == Some(reference.plan_id.as_str())
-                && bound["revision"].as_u64() == Some(reference.revision)
-        }),
-        None => bound.is_none(),
-    }
-}
 
 pub(super) fn envelope(command_id: String, command: HostCommand) -> HostRequestEnvelope {
     HostRequestEnvelope {

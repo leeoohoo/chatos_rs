@@ -22,9 +22,17 @@ OLD_FRONTEND_SERVICES = (
 )
 
 
+def deployment_source() -> str:
+    scripts = ROOT / "scripts"
+    return "\n".join(
+        (scripts / name).read_text()
+        for name in ("deploy-production.sh", "deploy-production-operations.sh", "deploy-production-release.sh", "deploy-production-launch.sh")
+    )
+
+
 class UnifiedAdminTopologyTests(unittest.TestCase):
     def test_each_selected_backend_runs_its_migration_before_cutover(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         start = deploy.index("  selected_migration_services=()")
         end = deploy.index('  if [[ ${#selected_migration_services[@]}', start)
         selection = deploy[start:end]
@@ -102,7 +110,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
             self.assertNotIn("sandbox.jgoool.com", content)
             self.assertNotIn("sandbox-runtime-proxy", content)
 
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         self.assertIn('retired_sandbox_mtls="$release_dir/docker/secrets/sandbox-manager-mtls"', deploy)
         self.assertIn('rm -rf -- "$retired_sandbox_mtls"', deploy)
 
@@ -116,13 +124,13 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
             self.assertNotIn("task.jgoool.com", content)
             self.assertNotIn("task-runner-backend", content)
 
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         self.assertNotIn("task.jgoool.com", deploy)
         self.assertIn('retired_task_runner_mtls="$release_dir/docker/secrets/task-runner-mtls"', deploy)
         self.assertIn('rm -rf -- "$retired_task_runner_mtls"', deploy)
 
     def test_full_cloud_deploy_runs_in_remote_background(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         self.assertIn(
             'remote_deploy_services_arg="${DEPLOY_SERVICES_CSV:-__CHATOS_ALL_SERVICES__}"',
             deploy,
@@ -145,7 +153,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertIn("the server deployment will continue", online)
 
     def test_cloud_deploy_retries_labeled_http_probes(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         self.assertIn("wait_for_http_probe()", deploy)
         self.assertIn("attempt <= 12", deploy)
         self.assertIn("deployment probe $label returned HTTP", deploy)
@@ -209,7 +217,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertIn('let path = "/api/local-connectors/devices/\\(deviceID)/connect"', connection)
 
     def test_every_release_restores_canonical_public_ingress(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         backup = 'nginx_backup="$deploy_root/backups/chatos-nginx-$release_tag.conf"'
         install = (
             'install -m 0644 "$release_dir/docker/nginx/jgoool-https.conf" '
@@ -230,7 +238,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         )
 
     def test_full_cloud_deploy_starts_postgres_before_import_verification(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         start = deploy.index("start_release_with_retries()")
         helper_call = deploy.index('ensure_release_postgres_running "$target_release"', start)
         fast_start = deploy.index("./docker/deploy.sh fast", start)
@@ -238,7 +246,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertIn("PostgreSQL is $health before production import verification", deploy)
 
     def test_selected_memory_deploy_restores_worker_before_success(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
         restore_call = deploy.index("restore_memory_worker_runtime_state\n\n")
         healthy_status = deploy.index(
             'write_deploy_status complete healthy "Production release is healthy"'
@@ -254,7 +262,7 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertLess(restore_call, healthy_status)
 
     def test_release_fetches_are_bounded_and_retried(self) -> None:
-        deploy = (ROOT / "scripts/deploy-production.sh").read_text()
+        deploy = deployment_source()
 
         self.assertEqual(deploy.count("fetch_release_branch_with_retries()"), 2)
         self.assertEqual(deploy.count("http.lowSpeedTime=20"), 2)

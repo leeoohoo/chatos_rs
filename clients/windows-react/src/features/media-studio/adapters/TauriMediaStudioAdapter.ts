@@ -193,6 +193,12 @@ export class TauriMediaStudioAdapter implements MediaStudioPort {
     return outcome;
   }
 
+  async recoverVideoGeneration(request: MediaStudioPresentationScope) {
+    return mediaStudioVideoJobSnapshotSchema.nullable().parse(
+      await invoke("recover_media_studio_video_generation", presentationScope(request)),
+    );
+  }
+
   async startVideoGeneration(request: Parameters<MediaStudioPort["startVideoGeneration"]>[0]) {
     const ownerUserId = ownerUserIdSchema.parse(request.ownerUserId);
     const input = mediaStudioVideoGenerationRequestSchema.parse(request.request);

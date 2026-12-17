@@ -35,7 +35,7 @@ jobs:
       - name: Test source-quality policies
         run: python3 -m unittest discover -s scripts/tests -p "test_code_quality_*.py"
 
-      - name: Reject new oversized source and baseline growth
+      - name: Reject all first-party source files with 800 lines or more
         env:
           CODE_QUALITY_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           CODE_QUALITY_DIFF_HEAD: ${{ github.sha }}

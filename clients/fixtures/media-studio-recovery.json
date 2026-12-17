@@ -1,0 +1,6 @@
+{
+  "status": "submission_uncertain",
+  "errorMessage": "上次提交结果尚未确认。为避免重复计费，客户端不会自动重发。",
+  "providerJobId": null,
+  "terminal": true
+}

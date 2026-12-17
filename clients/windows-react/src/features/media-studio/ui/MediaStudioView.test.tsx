@@ -370,6 +370,7 @@ function port(overrides: Partial<MediaStudioPort> = {}): MediaStudioPort {
       status: "saved" as const,
       item: historyItem(GENERATED_ID, "generated"),
     })),
+    recoverVideoGeneration: vi.fn(async () => null),
     startVideoGeneration: vi.fn(async ({ request }) => ({
       jobId: "44444444-4444-4444-8444-444444444444",
       clientRequestId: request.clientRequestId,

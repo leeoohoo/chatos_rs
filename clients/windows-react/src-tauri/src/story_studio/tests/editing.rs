@@ -604,3 +604,45 @@ fn image_retry_unlock_requires_an_explicit_attempt_and_exact_target() {
     .unwrap_err();
     assert_eq!(error, "当前图片没有需要核对的提交。");
 }
+
+#[test]
+fn settings_reject_stale_sessions_without_resetting_the_active_project() {
+    let root = tempdir().unwrap();
+    let store = StoryProjectStore::for_tests(root.path().into()).unwrap();
+    let manager = StoryStudioManager::new(root.path().into()).unwrap();
+    let initial = project();
+    store.save("alice", &initial).unwrap();
+    let page = Uuid::new_v4().to_string();
+    manager
+        .present_project("alice", 7, &page, &initial.id)
+        .unwrap();
+    let edit = |generation, title: &str| {
+        manager.update_project_settings(
+            "alice",
+            generation,
+            &page,
+            StoryProjectSettingsInput {
+                project_id: initial.id.clone(),
+                title: title.to_owned(),
+                description: "scene".into(),
+                models: StoryModelSelectionInput {
+                    text_model_id: "text".into(),
+                    image_model_id: "image".into(),
+                    video_model_id: "video".into(),
+                },
+            },
+            &story_models(),
+        )
+    };
+    assert!(edit(6, "stale").is_err());
+    edit(7, "current").unwrap();
+    manager.discard_presentation("alice", 7, &page).unwrap();
+    assert!(edit(7, "closed").is_err());
+    assert_eq!(
+        store
+            .load_native_project("alice", &initial.id)
+            .unwrap()
+            .title,
+        "current"
+    );
+}
