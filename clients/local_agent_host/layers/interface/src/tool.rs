@@ -32,10 +32,11 @@ pub const LOCAL_AGENT_RETRY_TASK_TOOL_NAME: &str = "retry_task";
 pub const LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME: &str = "wait_for_task_completion";
 pub const LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME: &str = "get_task_dependency_graph";
 pub const LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME: &str = "resolve_task_followup";
+pub const SEARCH_TASK_PLUGINS_TOOL_NAME: &str = "search_task_plugins";
 
 /// Host-owned Task tools share one cross-layer identity so persistence, the in-process
 /// scheduler, and external clients cannot silently disagree about who executes them.
-pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 9] = [
+pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 10] = [
     LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_TOOL_NAME,
     LOCAL_AGENT_CREATE_TASK_TOOL_NAME,
@@ -45,6 +46,7 @@ pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 9] = [
     LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME,
     LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME,
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
 ];
 
 pub const SEARCH_PROJECT_HISTORY_TOOL_NAME: &str = "search_project_history";
@@ -57,7 +59,7 @@ pub fn bound_history_project(input: &Value) -> Option<&str> {
         .filter(|project| !project.is_empty() && !project.chars().any(char::is_control))
 }
 
-pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 28] = [
+pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 29] = [
     LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_TOOL_NAME,
     LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
@@ -68,6 +70,7 @@ pub const LOCAL_AGENT_SHARED_TOOL_NAMES: [&str; 28] = [
     LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME,
     LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME,
     LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME,
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
     "ask_user_prompt_key_values",
     "ask_user_prompt_choices",
     "ask_user_prompt_mixed_form",

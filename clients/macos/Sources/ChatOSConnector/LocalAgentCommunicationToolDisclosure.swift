@@ -17,6 +17,9 @@ actor LocalAgentCommunicationToolDisclosure {
     private let skills: [String: ProductToolSkillDescriptor]
     private let skillsByTool: [String: [String]]
     private let isReadyWakeup: Bool
+    private typealias Broker = NativeAgentCapabilityBrokerToolCatalog
+    private let hasPluginSearch: Bool
+    private var pluginTools: Set<String> = []
     private var visibility: AgentToolVisibility
 
     init(
@@ -26,11 +29,17 @@ actor LocalAgentCommunicationToolDisclosure {
         self.registry = registry
         self.chat = chat
         self.isReadyWakeup = isReadyWakeup
+        self.hasPluginSearch = chat.context.selectedProjects != nil && registry.definitions.contains {
+            $0.providerID == ProductToolProviderID.capabilityBroker && $0.name == Broker.searchToolName
+        }
         var toolsBySkill: [String: [String]] = [:]
         var skills: [String: ProductToolSkillDescriptor] = [:]
         var skillsByTool: [String: [String]] = [:]
         for definition in registry.definitions where !Self.coreNames.contains(definition.name)
             && definition.name != LocalAgentChatToolProvider.agentSkillReadResourceToolName {
+            // The broker has its own progressive disclosure. Do not list its call schemas
+            // in the product Skill directory or allow agent_skill_activate to open them.
+            if definition.providerID == ProductToolProviderID.capabilityBroker { continue }
             guard let providerID = definition.providerID, let bindingID = definition.skillBindingID else {
                 continue
             }
@@ -84,12 +93,35 @@ actor LocalAgentCommunicationToolDisclosure {
             outcome = .failure("当前先完成待办调度，请调用 \(required)。")
         } else if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
             outcome = try await open(call)
+            if !outcome.isError { pluginTools.removeAll() }
         } else {
             outcome = try await registry.execute(call)
+            if hasPluginSearch, !outcome.isError {
+                updatePluginTools(after: call, outcome: outcome)
+            }
         }
         try await refresh()
         outcome.toolVisibility = visibility
         return outcome
+    }
+
+    private func updatePluginTools(after call: AgentToolCall, outcome: AgentToolOutcome) {
+        switch call.name {
+        case Broker.searchToolName:
+            let response = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(outcome.content.utf8))
+            pluginTools = response?.jsonObject?["matches"]?.jsonArray?.isEmpty == false
+                ? [Broker.describeToolName] : []
+        case Broker.describeToolName:
+            let response = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(outcome.content.utf8))
+            if response?.jsonObject?["view"]?.jsonString == "tool" {
+                pluginTools.formUnion([Broker.invokeToolName, Broker.SkillToolNames.agentGroupChat.activate])
+            }
+        case Broker.SkillToolNames.agentGroupChat.activate:
+            pluginTools.insert(Broker.SkillToolNames.agentGroupChat.readResource)
+        case LocalAgentChatToolProvider.sendMessageToolName:
+            pluginTools.removeAll()
+        default: break
+        }
     }
 
     private func open(_ call: AgentToolCall) async throws -> AgentToolOutcome {
@@ -126,6 +158,10 @@ actor LocalAgentCommunicationToolDisclosure {
     private func refresh() async throws {
         visibility.requiredName = nil
         var current = Set(Self.coreNames + visibility.openedNames)
+        if hasPluginSearch {
+            current.insert(Broker.searchToolName)
+            current.formUnion(pluginTools)
+        }
         if visibility.hasSkillResources { current.insert(LocalAgentChatToolProvider.agentSkillReadResourceToolName) }
         if chat.context.selectedProjects == nil {
             let context = chat.context

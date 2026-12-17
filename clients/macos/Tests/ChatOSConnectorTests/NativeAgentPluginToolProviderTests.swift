@@ -279,6 +279,7 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
         XCTAssertEqual(installed.map(\.id), ["plugin-1:test-mcp"])
         XCTAssertEqual(installed.first?.displayName, "test-agent-plugin")
+        try await checkDirectChatPlugins(service: service, root: root, plugin: XCTUnwrap(installed.first))
         let selectionID = NativeLocalAgentTaskToolAuthorization.pluginSelectionID(
             pluginKey: "plugin-1", componentKey: "test-mcp"
         )

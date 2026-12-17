@@ -14,12 +14,46 @@ use chatos_local_agent_protocol::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+/// Selectable components have exact pairs. Never infer a cross product from older enums.
+pub fn task_plugin_choices(tool: &Value) -> Option<&[Value]> {
+    let path = match tool_name(tool)? {
+        "create_task" => "/parameters/properties/plugin_hints",
+        "create_tasks_with_prerequisites" => {
+            "/parameters/properties/tasks/items/properties/plugin_hints"
+        }
+        _ => return None,
+    };
+    let hints = tool.pointer(path)?;
+    if hints.get("maxItems").and_then(Value::as_u64) == Some(0) {
+        return None;
+    }
+    let choices = hints.pointer("/items/oneOf")?.as_array()?;
+    (!choices.is_empty()
+        && choices.iter().all(|choice| {
+            ["plugin_key", "component_key"].iter().all(|key| {
+                choice["properties"][key]["const"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+            })
+        }))
+    .then_some(choices)
+}
+
 pub(super) fn merge_local_tools(
     mut controlled: Vec<Value>,
     local: &[Value],
     local_prefixes: &[String],
 ) -> Result<Vec<Value>, String> {
     let mut merged_local = local.to_vec();
+    let search = chatos_local_agent_protocol::SEARCH_TASK_PLUGINS_TOOL_NAME;
+    let use_search = local.iter().any(|tool| tool_name(tool) == Some(search))
+        && controlled
+            .iter()
+            .any(|tool| task_plugin_choices(tool).is_some());
+    // Search reads the immutable snapshot by Run revision. Only the request sent to the
+    // model uses the compact Host schema. Keep legacy and non-catalog schemas intact.
+    merged_local.retain(|tool| use_search || tool_name(tool) != Some(search));
+    controlled.retain(|tool| tool_name(tool) != Some(search));
     for tool in &mut merged_local {
         let Some(name) = tool_name(tool) else {
             continue;
@@ -30,7 +64,7 @@ pub(super) fn merge_local_tools(
         else {
             continue;
         };
-        merge_task_selection_schema(tool, controlled_tool);
+        merge_task_selection_schema(tool, controlled_tool, use_search);
     }
     let local_names = validate_unique_tool_names(&merged_local)?;
     controlled.retain(|tool| {
@@ -83,7 +117,7 @@ pub(super) fn main_chat_scoped_tools(mut tools: Vec<Value>, input: &Value) -> Ve
     tools
 }
 
-fn merge_task_selection_schema(local: &mut Value, controlled: &Value) {
+fn merge_task_selection_schema(local: &mut Value, controlled: &Value, use_search: bool) {
     let properties_pointer = match tool_name(local) {
         Some("create_task") => "/parameters/properties",
         Some("create_tasks_with_prerequisites") => "/parameters/properties/tasks/items/properties",
@@ -116,6 +150,25 @@ fn merge_task_selection_schema(local: &mut Value, controlled: &Value) {
             key != "external_mcp_config_ids"
                 || schema.get("maxItems").and_then(Value::as_u64) != Some(0)
         }) {
+            if key == "plugin_hints" && use_search && task_plugin_choices(controlled).is_some() {
+                if let Some(items) = local_properties
+                    .get(key)
+                    .and_then(|s| s.get("items"))
+                    .cloned()
+                {
+                    let mut compact = json!({
+                        "type": "array", "items": items,
+                        "description": "Use search_task_plugins to get exact pairs. Include the requested component on each Task performing that operation."
+                    });
+                    for bound in ["maxItems", "minItems", "uniqueItems"] {
+                        if let Some(value) = schema.get(bound) {
+                            compact[bound] = value.clone();
+                        }
+                    }
+                    local_properties.insert(key.to_string(), compact);
+                    continue;
+                }
+            }
             local_properties.insert(key.to_string(), schema.clone());
         }
     }

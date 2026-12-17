@@ -15,6 +15,7 @@ pub use chatos_local_agent_protocol::{
     LOCAL_AGENT_RETRY_TASK_TOOL_NAME as RETRY_TASK_TOOL,
     LOCAL_AGENT_TASK_TOOL_NAMES as TASK_TOOL_NAMES,
     LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME as WAIT_FOR_TASK_COMPLETION_TOOL,
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
 };
 pub const TASK_BUILTIN_KIND_VALUES: [&str; 8] = [
     "AskUser",
@@ -35,7 +36,8 @@ const TASK_SELECTABLE_BUILTIN_KIND_VALUES: [&str; 7] = [
     "RequirementSurveyWrite",
     "Notepad",
 ];
-pub const TASK_READ_ONLY_TOOLS: [&str; 4] = [
+pub const TASK_READ_ONLY_TOOLS: [&str; 5] = [
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
     LIST_TASKS_TOOL,
     GET_TASK_TOOL,
     WAIT_FOR_TASK_COMPLETION_TOOL,
@@ -219,6 +221,18 @@ pub fn task_model_tools() -> Vec<Value> {
             }
         }),
         super::task_followup_tool::definition(),
+        json!({
+            "type": "function", "name": SEARCH_TASK_PLUGINS_TOOL_NAME,
+            "description": "Find selectable Task plugins by short keyword before dispatch or reporting one unavailable. For current web information search browser. Copy exact plugin_key/component_key pairs into plugin_hints. No plugin runs here.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "offset": {"type": "integer", "minimum": 0}
+                },
+                "required": ["query"], "additionalProperties": false
+            }
+        }),
     ]
 }
 

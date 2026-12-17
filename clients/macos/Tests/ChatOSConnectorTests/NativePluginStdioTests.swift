@@ -430,10 +430,13 @@ extension NativePluginRuntimeTests {
             ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_INTEGRATION_ROOT"]
         )
         let installation = URL(fileURLWithPath: installationPath, isDirectory: true)
-        let manifest = try JSONDecoder().decode(
+        var manifest = try JSONDecoder().decode(
             NativePluginManifest.self,
             from: Data(contentsOf: installation.appendingPathComponent("chatos.plugin.json"))
         )
+        // The integration fixture is unpaired. Keep Chrome bridge registration out of
+        // this test and apply the same host-owned mode selection as a real invocation.
+        manifest.mcpServers[NativeBrowserPluginIdentity.componentKey]?.env["CHATOS_BROWSER_EXTENSION_ID"] = ""
         let runtimeID = UUID().uuidString
         let runtimeRelativePath = "ChatOSSwift/NativeConnector/PluginIntegrationTests/\(runtimeID)"
         let runtimeRoot = FileManager.default.homeDirectoryForCurrentUser
@@ -469,10 +472,14 @@ extension NativePluginRuntimeTests {
         do {
             let opened = try await client.callTool(
                 name: "browser_session_open",
-                arguments: NativeBrowserPluginUsageFixture.openArguments,
+                arguments: NativeLocalConnectorService.browserSessionArguments(
+                    arguments: NativeBrowserPluginUsageFixture.openArguments,
+                    contextBody: [:], browserExtensionPaired: false
+                ),
                 timeout: .seconds(60)
             )
-            #expect(opened.jsonObject?["isError"]?.jsonBool != true)
+            try #require(opened.jsonObject?["isError"]?.jsonBool != true, "Browser session failed to open. \(opened.canonicalJSONString)")
+            #expect(opened.jsonObject?["structuredContent"]?.jsonObject?["mode"]?.jsonString == "managed")
 
             let navigated = try await client.callTool(
                 name: "browser_navigate",
@@ -505,11 +512,12 @@ extension NativePluginRuntimeTests {
                 timeout: .seconds(10)
             )
             #expect(status.jsonObject?["structuredContent"]?.jsonObject?["state"]?.jsonString == "open")
-            _ = try await client.callTool(
+            let closed = try await client.callTool(
                 name: "browser_session_close",
                 arguments: .object([:]),
                 timeout: .seconds(10)
             )
+            #expect(closed.jsonObject?["structuredContent"]?.jsonObject?["closed"]?.jsonBool == true)
         } catch {
             _ = try? await client.callTool(
                 name: "browser_session_close",

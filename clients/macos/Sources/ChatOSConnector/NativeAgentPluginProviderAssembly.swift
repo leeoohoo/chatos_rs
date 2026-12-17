@@ -160,6 +160,9 @@ extension NativeLocalConnectorService {
         }
         var providers: [NativeAgentPluginToolProvider] = []
         for plugin in selectedPlugins {
+            if runContext.selectedProjects != nil {
+                try validateDirectPlugin(plugin, ownerUserID: ownerUserID)
+            }
             let pluginID = plugin.pluginID
             guard state.pluginPreferences[pluginID] ?? true,
                   let record = state.installedPluginRecords?[pluginID] else {

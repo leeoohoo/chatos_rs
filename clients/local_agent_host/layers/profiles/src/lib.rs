@@ -9,6 +9,7 @@ mod planner;
 mod planner_support;
 mod planner_tools;
 
+pub use planner_support::task_plugin_choices;
 pub use ai_step::{
     reduce_ai_step_outcome, ChatosAiRuntimeStepExecutor, ConservativeToolSafetyPolicy,
     DurableAiProfile, ExecutedLocalAiStep, LocalAiStepExecutor, LocalAiStepPlanner,

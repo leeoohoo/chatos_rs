@@ -363,6 +363,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             services: agentServices,
             runtime: AgentWorkerProcessClient(),
             nativeExecutor: localAgentTeamExecutor,
+            directPluginConnector: localConnectorService,
             progressiveCommunication: true,
             maximumConcurrentExecutions: RuntimeConfiguration.swiftAgentMaximumConcurrentRuns,
             machineResourceGovernor: .shared,

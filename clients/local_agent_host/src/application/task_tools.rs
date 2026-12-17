@@ -5,6 +5,7 @@
 mod task_creation;
 
 mod creation_args;
+mod plugin_search;
 use creation_args::*;
 pub(in crate::application) use creation_args::ConfirmedPlanRef;
 
@@ -199,6 +200,9 @@ impl LocalTaskToolExecutor {
         phase: &mut &'static str,
     ) -> Result<Value, String> {
         let output = match invocation.tool_name.as_str() {
+            SEARCH_TASK_PLUGINS_TOOL_NAME => {
+                self.search_task_plugins(&parent, &invocation.arguments).await?
+            }
             RESOLVE_TASK_FOLLOWUP_TOOL => {
                 *phase = "task_followup_review";
                 super::task_followup_tool::resolve(self, invocation, &parent, side_effects_started)

@@ -1,6 +1,94 @@
 use super::*;
 
 #[tokio::test]
+async fn plugin_search_pages_only_selectable_frozen_pairs_and_dispatches_the_result() {
+    let runtime = runtime_with_parent().await;
+    let choices: Vec<_> = (0..7)
+        .map(|i| {
+            json!({
+                "title": format!("Browser {i} {}", "a".repeat(500)),
+                "properties": {
+                    "plugin_key":{"const":format!("browser-{i}")},
+                    "component_key":{"const":"browser-cdp-mcp"}
+                }
+            })
+        })
+        .collect();
+    let releases: Vec<_> = (1..8)
+        .map(|i| {
+            json!({
+                "plugin_key":format!("browser-{i}"), "component_key":"browser-cdp-mcp",
+                "plugin_id":"local-id", "release_id":"private-release", "version":"1.0",
+                "artifact_sha256":"a".repeat(64)
+            })
+        })
+        .collect();
+    let picker = json!({"name":"create_task","type":"function","parameters":{"properties":{
+        "plugin_hints":{"type":"array","items":{"oneOf":choices}}
+    }}});
+    for (profile, instructions, tools) in [
+        ("main_chat", None, vec![picker]),
+        (
+            "task_policy_internal",
+            Some(json!({"plugin_release_snapshots": releases}).to_string()),
+            vec![],
+        ),
+    ] {
+        runtime
+            .try_handle(envelope(
+                format!("publish-{profile}"),
+                HostCommand::PutCapabilityPolicySnapshot(PutCapabilityPolicySnapshotCommand {
+                    snapshot: LocalCapabilityPolicySnapshot {
+                        owner_user_id: "user-1".into(),
+                        profile_key: profile.into(),
+                        capability_policy_revision: "policy-1".into(),
+                        instructions,
+                        tools,
+                        prefixed_input_items: vec![],
+                    },
+                }),
+            ))
+            .await
+            .unwrap();
+    }
+    let executor = LocalTaskToolExecutor::new(runtime, "user-1").unwrap();
+    let mut search = invocation(json!({"query":"联网搜索"}));
+    search.tool_name = SEARCH_TASK_PLUGINS_TOOL_NAME.into();
+    search.side_effecting = false;
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&search).await.unwrap()
+    else {
+        panic!("catalog search failed")
+    };
+    assert_eq!(output["matches"].as_array().unwrap().len(), 4);
+    assert_eq!(output["next_offset"], 4);
+    assert_eq!(output["matches"][0]["plugin_key"], "browser-1");
+    assert!(!output.to_string().contains("private-release"));
+    assert_eq!(output["matches"][0]["summary"].as_str().unwrap().len(), 160);
+    search.arguments["offset"] = output["next_offset"].clone();
+    let LocalAgentToolOutcome::Succeeded { output } = executor.execute_tool(&search).await.unwrap()
+    else {
+        panic!("next page failed")
+    };
+    assert_eq!(output["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(output["matches"][1]["plugin_key"], "browser-6");
+    assert!(output["next_offset"].is_null());
+    let selected = &output["matches"][1];
+    let mut create = invocation(json!({
+        "title": "Web", "objective": "Read a web page", "expected_outputs": ["Summary"],
+        "acceptance_criteria": ["Page checked"], "requires_execution": true,
+        "enabled_builtin_kinds": [], "plugin_hints": [{
+            "plugin_key":selected["plugin_key"], "component_key":selected["component_key"]
+        }]
+    }));
+    create.tool_name = CREATE_TASK_TOOL.into();
+    let result = executor.execute_tool(&create).await.unwrap();
+    assert!(
+        matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn batch_tool_creates_an_idempotent_local_dag() {
     let executor =
         LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").expect("executor");

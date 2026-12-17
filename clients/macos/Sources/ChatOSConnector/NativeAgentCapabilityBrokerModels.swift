@@ -8,6 +8,7 @@ struct PluginSummary: Encodable {
 
 struct SearchResponse: Encodable {
     let matches: [PluginSummary]
+    var nextOffset: Int?
 }
 
 struct ToolSummary: Encodable {

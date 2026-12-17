@@ -6,7 +6,8 @@ enum NativeAgentCapabilityDisclosure {
 
     static func response(
         _ descriptor: DescribeResponse, toolOption: String? = nil,
-        query: String? = nil, offset: Int = 0, limit: Int = 8, schemaOffset: Int? = nil
+        query: String? = nil, offset: Int = 0, limit: Int = 8, schemaOffset: Int? = nil,
+        briefIndex: Bool = false
     ) throws -> NativeJSONValue {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -70,8 +71,11 @@ enum NativeAgentCapabilityDisclosure {
         root["total_matching_tools"] = .number(Double(filtered.count))
         root["offset"] = .number(Double(offset))
         root["guidance"] = .string("This catalog includes as many complete frozen tool schemas as fit safely. Entries with input_schema, schema_sha256, and skill_gate are ready for capability_invoke after activating their exact required_skill_refs; pass up to four refs together in agent_skill_activate.skill_refs. Brief-only entries must be read with capability_describe(plugin_option, tool_option) before invocation. Use query or next_offset to narrow or continue the catalog.")
+        if briefIndex {
+            root["guidance"] = .string("Use capability_describe with the chosen tool_option for its schema, then capability_skill_activate for required_skill_refs and capability_invoke to run it.")
+        }
         var page: [NativeJSONValue] = []
-        for tool in filtered.dropFirst(offset).prefix(limit) {
+        for tool in filtered.dropFirst(offset).prefix(briefIndex ? min(limit, 6) : limit) {
             let object = tool.jsonObject ?? [:]
             let brief = object.filter { key, _ in
                 ["tool_option", "name", "description", "effect", "invocation_mode", "required_skill_refs"].contains(key)
@@ -86,7 +90,7 @@ enum NativeAgentCapabilityDisclosure {
             root["tools"] = .array(completeCandidate)
             root["skills"] = .array(skillsRequired(by: completeCandidate, from: catalogSkills))
             root["next_offset"] = .number(Double(offset + page.count + 1))
-            if complete["input_schema"] != nil, fits(root) {
+            if !briefIndex, complete["input_schema"] != nil, fits(root) {
                 page.append(.object(complete))
                 continue
             }

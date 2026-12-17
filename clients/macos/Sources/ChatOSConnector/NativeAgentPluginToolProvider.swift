@@ -30,6 +30,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
 
     private struct SearchArguments: Decodable {
         let query: String?
+        let offset: Int?
     }
 
     private struct SelectionArguments: Decodable, Hashable {
@@ -70,6 +71,8 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let service: NativeLocalConnectorService
     private let ownerUserID: String
     private let runContext: LocalAgentChatRunContext
+    private var isDirectChat: Bool { runContext.selectedProjects != nil }
+    private var discoveredOptions: Set<String> = []
     private let projectContext: LocalConnectorPluginApplicationContext
     private let resolvedProject: NativeResolvedProjectPath?
     private let fallbackWorkspaceID: String?
@@ -151,8 +154,12 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         let options = builtinOptions + selections.enumerated().map { offset, selection in
             switch selection {
             case let .available(plugin):
+                // A resumed direct chat rebuilds its catalog. Never reuse positional tokens
+                // that might now resolve to a different plugin or release.
+                let token = runContext.selectedProjects == nil
+                    ? "plugin_\(offset + 1)" : "plugin_\(UUID().uuidString.prefix(12))"
                 return .init(
-                    token: "plugin_\(offset + 1)",
+                    token: token,
                     name: plugin.displayName,
                     description: plugin.description,
                     kind: .plugin(plugin)
@@ -195,7 +202,12 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     }
 
     func definitions() async throws -> [AgentToolDefinition] {
-        NativeAgentCapabilityBrokerToolCatalog.definitions(skillToolNames: skillToolNames)
+        var tools = NativeAgentCapabilityBrokerToolCatalog.definitions(skillToolNames: skillToolNames)
+        if isDirectChat, let index = tools.firstIndex(where: { $0.name == Self.searchToolName }) {
+            tools[index].description = "按关键词查找本轮可用插件。联网核实、查最新消息或读取网页先搜 browser。每页最多 4 项，offset 用返回的 next_offset。选中后用 capability_describe。"
+            tools[index].schema = Data(#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}"#.utf8)
+        }
+        return tools
     }
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
@@ -230,6 +242,11 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             }
             let terms = Array(Set(query.lowercased().split(whereSeparator: { $0.isWhitespace })
                 .map(String.init))).sorted()
+            if isDirectChat {
+                let page = try directPluginMatches(terms: terms, offset: arguments.offset ?? 0)
+                discoveredOptions.formUnion(page.matches.map(\.pluginOption))
+                return try outcome(page)
+            }
             if let previous = cachedSearches[terms] {
                 return try reusedDiscovery(previous)
             }
@@ -280,6 +297,14 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             let tools = try visibleDefinitions.enumerated().map { offset, definition in
                 let token = "tool_\(offset + 1)"
                 names[token] = definition.name
+                if isDirectChat, arguments.toolOption != token {
+                    return ToolSummary(
+                        toolOption: token, name: definition.name,
+                        description: redact(String(definition.description.unicodeScalars.prefix(120))),
+                        inputSchema: nil, effect: definition.effect.rawValue, requiredSkillRefs: [],
+                        invocationMode: invocationMode(for: option), skillGate: .null
+                    )
+                }
                 let toolSkills = try catalogSkillNames(for: definition)
                 requiredSkillNames.formUnion(toolSkills)
                 let schemaText = redact(String(decoding: definition.schema, as: UTF8.self))
@@ -304,9 +329,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             }
             let descriptor = DescribeResponse(
                 bindingSchemaVersion: 1,
-                providerID: {
-                    providerID(for: option)
-                }(),
+                providerID: isDirectChat ? option.token : providerID(for: option),
                 pluginOption: option.token,
                 name: option.name,
                 tools: tools,
@@ -315,7 +338,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             let result = try NativeAgentCapabilityDisclosure.response(
                 descriptor, toolOption: arguments.toolOption, query: arguments.query,
                 offset: arguments.offset ?? 0, limit: arguments.limit ?? 8,
-                schemaOffset: arguments.schemaOffset
+                schemaOffset: arguments.schemaOffset, briefIndex: isDirectChat
             )
             guard pluginCatalogRevisionByOption[option.token] == catalogRevision else {
                 return .failure("能力目录已更新，请重新查看工具定义。")
@@ -504,7 +527,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         for option: CapabilityOption,
         registry: AgentToolProviderRegistry
     ) throws {
-        guard case .plugin = option.kind,
+        guard !isDirectChat, case .plugin = option.kind,
               !changedPluginCatalogOptions.contains(option.token) else { return }
         let providerID = providerID(for: option)
         let definitions = visibleDefinitions(in: registry, for: option)
@@ -531,6 +554,12 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     }
 
     func registry(for option: CapabilityOption) async throws -> AgentToolProviderRegistry {
+        if isDirectChat {
+            guard discoveredOptions.contains(option.token), case let .plugin(plugin) = option.kind else {
+                throw CapabilityUnavailable(message: "请先用 capability_search 获取本轮匹配的插件选项。")
+            }
+            try await service.validateDirectPlugin(plugin, ownerUserID: ownerUserID)
+        }
         if case .plugin = option.kind,
            let providers = pluginProvidersByOption[option.token] {
             let revision = try await providers.asyncCatalogRevision()
@@ -571,13 +600,17 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 )]
             }
         case let .plugin(plugin):
+            let workspace = isDirectChat
+                ? try await service.taskExecutionConversationRoot(
+                    ownerUserID: ownerUserID, conversationID: runContext.roomID
+                ) : fallbackWorkspaceRootURL
             let pluginProviders = try await service.makeAgentPluginSkillToolProviders(
                 ownerUserID: ownerUserID,
                 runContext: runContext,
                 plugins: [plugin],
                 projectContext: projectContext,
-                fallbackWorkspaceID: fallbackWorkspaceID,
-                fallbackWorkspaceRootURL: fallbackWorkspaceRootURL,
+                fallbackWorkspaceID: isDirectChat ? runContext.projectID : fallbackWorkspaceID,
+                fallbackWorkspaceRootURL: workspace,
                 readOnlyProject: readOnlyProject,
                 executionPresentation: executionPresentation
             )

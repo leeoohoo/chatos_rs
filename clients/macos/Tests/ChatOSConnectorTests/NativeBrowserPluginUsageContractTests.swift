@@ -50,6 +50,78 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
             runtimeRootURL: root.appendingPathComponent("runtime")
         )
         try await verifyUsageSchemas(launch)
+        try await verifyDirectChatDiscovery(
+            package: URL(fileURLWithPath: package), installation: installation, version: manifest.version
+        )
+    }
+
+    private func verifyDirectChatDiscovery(package: URL, installation: URL, version: String) async throws {
+        // Private fixture only. Disable Chrome bridge registration and never open a browser.
+        let file = "chatos.plugin.json"
+        let source = try Data(contentsOf: package.appendingPathComponent(file))
+        var manifest = try JSONDecoder().decode([String: NativeJSONValue].self, from: source)
+        let component = NativeBrowserPluginIdentity.componentKey
+        var servers = try XCTUnwrap(manifest["mcpServers"]?.jsonObject)
+        var server = try XCTUnwrap(servers[component]?.jsonObject)
+        server["env"] = .object(["CHATOS_BROWSER_EXTENSION_ID": .string("")])
+        servers[component] = .object(server)
+        manifest["mcpServers"] = .object(servers)
+        try JSONEncoder().encode(manifest).write(to: installation.appendingPathComponent(file))
+        try FileManager.default.copyItem(at: package.appendingPathComponent("skills"),
+                                         to: installation.appendingPathComponent("skills"))
+        let record = try nativePluginTestRecord(installationURL: installation, version: version)
+        let stateURL = installation.deletingLastPathComponent().appendingPathComponent("state.json")
+        var state = NativeConnectorPersistentState.empty
+        state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
+        state.deviceID = "device"
+        state.installedPluginIDs = [record.pluginID]
+        state.installedPluginRecords = [record.pluginID: record]
+        try JSONEncoder().encode(state).write(to: stateURL)
+        let service = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL),
+            ticketProvider: AgentPluginTestTicketProvider()
+        )
+        let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
+        let plugin = try XCTUnwrap(installed.first)
+        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.directChat(
+            service: service, context: .init(
+                ownerUserID: "alice", projectID: "direct:room", roomID: "room", agentID: "agent",
+                deliveryID: "d", triggerMessageID: "m", rootMessageID: "m", runID: "r", hopCount: 0,
+                selectedProjects: []
+            ), profile: .init(id: "agent", ownerUserID: "alice",
+                              draft: .init(name: "Agent", rolePrompt: "Read", modelConfigID: "model"),
+                              createdAtUnixMs: 1, updatedAtUnixMs: 1),
+            member: .init(ownerUserID: "alice", roomID: "room", agentID: "agent",
+                          draft: .init(role: "agent"), joinedAtUnixMs: 1),
+            catalog: [.init(pluginID: plugin.pluginID, componentKey: plugin.componentKey,
+                            displayName: plugin.displayName, description: plugin.description,
+                            pluginKey: plugin.pluginKey, releaseID: plugin.releaseID, version: plugin.version,
+                            artifactSHA256: plugin.artifactSHA256)]
+        ))
+        func call(_ name: String, _ arguments: String) async throws -> [String: NativeJSONValue] {
+            let outcome = try await broker.execute(.init(id: UUID().uuidString, name: name, arguments: arguments))
+            XCTAssertFalse(outcome.isError, outcome.content)
+            return try JSONDecoder().decode([String: NativeJSONValue].self, from: Data(outcome.content.utf8))
+        }
+        let found = try await call("capability_search", #"{"query":"联网搜索"}"#)
+        let token = try XCTUnwrap(found["matches"]?.jsonArray?.first?.jsonObject?["plugin_option"]?.jsonString)
+        let index = try await call("capability_describe", #"{"plugin_option":"\#(token)","query":"browser_session_open"}"#)
+        let open = try XCTUnwrap(index["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertEqual(open["name"], .string("browser_session_open"))
+        XCTAssertNil(open["input_schema"])
+        let tool = try XCTUnwrap(open["tool_option"]?.jsonString)
+        let detail = try await call("capability_describe", #"{"plugin_option":"\#(token)","tool_option":"\#(tool)"}"#)
+        let definition = try XCTUnwrap(detail["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertNotNil(definition["input_schema"])
+        let refs = try XCTUnwrap(definition["required_skill_refs"]?.jsonArray)
+        XCTAssertFalse(refs.isEmpty)
+        let blocked = try await broker.execute(.init(
+            id: "gate", name: "capability_invoke",
+            arguments: #"{"plugin_option":"\#(token)","tool_option":"\#(tool)","arguments":{}}"#
+        ))
+        XCTAssertTrue(blocked.isError)
+        XCTAssertTrue(blocked.content.contains("capability_skill_activate"), blocked.content)
+        _ = try await call("capability_skill_activate", NativeJSONValue.object(["skill_refs": .array(refs)]).canonicalJSONString)
     }
 
     func testUsageRequestsAgainstActualInstalledCatalogWithoutBrowserActions() async throws {

@@ -71,7 +71,8 @@ const TASK_EXECUTION_WORKSPACE_INSTRUCTIONS: &str = "[Local Workspace Boundary]\
 
 const AGENT_PROJECT_PERMISSION: &str = "local.project.list";
 const LEGACY_AGENT_PROJECT_PERMISSION: &str = "builtin.project-steward";
-const AGENT_TASK_TOOLS: [&str; 8] = [
+const AGENT_TASK_TOOLS: [&str; 9] = [
+    chatos_local_agent_protocol::SEARCH_TASK_PLUGINS_TOOL_NAME,
     "list_tasks",
     "get_task",
     "create_task",

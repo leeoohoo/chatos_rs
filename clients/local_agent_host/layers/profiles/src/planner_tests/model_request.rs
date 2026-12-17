@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn main_chat_plugin_schema_size_is_constant_for_single_and_batch_dispatch() {
+    let search = chatos_local_agent_protocol::SEARCH_TASK_PLUGINS_TOOL_NAME;
+    let project = |count: usize| {
+        let catalog: Vec<_> = (0..count).map(|i| json!({
+            "title": format!("Private plugin {i}"),
+            "properties": {"plugin_key":{"const":format!("plugin-{i}")}, "component_key":{"const":"mcp"}}
+        })).collect();
+        let hints =
+            json!({"type":"array", "maxItems":16, "uniqueItems":true, "items":{"oneOf":catalog}});
+        let tools = |schema: Value| {
+            vec![
+                json!({"name":"create_task","parameters":{"properties":{"plugin_hints":schema}}}),
+                json!({"name":"create_tasks_with_prerequisites","parameters":{"properties":{
+                    "tasks":{"items":{"properties":{"plugin_hints":schema}}}
+                }}}),
+            ]
+        };
+        let mut local = tools(
+            json!({"type":"array","items":{"type":"object","required":["plugin_key","component_key"]}}),
+        );
+        local.push(json!({"name":search}));
+        merge_local_tools(tools(hints), &local, &[]).unwrap()
+    };
+    let single = project(1);
+    assert_eq!(single, project(101));
+    assert_eq!(single.len(), 3);
+    assert_eq!(single[2]["name"], search);
+    assert_eq!(
+        single[0]["parameters"]["properties"]["plugin_hints"]["maxItems"],
+        16
+    );
+    assert_eq!(
+        single[0]["parameters"]["properties"]["plugin_hints"],
+        single[1]["parameters"]["properties"]["tasks"]["items"]["properties"]["plugin_hints"]
+    );
+    assert!(!json!(single).to_string().contains("Private plugin"));
+    assert!(!project(0).iter().any(|tool| tool["name"] == search));
+}
+
 #[tokio::test]
 async fn selected_plugin_scope_does_not_invent_deliverables_after_history_truncation() {
     let planner = ControlPlaneLocalAiStepPlanner::task_execution(

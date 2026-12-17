@@ -439,12 +439,22 @@ extension LocalAgentGroupChatScheduler {
                 readToolName: chatProvider.inboxToolForRun
             )
         }
-        let extraProviders = try await additionalToolProviders(
+        var extraProviders = try await additionalToolProviders(
             profile,
             member,
             context,
             productSkillSession
         )
+        // Only a Human's scoped direct message can open plugins in the communication lane.
+        // Reuse the verified catalog already loaded for this delivery.
+        if checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,
+           let directPluginConnector,
+           let broker = NativeAgentCapabilityToolProvider.directChat(
+               service: directPluginConnector, context: context, profile: profile,
+               member: member, catalog: chatProvider.todoPluginOptions
+           ) {
+            extraProviders.append(broker)
+        }
         let toolRegistry = try await AgentToolProviderRegistry(
             providers: [chatProvider] + extraProviders
         )
