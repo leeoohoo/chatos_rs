@@ -685,8 +685,15 @@ impl BrowserBackend for DirectCdpBackend {
             worker.task.abort();
         }
         if let Some(browser) = browser.as_mut() {
-            let _ = browser.close().await;
-            let _ = browser.wait().await;
+            // Chrome may exit before acknowledging Browser.close on the CDP socket.
+            // Reap our managed child within the MCP close deadline even in that case.
+            let _ = tokio::time::timeout(Duration::from_secs(2), browser.close()).await;
+            if tokio::time::timeout(Duration::from_secs(5), browser.wait())
+                .await
+                .is_err()
+            {
+                let _ = browser.kill().await;
+            }
         }
         if let Some(handler_task) = handler_task {
             handler_task.abort();
