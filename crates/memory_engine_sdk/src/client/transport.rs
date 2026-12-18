@@ -197,13 +197,9 @@ impl MemoryEngineClient {
                         tokio::time::sleep(delay).await;
                     }
                     Err(err) => {
-                        return Err(format_reqwest_error(
-                            "send",
-                            method_label.as_str(),
-                            url,
-                            err,
-                        )
-                        .into());
+                        return Err(
+                            format_reqwest_error("send", method_label.as_str(), url, err).into(),
+                        );
                     }
                 }
             };
@@ -230,9 +226,9 @@ impl MemoryEngineClient {
                 detail,
             });
         }
-        resp.json::<T>()
-            .await
-            .map_err(|err| format_reqwest_error("decode_json", method_label.as_str(), url, err).into())
+        resp.json::<T>().await.map_err(|err| {
+            format_reqwest_error("decode_json", method_label.as_str(), url, err).into()
+        })
     }
 
     pub(super) async fn delete_with_query(

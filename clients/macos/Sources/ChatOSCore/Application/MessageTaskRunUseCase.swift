@@ -10,9 +10,9 @@ public struct MessageTaskRunUseCase: Sendable {
     public static let latestEventLimit = 40
     public static let olderEventLimit = 50
 
-    private let graphService: any MessageTaskGraphServicing
+    private let graphService: any MessageTaskInspectorReading
 
-    public init(graphService: any MessageTaskGraphServicing) {
+    public init(graphService: any MessageTaskInspectorReading) {
         self.graphService = graphService
     }
 

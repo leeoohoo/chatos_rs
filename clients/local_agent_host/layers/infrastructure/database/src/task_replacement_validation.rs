@@ -145,3 +145,32 @@ pub(super) async fn link_replacements(
     }
     Ok(())
 }
+
+pub(super) async fn validate_replacement_tasks(
+    connection: &mut SqliteConnection,
+    owner_user_id: &str,
+    task_id: &str,
+    replacement_task_ids: &[String],
+) -> Result<(), ClientStorageError> {
+    for replacement_task_id in replacement_task_ids {
+        if replacement_task_id == task_id {
+            return Err(ClientStorageError::InvalidState(
+                "a cancelled task cannot replace itself".to_string(),
+            ));
+        }
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM local_tasks task \
+             JOIN local_task_graphs graph ON graph.graph_id = task.graph_id \
+             WHERE task.task_id = ? AND graph.owner_user_id = ?",
+        )
+        .bind(replacement_task_id)
+        .bind(owner_user_id)
+        .fetch_one(&mut *connection)
+        .await
+        .db()?;
+        if exists != 1 {
+            return Err(ClientStorageError::NotFound(replacement_task_id.clone()));
+        }
+    }
+    Ok(())
+}

@@ -14,6 +14,7 @@ extension MessageTaskWorkspaceViewModel {
 
     struct WorkspaceInspectorRefreshRequest: Sendable {
         let token: MessageTaskInspectorRequestToken
+        let reader: (any MessageTaskInspectorReading)?
         let requestedTaskID: String
         let requestedSection: InspectorSection
         let selectedTask: MessageTask
@@ -47,9 +48,9 @@ extension MessageTaskWorkspaceViewModel {
 
     nonisolated static func fetchWorkspaceGraph(
         _ request: WorkspaceGraphRefreshRequest
-    ) async -> Result<MessageTaskGraphSnapshot, Error> {
+    ) async -> Result<MessageTaskGraphRead, Error> {
         do {
-            return .success(try await request.graphUseCase.loadGraph(
+            return .success(try await request.graphUseCase.readWorkspaceGraph(
                 messageID: request.messageID,
                 lookup: request.lookup,
                 preservingStable: request.stableGraph
@@ -61,7 +62,7 @@ extension MessageTaskWorkspaceViewModel {
 
     @discardableResult
     func applyWorkspaceGraphResult(
-        _ result: Result<MessageTaskGraphSnapshot, Error>,
+        _ result: Result<MessageTaskGraphRead, Error>,
         request: WorkspaceGraphRefreshRequest
     ) -> Bool {
         guard request.generation == workspaceRefreshGeneration,
@@ -69,7 +70,7 @@ extension MessageTaskWorkspaceViewModel {
               request.pollingSession.map(graphPollingState.accepts) ?? true else { return false }
         switch result {
         case let .success(refreshedGraph):
-            applyGraph(refreshedGraph)
+            applyGraph(refreshedGraph.graph, reader: refreshedGraph.inspector)
             if errorMessage != nil {
                 errorMessage = nil
             }
@@ -82,7 +83,9 @@ extension MessageTaskWorkspaceViewModel {
         return true
     }
 
-    func beginSelectedInspectorRefresh() -> WorkspaceInspectorRefreshRequest? {
+    func beginSelectedInspectorRefresh(
+        reader: (any MessageTaskInspectorReading)? = nil
+    ) -> WorkspaceInspectorRefreshRequest? {
         guard let selectedTask else { return nil }
         cancelInspectorRequests()
         let requestedSection = inspectorSection
@@ -92,13 +95,15 @@ extension MessageTaskWorkspaceViewModel {
         let target = target(for: selectedTask)
         return WorkspaceInspectorRefreshRequest(
             token: token,
+            reader: reader,
             requestedTaskID: selectedTask.id,
             requestedSection: requestedSection,
             selectedTask: selectedTask,
             messageID: target.messageID,
             lookup: target.lookup,
             graphUseCase: graphUseCase,
-            inspectorRefreshUseCase: inspectorRefreshUseCase
+            inspectorRefreshUseCase: reader.map { MessageTaskInspectorRefreshUseCase(graphService: $0) }
+                ?? inspectorRefreshUseCase
         )
     }
 
@@ -109,7 +114,8 @@ extension MessageTaskWorkspaceViewModel {
             let detail = try await request.graphUseCase.loadTask(
                 messageID: request.messageID,
                 taskID: request.requestedTaskID,
-                lookup: request.lookup
+                lookup: request.lookup,
+                reader: request.reader
             )
             do {
                 let update = try await request.inspectorRefreshUseCase.refreshSection(
@@ -190,11 +196,11 @@ extension MessageTaskWorkspaceViewModel {
         if refreshInspector,
            acceptsWorkspaceSession(workspaceSession),
            pollingSession.map(graphPollingState.accepts) ?? true {
-            await refreshSelectedInspectorState()
+            await refreshSelectedInspectorState(reader: try? result.get().inspector)
         }
     }
 
-    func loadInspector(for task: MessageTask) {
+    func loadInspector(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
         let token = beginInspectorSnapshotRequest(
             contextID: "\(task.id):task"
         )
@@ -212,7 +218,8 @@ extension MessageTaskWorkspaceViewModel {
                     try await graphUseCase.loadTask(
                         messageID: target.messageID,
                         taskID: requestedTaskID,
-                        lookup: target.lookup
+                        lookup: target.lookup,
+                        reader: reader
                     )
                 )
             } catch {
@@ -242,14 +249,14 @@ extension MessageTaskWorkspaceViewModel {
             isLoadingInspector = false
             guard let loadedDetail else { return }
             if inspectorSection == .detail {
-                loadModelOutput(for: loadedDetail)
+                loadModelOutput(for: loadedDetail, reader: reader)
             } else if inspectorSection == .run {
-                loadRun(for: loadedDetail)
+                loadRun(for: loadedDetail, reader: reader)
             }
         }
     }
 
-    func loadModelOutput(for task: MessageTask) {
+    func loadModelOutput(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
         guard let runID = task.lastRunID,
               loadedModelOutputRunID != runID,
               !isLoadingModelOutput else { return }
@@ -259,7 +266,7 @@ extension MessageTaskWorkspaceViewModel {
         isLoadingModelOutput = true
         let target = target(for: task)
         let requestedTaskID = task.id
-        let runUseCase = runUseCase
+        let runUseCase = reader.map { MessageTaskRunUseCase(graphService: $0) } ?? runUseCase
         modelOutputLoadTask = Task { [weak self] in
             let result: Result<MessageTaskRunDetail, Error>
             do {
@@ -297,7 +304,7 @@ extension MessageTaskWorkspaceViewModel {
         }
     }
 
-    func loadRun(for task: MessageTask) {
+    func loadRun(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
         let preferredRunID = task.id == initialTaskID ? initialRunID : nil
         guard let runID = preferredRunID ?? task.lastRunID, !isLoadingRun else { return }
         let token = beginInspectorSnapshotRequest(
@@ -306,7 +313,7 @@ extension MessageTaskWorkspaceViewModel {
         isLoadingRun = true
         let target = target(for: task)
         let requestedTaskID = task.id
-        let runUseCase = runUseCase
+        let runUseCase = reader.map { MessageTaskRunUseCase(graphService: $0) } ?? runUseCase
         runLoadTask = Task { [weak self] in
             let result: Result<MessageTaskRunDetail, Error>
             do {
@@ -409,8 +416,8 @@ extension MessageTaskWorkspaceViewModel {
         )
     }
 
-    func refreshSelectedInspectorState() async {
-        guard let request = beginSelectedInspectorRefresh() else { return }
+    func refreshSelectedInspectorState(reader: (any MessageTaskInspectorReading)? = nil) async {
+        guard let request = beginSelectedInspectorRefresh(reader: reader) else { return }
         let outcome = await Self.fetchSelectedInspectorRefresh(request)
         applySelectedInspectorRefresh(outcome, request: request)
     }
@@ -448,7 +455,8 @@ extension MessageTaskWorkspaceViewModel {
                           self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
                     let shouldRefreshWorkspace = self?.graphUseCase.shouldRefreshWorkspace(
                         for: signal,
-                        turnID: self?.turn.id ?? ""
+                        turnID: self?.turn.id ?? "",
+                        graph: self?.graph
                     ) == true
                     if signal.kind != .reconcile {
                         self?.applyRealtimeSignal(signal)
@@ -463,7 +471,7 @@ extension MessageTaskWorkspaceViewModel {
                                   graphResult,
                                   request: graphRequest
                               ) == true else { return }
-                        if let inspectorRequest = self?.beginSelectedInspectorRefresh() {
+                        if let inspectorRequest = self?.beginSelectedInspectorRefresh(reader: try? graphResult.get().inspector) {
                             let outcome = await Self.fetchSelectedInspectorRefresh(inspectorRequest)
                             guard !Task.isCancelled,
                                   self?.applySelectedInspectorRefresh(
@@ -511,7 +519,8 @@ extension MessageTaskWorkspaceViewModel {
                 let isEmptyGraphRetry = self?.shouldRetryEmptyGraph == true
                 let interval = MessageTaskGraphPollingState.interval(
                     isEmptyGraphRetry: isEmptyGraphRetry,
-                    hasActiveRealtimeStream: self?.hasActiveRealtimeStream == true
+                    hasActiveRealtimeStream: self?.hasActiveRealtimeStream == true,
+                    policy: self?.graph?.refreshPolicy
                 )
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled,
@@ -527,7 +536,7 @@ extension MessageTaskWorkspaceViewModel {
                           graphResult,
                           request: graphRequest
                       ) == true else { return }
-                if let inspectorRequest = self?.beginSelectedInspectorRefresh() {
+                if let inspectorRequest = self?.beginSelectedInspectorRefresh(reader: try? graphResult.get().inspector) {
                     let outcome = await Self.fetchSelectedInspectorRefresh(inspectorRequest)
                     guard !Task.isCancelled,
                           self?.applySelectedInspectorRefresh(

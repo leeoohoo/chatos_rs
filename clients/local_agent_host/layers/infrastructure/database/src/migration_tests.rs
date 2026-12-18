@@ -570,6 +570,6 @@ fn remove_database_files(database_path: &std::path::Path) {
     }
 }
 
+mod legacy_hooks;
 mod recent_versions;
 mod recovery;
-mod legacy_hooks;

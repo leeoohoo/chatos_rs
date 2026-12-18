@@ -76,8 +76,19 @@ public struct MessageTaskRunDetail: Sendable, Equatable {
     }
 }
 
-public protocol MessageTaskGraphServicing: Sendable {
-    func fetchGraph(messageID: String, lookup: MessageTaskLookup?) async throws -> MessageTaskGraphSnapshot
+/// The graph and its reader travel together only for the lifetime of a single
+/// workspace refresh. Later user actions and pagination use the live service.
+public struct MessageTaskGraphRead: Sendable {
+    public let graph: MessageTaskGraphSnapshot
+    public let inspector: (any MessageTaskInspectorReading)?
+
+    public init(graph: MessageTaskGraphSnapshot, inspector: (any MessageTaskInspectorReading)? = nil) {
+        self.graph = graph
+        self.inspector = inspector
+    }
+}
+
+public protocol MessageTaskInspectorReading: Sendable {
     func fetchTask(messageID: String, taskID: String, lookup: MessageTaskLookup?) async throws -> MessageTask
     func fetchRun(
         messageID: String,
@@ -87,6 +98,11 @@ public protocol MessageTaskGraphServicing: Sendable {
         eventLimit: Int,
         eventOffset: Int
     ) async throws -> MessageTaskRunDetail
+}
+
+public protocol MessageTaskGraphServicing: MessageTaskInspectorReading {
+    func fetchGraph(messageID: String, lookup: MessageTaskLookup?) async throws -> MessageTaskGraphSnapshot
+    func readWorkspaceGraph(messageID: String, lookup: MessageTaskLookup?) async throws -> MessageTaskGraphRead
     func retryRun(
         messageID: String,
         taskID: String,
@@ -109,6 +125,10 @@ public protocol MessageTaskGraphServicing: Sendable {
 }
 
 public extension MessageTaskGraphServicing {
+    func readWorkspaceGraph(messageID: String, lookup: MessageTaskLookup?) async throws -> MessageTaskGraphRead {
+        MessageTaskGraphRead(graph: try await fetchGraph(messageID: messageID, lookup: lookup))
+    }
+
     func startTaskWithoutTerminal(taskID _: String, lookup _: MessageTaskLookup?) async throws {
         throw MessageTaskRecoveryError.unavailable
     }

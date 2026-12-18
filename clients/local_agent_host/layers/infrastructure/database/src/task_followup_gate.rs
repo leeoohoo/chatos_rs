@@ -2,9 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{task_commands, ClientStorageError, IdempotentCommand, SqliteResultExt};
-use chatos_local_agent_protocol::{
-    CreateTaskGraphCommand, LocalAgentRunRecord,
-};
+use chatos_local_agent_protocol::{CreateTaskGraphCommand, LocalAgentRunRecord};
 use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection};
 
@@ -148,9 +146,9 @@ pub(super) async fn cancel_replaced_tasks(
             for id in ids.iter().filter_map(Value::as_str) {
                 if let Some(previous) = requested.insert(id, review_message_id) {
                     if previous != review_message_id {
-                        return Err(ClientStorageError::Conflict(
-                            format!("replacement requests use different review messages: {id}"),
-                        ));
+                        return Err(ClientStorageError::Conflict(format!(
+                            "replacement requests use different review messages: {id}"
+                        )));
                     }
                 }
             }
@@ -185,9 +183,9 @@ pub(super) async fn cancel_replaced_tasks(
             || *requested_message != Some(active_message.as_str())
             || action.as_deref() != Some("replace")
         {
-            return Err(ClientStorageError::Conflict(
-                format!("task is held without a current replacement decision: {task_id}"),
-            ));
+            return Err(ClientStorageError::Conflict(format!(
+                "task is held without a current replacement decision: {task_id}"
+            )));
         }
         let status: String = row.try_get("status").db()?;
         let already_finished = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");

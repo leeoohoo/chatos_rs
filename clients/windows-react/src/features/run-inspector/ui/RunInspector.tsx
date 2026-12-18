@@ -15,8 +15,8 @@ import {
   TaskProcessSection,
   TaskRunSection,
 } from "./RunInspectorSections";
+import { useGraphRefresh } from "./useGraphRefresh";
 
-const POLL_INTERVAL_MILLISECONDS = 1_500;
 const sections: Array<{ id: RunInspectorSection; label: string }> = [
   { id: "detail", label: "任务详情" },
   { id: "process", label: "执行过程" },
@@ -27,28 +27,26 @@ const sections: Array<{ id: RunInspectorSection; label: string }> = [
 export function RunInspectorLauncher({
   lookup,
   port,
+  revision,
+  realtime = false,
+  expectsGraph = false,
+  hasStoredTaskGraph,
 }: {
   lookup: RunInspectorLookup;
+  revision?: number;
+  realtime?: boolean;
+  expectsGraph?: boolean;
+  hasStoredTaskGraph?: boolean;
   port: RunInspectorPort;
 }) {
-  const phase = useRunInspectorStore((state) => state.probes[lookup.userMessageId]);
-  const sheetOpen = useRunInspectorStore((state) =>
-    state.phase.kind === "open" && state.phase.lookup.userMessageId === lookup.userMessageId);
+  const phase = useGraphRefresh(port, lookup, false, realtime, expectsGraph);
   const probe = useRunInspectorStore((state) => state.probe);
   const open = useRunInspectorStore((state) => state.open);
 
   useEffect(() => {
-    void probe(port, lookup);
-  }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId, port, probe]);
-
-  const shouldPoll = !sheetOpen && phase?.kind === "available" && phase.graph.has_active_tasks;
-  useEffect(() => {
-    if (!shouldPoll) return;
-    const timer = window.setInterval(() => {
-      void probe(port, lookup, true);
-    }, POLL_INTERVAL_MILLISECONDS);
-    return () => window.clearInterval(timer);
-  }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId, shouldPoll, port, probe]);
+    void probe(port, lookup, false, revision, expectsGraph ? undefined : hasStoredTaskGraph);
+  }, [lookup.conversationId, lookup.ownerUserId, lookup.turnId, lookup.userMessageId,
+    port, probe, revision, expectsGraph, hasStoredTaskGraph]);
 
   if (phase?.kind !== "available") return null;
   const displayStatus = primaryTaskDisplayStatus(phase.graph);
@@ -65,14 +63,13 @@ export function RunInspectorLauncher({
   );
 }
 
-export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
+export function RunInspectorSheet({ port, realtime = false }: { port: RunInspectorPort; realtime?: boolean }) {
   const phase = useRunInspectorStore((state) => state.phase);
   const close = useRunInspectorStore((state) => state.close);
   const selectTask = useRunInspectorStore((state) => state.selectTask);
   const setSection = useRunInspectorStore((state) => state.setSection);
   const setRetryInstruction = useRunInspectorStore((state) => state.setRetryInstruction);
   const loadOlder = useRunInspectorStore((state) => state.loadOlder);
-  const refresh = useRunInspectorStore((state) => state.refresh);
   const retry = useRunInspectorStore((state) => state.retry);
   const cancel = useRunInspectorStore((state) => state.cancel);
   const startWithoutTerminal = useRunInspectorStore((state) => state.startWithoutTerminal);
@@ -81,17 +78,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
   const dialogRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const tabRefs = useRef<Partial<Record<RunInspectorSection, HTMLButtonElement | null>>>({});
-  const pollingKey = phase.kind === "open" && phase.graph.has_active_tasks
-    ? `${phase.lookup.userMessageId}:${phase.selectedTaskId}`
-    : null;
-
-  useEffect(() => {
-    if (!pollingKey) return;
-    const timer = window.setInterval(() => {
-      void refresh(port);
-    }, POLL_INTERVAL_MILLISECONDS);
-    return () => window.clearInterval(timer);
-  }, [pollingKey, port, refresh]);
+  useGraphRefresh(port, phase.kind === "open" ? phase.lookup : undefined, true, realtime);
 
   useEffect(() => {
     if (phase.kind !== "open") return;
@@ -130,6 +117,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
 
   if (phase.kind !== "open") return null;
   const selected = phase.taskDetail?.task;
+  const nodes = "nodes" in phase.graph ? phase.graph.nodes : [];
   return (
     <div className="inspector-backdrop" role="presentation" onMouseDown={close}>
       <section
@@ -152,7 +140,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
         </header>
         <div className="run-inspector__body">
           <nav className="run-task-list" aria-label="任务列表">
-            {phase.graph.nodes.map(({ task, display_status: displayStatus, depth }) => (
+            {nodes.map(({ task, display_status: displayStatus, depth }) => (
               <button
                 className={[
                   "run-task",
@@ -175,7 +163,7 @@ export function RunInspectorSheet({ port }: { port: RunInspectorPort }) {
           <div className="run-detail">
             <div className="run-detail__summary">
               <div>
-                <h3>{selected?.title ?? phase.graph.nodes.find(({ task }) => task.task_id === phase.selectedTaskId)?.task.title ?? "任务"}</h3>
+                <h3>{selected?.title ?? nodes.find(({ task }) => task.task_id === phase.selectedTaskId)?.task.title ?? "任务"}</h3>
                 <p>{statusLabel(selected?.presentationStatus ?? "loading")}</p>
               </div>
               {phase.taskDetail?.run ? (

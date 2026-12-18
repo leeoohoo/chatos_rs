@@ -440,3 +440,120 @@ async fn turn_mutations_do_not_decode_unrelated_history() {
         .unwrap();
     assert_eq!(updated.turn.status, LocalConversationTurnStatus::Cancelled);
 }
+
+#[tokio::test]
+async fn long_conversation_routing_keeps_event_pages_bounded() {
+    use chatos_local_agent_protocol::{
+        HostResponseEnvelope, HostResult, LocalAgentEventPayloadMode,
+    };
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    create(&storage, "long").await;
+    create(&storage, "other").await;
+    sqlx::raw_sql(
+        "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < 10001)
+         INSERT INTO local_agent_runs(run_id, owner_user_id, owner_entity_type, owner_entity_id,
+              profile_key, model_config_ref, model_config_revision, capability_policy_revision,
+              input_json, status, iteration, max_iterations, version, created_at_unix_ms, updated_at_unix_ms)
+         SELECT 'run-'||i, 'user-1', 'conversation_turn', 'turn-'||i, 'main_chat', 'm', 'r', 'c',
+                '{}', 'succeeded', 0, 8, 1, i, i FROM seq;
+         INSERT INTO local_conversation_turns (turn_id,conversation_id,user_message_id,run_id,status,
+             created_at_unix_ms,updated_at_unix_ms)
+         SELECT owner_entity_id, CASE WHEN created_at_unix_ms=10001 THEN 'other' ELSE 'long' END,
+                'user-'||created_at_unix_ms,run_id,'succeeded',created_at_unix_ms,updated_at_unix_ms
+         FROM local_agent_runs;
+         INSERT INTO local_conversation_messages (message_id,conversation_id,turn_id,ordinal,role,
+             content_json,metadata_json,created_at_unix_ms)
+         SELECT user_message_id,conversation_id,turn_id,created_at_unix_ms,'user','{}','{}',created_at_unix_ms
+         FROM local_conversation_turns;
+         INSERT INTO local_agent_events(event_id,run_id,event_type,payload_json,created_at_unix_ms)
+         VALUES ('unrelated','run-10001','run_succeeded','{}',1),
+                ('old','run-4','run_succeeded','{}',2),
+                ('new','run-10000','run_succeeded','{}',3);"
+    ).execute(&storage.pool).await.unwrap();
+    let context = storage
+        .get_conversation_context("user-1", "long")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.turns.len(), 10_000);
+    let bytes = |result| {
+        serde_json::to_vec(&HostResponseEnvelope::success("read".into(), result))
+            .unwrap()
+            .len()
+    };
+    let legacy = bytes(HostResult::Conversation {
+        conversation: context,
+    });
+    let page = storage
+        .get_conversation_history("user-1", "long", None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.turns.len(), 10);
+    let events = storage
+        .list_events_for_owner(
+            "user-1",
+            0,
+            100,
+            None,
+            None,
+            false,
+            LocalAgentEventPayloadMode::Routing,
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 3);
+    let header = storage
+        .get_conversation_record("user-1", "long")
+        .await
+        .unwrap()
+        .unwrap();
+    let header_bytes = bytes(HostResult::Conversation {
+        conversation: LocalConversationDetail {
+            conversation: header,
+            turns: Vec::new(),
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        },
+    });
+    assert!(header_bytes < 512);
+    assert_eq!(events[0].payload["conversation_id"], "other");
+    assert_eq!(events[1].payload["run_turn_id"], "turn-4");
+    assert_eq!(events[2].payload["run_turn_id"], "turn-10000");
+    for event in &events[1..] {
+        assert_eq!(event.payload["conversation_id"], "long");
+        assert_eq!(event.payload["conversation_version"], 1);
+    }
+    let mut events = events;
+    chatos_local_agent_domain::conversation_events::project_events(
+        LocalAgentEventPayloadMode::Routing,
+        &mut events,
+    );
+    assert_eq!(events[1].payload["turn_id"], "turn-4");
+    assert_eq!(events[1].payload["history_refresh"], "always");
+    assert!(events[1].payload.get("run_turn_id").is_none());
+    let event_bytes = bytes(HostResult::Events {
+        events,
+        next_cursor: 3,
+    });
+    for (owner, count) in [("user-1", 1), ("other-owner", 0)] {
+        let page = storage
+            .list_events_for_owner(
+                owner,
+                0,
+                100,
+                Some("run-4"),
+                None,
+                false,
+                LocalAgentEventPayloadMode::Routing,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.len(), count);
+        if let Some(event) = page.first() {
+            assert_eq!(event.payload["conversation_id"], "long");
+            assert_eq!(event.payload["run_turn_id"], "turn-4");
+        }
+    }
+    assert!(event_bytes < 1500);
+    println!("legacy_context_bytes={legacy} header_bytes={header_bytes} latest_turns={} three_event_bytes={event_bytes}",page.turns.len());
+}

@@ -10,117 +10,16 @@ import SwiftUI
 @MainActor
 extension AppModel {
     func refreshWorkspace() {
-        guard let ownerUserID = authenticatedUserID else { return }
-        isWorkspaceLoading = true
-        workspaceError = nil
-
-        let localProjectsService = localProjectsService
-        let workspaceService = workspaceService
-        let projectRunService = projectRunService
-        workspaceLoad.load(ownerUserID: ownerUserID, accountGeneration: workspaceAccountGeneration) { [weak self] token in
-            guard let workspaceService else {
-                throw LocalConnectorCompanionResourceError.unavailable
+        directory.refresh(
+            localProjectsService: localProjectsService,
+            workspaceService: workspaceService,
+            projectRunService: projectRunService,
+            canRefreshRemote: { [weak hostLifecycle] owner in hostLifecycle?.workspaceOwnerUserID == owner },
+            onApply: { [weak self] in
+                self?.reconcileSelection()
+                self?.attachSelectedConversationIfNeeded()
             }
-            let registry = try await localProjectsService.registry()
-            try Task.checkCancellation()
-            let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: workspaceService, ownerUserID: ownerUserID)
-            // Publish the SQLite registry before asking the Connector actor for pairing
-            // metadata. Its network connection or reconnect work must never block the
-            // client-owned project list.
-            let local = try await loader.loadLocal(deviceID: nil)
-            try Task.checkCancellation()
-            // This first registry-only snapshot intentionally has no device metadata yet.
-            // Keep any values already resolved by project creation or a previous refresh so
-            // the UI does not briefly lose its directory/conversation while pairing loads.
-            guard let localSnapshot = self?.prepareLocalWorkspaceSnapshot(
-                local,
-                token: token
-            ) else { return }
-            await projectRunService.updateProjects(localSnapshot.projects)
-            try Task.checkCancellation()
-            guard self?.applyWorkspaceSnapshot(localSnapshot, token: token) == true else { return }
-            guard self?.workspaceLoadCanRefreshRemote(token) == true else { return }
-            let deviceID = try? await localProjectsService.deviceID(ownerUserID: ownerUserID)
-            try Task.checkCancellation()
-            guard self?.workspaceLoadAccepts(token) == true else { return }
-            // Never hide durable projects behind filesystem/grant repair. A stale or
-            // unavailable workspace can make path reauthorization slow, while the registry
-            // itself remains immediately useful for navigation and project management.
-            try? await localProjectsService.repairRootWorkspaceBindings(ownerUserID: ownerUserID)
-            try Task.checkCancellation()
-            guard self?.workspaceLoadAccepts(token) == true else { return }
-            let result = try await loader.refresh(deviceID: deviceID)
-            try Task.checkCancellation()
-            guard let snapshot = self?.prepareRemoteWorkspaceSnapshot(
-                result.snapshot,
-                preservingRelations: result.remoteError != nil,
-                token: token
-            ) else { return }
-            await projectRunService.updateProjects(snapshot.projects)
-            try Task.checkCancellation()
-            guard self?.applyWorkspaceSnapshot(snapshot, token: token) == true else { return }
-            self?.workspaceError = result.remoteError
-        } completion: { [weak self] result in
-            if case let .failure(error) = result, !(error is CancellationError) {
-                self?.workspaceError = error.localizedDescription
-            }
-            self?.isWorkspaceLoading = false
-        }
-    }
-
-    private func workspaceLoadAccepts(_ token: WorkspaceLoadToken) -> Bool {
-        workspaceLoad.accepts(
-            token,
-            ownerUserID: authenticatedUserID,
-            accountGeneration: workspaceAccountGeneration
         )
-    }
-
-    private func workspaceLoadCanRefreshRemote(_ token: WorkspaceLoadToken) -> Bool {
-        workspaceLoadAccepts(token)
-            && localAgentWorkspaceOwnerUserID == token.ownerUserID
-    }
-
-    private func prepareLocalWorkspaceSnapshot(
-        _ snapshot: WorkspaceSnapshot,
-        token: WorkspaceLoadToken
-    ) -> WorkspaceSnapshot? {
-        guard workspaceLoadAccepts(token) else { return nil }
-        var snapshot = snapshot
-        snapshot.preserveUnavailableProjectMetadata(from: workspaceProjects)
-        snapshot.contacts = workspaceContacts
-        snapshot.conversations = workspaceConversations
-        return snapshot
-    }
-
-    private func prepareRemoteWorkspaceSnapshot(
-        _ snapshot: WorkspaceSnapshot,
-        preservingRelations: Bool,
-        token: WorkspaceLoadToken
-    ) -> WorkspaceSnapshot? {
-        guard workspaceLoadAccepts(token) else { return nil }
-        guard preservingRelations else { return snapshot }
-        var snapshot = snapshot
-        snapshot.contacts = workspaceContacts
-        snapshot.conversations = workspaceConversations
-        return snapshot
-    }
-
-    @discardableResult
-    private func applyWorkspaceSnapshot(
-        _ snapshot: WorkspaceSnapshot,
-        token: WorkspaceLoadToken
-    ) -> Bool {
-        guard workspaceLoadAccepts(token) else { return false }
-        workspaceProjects = snapshot.projects
-        workspaceContacts = snapshot.contacts
-        workspaceConversations = snapshot.conversations
-        let resources = WorkspaceResourceResolver.resolve(snapshot)
-        contacts = resources.contacts
-        projects = resources.projects
-        reconcileSelection()
-        attachSelectedConversationIfNeeded()
-        return true
     }
 
     private func attachSelectedConversationIfNeeded() {

@@ -15,8 +15,8 @@ use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore, LocalPluginHookBundleStore};
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand,
-    CreateConversationCommand, CreateRunCommand, GetConversationCommand,
-    HostCommand, HostRequestEnvelope, HostResult, LocalAgentRunStatus, LocalAgentStepOutcome,
+    CreateConversationCommand, CreateRunCommand, GetConversationCommand, HostCommand,
+    HostRequestEnvelope, HostResult, LocalAgentRunStatus, LocalAgentStepOutcome,
     LocalAgentToolApprovalStatus, LocalAgentToolCall, LocalAgentToolExecutionRoute,
     LocalAgentToolOutcome, LocalAgentToolStatus, LocalPluginHookBundleSpec,
     LocalPluginPlanningTaskTemplate, LocalPluginTaskPolicy, LOCAL_AGENT_PROTOCOL_VERSION,

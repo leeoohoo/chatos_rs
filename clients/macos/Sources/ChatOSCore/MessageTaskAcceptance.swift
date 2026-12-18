@@ -25,6 +25,12 @@ public enum MessageTaskPresentationStatus: String, Sendable, Equatable, Hashable
     case unknown
 }
 
+public struct MessageTaskAcceptanceProgress: Decodable, Sendable, Equatable {
+    public let checks: [MessageTaskAcceptanceReport.Check]
+    public let passed: Int
+    public let applicable: Int
+}
+
 public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
     public struct Check: Decodable, Sendable, Equatable {
         public let criterionIndex: Int
@@ -150,12 +156,22 @@ public extension MessageTask {
             && !prerequisiteTaskIDs.isEmpty
     }
 
+    var canCancelExecution: Bool {
+        hostPresentation?.canCancel ?? isActive
+    }
+
     var canRetryExecution: Bool {
-        !wasPreventedFromStartingByPrerequisite
+        if let hostPresentation { return hostPresentation.canRetry }
+        return !wasPreventedFromStartingByPrerequisite
             && ["blocked", "failed", "error", "execution_failed"].contains(normalizedStatus)
     }
 
     var presentationStatus: MessageTaskPresentationStatus {
+        // A project lock overrides the title and color only.
+        if let hostPresentation, hostPresentation.status != "waiting_project_lock" {
+            let projected = MessageTaskPresentationStatus(taskStatus: hostPresentation.status)
+            if projected != .unknown { return projected }
+        }
         if let disposition = resultDisposition {
             return switch disposition {
             case .executionFailed: .executionFailed
@@ -190,7 +206,7 @@ public extension MessageTaskPresentationStatus {
         case "completed", "succeeded", "success", "done": self = .completed
         case "failed", "error", "execution_failed": self = .executionFailed
         case "result_blocked": self = .resultBlocked
-        case "dependency_blocked": self = .dependencyBlocked
+        case "dependency_blocked", "dependency_delivery_blocked": self = .dependencyBlocked
         case "blocked": self = .blocked
         case "evidence_incomplete": self = .evidenceIncomplete
         case "acceptance_failed": self = .acceptanceFailed

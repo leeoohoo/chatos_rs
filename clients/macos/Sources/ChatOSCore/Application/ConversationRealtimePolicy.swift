@@ -3,6 +3,7 @@ import Foundation
 public enum ConversationRealtimeAction: Sendable, Equatable {
     case refreshAskUserPrompts
     case refreshHistory
+    case refreshTaskGraphs(Set<String>)
     case failure(message: String)
     case ignore
 }
@@ -16,6 +17,9 @@ public enum ConversationRealtimePolicy {
     ) -> ConversationRealtimeAction {
         if signal.askUserPromptUpdate != nil {
             return .refreshAskUserPrompts
+        }
+        if !signal.taskGraphTurnIDs.isEmpty {
+            return .refreshTaskGraphs(signal.taskGraphTurnIDs)
         }
         switch signal.kind {
         case .failed:

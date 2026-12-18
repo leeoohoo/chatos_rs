@@ -1,34 +1,28 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{new_event_id, LocalAgentRuntime, LocalAgentRuntimeError};
-use chatos_local_agent_ports::{
-    AuthoritativeConversationRecord, ClientStorageError, IdempotentCommand,
-};
-use chatos_local_agent_protocol::{
-    CancelConversationTurnCommand, CreateConversationCommand, HostCommand, HostResult,
-    LocalAgentRunRecord, LocalAgentRunStatus, LocalConversationAttachmentRecord,
-    LocalConversationAttachmentSpec, LocalConversationDetail, LocalConversationHistoryPage,
-    LocalConversationMessageRecord, LocalConversationMessageRole, LocalConversationRecord,
-    LocalConversationResourceBinding, LocalConversationResourceKind, LocalConversationTurnRecord,
-    LocalConversationTurnStatus, ResumeConversationTurnCommand, StartConversationTurnCommand,
-};
-use chrono::{DateTime, Utc};
-use serde_json::json;
-use std::collections::{HashMap, HashSet};
-const JIGULI_AGENT_ID: &str = "jiguli";
+mod agent_context;
+mod capability_selection;
+mod commands;
+mod history;
+mod history_merge;
+mod team_context;
 
-include!("conversation_runtime/commands.rs");
-include!("conversation_runtime/history.rs");
-include!("conversation_runtime/agent_context.rs");
-include!("conversation_runtime/team_context.rs");
-include!("conversation_runtime/capability_selection.rs");
+const JIGULI_AGENT_ID: &str = "jiguli";
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        agent_context::{
+            normalized_agent_execution_context, normalized_conversation_agent_identity,
+        },
+        team_context::normalized_team_executor_context,
+        JIGULI_AGENT_ID,
+    };
+    use crate::LocalAgentRuntime;
     use async_trait::async_trait;
     use chatos_client_storage::SqliteClientStorage;
+    use chatos_local_agent_ports::AuthoritativeConversationRecord;
     use chatos_local_agent_ports::{
         AuthoritativeConversationPage, LocalConversationTranscriptSource, LocalMemoryOutboxStore,
     };
@@ -39,6 +33,14 @@ mod tests {
         LocalConversationAttachmentSpec, LocalConversationMessageRole, LocalConversationTurnStatus,
         ResumeConversationTurnCommand, LOCAL_AGENT_PROTOCOL_VERSION,
     };
+    use chatos_local_agent_protocol::{
+        CreateConversationCommand, HostCommand, HostResult, LocalAgentRunStatus,
+        LocalConversationHistoryPage, LocalConversationMessageRecord,
+        LocalConversationResourceBinding, LocalConversationResourceKind,
+        StartConversationTurnCommand,
+    };
+    use serde_json::json;
+    use std::collections::HashSet;
     use std::sync::Arc;
 
     include!("conversation_runtime/tests/fixtures.rs");

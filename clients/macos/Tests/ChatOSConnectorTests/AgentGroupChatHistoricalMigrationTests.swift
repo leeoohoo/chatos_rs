@@ -164,7 +164,21 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
                 url,
                 sql: "SELECT CAST(version AS TEXT) FROM local_agent_group_chat_schema_migrations ORDER BY version"
             ),
-            (1...36).map(String.init)
+            (1...38).map(String.init)
+        )
+        XCTAssertEqual(
+            try strings(url, sql: """
+                SELECT name FROM pragma_table_info('local_agent_direct_task_dispatches')
+                WHERE name IN ('progress_cursor', 'published_task_version') ORDER BY name
+                """),
+            ["progress_cursor", "published_task_version"]
+        )
+        XCTAssertEqual(
+            try strings(url, sql: """
+                SELECT name FROM pragma_table_info('local_agent_message_send_receipts')
+                WHERE pk > 0 ORDER BY pk
+                """),
+            ["owner_user_id", "send_key"]
         )
         XCTAssertEqual(
             try strings(

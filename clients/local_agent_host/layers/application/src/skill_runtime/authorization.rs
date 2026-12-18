@@ -211,13 +211,7 @@ impl LocalAgentRuntime {
                 tool.get("tool_option").and_then(serde_json::Value::as_str) == Some(tool_option)
             })
             .collect::<Vec<_>>();
-        if matched.len() != 1
-            || matched[0]
-                .get("invocation_mode")
-                .and_then(serde_json::Value::as_str)
-                != Some("capability_invoke")
-            || !complete_disclosed_tool(matched[0])
-        {
+        if matched.len() != 1 || disclosed_tool_digest(matched[0]).is_none() {
             return denial("skill_binding_invalid", vec![]);
         }
         let Some(encoded_gate) = matched[0].get("skill_gate") else {

@@ -141,12 +141,9 @@ pub(crate) async fn load_agent_team_runs(
     let mut reconciliations = Vec::with_capacity(bindings.len());
     for binding in bindings {
         let result = manager
-            .execute_detailed(HostCommand::GetConversationContext(
-                GetConversationCommand {
-                    owner_user_id: owner_user_id.clone(),
-                    conversation_id: binding.conversation_id.clone(),
-                },
-            ))
+            .execute_detailed(
+                ConversationContext::WithTurns.command(&owner_user_id, &binding.conversation_id),
+            )
             .await;
         let detail = match result {
             Ok(HostResult::Conversation { conversation }) => conversation,

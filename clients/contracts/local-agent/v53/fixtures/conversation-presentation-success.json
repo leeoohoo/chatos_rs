@@ -1,0 +1,287 @@
+{
+  "protocol_version": 53,
+  "command_id": "contract-conversation-presentation",
+  "ok": true,
+  "result": {
+    "type": "conversation_history",
+    "page": {
+      "conversation": {
+        "conversation_id": "conversation-1",
+        "owner_user_id": "user-1",
+        "title": "Project Alpha",
+        "resource": {
+          "kind": "project",
+          "resource_id": "project-1"
+        },
+        "version": 7,
+        "created_at_unix_ms": 1792454400000,
+        "updated_at_unix_ms": 1792454460000
+      },
+      "pending_turn_ids": ["turn-1"],
+      "task_graph_turn_ids": ["turn-1"],
+      "turns": [
+        {
+          "turn_id": "turn-1",
+          "conversation_id": "conversation-1",
+          "user_message_id": "message-user-1",
+          "run_id": "run-1",
+          "status": "running",
+          "created_at_unix_ms": 1792454401000,
+          "updated_at_unix_ms": 1792454460000
+        },
+        {
+          "turn_id": "turn-2",
+          "conversation_id": "conversation-1",
+          "user_message_id": "user-2",
+          "run_id": "run-2",
+          "status": "running",
+          "created_at_unix_ms": 1792454405000,
+          "updated_at_unix_ms": 1792454460000
+        }
+      ],
+      "messages": [
+        {
+          "message_id": "message-user-1",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 1,
+          "role": "user",
+          "content": {
+            "text": "Inspect the current project and report progress."
+          },
+          "metadata": {},
+          "created_at_unix_ms": 1792454401000
+        },
+        {
+          "message_id": "old-main",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 2,
+          "role": "assistant",
+          "content": "old main",
+          "metadata": {
+            "run_id": "run-1"
+          },
+          "created_at_unix_ms": 1792454402000
+        },
+        {
+          "message_id": "callback",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 3,
+          "role": "assistant",
+          "content": "正在处理",
+          "metadata": {
+            "run_id": "run-1",
+            "task_runner_async": {
+              "task_id": "task-1",
+              "event": "task.run.started",
+              "status": "running"
+            }
+          },
+          "created_at_unix_ms": 1792454406000
+        },
+        {
+          "message_id": "latest-main",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 4,
+          "role": "assistant",
+          "content": {
+            "answer": {
+              "text": "  已恢复  "
+            }
+          },
+          "metadata": {
+            "run_id": " run-1 "
+          },
+          "created_at_unix_ms": 1792454403000
+        },
+        {
+          "message_id": "user-2",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-2",
+          "ordinal": 5,
+          "role": "user",
+          "content": "下一条",
+          "metadata": {},
+          "created_at_unix_ms": 1792454405000
+        },
+        {
+          "message_id": "old-graph",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 6,
+          "role": "assistant",
+          "content": {
+            "type": "task_graph_terminal",
+            "graph_id": "ignored",
+            "summary": "旧结果"
+          },
+          "metadata": {
+            "graph_id": " graph-1 ",
+            "run_id": "run-1"
+          },
+          "created_at_unix_ms": 1792454406000
+        },
+        {
+          "message_id": "guidance",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 7,
+          "role": "user",
+          "content": "别发布",
+          "metadata": {},
+          "created_at_unix_ms": 1792454407000
+        },
+        {
+          "message_id": "delivery",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 8,
+          "role": "assistant",
+          "content": {
+            "type": "task_graph_terminal",
+            "graph_id": "graph-1",
+            "delivery_text": "  正文  ",
+            "summary": "摘要",
+            "tasks": [
+              {
+                "task_id": "task-1"
+              }
+            ]
+          },
+          "metadata": {},
+          "created_at_unix_ms": 1792454408000
+        },
+        {
+          "message_id": "legacy",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 9,
+          "role": "assistant",
+          "content": {
+            "type": "task_graph_terminal",
+            "graph_id": "other",
+            "tasks": [
+              {
+                "task_id": "task-A",
+                "status": "succeeded",
+                "terminal_outcome": {
+                  "report": "成功"
+                }
+              },
+              {},
+              {
+                "task_id": "task-B",
+                "title": "检查",
+                "status": "failed"
+              }
+            ]
+          },
+          "metadata": {},
+          "created_at_unix_ms": 1792454409000
+        },
+        {
+          "message_id": "review",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "ordinal": 10,
+          "role": "assistant",
+          "content": {
+            "type": "requirement_survey_status",
+            "status": "plan_waiting",
+            "plan_revision": 2,
+            "survey_title": "实施方案"
+          },
+          "metadata": {
+            "kind": "requirement_survey_status",
+            "survey_id": "survey-1"
+          },
+          "created_at_unix_ms": 1792454410000
+        },
+        {
+          "message_id": "second",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-2",
+          "ordinal": 11,
+          "role": "assistant",
+          "content": {
+            "type": "task_graph_terminal",
+            "graph_id": "graph-1",
+            "summary": "同名图属于另一轮"
+          },
+          "metadata": {},
+          "created_at_unix_ms": 1792454411000
+        }
+      ],
+      "attachments": [
+        {
+          "attachment_id": "attachment-1",
+          "conversation_id": "conversation-1",
+          "turn_id": "turn-1",
+          "message_id": "guidance",
+          "ordinal": 1,
+          "display_name": "brief.pdf",
+          "media_type": "application/pdf",
+          "byte_size": 42,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "authorized_local_ref": "local-attachment:authority-1",
+          "metadata": {},
+          "created_at_unix_ms": 1792454401000
+        }
+      ],
+      "next_before_cursor": "opaque-page-2",
+      "visible_replies": [
+        {
+          "message_id": "callback",
+          "expects_task_graph": true,
+          "display_id": "callback"
+        },
+        {
+          "message_id": "latest-main",
+          "display_id": "latest-main",
+          "replacement_key": "run:run-1",
+          "text": "已恢复"
+        },
+        {
+          "message_id": "delivery",
+          "expects_task_graph": true,
+          "display_id": "delivery",
+          "replacement_key": "graph:graph-1",
+          "text": "正文"
+        },
+        {
+          "message_id": "legacy",
+          "expects_task_graph": true,
+          "display_id": "legacy::task-A",
+          "replacement_key": "graph:other",
+          "text": "成功",
+          "task_index": 0
+        },
+        {
+          "message_id": "legacy",
+          "expects_task_graph": true,
+          "display_id": "legacy::task-B",
+          "replacement_key": "graph:other",
+          "text": "检查",
+          "task_index": 2
+        },
+        {
+          "message_id": "review",
+          "display_id": "review:2",
+          "replacement_key": "plan-review:review",
+          "text": "方案第 2 版待你确认：实施方案。请打开需求调研审阅并确认。"
+        },
+        {
+          "message_id": "second",
+          "expects_task_graph": true,
+          "display_id": "second",
+          "replacement_key": "graph:graph-1",
+          "text": "同名图属于另一轮"
+        }
+      ]
+    }
+  },
+  "error": null
+}

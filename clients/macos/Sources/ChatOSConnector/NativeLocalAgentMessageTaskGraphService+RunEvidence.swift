@@ -157,6 +157,18 @@ extension NativeLocalAgentMessageTaskGraphService {
             disclosureRequest
         )
 
+        return Self.legacyToolUsageJSON(
+            taskInput: taskInput, requested: requested,
+            completedEvents: completedEvents, disclosures: disclosures
+        )
+    }
+
+    static func legacyToolUsageJSON(
+        taskInput: LocalAgentJSONValue,
+        requested: [LocalAgentEventRecord],
+        completedEvents: [LocalAgentEventRecord],
+        disclosures: Set<LocalRunCapabilityDisclosure>?
+    ) -> String? {
         let configuredPlugins = Self.configuredPlugins(in: taskInput)
         let pluginsByID = configuredPlugins.reduce(into: [String: TaskPluginDescriptor]()) {
             $0[$1.id] = $1

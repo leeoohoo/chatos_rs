@@ -121,7 +121,7 @@ final class PetOverlayCoordinator {
             }
             .store(in: &cancellables)
 
-        Publishers.CombineLatest(model.$projects, model.$contacts)
+        Publishers.CombineLatest(model.directory.projectsPublisher, model.directory.contactsPublisher)
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak self] _, _ in
                 self?.recoverCloudState()

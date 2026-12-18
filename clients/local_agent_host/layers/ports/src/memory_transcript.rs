@@ -17,6 +17,12 @@ pub struct AuthoritativeConversationRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuthoritativeConversationPage {
+    /// Turns omitted because individual records could not be read reliably.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_turn_ids: Vec<String>,
+    /// Turns whose visible records were read in full, including all user follow-ups.
+    #[serde(default)]
+    pub complete_turn_ids: Vec<String>,
     pub records: Vec<AuthoritativeConversationRecord>,
     pub next_before_cursor: Option<String>,
 }

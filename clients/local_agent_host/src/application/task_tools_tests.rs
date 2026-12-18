@@ -1,11 +1,11 @@
 use super::*;
 use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_protocol::{
-    CreateRunCommand, HostCommand,
-    LocalAgentToolStatus, LocalCapabilityPolicySnapshot, LocalModelConfigSnapshot,
-    LocalPluginHookBundleSpec, LocalPluginHookDefinition, LocalPluginPlanningTaskTemplate,
-    LocalPluginTaskPolicy, LocalTaskStatus, PutCapabilityPolicySnapshotCommand,
-    PutModelConfigSnapshotCommand, PutPluginHookBundleCommand, SetActivePluginHookBundlesCommand,
+    CreateRunCommand, HostCommand, LocalAgentToolStatus, LocalCapabilityPolicySnapshot,
+    LocalModelConfigSnapshot, LocalPluginHookBundleSpec, LocalPluginHookDefinition,
+    LocalPluginPlanningTaskTemplate, LocalPluginTaskPolicy, LocalTaskStatus,
+    PutCapabilityPolicySnapshotCommand, PutModelConfigSnapshotCommand, PutPluginHookBundleCommand,
+    SetActivePluginHookBundlesCommand,
 };
 
 pub(super) async fn runtime_with_parent() -> Arc<LocalAgentRuntime> {
@@ -28,7 +28,13 @@ async fn runtime_with_parent_workflow(
             .expect("storage"),
     );
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
-    initialize_parent(runtime, requirement_plan, requirement_plan_binding, "plan this").await
+    initialize_parent(
+        runtime,
+        requirement_plan,
+        requirement_plan_binding,
+        "plan this",
+    )
+    .await
 }
 
 async fn initialize_parent(
@@ -235,14 +241,23 @@ async fn legacy_plugin_policy_does_not_force_routing_or_planning_capabilities() 
     }));
     call.tool_name = CREATE_TASK_TOOL.into();
     let result = executor.execute_tool(&call).await.unwrap();
-    assert!(matches!(result, LocalAgentToolOutcome::Succeeded { .. }), "{result:?}");
-    let graph = runtime.task_graph_by_id("user-1", "local-task-graph-invocation-1")
-        .await.unwrap().unwrap();
+    assert!(
+        matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
+        "{result:?}"
+    );
+    let graph = runtime
+        .task_graph_by_id("user-1", "local-task-graph-invocation-1")
+        .await
+        .unwrap()
+        .unwrap();
     let task = &graph.tasks[0].input;
     assert_eq!(task["task_kind"], "planning");
     assert_eq!(task["after_plan_confirmation"], "deliver_plan");
     assert_eq!(task["tool_options"]["requires_execution"], false);
-    assert_eq!(task["tool_options"]["enabled_builtin_kinds"], json!(["CodeMaintainerRead"]));
+    assert_eq!(
+        task["tool_options"]["enabled_builtin_kinds"],
+        json!(["CodeMaintainerRead"])
+    );
 }
 
 #[tokio::test]
@@ -319,7 +334,10 @@ async fn legacy_git_evidence_does_not_add_task_capabilities() {
         ]
     }));
     let result = executor.execute_tool(&call).await.unwrap();
-    assert!(matches!(result, LocalAgentToolOutcome::Succeeded { .. }), "{result:?}");
+    assert!(
+        matches!(result, LocalAgentToolOutcome::Succeeded { .. }),
+        "{result:?}"
+    );
     let graph = runtime
         .task_graph_by_id("user-1", "local-task-graph-invocation-1")
         .await
@@ -339,10 +357,20 @@ async fn legacy_git_evidence_does_not_add_task_capabilities() {
 async fn explicit_plan_reference_overrides_the_turn_default() {
     let plan = json!({"plan_id":"plan-1", "revision":7, "confirmed_at_unix_ms":1000});
     let runtime = runtime_with_parent_requirement_plan(Some(plan)).await;
-    let turn = runtime.get_run_for_host_worker("parent-run").await.unwrap().unwrap();
+    let turn = runtime
+        .get_run_for_host_worker("parent-run")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(confirmed_plan_reference(&turn, false, None).unwrap(), None);
-    let exact = ConfirmedPlanRef { plan_id: "plan-1".into(), revision: 7 };
-    let historical = ConfirmedPlanRef { revision: 6, ..exact.clone() };
+    let exact = ConfirmedPlanRef {
+        plan_id: "plan-1".into(),
+        revision: 7,
+    };
+    let historical = ConfirmedPlanRef {
+        revision: 6,
+        ..exact.clone()
+    };
     assert_eq!(
         confirmed_plan_reference(&turn, false, Some(historical.clone())).unwrap(),
         Some(historical.clone())
@@ -358,16 +386,21 @@ async fn explicit_plan_reference_overrides_the_turn_default() {
 
     let mut resumed = turn;
     resumed.input["requirement_plan_binding"] = json!({"confirmed_for_this_run":true});
-    assert_eq!(confirmed_plan_reference(&resumed, false, None).unwrap(), Some(exact));
+    assert_eq!(
+        confirmed_plan_reference(&resumed, false, None).unwrap(),
+        Some(exact)
+    );
     assert_eq!(
         confirmed_plan_reference(&resumed, false, Some(historical.clone())).unwrap(),
         Some(historical.clone())
     );
 
-    let task = |reference: &str| json!({
-        "client_ref": reference, "title": "Check proposal", "objective": "Verify the proposal",
-        "expected_outputs": ["Review notes"], "requires_execution": false, "enabled_builtin_kinds": []
-    });
+    let task = |reference: &str| {
+        json!({
+            "client_ref": reference, "title": "Check proposal", "objective": "Verify the proposal",
+            "expected_outputs": ["Review notes"], "requires_execution": false, "enabled_builtin_kinds": []
+        })
+    };
     let mut historical_task = task("historical");
     historical_task["confirmed_plan_ref"] = json!(historical);
     let call = invocation(json!({
@@ -377,8 +410,14 @@ async fn explicit_plan_reference_overrides_the_turn_default() {
     let mut args: CreateTasksArgs = serde_json::from_value(call.arguments.clone()).unwrap();
     args.confirmed_plan_ref = confirmed_plan_reference(&resumed, false, None).unwrap();
     let batch = create_batch_graph(&call, &resumed, args, 8).unwrap();
-    assert_eq!(batch.command.tasks[0].input["confirmed_plan_ref"]["revision"], 6);
-    assert_eq!(batch.command.tasks[1].input["confirmed_plan_ref"]["revision"], 7);
+    assert_eq!(
+        batch.command.tasks[0].input["confirmed_plan_ref"]["revision"],
+        6
+    );
+    assert_eq!(
+        batch.command.tasks[1].input["confirmed_plan_ref"]["revision"],
+        7
+    );
 }
 
 #[tokio::test]
@@ -418,14 +457,7 @@ async fn invalid_single_contracts_and_capabilities_fail_before_write_and_can_be_
     forged["plugin_release_snapshots"] = json!([]);
     let mut invalid_path = valid.clone();
     invalid_path["owned_paths"] = json!(["../outside"]);
-    for arguments in [
-        empty,
-        unknown,
-        unsafe_write,
-        typo,
-        forged,
-        invalid_path,
-    ] {
+    for arguments in [empty, unknown, unsafe_write, typo, forged, invalid_path] {
         let mut call = invocation(arguments);
         call.tool_name = CREATE_TASK_TOOL.into();
         assert!(!preparation_error(executor.execute_tool(&call).await.unwrap()).is_empty());
@@ -453,7 +485,10 @@ async fn optional_notepad_uses_selected_capabilities_without_a_quote() {
         "enabled_builtin_kinds": ["Notepad"]
     }));
     call.tool_name = CREATE_TASK_TOOL.into();
-    assert!(matches!(executor.execute_tool(&call).await.unwrap(), LocalAgentToolOutcome::Succeeded { .. }));
+    assert!(matches!(
+        executor.execute_tool(&call).await.unwrap(),
+        LocalAgentToolOutcome::Succeeded { .. }
+    ));
 }
 
 #[test]
@@ -688,9 +723,9 @@ async fn task_tool_rejects_a_non_main_chat_parent() {
     assert!(error.contains("active local Main Chat"));
 }
 
-#[path = "task_tools_tests/single.rs"]
-mod single;
-#[path = "task_tools_tests/plugins.rs"]
-mod plugins;
 #[path = "task_tools_tests/batch.rs"]
 mod batch;
+#[path = "task_tools_tests/plugins.rs"]
+mod plugins;
+#[path = "task_tools_tests/single.rs"]
+mod single;

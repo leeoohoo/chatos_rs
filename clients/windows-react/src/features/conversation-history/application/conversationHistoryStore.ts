@@ -1,3 +1,4 @@
+import type { ConversationHistoryPage } from "../../../contracts/conversationRunContract";
 import { create } from "zustand";
 import {
   idleConversationHistory,
@@ -14,7 +15,7 @@ interface ConversationHistoryState {
   requestSequence: number;
   requestId: number;
   phase: ConversationHistoryPhase;
-  load(port: ConversationHistoryPort, ownerUserId: string, conversationId: string, force?: boolean): Promise<void>;
+  load(port: ConversationHistoryPort, ownerUserId: string, conversationId: string, mode?: "initial" | "retry" | "localPreview"): Promise<void>;
   loadOlder(port: ConversationHistoryPort): Promise<void>;
   refreshLatest(port: ConversationHistoryPort, localTurnIds?: string[], refreshTranscript?: boolean): Promise<boolean>;
   reset(ownerUserId?: string): void;
@@ -27,29 +28,31 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
   requestId: 0,
   phase: idleConversationHistory,
 
-  async load(port, ownerInput, conversationInput, force = false) {
+  async load(port, ownerInput, conversationInput, mode = "initial") {
     const ownerUserId = ownerInput.trim();
     const conversationId = conversationInput.trim();
     if (!ownerUserId || !conversationId) return;
     const current = get();
+    const preview = mode === "localPreview";
+    if (preview && (current.phase.kind !== "failed" || current.ownerUserId !== ownerUserId
+      || current.conversationId !== conversationId)) return;
     if (current.ownerUserId !== ownerUserId || current.conversationId !== conversationId) {
       get().reset(ownerUserId);
     }
     const phase = get().phase;
-    if (phase.kind === "loading" || (!force && ["ready", "failed"].includes(phase.kind))) return;
+    if (phase.kind === "loading" || (mode === "initial" && ["ready", "failed"].includes(phase.kind))) return;
     const requestId = get().requestSequence + 1;
     set({ ownerUserId, conversationId, requestSequence: requestId, requestId, phase: { kind: "loading" } });
     try {
-      const snapshot = await port.loadHistory(ownerUserId, conversationId);
+      const snapshot = preview
+        ? await port.loadHistory(ownerUserId, conversationId, undefined, [])
+        : await port.loadHistory(ownerUserId, conversationId);
       if (!accepts(get, ownerUserId, conversationId, requestId)) return;
-      if (snapshot.conversation.owner_user_id !== ownerUserId
-        || snapshot.conversation.conversation_id !== conversationId) {
-        throw new Error("Host 返回了错误的会话历史。");
-      }
+      validatePage(snapshot, ownerUserId, conversationId);
       set({
         phase: {
           kind: "ready",
-          snapshot: orderHistory(snapshot),
+          snapshot: orderHistory(snapshot, preview),
           isLoadingOlder: false,
           olderError: null,
           isRefreshing: false,
@@ -66,7 +69,7 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
     const current = get();
     if (!current.ownerUserId || !current.conversationId || current.phase.kind !== "ready") return;
     const beforeCursor = current.phase.snapshot.next_before_cursor;
-    if (current.phase.isLoadingOlder || beforeCursor == null) return;
+    if (current.phase.isLoadingOlder || current.phase.isRefreshing || beforeCursor == null) return;
     const requestId = current.requestSequence + 1;
     const snapshot = current.phase.snapshot;
     set({
@@ -81,6 +84,7 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
         beforeCursor,
       );
       if (!accepts(get, current.ownerUserId, current.conversationId, requestId)) return;
+      validatePage(older, current.ownerUserId, current.conversationId);
       set({
         phase: {
           kind: "ready",
@@ -126,7 +130,7 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
       let transcriptError: string | null = null;
       if (refreshTranscript && localTurnIds !== undefined) batches.unshift(undefined);
       for (const ids of batches) {
-        let page: typeof snapshot;
+        let page: ConversationHistoryPage;
         try {
           page = await port.loadHistory(current.ownerUserId, current.conversationId, undefined, ids);
         } catch (error) {
@@ -137,11 +141,8 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
           continue;
         }
         if (!accepts(get, current.ownerUserId, current.conversationId, requestId)) return false;
-        if (page.conversation.owner_user_id !== current.ownerUserId
-          || page.conversation.conversation_id !== current.conversationId) {
-          throw new Error("Host 返回了错误的会话历史。");
-        }
-        merged = mergeLatestHistory(merged, page);
+        validatePage(page, current.ownerUserId, current.conversationId);
+        merged = mergeLatestHistory(merged, page, ids);
       }
       set({
         phase: {
@@ -180,6 +181,14 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
     }));
   },
 }));
+
+function validatePage(page: ConversationHistoryPage, owner: string, conversation: string) {
+  if (page.conversation.owner_user_id !== owner || page.conversation.conversation_id !== conversation
+    || [page.turns, page.messages, page.attachments].some((rows) =>
+      rows.some((row) => row.conversation_id !== conversation))) {
+    throw new Error("Host 返回了错误的会话历史。");
+  }
+}
 
 function accepts(
   get: () => ConversationHistoryState,

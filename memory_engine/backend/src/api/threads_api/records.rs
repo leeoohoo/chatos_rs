@@ -198,7 +198,7 @@ pub async fn list_compact_turns(
     Query(query): Query<CompactTurnsQuery>,
 ) -> Result<Json<CompactTurnsResponse>, (axum::http::StatusCode, String)> {
     let tenant_id = auth.resolve_tenant_scope(query.tenant_id.as_deref())?;
-    let (items, has_more, next_before) = records::list_compact_turn_slices(
+    let page = records::list_compact_turn_slices(
         &state.pool,
         thread_id.as_str(),
         tenant_id.as_deref(),
@@ -207,15 +207,12 @@ pub async fn list_compact_turns(
         query.record_type.as_deref(),
         query.limit.unwrap_or(2),
         query.before_turn_id.as_deref(),
+        query.include_transcript,
     )
     .await
     .map_err(internal_error)?;
 
-    Ok(Json(CompactTurnsResponse {
-        items,
-        has_more,
-        next_before,
-    }))
+    Ok(Json(page))
 }
 
 pub async fn get_turn_process_records(

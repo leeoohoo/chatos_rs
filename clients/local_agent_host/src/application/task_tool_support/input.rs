@@ -165,9 +165,7 @@ pub(in crate::application) fn validated_builtin_kinds(
             "execution-only builtin capabilities require requires_execution=true".to_string(),
         );
     }
-    if seen.contains("CodeMaintainerWrite")
-        && seen.insert("CodeMaintainerRead".to_string())
-    {
+    if seen.contains("CodeMaintainerWrite") && seen.insert("CodeMaintainerRead".to_string()) {
         kinds.push("CodeMaintainerRead".to_string());
     }
     complete_kind_dependency(

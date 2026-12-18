@@ -81,6 +81,7 @@ public enum MessageTaskRecoveryPolicy {
         _ task: MessageTask,
         now _: Date = Date()
     ) -> Bool {
+        if let presentation = task.hostPresentation { return presentation.canForceRestart }
         guard ["blocked", "failed", "error"].contains(task.normalizedStatus),
               let error = task.lastRun?.errorMessage?
                 .trimmingCharacters(in: .whitespacesAndNewlines)

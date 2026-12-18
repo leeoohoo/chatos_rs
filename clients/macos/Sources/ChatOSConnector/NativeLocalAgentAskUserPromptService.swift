@@ -57,7 +57,8 @@ public actor NativeLocalAgentAskUserPromptService: AskUserPromptServicing {
         if resolved.run.profileKey == "main_chat" {
             let conversation = try await conversationClient.context(
                 ownerUserID: resolved.run.ownerUserID,
-                conversationID: resolved.context.conversationID
+                conversationID: resolved.context.conversationID,
+                headerOnly: true
             )
             _ = try await conversationClient.resumeTurn(.init(
                 ownerUserID: resolved.run.ownerUserID,
@@ -86,7 +87,8 @@ public actor NativeLocalAgentAskUserPromptService: AskUserPromptServicing {
         if resolved.run.profileKey == "main_chat" {
             let conversation = try await conversationClient.context(
                 ownerUserID: resolved.run.ownerUserID,
-                conversationID: resolved.context.conversationID
+                conversationID: resolved.context.conversationID,
+                headerOnly: true
             )
             _ = try await conversationClient.cancelTurn(
                 ownerUserID: resolved.run.ownerUserID,

@@ -17,20 +17,26 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     @Published var isNotepadPresented = false
     @Published var navigationSplitVisibility: NavigationSplitViewVisibility = .all
     @Published var requestedConnectorSettingsTab: LocalConnectorControlTab?
-    @Published var projectConversation: ConversationSessionViewModel?
-    @Published var contactConversation: ConversationSessionViewModel?
-    @Published var contacts: [ResourceItem] = []
-    @Published var projects: [ResourceItem] = []
-    @Published var workspaceProjects: [WorkspaceProject] = []
-    @Published var workspaceContacts: [WorkspaceContact] = []
-    var workspaceConversations: [WorkspaceConversation] = []
-    @Published var isWorkspaceLoading = false
-    @Published var workspaceError: String?
-    @Published var projectConversationPreparationState = ProjectConversationPreparationState()
-    @Published var localAgentHostError: String?
-    @Published var localAgentRuntimeState = LocalAgentRuntimeState()
+    var projectConversation: ConversationSessionViewModel? {
+        get { conversations.projectConversation }
+        set { conversations.projectConversation = newValue }
+    }
+    var contactConversation: ConversationSessionViewModel? {
+        get { conversations.contactConversation }
+        set { conversations.contactConversation = newValue }
+    }
+    var directory: WorkspaceDirectoryStore { resources.directory }
+    var contacts: [ResourceItem] { directory.contacts }
+    var projects: [ResourceItem] { directory.projects }
+    var workspaceProjects: [WorkspaceProject] { directory.workspaceProjects }
+    var workspaceContacts: [WorkspaceContact] { directory.workspaceContacts }
+    var workspaceConversations: [WorkspaceConversation] { directory.workspaceConversations }
+    var isWorkspaceLoading: Bool { directory.isWorkspaceLoading }
+    var workspaceError: String? { directory.workspaceError }
+    var localAgentHostError: String? { hostLifecycle.lastError }
+    var localAgentRuntimeState: LocalAgentRuntimeState { hostLifecycle.runtimeState }
+    var historyStore: ConversationHistoryStore { conversations.historyStore }
 
-    let historyStore: ConversationHistoryStore
     let apiClient: ChatOSAPIClient
     let authentication: AuthenticationViewModel
     let localConnectorControl: LocalConnectorControlCenterViewModel
@@ -45,16 +51,18 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         model: self,
         preferences: globalUtilityPreferences
     )
-    private(set) lazy var conversationSessionFactory = ConversationSessionFactory(
-        historyStore: historyStore,
-        remoteService: conversationService,
-        realtimeService: conversationService,
-        commandService: commandService,
-        turnProcessService: turnProcessService,
-        messageTaskGraphService: messageTaskGraphService,
-        runtimeSettingsService: runtimeSettingsService,
-        askUserPromptService: askUserPromptService
-    )
+    var conversationSessionFactory: ConversationSessionFactory {
+        ConversationSessionFactory(
+            historyStore: historyStore,
+            remoteService: conversationService,
+            realtimeService: conversationService,
+            commandService: commandService,
+            turnProcessService: turnProcessService,
+            messageTaskGraphService: messageTaskGraphService,
+            runtimeSettingsService: runtimeSettingsService,
+            askUserPromptService: askUserPromptService
+        )
+    }
 
     var terminals: [ResourceItem] {
         [
@@ -108,22 +116,20 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     var interfaceLanguage: ChatOSLanguage { languages.interfaceLanguage }
     let conversations = ConversationCoordinator()
     var agentWorkspaceViewModels: [String: AgentGroupChatWorkspaceViewModel] = [:]
-    let workspaceLoad = AccountLoadCoordinator(WorkspaceLoadState())
     var visualSessionExpansion: [String: Bool] = [:]
     var visualSessionSelection: [String: String] = [:]
     let visualSessionMonitor = VisualSessionMonitor()
     var petOverlayCoordinator: PetOverlayCoordinator?
     let localPreferences = LocalPreferences()
-    var cancellables = Set<AnyCancellable>()
+    let lifecycleObservers = ApplicationLifecycleObservers()
     var authenticatedUserID: String? { resources.account?.ownerUserID }
-    var workspaceAccountGeneration: UInt64 = 0
+    var workspaceAccountGeneration: UInt64 { resources.generation }
     let agentRuntimeCoordinator = AgentRuntimeCoordinator()
     let artifactStorageCoordinator = AgentArtifactStorageCoordinator()
     let temporaryFileCoordinator = TemporaryFileMaintenanceCoordinator()
     let directProjectTasks: NativeLocalAgentDirectProjectTasks?
     let connectorLifecycle = ConnectorLifecycleCoordinator()
     let hostLifecycle = AgentHostLifecycleCoordinator()
-    var localAgentWorkspaceOwnerUserID: String?
     var mainWindowPresentationHandler: (() -> Void)?
     var settingsWindowPresentationHandler: (() -> Void)?
 
@@ -142,7 +148,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 client: apiClient,
                 credentialStore: credentialStore
             )
-        let historyStore = ConversationHistoryStore()
         let connectorTicketProvider = ChatOSLocalConnectorPairingTicketProvider(client: apiClient)
         let remoteConnectionMetadataService = NativeLocalAgentRemoteConnectionMetadataService(
             host: localAgentHost
@@ -190,7 +195,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             }
         )
 
-        self.historyStore = historyStore
         self.apiClient = apiClient
         self.terminalWorkspace = TerminalWorkspaceViewModel(
             useCase: LocalTerminalUseCase(
@@ -547,119 +551,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         )
         self.commandService = localAgentConversationService
         self.runtimeSettingsService = localAgentRuntimeSettingsService
-        authentication.$phase
-            .removeDuplicates()
-            .sink { [weak self] phase in
-                self?.applyAuthenticationPhase(phase)
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .chatOSAuthenticationDidExpire)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.authentication.expireSession()
-            }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.prepareLocalConnectorForSystemSleep()
-            }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recoverLocalConnector(forceReconnect: true)
-                self?.recoverLocalAgentHostAfterSystemWake()
-                self?.restartAgentHeartbeatCoordinator()
-                self?.restartAgentArtifactStorageCoordinator()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .nativeLocalAgentHostDidExit)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recoverLocalAgentHostAfterUnexpectedExit()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .nativeLocalAgentHostRecoveryRequested)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recoverLocalAgentHostIfNeeded()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .agentHeartbeatConfigurationDidChange)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.restartAgentHeartbeatCoordinator()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                ChatOSPerformanceSignpost.measure(.activationRecoveryDispatch) {
-                    self?.authentication.retrySessionRestoreIfNeeded()
-                    self?.recoverLocalConnector(forceReconnect: false)
-                    self?.recoverLocalAgentHostIfNeeded()
-                    self?.ensureAgentRuntimeCoordinators()
-                    self?.ensureAgentArtifactStorageCoordinator()
-                    self?.startVisualSessionMonitoring()
-                }
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.stopVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.stopVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.startVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        localConnectorControl.$status
-            .map { $0?.connectorRunning == true }
-            .removeDuplicates()
-            .filter { $0 }
-            .sink { [weak self] _ in
-                self?.refreshWorkspace()
-            }
-            .store(in: &cancellables)
-        localConnectorControl.$status
-            .map { status -> String? in
-                guard status?.configured == true else { return nil }
-                return status?.user?.id
-            }
-            .compactMap { $0 }
-            .sink { [weak self] ownerUserID in
-                guard self?.authenticatedUserID == ownerUserID else { return }
-                self?.refreshLocalAgentControlPlane(ownerUserID: ownerUserID)
-            }
-            .store(in: &cancellables)
-        localConnectorControl.$status
-            .map { $0?.configured == true ? $0?.user?.id : nil }
-            .removeDuplicates()
-            .sink { [weak self] owner in
-                guard let owner, self?.authenticatedUserID == owner else { return }
-                self?.refreshPluginApplications()
-            }
-            .store(in: &cancellables)
-        localConnectorControl.$plugins
-            .map { plugins in
-                plugins.map { "\($0.pluginID):\($0.installed):\($0.enabled):\($0.latestVersion)" }
-                    .sorted()
-            }
-            .removeDuplicates()
-            .sink { [weak self] _ in
-                self?.refreshPluginApplications()
-            }
-            .store(in: &cancellables)
-        $selection
-            .removeDuplicates()
-            .sink { [weak self] selection in
-                self?.activateConversation(for: selection)
-            }
-            .store(in: &cancellables)
+        lifecycleObservers.bind(self)
         startVisualSessionMonitoring()
         restartTemporaryFileMaintenance()
         let connectorServicePreparationTask = Task { [weak self, localConnectorService] in

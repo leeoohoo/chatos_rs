@@ -170,11 +170,12 @@ impl LocalHookEventStore for SqliteClientStorage {
         subject_id: &str,
         sequence: u64,
     ) -> Result<Option<LocalHookEventRecord>, ClientStorageError> {
-        if sequence == 0 || i64::try_from(sequence).is_err() {
-            return Err(ClientStorageError::InvalidState(
-                "invalid Hook event sequence".to_string(),
-            ));
-        }
+        let sequence = i64::try_from(sequence)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                ClientStorageError::InvalidState("invalid Hook event sequence".into())
+            })?;
         for (name, value) in [
             ("owner_user_id", owner_user_id),
             ("event_type", event_type),
@@ -191,7 +192,7 @@ impl LocalHookEventStore for SqliteClientStorage {
         .bind(owner_user_id)
         .bind(event_type)
         .bind(subject_id)
-        .bind(i64::try_from(sequence).expect("validated Hook sequence"))
+        .bind(sequence)
         .fetch_optional(&self.pool)
         .await
         .db()?
@@ -290,15 +291,10 @@ impl LocalHookEventStore for SqliteClientStorage {
             .take(limit as usize)
             .map(decode_invocation_diagnostic)
             .collect::<Result<Vec<_>, _>>()?;
-        let (next_before_updated_at_unix_ms, next_before_invocation_id) = if has_more {
-            let last = invocations.last().expect("page with more rows has an item");
-            (
-                Some(last.updated_at_unix_ms),
-                Some(last.invocation_id.clone()),
-            )
-        } else {
-            (None, None)
-        };
+        let (next_before_updated_at_unix_ms, next_before_invocation_id) =
+            super::continuation_row(&invocations, has_more)?
+                .map(|last| (last.updated_at_unix_ms, last.invocation_id.clone()))
+                .unzip();
         invocations.shrink_to_fit();
         Ok(LocalPluginHookInvocationPage {
             invocations,

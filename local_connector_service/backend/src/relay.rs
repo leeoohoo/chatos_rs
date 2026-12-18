@@ -100,6 +100,9 @@ pub(crate) enum InterInstanceRelayMessage {
     Dispatch {
         request: Box<RelayRequest>,
         requester_instance_id: String,
+        // A missing deadline is accepted during a rolling upgrade.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_unix_ms: Option<i64>,
     },
     Response {
         response: RelayResponse,
@@ -146,22 +149,43 @@ enum PendingRelayClass {
 struct PendingRequestCleanupGuard {
     relay: ConnectorRelay,
     request_id: String,
-}
-
-impl PendingRequestCleanupGuard {
-    fn new(relay: ConnectorRelay, request_id: String) -> Self {
-        Self { relay, request_id }
-    }
+    deadline: Instant,
+    registered: bool,
 }
 
 impl Drop for PendingRequestCleanupGuard {
     fn drop(&mut self) {
-        let relay = self.relay.clone();
         let request_id = self.request_id.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                relay.cleanup_request(request_id.as_str()).await;
-            });
+        let deadline = self.deadline;
+        let remove = move |state: &mut RelayState| {
+            // A cancelled or reaped request must not remove a later reuse of its ID.
+            if state
+                .pending
+                .get(&request_id)
+                .is_some_and(|p| p.expires_at == deadline)
+            {
+                state.pending.remove(&request_id);
+            }
+        };
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        if let Ok(mut state) = self.relay.inner.try_lock() {
+            remove(&mut state);
+        } else if let Some(runtime) = &runtime {
+            let inner = self.relay.inner.clone();
+            runtime.spawn(async move { remove(&mut *inner.lock().await) });
+        }
+        // Valkey cleanup cannot extend the caller's deadline. A registration
+        // that timed out before acknowledgment has its own bounded TTL.
+        if self.registered {
+            if let (Some(runtime), Some(distributed)) = (runtime, self.relay.distributed.clone()) {
+                let id = self.request_id.clone();
+                runtime.spawn(async move {
+                    let _ = distributed
+                        .coordinator
+                        .delete_relay_correlation(&id, &distributed.instance_id)
+                        .await;
+                });
+            }
         }
     }
 }
@@ -322,103 +346,73 @@ impl ConnectorRelay {
         timeout_duration: Duration,
         class: PendingRelayClass,
     ) -> Result<RelayResponse, RelayError> {
-        let request_id = request.request_id.clone();
-        let device_id = request.device_id.clone();
+        let deadline = Instant::now() + timeout_duration;
+        let result = tokio::time::timeout_at(
+            deadline.into(),
+            self.dispatch_until(request, class, deadline),
+        )
+        .await
+        .map_err(|_| RelayError::Timeout)?;
+        // A ready future can win the poll at the same time as the timer.
+        if Instant::now() >= deadline {
+            return Err(RelayError::Timeout);
+        }
+        result
+    }
+
+    async fn dispatch_until(
+        &self,
+        request: RelayRequest,
+        class: PendingRelayClass,
+        deadline: Instant,
+    ) -> Result<RelayResponse, RelayError> {
         let request = self.sign_request(request)?;
-        let local_session = self
-            .local_session(device_id.as_str(), request.owner_user_id.as_str())
+        let session = self
+            .local_session(&request.device_id, &request.owner_user_id)
             .await;
-        let remote_presence = if local_session.is_none() {
+        let remote = if session.is_none() {
             Some(self.remote_presence_for_request(&request).await?)
         } else {
             None
         };
-        let source = local_session
+        let source = session
             .as_ref()
-            .map(|session| session.relay_identity(device_id.as_str()))
-            .or_else(|| remote_presence.as_ref().map(DevicePresence::relay_identity))
+            .map(|session| session.relay_identity(&request.device_id))
+            .or_else(|| remote.as_ref().map(DevicePresence::relay_identity))
             .ok_or(RelayError::Offline)?;
-        let receiver = self
-            .insert_pending_request(
-                request_id.as_str(),
-                source.clone(),
-                class,
-                Instant::now() + timeout_duration,
-            )
+        let mut receiver = self
+            .insert_pending_request(&request.request_id, source, class, deadline)
             .await?;
-        let _pending_cleanup = PendingRequestCleanupGuard::new(self.clone(), request_id.clone());
-
-        if let Some(session) = local_session {
-            let text = match serde_json::to_string(&request) {
-                Ok(text) => text,
-                Err(error) => {
-                    self.remove_pending(request_id.as_str()).await;
-                    return Err(RelayError::RequestEncode(error.to_string()));
-                }
+        let mut cleanup = PendingRequestCleanupGuard {
+            relay: self.clone(),
+            request_id: request.request_id.clone(),
+            deadline,
+            registered: false,
+        };
+        if let Some(session) = session {
+            let text = serde_json::to_string(&request)
+                .map_err(|e| RelayError::RequestEncode(e.to_string()))?;
+            // Reserving capacity is cancellable. Never commit a late send,
+            // even if capacity and the timeout become ready together.
+            let permit = tokio::select! {
+                biased;
+                response = &mut receiver => return response.map_err(|_| RelayError::ResponseChannelClosed),
+                permit = session.outbound.reserve() => permit.map_err(|_| RelayError::Offline)?,
             };
-            if session.outbound.send(text).await.is_err() {
-                self.remove_pending(request_id.as_str()).await;
-                return Err(RelayError::Offline);
+            if Instant::now() >= deadline {
+                return Err(RelayError::Timeout);
             }
+            permit.send(text);
         } else {
-            let distributed = self.distributed.as_ref().ok_or(RelayError::Offline)?;
-            let target_instance = remote_presence
-                .as_ref()
-                .expect("remote presence resolved above")
-                .instance_id
-                .clone();
-            let correlation = RelayCorrelation {
-                requester_instance_id: distributed.instance_id.clone(),
-                source,
-            };
-            let correlation_ttl =
-                timeout_duration.saturating_add(distributed.correlation_grace_ttl);
-            let registered = match distributed
-                .coordinator
-                .register_relay_correlation(request_id.as_str(), &correlation, correlation_ttl)
-                .await
-            {
-                Ok(registered) => registered,
-                Err(error) => {
-                    self.remove_pending(request_id.as_str()).await;
-                    return Err(RelayError::Coordination(error));
-                }
-            };
-            if !registered {
-                self.remove_pending(request_id.as_str()).await;
-                return Err(RelayError::DuplicateRequestId(request_id));
-            }
-            let publish_result = distributed
-                .coordinator
-                .publish_instance_message(
-                    target_instance.as_str(),
-                    &InterInstanceRelayMessage::Dispatch {
-                        request: Box::new(request),
-                        requester_instance_id: distributed.instance_id.clone(),
-                    },
-                )
-                .await;
-            if let Err(error) = publish_result {
-                self.remove_pending(request_id.as_str()).await;
-                let _ = distributed
-                    .coordinator
-                    .delete_relay_correlation(request_id.as_str(), distributed.instance_id.as_str())
-                    .await;
-                return Err(RelayError::Coordination(error));
-            }
+            self.publish_dispatch(request, remote.ok_or(RelayError::Offline)?, &mut cleanup)
+                .await?;
         }
-
-        match tokio::time::timeout(timeout_duration, receiver).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(_)) => {
-                self.cleanup_request(request_id.as_str()).await;
-                Err(RelayError::ResponseChannelClosed)
-            }
-            Err(_) => {
-                self.cleanup_request(request_id.as_str()).await;
-                Err(RelayError::Timeout)
-            }
-        }
+        let response = receiver
+            .await
+            .map_err(|_| RelayError::ResponseChannelClosed)?;
+        // The instance subscriber deletes the correlation on receipt.
+        cleanup.registered = false;
+        Ok(response)
     }
 
     pub async fn stats(&self) -> LocalConnectorRelayStats {

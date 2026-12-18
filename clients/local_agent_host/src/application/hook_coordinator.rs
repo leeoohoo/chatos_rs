@@ -14,8 +14,7 @@ use chatos_local_agent_ports::{
 use chatos_local_agent_protocol::{
     LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentStepOutcome, LocalAgentToolCall,
     LocalAgentToolInvocationRecord, LocalAgentToolOutcome, LocalPluginHookBundleRecord,
-    LocalPluginHookDefinition, ResolveAgentTeamHookContextCommand,
-    StartConversationTurnCommand,
+    LocalPluginHookDefinition, ResolveAgentTeamHookContextCommand, StartConversationTurnCommand,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use futures::future::join_all;

@@ -3,7 +3,7 @@ import Foundation
 
 /// App-layer composition boundary for a conversation presentation session.
 ///
-/// AppModel owns cache and activation policy. This factory owns the dependency mapping
+/// ConversationCoordinator owns the session cache. This factory owns the dependency mapping
 /// from stable Core ports to the SwiftUI adapter so individual callers cannot construct
 /// partially configured conversation sessions.
 @MainActor

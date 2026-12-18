@@ -17,6 +17,11 @@ struct ConversationTimelineView: View {
 
             Divider()
             ConversationHistoryStatusView(conversation: conversation)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    if conversation.historySource == .localPreview {
+                        conversation.refreshLatestSilently()
+                    }
+                }
             ConversationTimelineContentView(
                 conversation: conversation,
                 projectRootPath: projectRootPath
@@ -133,16 +138,17 @@ private struct ConversationTimelineContentView: View {
                                 }
                             }
 
-                            if conversation.turns.isEmpty {
+                            if conversation.turns.isEmpty && conversation.unavailableTurnCount == 0 {
+                                let preview = conversation.historySource == .localPreview
                                 ContentUnavailableView(
                                     language.localized(
-                                        "开始一段新对话",
-                                        english: "Start a new conversation"
+                                        preview ? "本机暂无历史记录" : "开始一段新对话",
+                                        english: preview ? "No local history" : "Start a new conversation"
                                     ),
                                     systemImage: "bubble.left.and.bubble.right",
                                     description: Text(language.localized(
-                                        "这个会话还没有消息。",
-                                        english: "This conversation has no messages yet."
+                                        preview ? "重连后可查看云端记录。" : "这个会话还没有消息。",
+                                        english: preview ? "Reconnect to view cloud history." : "This conversation has no messages yet."
                                     ))
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 300)

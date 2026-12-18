@@ -1,5 +1,21 @@
 import Foundation
 
+public struct MessageTaskGraphRefreshPolicy: Decodable, Sendable, Equatable {
+    public let hasActiveTasks: Bool
+    public let realtimeIntervalMs: UInt32
+    public let fallbackIntervalMs: UInt32
+    public let emptyRetryIntervalMs: UInt32
+    public let emptyRetryLimit: UInt8
+
+    private enum CodingKeys: String, CodingKey {
+        case hasActiveTasks = "has_active_tasks"
+        case realtimeIntervalMs = "realtime_interval_ms"
+        case fallbackIntervalMs = "fallback_interval_ms"
+        case emptyRetryIntervalMs = "empty_retry_interval_ms"
+        case emptyRetryLimit = "empty_retry_limit"
+    }
+}
+
 public struct MessageTaskGraphPollingSession: Sendable, Equatable {
     public let generation: UInt64
     public let requestID: UUID
@@ -20,11 +36,13 @@ public struct MessageTaskGraphPollingState: Sendable, Equatable {
     public private(set) var emptyGraphRetryAttemptsRemaining: Int
     public private(set) var activeSession: MessageTaskGraphPollingSession?
     private var lastSessionGeneration: UInt64 = 0
+    private var hasRetryBudget: Bool
 
     public init(
-        emptyGraphRetryAttemptsRemaining: Int = Self.emptyGraphRetryLimit
+        emptyGraphRetryAttemptsRemaining: Int? = nil
     ) {
-        self.emptyGraphRetryAttemptsRemaining = max(0, emptyGraphRetryAttemptsRemaining)
+        hasRetryBudget = emptyGraphRetryAttemptsRemaining != nil
+        self.emptyGraphRetryAttemptsRemaining = max(0, emptyGraphRetryAttemptsRemaining ?? Self.emptyGraphRetryLimit)
     }
 
     public mutating func startSession() -> MessageTaskGraphPollingSession {
@@ -68,8 +86,10 @@ public struct MessageTaskGraphPollingState: Sendable, Equatable {
         graph: MessageTaskGraphSnapshot?
     ) -> Bool? {
         guard graph?.nodes.isEmpty != false, expectsTaskGraph else { return nil }
-        emptyGraphRetryAttemptsRemaining = Self.emptyGraphRetryLimit
-        return graph != nil
+        hasRetryBudget = graph != nil
+        emptyGraphRetryAttemptsRemaining = graph?.refreshPolicy.map { Int($0.emptyRetryLimit) }
+            ?? Self.emptyGraphRetryLimit
+        return graph != nil && emptyGraphRetryAttemptsRemaining > 0
     }
 
     /// Records one completed empty-graph retry and returns the new awaiting state.
@@ -78,6 +98,7 @@ public struct MessageTaskGraphPollingState: Sendable, Equatable {
         graph: MessageTaskGraphSnapshot?
     ) -> Bool? {
         guard graph?.nodes.isEmpty == true else { return nil }
+        hasRetryBudget = true
         emptyGraphRetryAttemptsRemaining = max(
             0,
             emptyGraphRetryAttemptsRemaining - 1
@@ -93,6 +114,11 @@ public struct MessageTaskGraphPollingState: Sendable, Equatable {
         graph: MessageTaskGraphSnapshot,
         expectsTaskGraph: Bool
     ) -> Bool {
+        if !hasRetryBudget {
+            hasRetryBudget = true
+            emptyGraphRetryAttemptsRemaining = graph.refreshPolicy.map { Int($0.emptyRetryLimit) }
+                ?? Self.emptyGraphRetryLimit
+        }
         if !graph.nodes.isEmpty {
             emptyGraphRetryAttemptsRemaining = 0
             return false
@@ -107,17 +133,24 @@ public struct MessageTaskGraphPollingState: Sendable, Equatable {
         graph: MessageTaskGraphSnapshot?,
         expectsTaskGraph: Bool
     ) -> Bool {
-        graph?.nodes.contains(where: { $0.task.isActive }) == true
-            || shouldRetryEmptyGraph(
-                expectsTaskGraph: expectsTaskGraph,
-                graph: graph
-            )
+        let active = graph?.refreshPolicy?.hasActiveTasks ?? graph?.nodes.contains { $0.task.isActive } ?? false
+        return active || shouldRetryEmptyGraph(
+            expectsTaskGraph: expectsTaskGraph,
+            graph: graph
+        )
     }
 
     public static func interval(
         isEmptyGraphRetry: Bool,
-        hasActiveRealtimeStream: Bool
+        hasActiveRealtimeStream: Bool,
+        policy: MessageTaskGraphRefreshPolicy? = nil
     ) -> Duration {
+        if let policy {
+            let activeInterval = hasActiveRealtimeStream ? policy.realtimeIntervalMs : policy.fallbackIntervalMs
+            let delay = isEmptyGraphRetry ? policy.emptyRetryIntervalMs : activeInterval
+            if delay > 0 { return .milliseconds(Int(delay)) }
+        }
+        // Earlier v53 hosts and the single-task reply inspector have no graph policy.
         if isEmptyGraphRetry { return .milliseconds(600) }
         return hasActiveRealtimeStream ? .seconds(60) : .seconds(2)
     }

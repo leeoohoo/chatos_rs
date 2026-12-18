@@ -8,8 +8,7 @@ use chatos_ai_runtime::{
     ModelRuntimeConfig,
 };
 use chatos_local_agent_protocol::{
-    LocalAgentRunClaim, LocalConversationAttachmentSpec,
-    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
+    LocalAgentRunClaim, LocalConversationAttachmentSpec, LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -279,7 +278,9 @@ pub(super) fn durable_step_input(
     let response_items = value_array(response, "response_output_items")?;
     let internal_items = checkpoint
         .and_then(|value| value.get("continuation"))
-        .filter(|value| value.get("reason").and_then(Value::as_str) != Some("trusted_plugin_hook_stop_block"))
+        .filter(|value| {
+            value.get("reason").and_then(Value::as_str) != Some("trusted_plugin_hook_stop_block")
+        })
         .and_then(|value| value.get("input_items"))
         .map(array_value)
         .transpose()?

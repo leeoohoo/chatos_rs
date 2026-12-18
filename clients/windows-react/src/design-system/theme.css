@@ -673,6 +673,7 @@ h1 { margin: 0; font-size: 28px; letter-spacing: -.035em; }
 .conversation-error strong { color: inherit; font-size: 16px; }
 .conversation-history { display: block; width: min(820px, 100%); margin: 0 auto; }
 .conversation-history__content { display: grid; gap: 14px; }
+.history-sync { display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 12px; color: var(--secondary); }
 .history-more { justify-self: center; border: 0; padding: 5px 10px; color: var(--accent); background: transparent; font-size: 12px; font-weight: 600; cursor: pointer; }
 .history-more:disabled { color: var(--tertiary); cursor: default; }
 .history-error { margin: 0; color: #ff3b30; text-align: center; font-size: 12px; }

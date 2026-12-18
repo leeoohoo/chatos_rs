@@ -32,6 +32,14 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Setup Rust for Clippy policy tests and formatting
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting in every Rust workspace
+        run: bash scripts/verify-repository.sh rust-fmt
+
       - name: Test source-quality policies
         run: python3 -m unittest discover -s scripts/tests -p "test_code_quality_*.py"
 
@@ -125,6 +133,8 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy
 
       - name: Cache production service builds
         uses: Swatinem/rust-cache@v2
@@ -136,6 +146,56 @@ jobs:
 
       - name: Check every production Rust service
         run: bash scripts/verify-repository.sh rust-build
+
+      - name: Check production Rust unwrap and expect calls outside Tauri
+        run: python3 scripts/check-non-test-unwrap-expect.py --scope portable
+
+  memory-and-relay-contracts:
+    name: Memory and Relay contracts
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: chatos_ci
+          POSTGRES_PASSWORD: ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d chatos_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      MEMORY_ENGINE_DATABASE_URL: postgres://postgres:ci_only@127.0.0.1:5432/chatos_ci
+      CHATOS_REQUIRE_MEMORY_POSTGRES_TESTS: "1"
+      CHATOS_TEST_VALKEY_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target-shared
+            memory_engine/backend -> target
+      - name: Migrate the isolated Memory database
+        run: MEMORY_ENGINE_MIGRATION_DATABASE_URL="$MEMORY_ENGINE_DATABASE_URL" cargo run --locked --manifest-path memory_engine/backend/Cargo.toml --bin migrate
+      - name: Run Memory tests with PostgreSQL
+        shell: bash
+        run: |
+          # The rebuild queue and audit counters are shared by the entire database.
+          set -euo pipefail
+          cargo test --locked --manifest-path memory_engine/backend/Cargo.toml --bin memory_engine -- --test-threads=1 | tee "$RUNNER_TEMP/memory-tests.log"
+          count=$(grep -c '^test repositories::postgres_contract_tests::.* \.\.\. ok$' "$RUNNER_TEMP/memory-tests.log")
+          echo "$count PostgreSQL repository contracts passed" >> "$GITHUB_STEP_SUMMARY"
+          test "$count" -gt 0
+      - name: Run Relay tests with Valkey
+        run: cargo test --locked -p local_connector_service_backend --lib -- --include-ignored
 
   native-platform-contracts:
     name: Native platform (${{ matrix.platform }})
@@ -261,7 +321,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.94.0
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Cache Windows client builds
         uses: Swatinem/rust-cache@v2
@@ -293,14 +353,37 @@ jobs:
             throw "Missing Windows Local Agent Host resource: $sidecar"
           }
 
-      - name: Verify Tauri Rust layer and real Host handshake
+      - name: Check shared Windows AppContainer code and test targets
+        run: cargo check --locked -p chatos_windows_appcontainer --all-targets
+
+      - name: Exercise AppContainer isolation and lease recovery on Windows
+        run: cargo test --locked -p chatos_windows_appcontainer --lib -- --test-threads=1
+
+      - name: Check AppContainer unwrap and expect calls
+        run: cargo clippy --locked -p chatos_windows_appcontainer --lib --no-deps -- -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Check Tauri production unwrap and expect calls
+        run: python scripts/check-non-test-unwrap-expect.py --scope windows
+
+      - name: Check Tauri formatting
+        run: cargo fmt --manifest-path clients/windows-react/src-tauri/Cargo.toml -- --check
+
+      - name: Test the Tauri Rust layer
+        env:
+          RUST_TEST_THREADS: "1"
+        run: cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml
+
+      - name: Verify real Host handshake and offline history
         env:
           CHATOS_LOCAL_AGENT_HOST_TEST_PATH: ${{ github.workspace }}\clients\windows-react\src-tauri\resources\chatos_local_agent_host.exe
           RUST_TEST_THREADS: "1"
         run: |
-          cargo fmt --manifest-path clients/windows-react/src-tauri/Cargo.toml -- --check
-          cargo test --manifest-path clients/windows-react/src-tauri/Cargo.toml
-          cargo test --manifest-path clients/windows-react/src-tauri/Cargo.toml prepared_sidecar_ -- --ignored
+          cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml --lib prepared_sidecar_ -- --ignored |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($results -match 'prepared_sidecar_accepts_account_scoped_business_requests \.\.\. ok$')) {
+            throw "The real Host account and offline history contract did not run"
+          }
 
       - name: Build Windows NSIS installer
         run: npm --prefix clients/windows-react run tauri -- build --bundles nsis

@@ -8,14 +8,8 @@ pub(in crate::agent_conversation) async fn cancel_active_team_run(
     run_id: &str,
     reason: &str,
 ) -> Result<LocalConversationTurnRecord, String> {
-    let load_conversation = || {
-        manager.execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
-    };
+    let load_conversation =
+        || manager.execute(ConversationContext::WithTurns.command(owner_user_id, conversation_id));
     let result = load_conversation().await?;
     let HostResult::Conversation { conversation } = result else {
         return Err("Local Agent Host 返回了错误的团队运行响应。".into());
@@ -133,12 +127,10 @@ pub(super) async fn execute_team_run_retry_intent(
 ) -> Result<TeamRunRetryOutcome, String> {
     let load_state = || async {
         let conversation_result = manager
-            .execute(HostCommand::GetConversationContext(
-                GetConversationCommand {
-                    owner_user_id: intent.owner_user_id.clone(),
-                    conversation_id: intent.conversation_id.clone(),
-                },
-            ))
+            .execute(
+                ConversationContext::WithTurns
+                    .command(&intent.owner_user_id, &intent.conversation_id),
+            )
             .await?;
         let HostResult::Conversation { conversation } = conversation_result else {
             return Err("Local Agent Host 返回了错误的团队运行响应。".to_owned());

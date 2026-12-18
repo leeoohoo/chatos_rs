@@ -15,7 +15,9 @@ use crate::models::structured_payload::{
 use crate::repositories::generation_commits::GenerationCommit;
 
 mod queries;
-pub(crate) use queries::{list_dream_frontier, list_user_preferred, search_relevant, search_timeline_keys};
+pub(crate) use queries::{
+    list_dream_frontier, list_user_preferred, search_relevant, search_timeline_keys,
+};
 
 const FACT_COLLECTIONS: [&str; 8] = [
     "completed",

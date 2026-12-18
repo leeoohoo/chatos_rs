@@ -124,7 +124,9 @@ pub(crate) async fn dispatch_next_agent_team_delivery(
             },
         )
         .await?;
-        agent_conversation_context(&manager, &owner_user_id, &conversation_id).await?
+        ConversationContext::WithTurns
+            .load(&manager, &owner_user_id, &conversation_id)
+            .await?
     };
     let model = selected_agent_model(
         &manager,

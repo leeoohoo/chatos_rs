@@ -90,6 +90,9 @@ pub struct SdkListThreadRecordsRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SdkListCompactTurnsRequest {
+    /// Include visible follow-ups and callbacks for this conversation in the same page.
+    #[serde(default)]
+    pub include_transcript: bool,
     pub tenant_id: String,
     pub conversation_id: Option<String>,
     pub record_type: Option<String>,
@@ -124,6 +127,10 @@ pub struct ThreadRecordsPageResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRecordSlice {
+    /// Some (including an empty list) completes user_record and final_assistant_record.
+    /// None means a compact-only response from a legacy server or caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_extras: Option<Vec<EngineRecord>>,
     pub turn_id: String,
     pub user_record: EngineRecord,
     pub final_assistant_record: Option<EngineRecord>,
@@ -135,6 +142,9 @@ pub struct TurnRecordSlice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactTurnsResponse {
+    /// A scoped transcript can omit unreadable Turns while preserving its cursor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_turn_ids: Vec<String>,
     pub items: Vec<TurnRecordSlice>,
     pub has_more: bool,
     pub next_before: Option<String>,

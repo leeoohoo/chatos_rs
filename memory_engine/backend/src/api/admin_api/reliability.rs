@@ -373,7 +373,9 @@ pub async fn compose_dry_run(
             memory_engine_sdk::ComposeContextError::RecallChanged => {
                 crate::api::context_api::compose_error(error)
             }
-            memory_engine_sdk::ComposeContextError::Other(message) => (StatusCode::BAD_REQUEST, message),
+            memory_engine_sdk::ComposeContextError::Other(message) => {
+                (StatusCode::BAD_REQUEST, message)
+            }
         })?;
     let mut selected = response
         .blocks

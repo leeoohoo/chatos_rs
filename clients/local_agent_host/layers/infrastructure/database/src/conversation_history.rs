@@ -86,10 +86,14 @@ pub(super) async fn get_conversation_history(
     };
     connection.commit().await.db()?;
     Ok(LocalConversationHistoryPage {
+        pending_turn_ids: None,
+        unavailable_turn_ids: Vec::new(),
+        task_graph_turn_ids: None,
         conversation,
         turns,
         messages,
         attachments,
+        visible_replies: None,
         next_before_cursor: next_before_cursor.map(|value| value.to_string()),
     })
 }
@@ -110,10 +114,14 @@ pub(super) async fn get_conversation_turns(
     let attachments = fetch_attachments(&mut connection, conversation_id, turn_ids).await?;
     connection.commit().await.db()?;
     Ok(LocalConversationHistoryPage {
+        pending_turn_ids: None,
+        unavailable_turn_ids: Vec::new(),
+        task_graph_turn_ids: None,
         conversation,
         turns,
         messages,
         attachments,
+        visible_replies: None,
         next_before_cursor: None,
     })
 }
@@ -129,7 +137,7 @@ async fn fetch_messages_for_turns(
     let mut query = QueryBuilder::<Sqlite>::new(
         "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json, \
          metadata_json, created_at_unix_ms FROM local_conversation_messages \
-         WHERE conversation_id = ",
+         INDEXED BY local_conversation_messages_turn WHERE conversation_id = ",
     );
     query.push_bind(conversation_id).push(" AND turn_id IN (");
     {
@@ -188,21 +196,7 @@ async fn fetch_attachments(
     if turn_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT a.attachment_id, a.conversation_id, a.turn_id, a.message_id, a.ordinal, \
-         a.display_name, a.media_type, a.byte_size, a.sha256, a.authorized_local_ref, \
-         a.metadata_json, a.created_at_unix_ms FROM local_conversation_message_attachments a \
-         JOIN local_conversation_messages m ON m.message_id = a.message_id \
-         WHERE a.conversation_id = ",
-    );
-    query.push_bind(conversation_id).push(" AND a.turn_id IN (");
-    {
-        let mut separated = query.separated(", ");
-        for turn_id in turn_ids {
-            separated.push_bind(turn_id);
-        }
-    }
-    query.push(") ORDER BY m.ordinal, a.ordinal");
+    let mut query = attachment_query(conversation_id, turn_ids);
     query
         .build()
         .fetch_all(&mut *connection)
@@ -212,3 +206,27 @@ async fn fetch_attachments(
         .map(decode_attachment)
         .collect()
 }
+
+// Start at the requested Turns, then seek attachments by message. Filtering
+// only on attachment conversation/Turn would scan all attachments in v60.
+fn attachment_query(conversation_id: &str, turn_ids: &[String]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT a.attachment_id, a.conversation_id, a.turn_id, a.message_id, a.ordinal, \
+         a.display_name, a.media_type, a.byte_size, a.sha256, a.authorized_local_ref, \
+         a.metadata_json, a.created_at_unix_ms FROM local_conversation_messages m \
+         INDEXED BY local_conversation_messages_turn \
+         JOIN local_conversation_message_attachments a ON a.message_id = m.message_id \
+           AND a.turn_id = m.turn_id AND a.conversation_id = m.conversation_id \
+         WHERE m.conversation_id = ",
+    );
+    query.push_bind(conversation_id).push(" AND m.turn_id IN (");
+    let mut separated = query.separated(", ");
+    for turn_id in turn_ids {
+        separated.push_bind(turn_id);
+    }
+    query.push(") ORDER BY m.ordinal, a.ordinal");
+    query
+}
+
+#[cfg(test)]
+mod tests;

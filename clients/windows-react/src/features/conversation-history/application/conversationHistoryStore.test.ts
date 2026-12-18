@@ -40,6 +40,49 @@ describe("conversationHistoryStore", () => {
     expect(useConversationHistoryStore.getState().phase).toEqual({ kind: "idle" });
   });
 
+  it("requires explicit preview and accepts only the first recovered transcript cursor", async () => {
+    const preview = { ...fixture, pending_turn_ids: ["turn-1", "turn-1", "foreign"], next_before_cursor: "99" };
+    const cloud = { ...fixture, next_before_cursor: "memory", pending_turn_ids: [], visible_replies: [] };
+    const port = new HistoryPortStub([new Error("offline"), preview, fixture, new Error("offline"), cloud]);
+    const state = useConversationHistoryStore.getState();
+    const read = () => useConversationHistoryStore.getState().phase;
+    await state.load(port, "user-1", "conversation-1", "localPreview");
+    expect(port.requests).toHaveLength(0);
+    await state.load(port, "user-1", "conversation-1");
+    await state.load(port, "user-1", "conversation-1", "localPreview");
+    await state.loadOlder(port);
+    await state.refreshLatest(port, ["turn-1"]);
+    expect(await state.refreshLatest(port)).toBe(false);
+    expect(read()).toMatchObject({
+      kind: "ready", snapshot: { isLocalPreview: true, next_before_cursor: null, pending_turn_ids: ["turn-1"] },
+    });
+    expect(await state.refreshLatest(port)).toBe(true);
+    expect(read()).toMatchObject({
+      kind: "ready", snapshot: { isLocalPreview: false, next_before_cursor: "memory", pending_turn_ids: [],
+        messages: [fixture.messages[0]] },
+    });
+    expect(port.requests.map((r) => r.localTurnIds)).toEqual([undefined, [], ["turn-1"], undefined, undefined]);
+  });
+
+  it("rejects mixed conversations on older pages and late previews across sign-in", async () => {
+    const port = new HistoryPortStub([{ ...fixture, next_before_cursor: "older" },
+      { ...fixture, messages: [{ ...fixture.messages[0]!, conversation_id: "foreign" }] }, new Error("offline")]);
+    const state = useConversationHistoryStore.getState();
+    await state.load(port, "user-1", "conversation-1");
+    await state.loadOlder(port);
+    expect(useConversationHistoryStore.getState().phase).toMatchObject({
+      olderError: "Host 返回了错误的会话历史。", snapshot: { next_before_cursor: "older" },
+    });
+    await state.load(port, "user-1", "conversation-1", "retry");
+    let resolve!: (page: typeof fixture) => void;
+    const pending = state.load({ loadHistory: () => new Promise((done) => { resolve = done; }) },
+      "user-1", "conversation-1", "localPreview");
+    state.reset("user-2");
+    resolve(fixture);
+    await pending;
+    expect(useConversationHistoryStore.getState().phase.kind).toBe("idle");
+  });
+
   it("keeps a failure until an explicit retry", async () => {
     const port = new HistoryPortStub([new Error("offline"), fixture]);
 
@@ -47,7 +90,7 @@ describe("conversationHistoryStore", () => {
     await useConversationHistoryStore.getState().load(port, "user-1", "conversation-1");
     expect(port.requests).toHaveLength(1);
 
-    await useConversationHistoryStore.getState().load(port, "user-1", "conversation-1", true);
+    await useConversationHistoryStore.getState().load(port, "user-1", "conversation-1", "retry");
     expect(port.requests).toHaveLength(2);
     expect(useConversationHistoryStore.getState().phase.kind).toBe("ready");
   });

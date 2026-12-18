@@ -9,6 +9,12 @@ final class ConversationSessionViewModel: ObservableObject {
 
     @Published private(set) var turns: [ConversationTurn]
     @Published private(set) var hasOlder = false
+    @Published private(set) var unavailableTurnCount = 0
+    @Published private(set) var historySource: ConversationHistorySource = .initial
+    @Published private(set) var pendingTurnCount: Int?
+    @Published var isLoadingLocalPreview = false
+    @Published private(set) var initialHistoryReadFailed = false
+    var localPreviewTask: Task<Void, Never>?
     @Published private(set) var unreadNewerCount = 0
     @Published private(set) var isRefreshing = false
     @Published private(set) var isLoadingOlder = false
@@ -80,7 +86,13 @@ final class ConversationSessionViewModel: ObservableObject {
     let realtimeUseCase: ConversationRealtimeUseCase?
     let askUserPromptUseCase: ConversationAskUserPromptUseCase?
     private var olderCursor: String?
-    var requestGeneration: Int64 = 0
+    // History survives session eviction. A recreated view model must issue
+    // newer requests than the ones already accepted by the shared store.
+    private static var historyRequestSequence: Int64 = 0
+    func nextHistoryRequestGeneration() -> Int64 {
+        Self.historyRequestSequence += 1
+        return Self.historyRequestSequence
+    }
     private var inFlightOlderCursor: String?
     var realtimeTask: Task<Void, Never>?
     var liveHistoryTask: Task<Void, Never>?
@@ -101,6 +113,7 @@ final class ConversationSessionViewModel: ObservableObject {
     var viewportMutationState = ConversationViewportMutationState()
     private var taskGraphAvailabilityTasks: [String: Task<Void, Never>] = [:]
     private var taskGraphAvailabilityRevisions: [String: Int64] = [:]
+    private(set) var missingTaskGraphTurnIDs: Set<String> = []
     var taskGraphAvailabilityState = ConversationTaskGraphAvailabilityState()
     var attachmentFileLoadTasks: [UUID: Task<Void, Never>] = [:]
     var pastedImageNormalizationTasks: [UUID: Task<Void, Never>] = [:]
@@ -228,6 +241,7 @@ final class ConversationSessionViewModel: ObservableObject {
     }
 
     deinit {
+        localPreviewTask?.cancel()
         realtimeTask?.cancel()
         liveHistoryTask?.cancel()
         bootstrapTask?.cancel()
@@ -272,6 +286,7 @@ final class ConversationSessionViewModel: ObservableObject {
         guard isActive else { return }
         isActive = false
         activationState.deactivate()
+        cancelLocalPreview()
         realtimeTask?.cancel()
         realtimeTask = nil
         cancelLiveHistoryRefresh()
@@ -349,6 +364,7 @@ final class ConversationSessionViewModel: ObservableObject {
 
     func localAgentRuntimeDidBecomeUnavailable() {
         isLocalAgentRuntimeReady = false
+        cancelLocalPreview()
         bootstrapState.reset()
         runtimeRecoveryState.reset()
         runtimeRecoveryTask?.cancel()
@@ -443,8 +459,7 @@ final class ConversationSessionViewModel: ObservableObject {
         guard activationState.accepts(activation),
               latestRefreshState.beginOrQueue(presentation) else { return }
 
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = nextHistoryRequestGeneration()
         if presentation == .visible {
             isRefreshing = true
             historyError = nil
@@ -466,6 +481,7 @@ final class ConversationSessionViewModel: ObservableObject {
             if let snapshot = resolvedSnapshot {
                 if self.activationState.accepts(activation), self.isLocalAgentRuntimeReady {
                     self.applyHistorySnapshot(snapshot)
+                    if self.initialHistoryReadFailed { self.initialHistoryReadFailed = false }
                     if self.historyError != nil {
                         self.historyError = nil
                     }
@@ -475,6 +491,7 @@ final class ConversationSessionViewModel: ObservableObject {
                 }
             } else if let resolvedError {
                 if self.activationState.accepts(activation), self.isLocalAgentRuntimeReady {
+                    if self.historySource == .initial { self.initialHistoryReadFailed = true }
                     if self.historyError != resolvedError.localizedDescription {
                         self.historyError = resolvedError.localizedDescription
                     }
@@ -530,8 +547,7 @@ final class ConversationSessionViewModel: ObservableObject {
               !isLoadingOlder,
               inFlightOlderCursor != cursor else { return }
 
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = nextHistoryRequestGeneration()
         inFlightOlderCursor = cursor
         isLoadingOlder = true
         historyError = nil
@@ -580,21 +596,25 @@ final class ConversationSessionViewModel: ObservableObject {
         taskGraphAvailability[turn.id] == true
     }
 
+    private func setGraphVisibility(_ visible: Bool, turnID: String) {
+        guard (taskGraphAvailability[turnID] == true) != visible else { return }
+        taskGraphAvailability[turnID] = visible ? true : nil
+        timelineObservationState.invalidate()
+    }
+
+    private func applyGraphAvailability(_ available: Bool, for turn: ConversationTurn) {
+        guard taskGraphAvailabilityRevisions[turn.id] != turn.revision
+                || taskGraphAvailabilityTasks[turn.id] != nil
+                || hasTaskGraph(for: turn) != available else { return }
+        taskGraphAvailabilityRevisions[turn.id] = turn.revision
+        taskGraphAvailabilityState.invalidate(turnID: turn.id)
+        taskGraphAvailabilityTasks.removeValue(forKey: turn.id)?.cancel()
+        setGraphVisibility(available, turnID: turn.id)
+    }
+
     func resolveTaskGraphAvailability(for turn: ConversationTurn) {
-        let isCandidate = turn.isTaskGraphAvailable && turn.messageTaskLookup != nil
-        guard isCandidate, let messageTaskGraphUseCase else {
-            let hadVisibleGraph = taskGraphAvailability[turn.id] != nil
-            guard taskGraphAvailabilityRevisions[turn.id] != turn.revision
-                    || hadVisibleGraph
-                    || taskGraphAvailabilityTasks[turn.id] != nil else { return }
-            taskGraphAvailability.removeValue(forKey: turn.id)
-            taskGraphAvailabilityRevisions[turn.id] = turn.revision
-            taskGraphAvailabilityState.invalidate(turnID: turn.id)
-            taskGraphAvailabilityTasks[turn.id]?.cancel()
-            taskGraphAvailabilityTasks[turn.id] = nil
-            if hadVisibleGraph {
-                timelineObservationState.invalidate()
-            }
+        guard turn.isTaskGraphAvailable, turn.messageTaskLookup != nil, let messageTaskGraphUseCase else {
+            applyGraphAvailability(false, for: turn)
             return
         }
         guard isLocalAgentRuntimeReady else {
@@ -604,6 +624,11 @@ final class ConversationSessionViewModel: ObservableObject {
             taskGraphAvailabilityRevisions[turn.id] = nil
             return
         }
+        // A task can be created without a change to the conversation version.
+        if let available = turn.hasStoredTaskGraph {
+            applyGraphAvailability(available, for: turn)
+            return
+        }
         guard taskGraphAvailabilityRevisions[turn.id] != turn.revision else { return }
 
         taskGraphAvailabilityRevisions[turn.id] = turn.revision
@@ -611,11 +636,8 @@ final class ConversationSessionViewModel: ObservableObject {
             turnID: turn.id,
             revision: turn.revision
         )
-        let hadVisibleGraph = taskGraphAvailability.removeValue(forKey: turn.id) != nil
         taskGraphAvailabilityTasks[turn.id]?.cancel()
-        if hadVisibleGraph {
-            timelineObservationState.invalidate()
-        }
+        setGraphVisibility(false, turnID: turn.id)
         taskGraphAvailabilityTasks[turn.id] = Task { [weak self] in
             do {
                 let graph = try await messageTaskGraphUseCase.loadGraph(
@@ -629,16 +651,7 @@ final class ConversationSessionViewModel: ObservableObject {
                       self.taskGraphAvailabilityState.accepts(token) else {
                     return
                 }
-                if graph.nodes.isEmpty {
-                    if self.taskGraphAvailability.removeValue(forKey: turn.id) != nil {
-                        self.timelineObservationState.invalidate()
-                    }
-                } else {
-                    if self.taskGraphAvailability[turn.id] != true {
-                        self.taskGraphAvailability[turn.id] = true
-                        self.timelineObservationState.invalidate()
-                    }
-                }
+                self.setGraphVisibility(!graph.nodes.isEmpty, turnID: turn.id)
             } catch {
                 guard !Task.isCancelled,
                       let self,
@@ -646,9 +659,7 @@ final class ConversationSessionViewModel: ObservableObject {
                       self.taskGraphAvailabilityState.accepts(token) else {
                     return
                 }
-                if self.taskGraphAvailability.removeValue(forKey: turn.id) != nil {
-                    self.timelineObservationState.invalidate()
-                }
+                self.setGraphVisibility(false, turnID: turn.id)
             }
             guard let self,
                   self.taskGraphAvailabilityState.finish(token) else { return }
@@ -682,6 +693,15 @@ final class ConversationSessionViewModel: ObservableObject {
         }
         preloadTaskGraphAvailability(for: snapshot.turns)
         olderCursor = snapshot.olderCursor
+        if historySource != snapshot.source {
+            historySource = snapshot.source
+            timelineChanged = true
+        }
+        if pendingTurnCount != snapshot.pendingTurnCount { pendingTurnCount = snapshot.pendingTurnCount }
+        if unavailableTurnCount != snapshot.unavailableTurnCount {
+            unavailableTurnCount = snapshot.unavailableTurnCount
+            timelineChanged = true
+        }
         if hasOlder != snapshot.hasOlder {
             hasOlder = snapshot.hasOlder
             timelineChanged = true
@@ -731,7 +751,13 @@ final class ConversationSessionViewModel: ObservableObject {
                 timelineObservationState.invalidate()
             }
         }
+        // Index negative observations once per snapshot. Task events can be
+        // frequent even when the conversation version never changes.
+        missingTaskGraphTurnIDs.removeAll(keepingCapacity: true)
         for turn in turns {
+            if turn.isTaskGraphAvailable, turn.messageTaskLookup != nil, turn.hasStoredTaskGraph == false {
+                missingTaskGraphTurnIDs.insert(turn.id)
+            }
             resolveTaskGraphAvailability(for: turn)
         }
     }

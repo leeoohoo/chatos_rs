@@ -1,7 +1,9 @@
-use chatos_local_agent_domain::task_presentation::{is_active, TaskDependencies};
+use chatos_local_agent_domain::task_presentation::{
+    execution_error, graph_refresh_policy, preferred_node, TaskDependencies,
+};
 use chatos_local_agent_protocol::{
-    LocalAgentRunRecord, LocalMessageTaskGraph, LocalMessageTaskGraphEdge, LocalTaskRecord,
-    LocalTaskWriteLockBlocker,
+    LocalAgentRunRecord, LocalMessageTaskGraph, LocalMessageTaskGraphEdge,
+    LocalTaskGraphRefreshPolicy, LocalTaskRecord, LocalTaskWriteLockBlocker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,7 +39,9 @@ pub struct TaskMutationInput {
 
 #[derive(Debug, Serialize)]
 pub struct MessageTaskGraphProjection {
+    pub preferred_task_id: Option<String>,
     pub has_active_tasks: bool,
+    pub refresh_policy: LocalTaskGraphRefreshPolicy,
     pub root_task_ids: Vec<String>,
     pub nodes: Vec<MessageTaskGraphNodeProjection>,
     pub edges: Vec<LocalMessageTaskGraphEdge>,
@@ -58,22 +62,23 @@ pub struct MessageTaskGraphNodeProjection {
 impl MessageTaskGraphProjection {
     pub fn from_graph(graph: LocalMessageTaskGraph) -> Self {
         let dependencies = TaskDependencies::new(&graph.nodes, &graph.edges);
+        let refresh_policy = graph
+            .refresh_policy
+            .unwrap_or_else(|| graph_refresh_policy(&graph));
         Self {
-            has_active_tasks: graph.nodes.iter().any(|node| is_active(&node.task)),
+            preferred_task_id: preferred_node(&graph).map(|node| node.task.task_id.clone()),
+            has_active_tasks: refresh_policy.has_active_tasks,
+            refresh_policy,
             root_task_ids: graph.root_task_ids,
             nodes: graph
                 .nodes
                 .into_iter()
                 .map(|node| {
-                    let run = node.latest_run.as_ref().filter(|run| {
-                        run.owner_entity_id == node.task.task_id
-                            && super::linked_run_id(&node.task) == Some(run.run_id.as_str())
-                    });
-                    let display_status = dependencies.status(
-                        &node,
-                        run.map(|r| r.status),
-                        run.and_then(|r| r.terminal_outcome.as_ref()),
-                    );
+                    let display_status = node
+                        .presentation
+                        .as_ref()
+                        .map(|value| value.status.clone())
+                        .unwrap_or_else(|| dependencies.presentation(&node).status);
                     MessageTaskGraphNodeProjection {
                         task: node.task,
                         display_status,
@@ -89,6 +94,15 @@ impl MessageTaskGraphProjection {
             source_user_message_id: graph.source_user_message_id,
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskInspectorSnapshot {
+    pub graph: MessageTaskGraphProjection,
+    pub selected_task_id: String,
+    pub detail: Option<TaskInspectorDetail>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,6 +128,7 @@ pub struct TaskInspectorTask {
     pub objective: Option<String>,
     pub result_summary: Option<String>,
     pub process_entries: Vec<RunInspectorProcessEntry>,
+    pub acceptance: chatos_local_agent_protocol::LocalTaskAcceptanceProgress,
     pub last_run_id: Option<String>,
     pub model_config_ref: String,
     pub thinking_level: Option<String>,
@@ -125,6 +140,7 @@ pub struct TaskInspectorTask {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInspectorProcessEntry {
+    pub kind: chatos_local_agent_protocol::LocalTaskProcessKind,
     pub id: String,
     pub heading: Option<String>,
     pub content: String,
@@ -206,7 +222,7 @@ impl RunInspectorRun {
         let report_content = outcome
             .and_then(|value| super::projection::string_field(value, &["report"]))
             .or_else(|| model_output.clone());
-        let error_message = outcome.and_then(super::projection::execution_error);
+        let error_message = outcome.and_then(execution_error).map(str::to_owned);
         let result_summary = model_output;
         let terminal = matches!(
             run.status.to_string().as_str(),

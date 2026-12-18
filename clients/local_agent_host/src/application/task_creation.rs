@@ -127,17 +127,22 @@ impl RequiredTaskPolicy {
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
-                    .any(|snapshot| snapshot.plugin_key == plugin_key && snapshot.component_key == component_key);
+                    .any(|snapshot| {
+                        snapshot.plugin_key == plugin_key && snapshot.component_key == component_key
+                    });
                 if !frozen {
                     return Err(format!(
                         "the Plugin component selected in the composer is not available in the current frozen catalog: {plugin_key}/{component_key}"
                     ));
                 }
-                extend_required_plugin_hints(&mut self.plugin_components, &[TaskPluginHint {
-                    plugin_key,
-                    component_key,
-                    reason: "selected explicitly in Main Chat".to_string(),
-                }]);
+                extend_required_plugin_hints(
+                    &mut self.plugin_components,
+                    &[TaskPluginHint {
+                        plugin_key,
+                        component_key,
+                        reason: "selected explicitly in Main Chat".to_string(),
+                    }],
+                );
                 Ok(())
             }
             Some("requirement_survey") => Ok(()),
@@ -247,10 +252,16 @@ pub(in crate::application) struct CreateTaskItem {
 }
 
 impl CreateTaskItem {
-    pub(super) fn validate_requirement_refs(&self, requirements: &[TaskRequirement]) -> Result<(), String> {
+    pub(super) fn validate_requirement_refs(
+        &self,
+        requirements: &[TaskRequirement],
+    ) -> Result<(), String> {
         let mut seen = HashSet::new();
         for reference in &self.requirement_refs {
-            if !requirements.iter().any(|requirement| requirement.requirement_id == *reference) {
+            if !requirements
+                .iter()
+                .any(|requirement| requirement.requirement_id == *reference)
+            {
                 return Err(format!("unknown requirement_ref: {reference}"));
             }
             if !seen.insert(reference) {

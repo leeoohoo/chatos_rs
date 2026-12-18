@@ -78,7 +78,9 @@ pub(crate) async fn load_agent_conversation_activity(
         .require_session_generation(&owner_user_id, generation)
         .await?;
     let conversation_id = agent_direct_conversation_id(&binding.room_id);
-    let detail = agent_conversation_context(&manager, &owner_user_id, &conversation_id).await?;
+    let detail = ConversationContext::WithTurns
+        .load(&manager, &owner_user_id, &conversation_id)
+        .await?;
     authentication
         .require_session_generation(&owner_user_id, generation)
         .await?;
@@ -133,12 +135,7 @@ pub(crate) async fn load_agent_team_member_activity(
     let conversation_id =
         agent_team_conversation_id(&binding.agent.room_id, &binding.agent.agent_id);
     let host_result = manager
-        .execute_detailed(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.clone(),
-                conversation_id: conversation_id.clone(),
-            },
-        ))
+        .execute_detailed(ConversationContext::WithTurns.command(&owner_user_id, &conversation_id))
         .await;
     authentication
         .require_session_generation(&owner_user_id, generation)
@@ -224,12 +221,9 @@ pub(crate) async fn load_agent_profile_activity(
         }
         let conversation_id = agent_direct_conversation_id(&binding.room_id);
         let result = manager
-            .execute_detailed(HostCommand::GetConversationContext(
-                GetConversationCommand {
-                    owner_user_id: owner_user_id.clone(),
-                    conversation_id: conversation_id.clone(),
-                },
-            ))
+            .execute_detailed(
+                ConversationContext::WithTurns.command(&owner_user_id, &conversation_id),
+            )
             .await;
         let detail = match result {
             Ok(HostResult::Conversation { conversation }) => {

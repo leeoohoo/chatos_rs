@@ -4,10 +4,11 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
+use crate::conversation_history::ConversationContext;
 use authorization::TaskToolAuthorization;
 use chatos_local_agent_protocol::{
-    GetConversationCommand, GetRunCommand, HostCommand, HostResult,
-    LocalConversationResourceBinding, LocalConversationResourceKind,
+    GetRunCommand, HostCommand, HostResult, LocalConversationResourceBinding,
+    LocalConversationResourceKind,
 };
 use filesystem::resolve_contact_root;
 pub(crate) use filesystem::{resolve_execution_directory, resolve_project_root};
@@ -59,22 +60,9 @@ pub(crate) async fn resolve_platform_execution_context(
     let team_executor =
         resolve_team_executor_binding(input, &run.owner_entity_type, conversation_id)?;
     let authorization = TaskToolAuthorization::resolve(input)?;
-    let result = manager
-        .execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
+    let conversation = ConversationContext::Header
+        .load(manager, owner_user_id, conversation_id)
         .await?;
-    let HostResult::Conversation { conversation } = result else {
-        return Err(invalid_context());
-    };
-    if conversation.conversation.owner_user_id != owner_user_id
-        || conversation.conversation.conversation_id != conversation_id
-    {
-        return Err(invalid_context());
-    }
     if let Some(binding) = team_executor.as_ref() {
         let store = app.state::<AgentConversationStore>().inner().clone();
         let owner = owner_user_id.to_owned();

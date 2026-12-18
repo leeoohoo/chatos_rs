@@ -469,7 +469,7 @@ pub(super) async fn advance_run_after_tool(
     Ok(())
 }
 
-fn tool_batch_event_payload(continuation: &Value) -> Value {
+pub(super) fn tool_batch_event_payload(continuation: &Value) -> Value {
     let invocations = continuation
         .get("invocations")
         .and_then(Value::as_array)
@@ -522,7 +522,7 @@ fn tool_batch_event_payload(continuation: &Value) -> Value {
     })
 }
 
-async fn tool_batch_continuation(
+pub(super) async fn tool_batch_continuation(
     connection: &mut SqliteConnection,
     run_id: &str,
     batch_id: &str,

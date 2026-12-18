@@ -157,7 +157,7 @@ pub async fn list_compact_turns(
     Json(req): Json<SdkListCompactTurnsRequest>,
 ) -> Result<Json<CompactTurnsResponse>, (StatusCode, String)> {
     auth.require_tenant(req.tenant_id.as_str())?;
-    let (items, has_more, next_before) = records::list_compact_turn_slices(
+    let page = records::list_compact_turn_slices(
         &state.pool,
         thread_id.as_str(),
         Some(req.tenant_id.as_str()),
@@ -166,15 +166,12 @@ pub async fn list_compact_turns(
         req.record_type.as_deref(),
         req.limit.unwrap_or(2),
         req.before_turn_id.as_deref(),
+        req.include_transcript,
     )
     .await
     .map_err(internal_error)?;
 
-    Ok(Json(CompactTurnsResponse {
-        items,
-        has_more,
-        next_before,
-    }))
+    Ok(Json(page))
 }
 
 pub async fn get_turn_process_records(

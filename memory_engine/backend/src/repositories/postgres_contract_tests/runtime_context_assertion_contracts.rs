@@ -9,14 +9,7 @@ use super::{
 use crate::config::test_app_config as test_config;
 use crate::models::UpsertThreadRequest;
 
-async fn pool() -> Option<crate::db::Db> {
-    let url = std::env::var("MEMORY_ENGINE_DATABASE_URL").ok()?;
-    sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()
-}
+use crate::repositories::postgres_contract_tests::pool;
 
 const KEY_ID: &str = "test-runtime-context-key";
 const ISSUER: &str = "test-runtime";

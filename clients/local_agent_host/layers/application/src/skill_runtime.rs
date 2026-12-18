@@ -10,14 +10,10 @@ use chatos_local_agent_protocol::{
 };
 use std::collections::BTreeSet;
 
-fn complete_disclosed_tool(tool: &serde_json::Value) -> bool {
-    let valid_digest = tool
-        .get("schema_sha256")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|value| {
-            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-    valid_digest
+fn disclosed_tool_digest(tool: &serde_json::Value) -> Option<&str> {
+    let digest = tool.get("schema_sha256")?.as_str()?;
+    let valid = digest.len() == 64
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         && tool
             .get("invocation_mode")
             .and_then(serde_json::Value::as_str)
@@ -33,7 +29,8 @@ fn complete_disclosed_tool(tool: &serde_json::Value) -> bool {
                     .is_some()
                 && tool
                     .get("next_schema_offset")
-                    .is_some_and(serde_json::Value::is_null)))
+                    .is_some_and(serde_json::Value::is_null)));
+    valid.then_some(digest)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

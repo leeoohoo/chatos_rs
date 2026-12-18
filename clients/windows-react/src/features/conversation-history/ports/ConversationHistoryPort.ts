@@ -1,4 +1,4 @@
-import type { ConversationHistorySnapshot } from "../domain/conversationHistory";
+import type { ConversationHistoryPage } from "../../../contracts/conversationRunContract";
 
 export interface ConversationHistoryPort {
   loadHistory(
@@ -6,5 +6,5 @@ export interface ConversationHistoryPort {
     conversationId: string,
     beforeCursor?: string,
     localTurnIds?: string[],
-  ): Promise<ConversationHistorySnapshot>;
+  ): Promise<ConversationHistoryPage>;
 }

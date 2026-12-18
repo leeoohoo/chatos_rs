@@ -1,10 +1,11 @@
 use super::{
     plugin_installer_tool_schemas, PLUGIN_INSTALLER_CONTACT_ID, PLUGIN_INSTALLER_INSTRUCTIONS,
 };
+use crate::conversation_history::ConversationContext;
 use crate::host_lifecycle::HostManager;
 use chatos_local_agent_protocol::{
-    GetCapabilityPolicySnapshotCommand, GetConversationCommand, GetRunCommand, HostCommand,
-    HostResult, LocalAgentToolClaim, LocalConversationResourceKind,
+    GetCapabilityPolicySnapshotCommand, GetRunCommand, HostCommand, HostResult,
+    LocalAgentToolClaim, LocalConversationResourceKind,
 };
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager};
@@ -45,17 +46,9 @@ pub(super) async fn authorize(
     {
         return Err("Plugin 安装 Run 未获授权。".into());
     }
-    let result = host
-        .execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
+    let conversation = ConversationContext::Header
+        .load(&host, owner_user_id, conversation_id)
         .await?;
-    let HostResult::Conversation { conversation } = result else {
-        return Err("Plugin 安装会话无效。".into());
-    };
     if !conversation
         .conversation
         .resource

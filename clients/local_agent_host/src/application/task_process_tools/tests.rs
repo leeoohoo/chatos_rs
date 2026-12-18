@@ -17,7 +17,9 @@ fn definitions_preserve_tool_names_and_expose_structured_acceptance() {
         tools[2]["parameters"]["properties"]["acceptance_checks"]["maxItems"],
         50
     );
-    assert!(tools[2]["parameters"]["properties"]["final_response"].get("maxLength").is_none());
+    assert!(tools[2]["parameters"]["properties"]["final_response"]
+        .get("maxLength")
+        .is_none());
     assert_eq!(
         tools[2]["parameters"]["properties"]["verification_report"]["properties"]["checks"]
             ["maxItems"],
@@ -303,16 +305,18 @@ async fn a_legacy_inferred_git_gate_does_not_block_source_only_acceptance() {
     assert_eq!(output["result_status"], "succeeded");
 }
 
-
-
 #[tokio::test]
 async fn truncated_git_history_does_not_override_the_agent_outcome() {
     let runtime = runtime_with_input("task_execution", "task", git_evidence_input()).await;
     persist_successful_evidence_tools(
         &runtime,
-        vec![("project_git_snapshot", json!({}),
-            json!({"is_repository":true,"truncated":true,"changes":[]}) )],
-    ).await;
+        vec![(
+            "project_git_snapshot",
+            json!({}),
+            json!({"is_repository":true,"truncated":true,"changes":[]}),
+        )],
+    )
+    .await;
     let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
     let LocalAgentToolOutcome::Succeeded { output } = executor
         .execute_tool(&invocation(
@@ -423,7 +427,6 @@ async fn planning_task_can_report_an_accepted_proposal_without_publishing_it() {
     };
     assert_eq!(output["reported"], true);
 }
-
 
 #[tokio::test]
 async fn outcome_executor_records_findings_and_preserves_the_full_response() {
@@ -585,7 +588,6 @@ async fn blocked_result_and_criterion_are_preserved_for_the_host_gate() {
         "legacy alias must preserve the blocked result"
     );
 }
-
 
 #[tokio::test]
 async fn planning_task_can_report_a_concrete_external_user_action() {

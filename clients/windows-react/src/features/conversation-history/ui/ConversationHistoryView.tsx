@@ -18,6 +18,8 @@ import {
 } from "../../conversation-composer/ui/ConversationComposer";
 import { useConversationComposerStore } from "../../conversation-composer/application/conversationComposerStore";
 import type { ConversationComposerPort } from "../../conversation-composer/ports/ConversationComposerPort";
+import { useConversationRealtimeStore } from "../../conversation-realtime/application/conversationRealtimeStore";
+import type { ConversationRunActivity } from "../../conversation-realtime/domain/conversationRealtime";
 import { ConversationRealtimeObserver } from "../../conversation-realtime/ui/ConversationRealtimeObserver";
 import type { ConversationRealtimePort } from "../../conversation-realtime/ports/ConversationRealtimePort";
 import type { ConversationRuntimeSettingsPort } from "../../conversation-runtime-settings/ports/ConversationRuntimeSettingsPort";
@@ -28,6 +30,7 @@ import { SafeMarkdownPreview } from "../../notepad/ui/SafeMarkdownPreview";
 import { useConversationHistoryStore } from "../application/conversationHistoryStore";
 import type { ConversationHistorySnapshot } from "../domain/conversationHistory";
 import type { ConversationHistoryPort } from "../ports/ConversationHistoryPort";
+import { useHistoryPreviewRecovery } from "./useHistoryPreviewRecovery";
 import { useConversationTimelineViewport } from "./conversationTimelineViewport";
 
 const EMPTY_TIMELINE_MESSAGES: ConversationHistorySnapshot["messages"] = [];
@@ -59,12 +62,18 @@ export function ConversationHistoryView({
   askUserPort: AskUserPort;
   agentBound?: boolean;
 }) {
-  const phase = useConversationHistoryStore((state) => state.phase);
+  const phase = useConversationHistoryStore((state) =>
+    state.ownerUserId === ownerUserId && state.conversationId === conversationId ? state.phase : null);
   const load = useConversationHistoryStore((state) => state.load);
   const loadOlder = useConversationHistoryStore((state) => state.loadOlder);
   const refreshLatest = useConversationHistoryStore((state) => state.refreshLatest);
   const resetComposer = useConversationComposerStore((state) => state.reset);
   const resetInspector = useRunInspectorStore((state) => state.reset);
+  const realtime = useConversationRealtimeStore((state) => state.routesRuns
+    && state.ownerUserId === ownerUserId && state.conversationId === conversationId);
+  const onRuns = useCallback((activity: ConversationRunActivity) => {
+    useRunInspectorStore.getState().invalidateRuns(ownerUserId, conversationId, activity);
+  }, [ownerUserId, conversationId]);
   const askUserOwner = useAskUserStore((state) => state.ownerUserId);
   const askUserConversation = useAskUserStore((state) => state.conversationId);
   const askUserPrompts = useAskUserStore((state) => state.prompts);
@@ -73,10 +82,10 @@ export function ConversationHistoryView({
   const activateAskUser = useAskUserStore((state) => state.activate);
   const refreshAskUser = useAskUserStore((state) => state.refresh);
   const timelineViewport = useConversationTimelineViewport({
-    active: phase.kind === "ready",
+    active: phase?.kind === "ready",
     conversationKey: `${ownerUserId}:${conversationId}`,
-    isLoadingOlder: phase.kind === "ready" && phase.isLoadingOlder,
-    messages: phase.kind === "ready" ? phase.snapshot.messages : EMPTY_TIMELINE_MESSAGES,
+    isLoadingOlder: phase?.kind === "ready" && phase.isLoadingOlder,
+    messages: phase?.kind === "ready" ? phase.snapshot.messages : EMPTY_TIMELINE_MESSAGES,
     onLoadOlder: () => loadOlder(port),
   });
 
@@ -86,8 +95,9 @@ export function ConversationHistoryView({
 
   useEffect(() => {
     resetComposer(ownerUserId, conversationId, attachmentPort);
-    resetInspector(ownerUserId);
-  }, [attachmentPort, conversationId, ownerUserId, resetComposer, resetInspector]);
+  }, [attachmentPort, conversationId, ownerUserId, resetComposer]);
+
+  useEffect(() => () => resetInspector(), [ownerUserId, conversationId, resetInspector]);
 
   useEffect(() => {
     void activateAskUser(askUserPort, ownerUserId, conversationId);
@@ -105,7 +115,7 @@ export function ConversationHistoryView({
       const [applied] = await Promise.all([
         localTurnIds === null && !refreshTranscript
           ? true : refreshLatest(port, localTurnIds ?? undefined, refreshTranscript),
-        useRunInspectorStore.getState().refresh(runInspectorPort),
+        localTurnIds === undefined ? useRunInspectorStore.getState().refresh(runInspectorPort) : undefined,
         refreshAskUser(askUserPort),
       ]);
       if (localTurnIds !== undefined && !applied) {
@@ -115,7 +125,12 @@ export function ConversationHistoryView({
     [askUserPort, port, refreshAskUser, refreshLatest, runInspectorPort],
   );
 
-  if (phase.kind === "idle" || phase.kind === "loading") {
+  const preview = phase?.kind === "ready" && phase.snapshot.isLocalPreview;
+  useHistoryPreviewRecovery(preview, ownerUserId, conversationId, port);
+
+  if (!phase || phase.kind === "idle" || phase.kind === "loading"
+    || (phase.kind === "ready" && (phase.snapshot.conversation.owner_user_id !== ownerUserId
+      || phase.snapshot.conversation.conversation_id !== conversationId))) {
     return <div className="conversation-loading"><span className="spinner" /><span>正在加载会话记录…</span></div>;
   }
   if (phase.kind === "failed") {
@@ -123,17 +138,30 @@ export function ConversationHistoryView({
       <div className="conversation-error">
         <strong>会话记录加载失败</strong>
         <span>{phase.message}</span>
-        <button className="primary-button" type="button" onClick={() => void load(port, ownerUserId, conversationId, true)}>重试</button>
+        <button className="primary-button" type="button" onClick={() => void load(port, ownerUserId, conversationId, "retry")}>重试</button>
+        <button className="history-more" type="button" onClick={() => void load(port, ownerUserId, conversationId, "localPreview")}>查看本地记录</button>
       </div>
     );
   }
 
+  const pending = phase.snapshot.pending_turn_ids?.length ?? 0;
   const scopedPrompts = askUserOwner === ownerUserId && askUserConversation === conversationId
     ? askUserPrompts
     : [];
   const lastMessageByTurn = new Map<string, string>();
-  for (const message of phase.snapshot.messages) lastMessageByTurn.set(message.turn_id, message.message_id);
-  const loadedTurnIds = new Set(phase.snapshot.turns.map((turn) => turn.turn_id));
+  const taskTurns = new Set<string>();
+  for (const message of phase.snapshot.messages) {
+    lastMessageByTurn.set(message.turn_id, message.message_id);
+    if (message.expectsTaskGraph) taskTurns.add(message.turn_id);
+  }
+  const turns = new Map(phase.snapshot.turns.map((turn) => [turn.turn_id, turn]));
+  const loadedTurnIds = new Set(turns.keys());
+  const attachmentsByMessage = new Map<string, PersistedAttachment[]>();
+  for (const attachment of phase.snapshot.attachments) {
+    const items = attachmentsByMessage.get(attachment.message_id) ?? [];
+    items.push(attachment);
+    attachmentsByMessage.set(attachment.message_id, items);
+  }
   const unattached = unattachedPendingPrompts(scopedPrompts, loadedTurnIds);
   return (
     <section className="conversation-screen">
@@ -143,12 +171,21 @@ export function ConversationHistoryView({
         conversationVersion={phase.snapshot.conversation.version}
         port={realtimePort}
         onAffected={reconcile}
+        onRuns={onRuns}
       />
       {title?.trim() ? (
         <header className="conversation-title-bar">
           <h1>{title}</h1>
         </header>
       ) : null}
+      {(preview || pending > 0) && (
+        <div className="history-sync" role="status">
+          {preview && <span>仅显示本机最近记录</span>}
+          {pending > 0 && <span>有 {pending} 轮待同步</span>}
+          <button className="history-more" type="button" disabled={phase.isRefreshing || phase.isLoadingOlder}
+            onClick={() => void refreshLatest(port)}>{phase.isRefreshing ? "正在同步…" : "重新同步"}</button>
+        </div>
+      )}
       <div className="conversation-timeline">
         <div
           aria-label="会话记录"
@@ -164,6 +201,9 @@ export function ConversationHistoryView({
             )}
             {phase.olderError && <p className="history-error">{phase.olderError}</p>}
             {phase.refreshError && <p className="history-error">{phase.refreshError}</p>}
+            {!!phase.snapshot.unavailable_turn_ids?.length && (
+              <p className="history-error" role="status">有 {phase.snapshot.unavailable_turn_ids.length} 轮对话未能完整加载。</p>
+            )}
             <div className="message-list">
               {phase.snapshot.messages.map((message) => (
                 <ConversationMessage
@@ -182,14 +222,16 @@ export function ConversationHistoryView({
                 >
                   <MessageAttachments
                     attachmentPort={attachmentPort}
-                    attachments={phase.snapshot.attachments.filter(
-                      (attachment) => attachment.message_id === message.message_id,
-                    )}
+                    attachments={attachmentsByMessage.get(message.sourceMessageId ?? message.message_id) ?? []}
                     conversationId={conversationId}
                     ownerUserId={ownerUserId}
                   />
-                  {message.role === "user" && (
+                  {message.role === "user" && turns.get(message.turn_id)?.user_message_id === message.message_id && (
                     <RunInspectorLauncher
+                      realtime={realtime}
+                      expectsGraph={taskTurns.has(message.turn_id)}
+                      revision={turns.get(message.turn_id)?.probeRevision}
+                      hasStoredTaskGraph={turns.get(message.turn_id)?.hasStoredTaskGraph}
                       lookup={{
                         ownerUserId,
                         conversationId,
@@ -210,7 +252,9 @@ export function ConversationHistoryView({
             )}
             {askUserLoading && <span className="ask-user-loading"><span className="mini-spinner" />正在检查交互请求…</span>}
             {askUserError && <p className="history-error">交互请求刷新失败：{askUserError}</p>}
-            {phase.snapshot.messages.length === 0 && <p className="conversation-empty">还没有消息</p>}
+            {phase.snapshot.messages.length === 0 && !phase.snapshot.unavailable_turn_ids?.length && <p className="conversation-empty">
+              {preview ? "本机暂无历史记录，重连后可查看云端记录。" : "还没有消息"}
+            </p>}
           </div>
         </div>
         {timelineViewport.unreadNewerCount > 0 ? (
@@ -235,7 +279,7 @@ export function ConversationHistoryView({
         showRuntimeControls={!agentBound}
         onAccepted={reconcile}
       />
-      <RunInspectorSheet port={runInspectorPort} />
+      <RunInspectorSheet port={runInspectorPort} realtime={realtime} />
     </section>
   );
 }

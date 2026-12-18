@@ -41,6 +41,8 @@ pub struct CountThreadRecordsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct CompactTurnsQuery {
+    #[serde(default)]
+    pub include_transcript: bool,
     pub tenant_id: Option<String>,
     pub source_id: Option<String>,
     pub conversation_id: Option<String>,

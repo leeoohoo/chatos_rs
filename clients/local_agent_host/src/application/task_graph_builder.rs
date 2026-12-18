@@ -34,10 +34,8 @@ pub(in crate::application::task_tools) fn create_single_graph(
         .map(|requirement| requirement.requirement_id.clone())
         .collect::<Vec<_>>();
     let requires_execution = args.requires_execution();
-    let enabled_builtin_kinds = validated_builtin_kinds(
-        requires_execution,
-        args.enabled_builtin_kinds,
-    )?;
+    let enabled_builtin_kinds =
+        validated_builtin_kinds(requires_execution, args.enabled_builtin_kinds)?;
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
     let acceptance_criteria = args.acceptance_criteria;
@@ -196,10 +194,8 @@ pub(in crate::application::task_tools) fn create_batch_graph(
             .filter(|reference| !item.requirement_refs.contains(reference))
             .cloned()
             .collect::<Vec<_>>();
-        let enabled_builtin_kinds = validated_builtin_kinds(
-            item.requires_execution,
-            item.enabled_builtin_kinds,
-        )?;
+        let enabled_builtin_kinds =
+            validated_builtin_kinds(item.requires_execution, item.enabled_builtin_kinds)?;
         let external_mcp_config_ids = validate_external_mcp_ids(&item.external_mcp_config_ids)?;
         validate_plugin_hints(&item.plugin_hints)?;
         let input_payload = attach_dependency_context_payload(

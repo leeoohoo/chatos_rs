@@ -28,6 +28,76 @@ extension ConversationSessionViewModelTests {
         XCTAssertEqual(viewModel.taskGraphAvailabilityCacheEntryCount, 0)
     }
 
+    func testPageGraphAvailabilityChangesWithoutRevisionOrGraphReads() async throws {
+        var turn = ConversationRemoteServiceStub.turn(revision: 1)
+        turn.messageTaskLookup = MessageTaskLookup(
+            sessionID: turn.sessionID, turnID: turn.id, sourceUserMessageID: turn.userMessage.id
+        )
+        turn.hasStoredTaskGraph = false
+        let service = DelayedMessageTaskGraphServiceStub()
+        let model = ConversationSessionViewModel(
+            sessionID: turn.sessionID, initialTurns: [turn], historyStore: ConversationHistoryStore(),
+            messageTaskGraphService: service
+        )
+        try await waitUntil { model.taskGraphAvailabilityCacheEntryCount == 1 }
+        XCTAssertFalse(model.hasTaskGraph(for: turn))
+        turn.hasStoredTaskGraph = true
+        model.resolveTaskGraphAvailability(for: turn)
+        XCTAssertTrue(model.hasTaskGraph(for: turn))
+        turn.isTaskGraphAvailable = false
+        model.resolveTaskGraphAvailability(for: turn)
+        XCTAssertFalse(model.hasTaskGraph(for: turn))
+        let count = await service.requestCount()
+        XCTAssertEqual(count, 0)
+    }
+
+    func testTaskActivityRechecksOnlyTheMissingTurnAtTheSameRevision() async throws {
+        let history = TaskAvailabilityHistoryStub()
+        let realtime = ConversationRealtimeServiceStub()
+        let service = DelayedMessageTaskGraphServiceStub()
+        let model = ConversationSessionViewModel(
+            sessionID: "session-1", initialTurns: [], historyStore: ConversationHistoryStore(),
+            remoteService: history, realtimeService: realtime, messageTaskGraphService: service
+        )
+        model.activate()
+        defer { model.deactivate() }
+        try await waitUntil {
+            let subscribed = await realtime.hasSubscriber(sessionID: "session-1")
+            return subscribed && model.turns.first?.hasStoredTaskGraph == false
+        }
+        let turn = try XCTUnwrap(model.turns.first)
+        XCTAssertFalse(model.hasTaskGraph(for: turn))
+        var signal = Self.reconcileSignal(id: "task-activity")
+        signal.kind = .updated
+        signal.taskGraphTurnIDs = ["turn-1", "not-loaded"]
+        await realtime.yield(signal)
+        try await waitUntil { model.hasTaskGraph(for: turn) }
+        XCTAssertEqual(model.turns.first?.revision, turn.revision)
+        let targets = await history.targets
+        let probes = await service.requestCount()
+        XCTAssertEqual(targets, [["turn-1"]])
+        XCTAssertEqual(probes, 0)
+    }
+
+    func testPageGraphAvailabilitySupersedesEarlierLookup() async throws {
+        var turn = ConversationRemoteServiceStub.turn(revision: 1)
+        turn.messageTaskLookup = MessageTaskLookup(
+            sessionID: turn.sessionID, turnID: turn.id, sourceUserMessageID: turn.userMessage.id
+        )
+        let service = DelayedMessageTaskGraphServiceStub()
+        let model = ConversationSessionViewModel(
+            sessionID: turn.sessionID, initialTurns: [turn], historyStore: ConversationHistoryStore(),
+            messageTaskGraphService: service
+        )
+        try await waitUntil { await service.requestCount() == 1 }
+        turn.hasStoredTaskGraph = false
+        model.resolveTaskGraphAvailability(for: turn)
+        XCTAssertTrue(model.taskGraphAvailabilityState.activeTokens.isEmpty)
+        await service.resumeNextRequest()
+        await Task.yield()
+        XCTAssertFalse(model.hasTaskGraph(for: turn))
+    }
+
     func testRuntimeUnavailableRejectsLateTaskGraphAvailabilityAndReadyRetries() async throws {
         var turn = ConversationRemoteServiceStub.turn(revision: 1)
         turn.messageTaskLookup = MessageTaskLookup(
@@ -377,4 +447,23 @@ extension ConversationSessionViewModelTests {
         try await waitUntil { !viewModel.isSubmitting(promptID: prompt.id) }
         XCTAssertEqual(viewModel.askUserPrompts.first?.status, .ok)
     }
+}
+
+private actor TaskAvailabilityHistoryStub: ConversationRemoteServicing {
+    private(set) var targets: [[String]] = []
+
+    func fetchHistory(_ query: ConversationHistoryQuery) async -> HistoryPage {
+        if let ids = query.localTurnIDs { targets.append(ids) }
+        var turn = ConversationRemoteServiceStub.turn(revision: 1)
+        turn.messageTaskLookup = MessageTaskLookup(
+            sessionID: turn.sessionID, turnID: turn.id, sourceUserMessageID: turn.userMessage.id
+        )
+        turn.hasStoredTaskGraph = query.localTurnIDs != nil
+        return HistoryPage(
+            turns: [turn], olderCursor: nil, hasOlder: false,
+            snapshotRevision: 1, requestGeneration: query.requestGeneration
+        )
+    }
+
+    func issueWebSocketTicket() async -> String { "ticket" }
 }

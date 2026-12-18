@@ -75,24 +75,7 @@ extension AppModel {
     }
 
     func registerCreatedProject(_ project: WorkspaceProject) {
-        if let index = workspaceProjects.firstIndex(where: { $0.id == project.id }) {
-            workspaceProjects[index] = project
-        } else {
-            workspaceProjects.append(project)
-        }
-        let resource = ResourceItem(
-            id: project.id,
-            title: project.name,
-            subtitle: project.displayRootPath ?? project.rootPath,
-            conversationID: project.latestConversationID,
-            contactName: defaultProjectContact?.name
-        )
-        if let index = projects.firstIndex(where: { $0.id == project.id }) {
-            projects[index] = resource
-        } else {
-            projects.append(resource)
-            projects.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        }
+        directory.register(project, contactName: defaultProjectContact?.name)
         projectTab = .directory
         selection = .project(project.id)
         refreshWorkspace()
@@ -111,18 +94,7 @@ extension AppModel {
               owner == authenticatedUserID,
               accountGeneration == workspaceAccountGeneration else { return }
 
-        // A workspace refresh may already be in flight. Invalidate it so an
-        // older response cannot resurrect the project after deletion.
-        workspaceLoad.stop()
-        isWorkspaceLoading = false
-
-        let conversationIDs = Set(
-            workspaceProjects
-                .filter { $0.id == id }
-                .compactMap(\.latestConversationID)
-        )
-        workspaceProjects.removeAll { $0.id == id }
-        projects.removeAll { $0.id == id }
+        let conversationIDs = directory.removeProject(id)
         cancelProjectConversationPreparation(projectID: id, ownerUserID: owner)
         petPreferences.setFavorite(false, projectID: id)
         for conversationID in conversationIDs {
@@ -140,11 +112,11 @@ extension AppModel {
     func projectConversationPreparationPhase(
         projectID: String
     ) -> ProjectConversationPreparationPhase {
-        projectConversationPreparationState.phase(for: projectID)
+        conversations.preparation.phase(for: projectID)
     }
 
     func retryProjectConversationPreparation(projectID: String) {
-        projectConversationPreparationState.clearFailure(projectID: projectID)
+        conversations.preparation.clearFailure(projectID: projectID)
         prepareProjectConversationIfNeeded(projectID: projectID, force: true)
     }
 
@@ -253,10 +225,10 @@ extension AppModel {
 
     func prepareProjectConversationIfNeeded(projectID: String, force: Bool = false) {
         guard let ownerUserID = authenticatedUserID,
-              localAgentWorkspaceOwnerUserID == ownerUserID else { return }
-        guard !projectConversationPreparationState.isPreparing(projectID: projectID) else { return }
+              hostLifecycle.workspaceOwnerUserID == ownerUserID else { return }
+        guard !conversations.preparation.isPreparing(projectID: projectID) else { return }
         if !force,
-           case .failed = projectConversationPreparationState.phase(for: projectID) {
+           case .failed = conversations.preparation.phase(for: projectID) {
             return
         }
         guard let project = workspaceProject(id: projectID),
@@ -264,7 +236,7 @@ extension AppModel {
               let prepareProjectConversationUseCase else { return }
 
         let accountGeneration = workspaceAccountGeneration
-        let token = projectConversationPreparationState.begin(
+        let token = conversations.preparation.begin(
             projectID: projectID,
             ownerUserID: ownerUserID,
             accountGeneration: accountGeneration
@@ -290,7 +262,7 @@ extension AppModel {
             guard let self,
                   self.authenticatedUserID == ownerUserID,
                   self.workspaceProject(id: projectID) != nil,
-                  self.projectConversationPreparationState.accepts(
+                  self.conversations.preparation.accepts(
                       token,
                       ownerUserID: self.authenticatedUserID,
                       accountGeneration: self.workspaceAccountGeneration
@@ -304,10 +276,10 @@ extension AppModel {
                         contactName: contact.name
                     )
                 }
-                guard self.projectConversationPreparationState.finish(token) else { return }
+                guard self.conversations.preparation.finish(token) else { return }
             case let .failure(error):
                 let errorMessage = error is CancellationError ? nil : error.localizedDescription
-                guard self.projectConversationPreparationState.finish(
+                guard self.conversations.preparation.finish(
                     token,
                     errorMessage: errorMessage
                 ) else { return }
@@ -325,7 +297,7 @@ extension AppModel {
                 projectID: projectID
             )
         }
-        projectConversationPreparationState.cancel(projectID: projectID)
+        conversations.preparation.cancel(projectID: projectID)
         conversations.cancelPreparation(projectID: projectID)
     }
 
@@ -350,7 +322,7 @@ extension AppModel {
         )
         let acceptsPreparation: Bool
         if let preparationToken {
-            acceptsPreparation = projectConversationPreparationState.accepts(
+            acceptsPreparation = conversations.preparation.accepts(
                 preparationToken,
                 ownerUserID: authenticatedUserID,
                 accountGeneration: workspaceAccountGeneration
@@ -376,20 +348,8 @@ extension AppModel {
         projectID: String,
         contactName: String
     ) {
-        if let index = workspaceProjects.firstIndex(where: { $0.id == projectID }) {
-            workspaceProjects[index].latestConversationID = conversationID
-        }
-        if let index = projects.firstIndex(where: { $0.id == projectID }) {
-            let existing = projects[index]
-            projects[index] = ResourceItem(
-                id: existing.id,
-                title: existing.title,
-                subtitle: existing.subtitle,
-                conversationID: conversationID,
-                contactName: contactName
-            )
-        }
-        projectConversationPreparationState.clearFailure(projectID: projectID)
+        directory.attach(conversationID, projectID: projectID, contactName: contactName)
+        conversations.preparation.clearFailure(projectID: projectID)
         if selection == .project(projectID) {
             let conversation = conversation(for: conversationID)
             conversation.activate()

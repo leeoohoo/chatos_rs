@@ -494,19 +494,19 @@ fn summary_task(task_id: &str, title: &str) -> LocalTaskSpec {
     }
 }
 
-#[path = "task_conversation_writeback_tests/progress.rs"]
-mod progress;
 #[path = "task_conversation_writeback_tests/delivery.rs"]
 mod delivery;
+#[path = "task_conversation_writeback_tests/diagnostics.rs"]
+mod diagnostics;
+#[path = "task_conversation_writeback_tests/graph_delivery.rs"]
+mod graph_delivery;
+#[path = "task_conversation_writeback_tests/handoff.rs"]
+mod handoff;
+#[path = "task_conversation_writeback_tests/partial_results.rs"]
+mod partial_results;
+#[path = "task_conversation_writeback_tests/progress.rs"]
+mod progress;
 #[path = "task_conversation_writeback_tests/recovery.rs"]
 mod recovery;
 #[path = "task_conversation_writeback_tests/supersession.rs"]
 mod supersession;
-#[path = "task_conversation_writeback_tests/diagnostics.rs"]
-mod diagnostics;
-#[path = "task_conversation_writeback_tests/handoff.rs"]
-mod handoff;
-#[path = "task_conversation_writeback_tests/graph_delivery.rs"]
-mod graph_delivery;
-#[path = "task_conversation_writeback_tests/partial_results.rs"]
-mod partial_results;

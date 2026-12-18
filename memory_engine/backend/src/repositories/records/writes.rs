@@ -7,13 +7,13 @@ use sqlx::types::Json;
 
 use crate::config::AppConfig;
 use crate::db::Db;
+use crate::models::record_summary_policy::classify_record;
 use crate::models::{
     BatchSyncRecordsRequest, EngineRecord, UpsertRecordInput, UpsertSubjectRequest,
     UpsertThreadRequest,
 };
 use crate::repositories::postgres::{decode, json, timestamp};
 use crate::repositories::{subject_memory_scopes, subjects, threads};
-use crate::models::record_summary_policy::classify_record;
 
 use super::common::{
     estimate_pending_record_tokens, estimate_record_summary_tokens, summary_status_is_pending,
@@ -120,11 +120,7 @@ pub(crate) async fn reconcile_server_summary_policy(db: &Db) -> Result<(), Strin
 
     for (tenant_id, source_id, thread_id, partition) in &affected_partitions {
         crate::repositories::thread_partitions::lock_or_create(
-            &mut tx,
-            tenant_id,
-            source_id,
-            thread_id,
-            partition,
+            &mut tx, tenant_id, source_id, thread_id, partition,
         )
         .await?;
         let pending_rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
@@ -166,24 +162,12 @@ pub(crate) async fn reconcile_server_summary_policy(db: &Db) -> Result<(), Strin
 
     for (tenant_id, source_id, thread_id, partition) in &terminal_partitions {
         if let Some(version) = crate::repositories::thread_partitions::apply_ingest_delta(
-            &mut tx,
-            tenant_id,
-            source_id,
-            thread_id,
-            partition,
-            0,
-            0,
-            true,
+            &mut tx, tenant_id, source_id, thread_id, partition, 0, 0, true,
         )
         .await?
         {
             crate::repositories::derived_events::enqueue_thread_summary_request(
-                &mut tx,
-                tenant_id,
-                source_id,
-                thread_id,
-                partition,
-                version,
+                &mut tx, tenant_id, source_id, thread_id, partition, version,
             )
             .await?;
         }
@@ -647,5 +631,4 @@ mod project_identity_tests {
         })))
         .is_err());
     }
-
 }

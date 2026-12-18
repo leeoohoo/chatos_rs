@@ -20,13 +20,12 @@ extension AppModel {
     func applyAuthenticationPhase(_ phase: AuthenticationViewModel.Phase) {
         switch phase {
         case let .authenticated(session):
-            workspaceAccountGeneration += 1
             cancelAccountScopedBackgroundTasks()
             if let previous = authenticatedUserID, previous != session.user.id {
                 stopLocalAgentHost()
                 clearAccountResources()
             }
-            resources.bind(.init(ownerUserID: session.user.id, generation: workspaceAccountGeneration))
+            resources.bindOwner(session.user.id)
             hostLifecycle.bind(ownerUserID: session.user.id, accountGeneration: workspaceAccountGeneration)
             restartTemporaryFileMaintenance(ownerUserID: session.user.id)
             // Authentication and Local Connector pairing can be restored in either order.
@@ -44,9 +43,8 @@ extension AppModel {
             )
             refreshPluginApplications()
         case .signedOut:
-            workspaceAccountGeneration += 1
             cancelAccountScopedBackgroundTasks()
-            resources.bind(nil)
+            resources.bindOwner(nil)
             restartTemporaryFileMaintenance()
             stopLocalAgentHost()
             localConnectorControl.resetForSignedOut()
@@ -58,17 +56,10 @@ extension AppModel {
     }
 
     private func clearAccountResources() {
-        contacts = []
-        projects = []
-        workspaceProjects = []
-        workspaceContacts = []
-        workspaceConversations = []
         terminalWorkspace.closeAllTerminals()
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
         agentWorkspaceViewModels.removeAll()
         conversations.deactivateAll()
-        projectConversation = nil
-        contactConversation = nil
     }
 
     func restartTemporaryFileMaintenance(ownerUserID: String? = nil) {
@@ -91,22 +82,14 @@ extension AppModel {
 
     private func startLocalAgentHost(ownerUserID: String) {
         guard let generation = hostLifecycle.beginLaunch(ownerUserID: ownerUserID) else { return }
-        localAgentRuntimeState.beginLaunch(
-            ownerUserID: ownerUserID,
-            generation: generation
-        )
-        localAgentWorkspaceOwnerUserID = nil
-        localAgentHostError = nil
-        workspaceError = nil
+        directory.clearError()
         conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeUnavailable()
         }
         guard let localAgentHost else {
-            localAgentHostError = localized("任务组件缺失，请重新安装应用。", english: "The Task component is missing. Please reinstall the app.")
-            localAgentRuntimeState.becomeDegraded(
-                ownerUserID: ownerUserID,
-                generation: generation,
-                errorMessage: localAgentHostError ?? "Local Agent Host is unavailable."
+            hostLifecycle.fail(
+                localized("任务组件缺失，请重新安装应用。", english: "The Task component is missing. Please reinstall the app."),
+                ownerUserID: ownerUserID, generation: generation
             )
             return
         }
@@ -135,27 +118,9 @@ extension AppModel {
                         !Task.isCancelled && self?.hostLifecycle.accepts(ownerUserID, generation: generation) == true
                     },
                     onTransition: { [weak self] transition in
-                        guard let self,
-                              hostLifecycle.accepts(ownerUserID, generation: generation) else { throw CancellationError() }
-                        switch transition {
-                        case .handshaking:
-                            localAgentRuntimeState.beginHandshake(
-                                ownerUserID: ownerUserID,
-                                generation: generation
-                            )
-                        case .synchronizing:
-                            localAgentRuntimeState.beginSynchronization(
-                                ownerUserID: ownerUserID,
-                                generation: generation
-                            )
-                        case .restoredServicesReady:
-                            guard applyConfiguredLocalAgentServices(
-                                ownerUserID: ownerUserID,
-                                lifecycleGeneration: generation
-                            ) else { throw CancellationError() }
-                        case .workspaceReady:
-                            localAgentWorkspaceOwnerUserID = ownerUserID
-                        }
+                        guard let self else { throw CancellationError() }
+                        try hostLifecycle.transition(transition, ownerUserID: ownerUserID, generation: generation)
+                        if transition == .restoredServicesReady { notifySessionsReady() }
                     }
                 )
                 guard self?.hostLifecycle.accepts(ownerUserID, generation: generation) == true else { return }
@@ -168,12 +133,7 @@ extension AppModel {
             } catch {
                 guard self?.authenticatedUserID == ownerUserID,
                       self?.hostLifecycle.generation == generation else { return }
-                self?.localAgentHostError = error.localizedDescription
-                self?.localAgentRuntimeState.becomeDegraded(
-                    ownerUserID: ownerUserID,
-                    generation: generation,
-                    errorMessage: error.localizedDescription
-                )
+                self?.hostLifecycle.fail(error.localizedDescription, ownerUserID: ownerUserID, generation: generation)
                 self?.recoverLocalAgentHostAfterUnexpectedExit()
             }
         }
@@ -193,12 +153,9 @@ extension AppModel {
     }
 
     private func cancelAccountScopedBackgroundTasks() {
-        workspaceLoad.stop()
-        isWorkspaceLoading = false
         resources.stop()
         connectorLifecycle.stop()
         prepareProjectConversationUseCase?.cancelAll()
-        projectConversationPreparationState.reset()
         conversations.cancelPreparations()
         languages.stop()
         agentRuntimeCoordinator.stop()
@@ -206,24 +163,8 @@ extension AppModel {
     }
 
     func recoverLocalAgentHostAfterUnexpectedExit() {
-        let result = hostLifecycle.scheduleRestart { [weak self] owner in
+        hostLifecycle.scheduleRestart { [weak self] owner in
             self?.startLocalAgentHost(ownerUserID: owner)
-        }
-        switch result {
-        case .ignored:
-            return
-        case .exhausted:
-            let message = NSLocalizedString("任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。", comment: "Local task service failed to recover")
-            localAgentHostError = message
-            localAgentRuntimeState.becomeDegraded(
-                ownerUserID: authenticatedUserID, generation: hostLifecycle.generation, errorMessage: message
-            )
-        case .scheduled(let attempt):
-            guard let authenticatedUserID else { return }
-            localAgentRuntimeState.scheduleRestart(
-                ownerUserID: authenticatedUserID, generation: hostLifecycle.generation,
-                attempt: attempt, errorMessage: localAgentHostError
-            )
         }
     }
 
@@ -248,10 +189,7 @@ extension AppModel {
         hostLifecycle.stop {
             if let port { await LocalAgentServiceShutdownUseCase().execute(port: port) }
         }
-        localAgentRuntimeState.stop(generation: hostLifecycle.generation)
-        localAgentHostError = nil
-        localAgentWorkspaceOwnerUserID = nil
-        workspaceError = nil
+        directory.stop()
         conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeUnavailable()
         }
@@ -273,21 +211,8 @@ extension AppModel {
             try await LocalAgentControlPlaneBootstrapUseCase().execute(
                 ownerUserID: ownerUserID, port: port, isCurrent: isCurrent
             )
-        } completion: { [weak self] token, error in
-            guard let self else { return }
-            if let error {
-                localAgentHostError = error.localizedDescription
-                if !localAgentRuntimeState.isReady(for: token.ownerUserID) {
-                    localAgentRuntimeState.becomeDegraded(
-                        ownerUserID: token.ownerUserID, generation: token.lifecycleGeneration,
-                        errorMessage: error.localizedDescription
-                    )
-                }
-            } else if applyConfiguredLocalAgentServices(
-                ownerUserID: token.ownerUserID, lifecycleGeneration: token.lifecycleGeneration
-            ) {
-                localAgentHostError = nil
-            }
+        } completion: { [weak self] _, error in
+            if error == nil { self?.notifySessionsReady() }
         }
     }
 
@@ -305,20 +230,9 @@ extension AppModel {
         )
     }
 
-    @discardableResult
-    private func applyConfiguredLocalAgentServices(
-        ownerUserID: String,
-        lifecycleGeneration: UInt64
-    ) -> Bool {
-        guard !Task.isCancelled,
-              hostLifecycle.accepts(ownerUserID, generation: lifecycleGeneration) else { return false }
-        localAgentRuntimeState.becomeReady(
-            ownerUserID: ownerUserID,
-            generation: lifecycleGeneration
-        )
+    private func notifySessionsReady() {
         conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeReady()
         }
-        return true
     }
 }

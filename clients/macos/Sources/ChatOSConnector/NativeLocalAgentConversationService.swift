@@ -21,6 +21,7 @@ public actor NativeLocalAgentConversationService:
     private let runtimeSettings: NativeLocalAgentConversationRuntimeSettingsService
     private let platformToolWorker: NativeLocalAgentPlatformToolWorker?
     private var context: Context?
+    private var accountGeneration: UInt64 = 0
 
     public init(
         host: any LocalAgentHostClientServicing,
@@ -52,6 +53,7 @@ public actor NativeLocalAgentConversationService:
               }) else {
             throw NativeLocalAgentConversationServiceError.notConfigured
         }
+        if context?.ownerUserID != ownerUserID { accountGeneration &+= 1 }
         context = .init(
             ownerUserID: ownerUserID,
             capabilitiesByModelConfigRef: bootstrap.capabilitySnapshotsByModelConfigRef,
@@ -63,6 +65,7 @@ public actor NativeLocalAgentConversationService:
 
     public func reset() async {
         let owner = context?.ownerUserID
+        accountGeneration &+= 1
         context = nil
         if let owner { await NativeDesignScoutBindings.shared.release(owner: owner) }
         await eventHub.reset()
@@ -298,6 +301,7 @@ public actor NativeLocalAgentConversationService:
 
     public func fetchHistory(_ query: ConversationHistoryQuery) async throws -> HistoryPage {
         let context = try requireContext()
+        let generation = accountGeneration
         let before = query.before
         let page: LocalAgentConversationHistoryPage
         do {
@@ -309,6 +313,7 @@ public actor NativeLocalAgentConversationService:
                 localTurnIDs: query.localTurnIDs
             )
         } catch let error as NativeLocalAgentHostError {
+            guard generation == accountGeneration else { throw CancellationError() }
             if Self.isNotFound(error) {
                 guard query.localTurnIDs == nil else { throw ConversationHistoryRefreshError.notFound }
                 _ = try await client.create(
@@ -326,12 +331,15 @@ public actor NativeLocalAgentConversationService:
                 throw error
             }
         }
+        guard generation == accountGeneration else { throw CancellationError() }
         return HistoryPage(
             turns: mapTurns(page),
             olderCursor: page.nextBeforeCursor,
             hasOlder: page.nextBeforeCursor != nil,
             snapshotRevision: Int64(clamping: page.conversation.version),
-            requestGeneration: query.requestGeneration
+            requestGeneration: query.requestGeneration,
+            unavailableTurnIDs: page.unavailableTurnIDs ?? [],
+            pendingTurnIDs: page.pendingTurnIDs
         )
     }
 
@@ -379,27 +387,28 @@ public actor NativeLocalAgentConversationService:
                             publish(signal)
                         }
 
+                        if let signal = Self.taskGraphSignal(matchingEvents, conversationID: sessionID) {
+                            publish(signal)
+                        }
+                        if let page = Self.projectedHistoryUpdate(
+                            matchingEvents, conversationID: sessionID, observedVersion: observedVersion
+                        ) {
+                            observedVersion = page.version
+                            if let signal = page.signal { publish(signal) }
+                            continue
+                        }
+
+                        // Compatibility with v53 Hosts predating versioned routing.
                         let writebacks = matchingEvents.filter(Self.isConversationWriteback)
-                        if let last = writebacks.last {
-                            let turnIDs = writebacks.compactMap {
-                                Self.routingValue("turn_id", in: $0)
-                            }
-                            publish(.init(
-                                eventID: last.eventID,
-                                eventSequence: last.cursor,
-                                sessionID: sessionID,
-                                turnID: nil,
-                                kind: .reconcile,
-                                eventName: last.eventType,
-                                timestamp: Self.timestamp(unixMilliseconds: last.createdAtUnixMs),
-                                localHistoryTurnIDs: turnIDs.count == writebacks.count
-                                    ? Set(turnIDs) : []
-                            ))
+                        if let signal = Self.localHistorySignal(writebacks, conversationID: sessionID) {
+                            publish(signal)
                         }
 
                         matchingEvents.removeAll {
                             Self.isConversationWriteback($0)
-                                || $0.eventType == "memory_transcript_record_synced"
+                                || Self.conversationChange($0) == "transcript"
+                                || (Self.conversationChange($0) == "other"
+                                    && Self.taskTurnID($0, conversationID: sessionID) != nil)
                         }
                         guard !matchingEvents.isEmpty else { continue }
                     }
@@ -407,7 +416,8 @@ public actor NativeLocalAgentConversationService:
                     do {
                         let detail = try await client.context(
                             ownerUserID: context.ownerUserID,
-                            conversationID: sessionID
+                            conversationID: sessionID,
+                            headerOnly: true
                         )
                         observedRunIDs = Set(detail.turns.map(\.runID))
                         let version = detail.conversation.version
@@ -472,7 +482,8 @@ public actor NativeLocalAgentConversationService:
         do {
             return try await client.context(
                 ownerUserID: ownerUserID,
-                conversationID: conversationID
+                conversationID: conversationID,
+                headerOnly: true
             )
         } catch let error as NativeLocalAgentHostError {
             guard case let .hostError(code, _, _) = error, code == "not_found" else {
@@ -500,17 +511,20 @@ public actor NativeLocalAgentConversationService:
         return false
     }
 
-    private static func isConversationWriteback(_ event: LocalAgentEventRecord) -> Bool {
-        switch event.eventType {
-        case "task_callback_written_back", "task_graph_written_back", "requirement_plan_review_written_back",
-             "conversation_turn_started", "conversation_turn_resumed", "conversation_guidance_queued":
-            true
-        default:
-            false
-        }
+    static func conversationChange(_ event: LocalAgentEventRecord) -> String? {
+        if let change = routingValue("conversation_change", in: event) { return change }
+        // Older v53 hosts have no routing hint. Keep prompt and transcript
+        // notifications and conservatively reconcile turn-scoped updates.
+        if event.eventType == "user_input_requested" { return "prompt" }
+        if event.eventType == "memory_transcript_record_synced" { return "transcript" }
+        return routingValue("turn_id", in: event) == nil ? nil : "writeback"
     }
 
-    private static func routingValue(_ key: String, in event: LocalAgentEventRecord) -> String? {
+    private static func isConversationWriteback(_ event: LocalAgentEventRecord) -> Bool {
+        conversationChange(event) == "writeback"
+    }
+
+    static func routingValue(_ key: String, in event: LocalAgentEventRecord) -> String? {
         guard case let .object(payload)? = event.payload,
               case let .string(value)? = payload[key] else { return nil }
         return value
@@ -526,12 +540,40 @@ public actor NativeLocalAgentConversationService:
         }
     }
 
+    private static func taskTurnID(_ event: LocalAgentEventRecord, conversationID: String) -> String? {
+        guard routingValue("conversation_id", in: event) == conversationID,
+              let turn = routingValue("task_turn_id", in: event)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !turn.isEmpty else { return nil }
+        return turn
+    }
+
+    static func taskGraphSignal(
+        _ events: [LocalAgentEventRecord],
+        conversationID: String
+    ) -> ConversationRealtimeSignal? {
+        var turns = Set<String>()
+        var last: LocalAgentEventRecord?
+        for event in events {
+            guard let turn = taskTurnID(event, conversationID: conversationID) else { continue }
+            turns.insert(turn)
+            last = event
+        }
+        guard let last else { return nil }
+        return .init(
+            eventID: last.eventID, eventSequence: last.cursor, sessionID: conversationID,
+            turnID: nil, kind: .updated, eventName: last.eventType,
+            timestamp: timestamp(unixMilliseconds: last.createdAtUnixMs),
+            taskGraphTurnIDs: turns
+        )
+    }
+
     static func askUserPromptSignals(
         _ events: [LocalAgentEventRecord],
         conversationID: String
     ) -> [ConversationRealtimeSignal] {
         events.compactMap { event in
-            guard event.eventType == "user_input_requested",
+            guard conversationChange(event) == "prompt",
                   case let .object(payload)? = event.payload,
                   case let .string(eventConversationID)? = payload["conversation_id"],
                   eventConversationID == conversationID else { return nil }
@@ -564,7 +606,7 @@ public actor NativeLocalAgentConversationService:
         conversationID: String
     ) -> ConversationRealtimeSignal? {
         guard let event = events.last(where: { event in
-            guard event.eventType == "memory_transcript_record_synced",
+            guard conversationChange(event) == "transcript",
                   case let .object(payload)? = event.payload,
                   case let .string(eventConversationID)? = payload["conversation_id"] else {
                 return false
@@ -582,7 +624,7 @@ public actor NativeLocalAgentConversationService:
         )
     }
 
-    private static func timestamp(unixMilliseconds: Int64) -> String {
+    static func timestamp(unixMilliseconds: Int64) -> String {
         ISO8601DateFormatter().string(
             from: Date(timeIntervalSince1970: Double(unixMilliseconds) / 1_000)
         )
@@ -591,6 +633,7 @@ public actor NativeLocalAgentConversationService:
     func mapTurns(_ page: LocalAgentConversationHistoryPage) -> [ConversationTurn] {
         let messagesByTurn = Dictionary(grouping: page.messages, by: \.turnID)
         let attachmentsByMessage = Dictionary(grouping: page.attachments, by: \.messageID)
+        let repliesByTurn = Self.projectedRepliesByTurn(page)
         return page.turns.compactMap { turn in
             let messages = (messagesByTurn[turn.turnID] ?? []).sorted { $0.ordinal < $1.ordinal }
             let user = messages.first(where: { $0.role == "user" })
@@ -603,11 +646,6 @@ public actor NativeLocalAgentConversationService:
                     conversationID: turn.conversationID
                 )
             }
-            let assistants = Self.coalescingMainRunTerminalMessages(
-                Self.coalescingTaskGraphTerminalMessages(
-                    messages.filter { $0.role == "assistant" }
-                )
-            )
             let userMessage = mapMessage(
                 user,
                 fallbackID: turn.userMessageID,
@@ -615,27 +653,24 @@ public actor NativeLocalAgentConversationService:
                 ownerUserID: page.conversation.ownerUserID,
                 conversationID: turn.conversationID
             )
-            let projectedReplies = assistants.flatMap { message in
-                message.replyProjections(sourceUserMessageID: turn.userMessageID).map { projection in
-                    ConversationAssistantReply(
-                        message: mapMessage(
-                            message,
-                            fallbackID: projection.messageID,
-                            attachments: attachmentsByMessage[message.messageID] ?? [],
-                            ownerUserID: page.conversation.ownerUserID,
-                            conversationID: turn.conversationID,
-                            projectedText: projection.text
-                        ),
-                        taskCallback: projection.taskCallback,
-                        replacementKey: message.replyReplacementKey,
-                        planReviewSurveyID: message.planReviewSurveyID
-                    )
-                }
+            let projected = repliesByTurn.map { $0[turn.turnID] ?? [] }
+                ?? Self.legacyReplies(messages, sourceUserMessageID: turn.userMessageID)
+            let mappedReplies = projected.map { item in
+                ConversationAssistantReply(
+                    message: mapMessage(
+                        item.record,
+                        fallbackID: item.reply.messageID,
+                        attachments: attachmentsByMessage[item.record.messageID] ?? [],
+                        ownerUserID: page.conversation.ownerUserID,
+                        conversationID: turn.conversationID,
+                        projectedText: item.reply.text
+                    ),
+                    taskCallback: item.reply.taskCallback,
+                    replacementKey: item.replacementKey,
+                    planReviewSurveyID: item.record.planReviewSurveyID
+                )
             }
-            // Preserve the durable conversation order. Task callbacks can arrive before a
-            // later Main Chat acknowledgement, especially when local scheduling starts
-            // immediately, so presentation categories must not reorder them.
-            let replies = Self.orderedConversationReplies(projectedReplies)
+            let replies = repliesByTurn == nil ? Self.orderedConversationReplies(mappedReplies) : mappedReplies
             let finalReplies = replies.filter { $0.taskCallback == nil }
             let status = mapStatus(turn.status)
             return ConversationTurn(
@@ -658,69 +693,13 @@ public actor NativeLocalAgentConversationService:
                     sourceUserMessageID: userMessage.id
                 ),
                 isTaskGraphAvailable: true,
+                hasStoredTaskGraph: page.taskGraphTurnIDs?.contains(turn.turnID),
                 status: status,
                 startedAt: Date(timeIntervalSince1970: Double(turn.createdAtUnixMs) / 1_000),
                 completedAt: status == .streaming ? nil
                     : Date(timeIntervalSince1970: Double(turn.updatedAtUnixMs) / 1_000)
             )
         }
-    }
-
-    /// Storage retains every terminal generation for audit and retry history. Main Chat only
-    /// presents the newest generation for each Task Graph so a later cancellation or recovery
-    /// does not repeat the previous terminal summary and its full delivery.
-    static func coalescingTaskGraphTerminalMessages(
-        _ messages: [LocalAgentConversationMessageRecord]
-    ) -> [LocalAgentConversationMessageRecord] {
-        var latestOrdinalByGraphID: [String: UInt64] = [:]
-        for message in messages {
-            guard let graphID = message.taskGraphTerminalGraphID else { continue }
-            latestOrdinalByGraphID[graphID] = max(
-                latestOrdinalByGraphID[graphID] ?? 0,
-                message.ordinal
-            )
-        }
-        return messages.filter { message in
-            guard let graphID = message.taskGraphTerminalGraphID else { return true }
-            return latestOrdinalByGraphID[graphID] == message.ordinal
-        }
-    }
-
-    /// A resumed Main Run may persist more than one terminal generation for audit. Only its
-    /// newest user-facing generation belongs in the chat timeline; Task callbacks remain
-    /// independent messages and are keyed by their own durable callback identity.
-    static func coalescingMainRunTerminalMessages(
-        _ messages: [LocalAgentConversationMessageRecord]
-    ) -> [LocalAgentConversationMessageRecord] {
-        var latestOrdinalByRunID: [String: UInt64] = [:]
-        for message in messages {
-            guard let runID = message.mainRunTerminalRunID else { continue }
-            latestOrdinalByRunID[runID] = max(latestOrdinalByRunID[runID] ?? 0, message.ordinal)
-        }
-        return messages.filter { message in
-            guard let runID = message.mainRunTerminalRunID else { return true }
-            return latestOrdinalByRunID[runID] == message.ordinal
-        }
-    }
-
-    static func orderedConversationReplies(
-        _ replies: [ConversationAssistantReply]
-    ) -> [ConversationAssistantReply] {
-        let indexed = replies.enumerated()
-        let allRepliesHaveOrdinals = replies.allSatisfy { $0.message.storageOrdinal != nil }
-        return indexed.sorted {
-            let lhs = $0.element.message
-            let rhs = $1.element.message
-            if allRepliesHaveOrdinals, lhs.storageOrdinal != rhs.storageOrdinal {
-                return lhs.storageOrdinal! < rhs.storageOrdinal!
-            }
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
-            if lhs.storageOrdinal != rhs.storageOrdinal {
-                return (lhs.storageOrdinal ?? .max) < (rhs.storageOrdinal ?? .max)
-            }
-            return $0.offset < $1.offset
-        }
-        .map(\.element)
     }
 
     private func mapMessage(

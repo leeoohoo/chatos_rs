@@ -71,7 +71,7 @@ struct MessageTaskGraphNodeCard: View {
                 } else if node.task.lastRunID != nil {
                     actionButton("运行记录", systemImage: "clock.arrow.circlepath", action: onOpenRun)
                 }
-                if node.task.isCancellableFromGraph {
+                if node.task.canCancelExecution {
                     Menu {
                         Button(role: .destructive, action: onStop) {
                             Label("停止任务", systemImage: "stop.circle")
@@ -243,11 +243,6 @@ struct MessageTaskGraphNodeCard: View {
     }
 }
 
-private extension MessageTask {
-    var isCancellableFromGraph: Bool {
-        isActive
-    }
-}
 
 struct DotGridSurface: View {
     var body: some View {

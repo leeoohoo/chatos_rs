@@ -224,7 +224,10 @@ impl MemoryContextComposer {
         let response = match self.compose_once(scope).await {
             Ok(response) => response,
             Err(ComposeContextError::Other(error)) => {
-                return self.fallback_after_compose_error(scope, error).await.map_err(Into::into);
+                return self
+                    .fallback_after_compose_error(scope, error)
+                    .await
+                    .map_err(Into::into);
             }
             Err(error) => return Err(error),
         };

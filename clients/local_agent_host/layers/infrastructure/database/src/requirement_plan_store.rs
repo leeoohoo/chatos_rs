@@ -4,10 +4,8 @@
 use super::{ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
     ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentRunRecord,
-    LocalAgentRunStatus, LocalRequirementPlan, LocalTaskSpec,
-    RequirementWorkflowTransition, SaveRequirementPlanCommand,
-    TransitionRequirementWorkflowCommand,
-    LOCAL_AGENT_MAX_INPUT_BYTES,
+    LocalAgentRunStatus, LocalRequirementPlan, LocalTaskSpec, RequirementWorkflowTransition,
+    SaveRequirementPlanCommand, TransitionRequirementWorkflowCommand, LOCAL_AGENT_MAX_INPUT_BYTES,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,11 +17,11 @@ mod freeze;
 mod workflow;
 
 pub(super) use confirmation::confirm;
-pub(super) use freeze::freeze_for_graph;
-pub(super) use workflow::transition_workflow;
 use confirmation::write_back_task_plan_review;
+pub(super) use freeze::freeze_for_graph;
 use freeze::verified_workflow_task_evidence;
 use workflow::is_exact_workflow_revision_run;
+pub(super) use workflow::transition_workflow;
 
 const SELECT: &str = "SELECT owner_user_id, plan_id, revision, project_resource_id, \
     source_conversation_id, source_survey_id, source_run_id, title, markdown, \
@@ -517,7 +515,12 @@ pub(super) async fn link_survey_evidence_for_saved_plan(
     .db()?;
     for survey_id in survey_ids {
         attach_evidence(
-            connection, &run.owner_user_id, &survey_id, &plan.plan_id, &plan.plan_id, now,
+            connection,
+            &run.owner_user_id,
+            &survey_id,
+            &plan.plan_id,
+            &plan.plan_id,
+            now,
         )
         .await?;
     }

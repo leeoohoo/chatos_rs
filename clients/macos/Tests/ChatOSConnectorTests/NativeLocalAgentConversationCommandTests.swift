@@ -70,6 +70,59 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
                        confirmed.replyProjections(sourceUserMessageID: "original").first?.messageID)
     }
 
+    func testSharedProjectionMatchesOriginalMacTimelineAndKeepsNativeActions() async throws {
+        let host = ConversationCommandHostStub()
+        let service = NativeLocalAgentConversationService(
+            host: host,
+            attachmentRootURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            runtimeSettings: NativeLocalAgentConversationRuntimeSettingsService(host: host)
+        )
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json")
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let result = try XCTUnwrap(envelope["result"] as? [String: Any])
+        var page = try XCTUnwrap(result["page"] as? [String: Any])
+        func decode(_ input: [String: Any]) throws -> LocalAgentConversationHistoryPage {
+            try JSONDecoder().decode(LocalAgentConversationHistoryPage.self, from: JSONSerialization.data(withJSONObject: input))
+        }
+        let projected = try decode(page)
+        XCTAssertEqual(projected.nextBeforeCursor, "opaque-page-2")
+        XCTAssertNil(projected.unavailableTurnIDs)
+        XCTAssertEqual(projected.pendingTurnIDs, ["turn-1"])
+        page.removeValue(forKey: "pending_turn_ids")
+        XCTAssertNil(try decode(page).pendingTurnIDs)
+        page["unavailable_turn_ids"] = ["damaged"]
+        XCTAssertEqual(try decode(page).unavailableTurnIDs, ["damaged"])
+        let turns = await service.mapTurns(projected)
+        page.removeValue(forKey: "visible_replies")
+        let original = await service.mapTurns(try decode(page))
+        XCTAssertEqual(turns, original)
+        XCTAssertEqual(turns.map(\.hasStoredTaskGraph), [true, false])
+        page.removeValue(forKey: "task_graph_turn_ids")
+        let legacy = await service.mapTurns(try decode(page))
+        XCTAssertTrue(legacy.allSatisfy { $0.hasStoredTaskGraph == nil })
+        let turn = try XCTUnwrap(turns.first)
+        XCTAssertEqual(turn.assistantReplies.map(\.id), [
+            "callback", "latest-main", "delivery", "legacy::task-A", "legacy::task-B", "review:2",
+        ])
+        XCTAssertEqual(turn.assistantReplies.compactMap { $0.taskCallback?.taskID }, ["task-1", "task-A", "task-B"])
+        XCTAssertEqual(turn.assistantReplies.last?.planReviewSurveyID, "survey-1")
+        XCTAssertEqual(turn.additionalUserMessages.first?.attachments.first?.id, "attachment-1")
+
+        // A present but empty projection is authoritative, even with raw audit rows.
+        page["visible_replies"] = []
+        let empty = await service.mapTurns(try decode(page))
+        XCTAssertTrue(empty.allSatisfy { $0.assistantReplies.isEmpty })
+    }
+
+    func testRoutingHintClassifiesWritebacksIndependentlyOfEventName() {
+        let event = LocalAgentEventRecord(
+            cursor: 1, eventID: "event", runID: "run", eventType: "future_event",
+            payload: .object(["conversation_change": .string("writeback")]), createdAtUnixMs: 100
+        )
+        XCTAssertEqual(NativeLocalAgentConversationService.conversationChange(event), "writeback")
+    }
+
     func testHistoryMapsEverySameTurnUserMessageIncludingAttachmentOnlyGuidance() async throws {
         let host = ConversationCommandHostStub()
         let service = NativeLocalAgentConversationService(
@@ -292,6 +345,88 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         ))
     }
 
+    func testSharedRoutingUsesTheCurrentConversationAndAppliesLateTerminalWrites() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../contracts/local-agent/v53/fixtures/conversation-routing-success.json")
+        struct Page: Decodable {
+            struct Result: Decodable { let events: [LocalAgentEventRecord] }
+            let result: Result
+        }
+        let events = try JSONDecoder().decode(Page.self, from: Data(contentsOf: url)).result.events
+        let changed = try XCTUnwrap(NativeLocalAgentConversationService.projectedHistoryUpdate(
+            events, conversationID: "c", observedVersion: 6
+        ))
+        XCTAssertEqual(changed.version, 7)
+        XCTAssertEqual(changed.signal?.localHistoryTurnIDs, ["one", "three", "four"])
+        let late = try XCTUnwrap(NativeLocalAgentConversationService.projectedHistoryUpdate(
+            events, conversationID: "c", observedVersion: 7
+        ))
+        XCTAssertEqual(late.signal?.localHistoryTurnIDs, ["three", "four"])
+        for index in [0, 2, 5] {
+            let page = try XCTUnwrap(NativeLocalAgentConversationService.projectedHistoryUpdate(
+                [events[index]], conversationID: "c", observedVersion: 6
+            ))
+            XCTAssertNil(page.signal)
+        }
+        XCTAssertEqual(NativeLocalAgentConversationService.taskGraphSignal(
+            events, conversationID: "c"
+        )?.taskGraphTurnIDs, ["two"])
+        let unknown = LocalAgentEventRecord(
+            cursor: 7, eventID: "unmapped", runID: "callback", eventType: "task_graph_written_back",
+            payload: .object([
+                "conversation_id": .string("c"), "conversation_version": .number(7),
+                "history_refresh": .string("always")
+            ]), createdAtUnixMs: 1006
+        )
+        let mixed = try XCTUnwrap(NativeLocalAgentConversationService.projectedHistoryUpdate(
+            events + [unknown], conversationID: "c", observedVersion: 7
+        ))
+        XCTAssertEqual(mixed.signal?.localHistoryTurnIDs, [])
+        let legacy = LocalAgentEventRecord(
+            cursor: 1, eventID: "e", runID: "r", eventType: "run_succeeded", payload: nil, createdAtUnixMs: 1
+        )
+        XCTAssertNil(NativeLocalAgentConversationService.projectedHistoryUpdate(
+            [legacy], conversationID: "c", observedVersion: 6
+        ))
+    }
+
+    func testContextHeaderIsOptInAndScoped() async throws {
+        let host = ConversationCommandHostStub()
+        let client = NativeLocalAgentConversationClient(host: host)
+        _ = try await client.context(ownerUserID: "user-1", conversationID: "conversation-project-1")
+        let full = try await host.lastCommandObject()
+        XCTAssertNil(full["header_only"])
+        _ = try await client.context(ownerUserID: "user-1", conversationID: "conversation-project-1", headerOnly: true)
+        let header = try await host.lastCommandObject()
+        XCTAssertEqual(header["header_only"], .bool(true))
+        do {
+            _ = try await client.context(ownerUserID: "other", conversationID: "conversation-project-1", headerOnly: true)
+            XCTFail("foreign context must be rejected")
+        } catch NativeLocalAgentHostError.invalidResponse {}
+    }
+
+    func testTaskActivityIsCoalescedAndScopedWithoutAChatWriteback() throws {
+        func event(_ turn: String, conversation: String = "session-1") -> LocalAgentEventRecord {
+            .init(
+                cursor: 1, eventID: turn, runID: "task-run", eventType: "run_claimed",
+                payload: .object([
+                    "conversation_id": .string(conversation), "task_turn_id": .string(turn),
+                    "conversation_change": .string("other"),
+                ]),
+                createdAtUnixMs: 1
+            )
+        }
+        let signal = try XCTUnwrap(NativeLocalAgentConversationService.taskGraphSignal(
+            [event("turn-1"), event("turn-1"), event("turn-2"), event("foreign", conversation: "other")],
+            conversationID: "session-1"
+        ))
+        XCTAssertEqual(signal.taskGraphTurnIDs, ["turn-1", "turn-2"])
+        XCTAssertNil(signal.localHistoryTurnIDs)
+        XCTAssertNil(NativeLocalAgentConversationService.taskGraphSignal(
+            [event(" "), event("foreign", conversation: "other")], conversationID: "session-1"
+        ))
+    }
+
     func testTaskAskUserEventCreatesConversationPromptRealtimeSignal() throws {
         let event = LocalAgentEventRecord(
             cursor: 8,
@@ -367,7 +502,7 @@ private actor ConversationCommandHostStub: LocalAgentHostClientServicing {
         commands.append(command)
         let value = try JSONSerialization.jsonObject(with: command) as? [String: Any]
         let commandType = value?["type"] as? String
-        if commandType == "create_conversation" {
+        if commandType == "create_conversation" || commandType == "get_conversation_context" {
             let resource = value?["resource"] ?? NSNull()
             let response: [String: Any] = [
                 "type": "conversation",

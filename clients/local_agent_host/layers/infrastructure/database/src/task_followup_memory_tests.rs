@@ -118,7 +118,14 @@ async fn explicit_hold_discards_old_memory_before_or_after_model_reply_and_reuse
         ));
         blocked(&storage).await;
         guide(&storage, "release-memory-review").await;
-        assert_eq!(claim(&storage, "release-memory-main", 12_100).await.unwrap().run.run_id, "run-original");
+        assert_eq!(
+            claim(&storage, "release-memory-main", 12_100)
+                .await
+                .unwrap()
+                .run
+                .run_id,
+            "run-original"
+        );
         storage
             .resolve_task_followup(
                 &idempotency("release-memory"),

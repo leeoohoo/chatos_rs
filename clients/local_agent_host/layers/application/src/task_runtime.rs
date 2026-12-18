@@ -6,7 +6,8 @@ use chatos_local_agent_ports::{ClientStorageError, IdempotentCommand, LocalTaskL
 use chatos_local_agent_protocol::{
     CancelTaskCommand, CreateTaskGraphCommand, GetTaskRunsCommand, HostCommand, HostResult,
     ListTaskGraphsCommand, LocalAgentRunRecord, LocalTaskGraph, LocalTaskGraphPage,
-    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker, RestartTaskCommand, RetryTaskCommand,
+    LocalTaskRecord, LocalTaskStatus, LocalTaskWriteLockBlocker, RestartTaskCommand,
+    RetryTaskCommand,
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -17,7 +18,11 @@ impl LocalAgentRuntime {
         idempotency: &IdempotentCommand,
         command: HostCommand,
     ) -> Result<HostResult, LocalAgentRuntimeError> {
-        match command {
+        use chatos_local_agent_domain::task_presentation::{
+            message_graph_summary, project_message_graph, project_task,
+        };
+
+        let result: Result<HostResult, LocalAgentRuntimeError> = match command {
             HostCommand::CreateTaskGraph(command) => Ok(HostResult::TaskGraph {
                 graph: self.create_task_graph(idempotency, command).await?,
             }),
@@ -49,9 +54,16 @@ impl LocalAgentRuntime {
                     .await?
                     .ok_or(ClientStorageError::NotFound(command.task_id))?,
             }),
-            HostCommand::GetMessageTaskGraph(command) => Ok(HostResult::MessageTaskGraph {
-                graph: self.message_task_graph(command).await?,
-            }),
+            HostCommand::GetMessageTaskGraph(command) => {
+                let summary_owner = command.summary_only.then(|| command.owner_user_id.clone());
+                let graph = self.message_task_graph(command).await?;
+                Ok(match summary_owner {
+                    Some(owner) => HostResult::MessageTaskGraphSummary {
+                        summary: message_graph_summary(owner, &graph),
+                    },
+                    None => HostResult::MessageTaskGraph { graph },
+                })
+            }
             HostCommand::GetTaskRuns(command) => {
                 let task_id = command.task_id.clone();
                 let runs = self.get_task_runs(command).await?;
@@ -73,14 +85,27 @@ impl LocalAgentRuntime {
                 graph: self.restart_task(idempotency, command).await?,
             }),
             HostCommand::StartTaskWithoutTerminal(command) => {
-                let graph = self.store.remove_task_terminal(idempotency, &command, self.now()?).await?;
-                self.start_ready_task_runs_for_graph(&command.owner_user_id, &graph.graph_id).await?;
+                let graph = self
+                    .store
+                    .remove_task_terminal(idempotency, &command, self.now()?)
+                    .await?;
+                self.start_ready_task_runs_for_graph(&command.owner_user_id, &graph.graph_id)
+                    .await?;
                 Ok(HostResult::TaskGraph {
-                    graph: self.get_task_graph(&command.owner_user_id, &graph.graph_id).await?,
+                    graph: self
+                        .get_task_graph(&command.owner_user_id, &graph.graph_id)
+                        .await?,
                 })
             }
             _ => unreachable!("non-task command routed to task runtime"),
+        };
+        let mut response = result?;
+        match &mut response {
+            HostResult::TaskGraph { graph } => graph.tasks.iter_mut().for_each(project_task),
+            HostResult::MessageTaskGraph { graph } => project_message_graph(graph),
+            _ => {}
         }
+        Ok(response)
     }
 
     pub async fn start_next_task_run(

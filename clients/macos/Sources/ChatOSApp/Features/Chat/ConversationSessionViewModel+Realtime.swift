@@ -30,12 +30,21 @@ extension ConversationSessionViewModel {
                         case let .failure(message):
                             self.sendError = message
                             self.refreshLatestSilently()
+                        case let .refreshTaskGraphs(turnIDs):
+                            // A task can start without a conversation writeback. Only recheck
+                            // loaded candidates whose last page had no local graph.
+                            let missing = turnIDs.intersection(self.missingTaskGraphTurnIDs)
+                            if !missing.isEmpty {
+                                self.enqueueLiveHistoryRefresh(missing, activation: activation)
+                            }
                         case .refreshHistory:
                             if let turnIDs = signal.localHistoryTurnIDs {
                                 self.enqueueLiveHistoryRefresh(turnIDs, activation: activation)
-                                if signal.eventName == "local_conversation_reconcile",
-                                   self.askUserPromptActivationTask == nil {
-                                    self.scheduleRealtimePromptRefresh(activation: activation)
+                                if signal.eventName == "local_conversation_reconcile" {
+                                    if self.historySource == .localPreview { self.refreshLatestSilently() }
+                                    if self.askUserPromptActivationTask == nil {
+                                        self.scheduleRealtimePromptRefresh(activation: activation)
+                                    }
                                 }
                             } else {
                                 self.refreshLatestSilently()
@@ -143,11 +152,6 @@ extension ConversationSessionViewModel {
             batches.append(Array(sortedTurnIDs[start..<min(start + maximumBatchSize, sortedTurnIDs.count)]))
         }
         return batches
-    }
-
-    private func nextHistoryRequestGeneration() -> Int64 {
-        requestGeneration += 1
-        return requestGeneration
     }
 
     func cancelLiveHistoryRefresh() {

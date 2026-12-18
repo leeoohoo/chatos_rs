@@ -7,7 +7,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, QueryBuilder};
 
 use crate::db::Db;
-use crate::models::{EngineRecord, ThreadRecordsPageResponse, TurnRecordSlice};
+use crate::models::{CompactTurnsResponse, EngineRecord, ThreadRecordsPageResponse};
 use crate::repositories::postgres::decode;
 
 use super::common::{build_record_query, decode_records};
@@ -383,6 +383,7 @@ fn append_context_project_filter(
         .push_bind(partition);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn list_compact_turn_slices(
     db: &Db,
     thread_id: &str,
@@ -392,8 +393,11 @@ pub async fn list_compact_turn_slices(
     record_type: Option<&str>,
     limit: i64,
     before_turn_id: Option<&str>,
-) -> Result<(Vec<TurnRecordSlice>, bool, Option<String>), String> {
-    compact_turns::list_compact_turn_slices(
+    include_transcript: bool,
+) -> Result<CompactTurnsResponse, String> {
+    let mut unavailable_turn_ids = Vec::new();
+    let scoped = include_transcript && normalized(conversation_id).is_some();
+    let (mut items, has_more, next_before) = compact_turns::list_compact_turn_slices(
         db,
         thread_id,
         tenant_id,
@@ -402,8 +406,34 @@ pub async fn list_compact_turn_slices(
         record_type,
         limit,
         before_turn_id,
+        scoped.then_some(&mut unavailable_turn_ids),
     )
-    .await
+    .await?;
+    if scoped && !items.is_empty() {
+        if let (Some(tenant), Some(source), Some(conversation)) = (
+            normalized(tenant_id),
+            normalized(source_id),
+            normalized(conversation_id),
+        ) {
+            super::transcript::complete_page(
+                db,
+                thread_id,
+                tenant,
+                source,
+                conversation,
+                normalized(record_type).unwrap_or("message"),
+                &mut items,
+                &mut unavailable_turn_ids,
+            )
+            .await?;
+        }
+    }
+    Ok(CompactTurnsResponse {
+        items,
+        has_more,
+        next_before,
+        unavailable_turn_ids,
+    })
 }
 
 pub async fn list_turn_process_records(

@@ -53,8 +53,7 @@ pub(crate) fn classify_record_parts(
 
     if kind == Some("task_execution_callback") {
         let event = text(metadata, &["task_runner_async", "event"]);
-        let notification_policy =
-            text(metadata, &["task_runner_async", "notification_policy"]);
+        let notification_policy = text(metadata, &["task_runner_async", "notification_policy"]);
         if event == Some("task.run.started") {
             return RecordSummaryDisposition::Ignored;
         }

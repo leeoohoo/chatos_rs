@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ConversationRealtimeSnapshot } from "../domain/conversationRealtime";
+import type { ConversationRealtimeSnapshot, ConversationRunActivity } from "../domain/conversationRealtime";
 import type { ConversationRealtimePort } from "../ports/ConversationRealtimePort";
 
 interface ConversationRealtimeState {
@@ -8,8 +8,13 @@ interface ConversationRealtimeState {
   requestSequence: number;
   requestId: number;
   snapshot: ConversationRealtimeSnapshot;
+  routesRuns: boolean;
   activate(ownerUserId: string, conversationId: string, conversationVersion: number): void;
-  poll(port: ConversationRealtimePort, onAffected: (localTurnIds: string[] | null, refreshTranscript: boolean) => Promise<void>): Promise<void>;
+  poll(
+    port: ConversationRealtimePort,
+    onAffected: (localTurnIds: string[] | null, refreshTranscript: boolean) => Promise<void>,
+    onRuns?: (activity: ConversationRunActivity) => void,
+  ): Promise<void>;
   reset(): void;
 }
 
@@ -25,6 +30,7 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
   requestSequence: 0,
   requestId: 0,
   snapshot: idleSnapshot,
+  routesRuns: false,
 
   activate(ownerInput, conversationInput, conversationVersion) {
     const ownerUserId = ownerInput.trim();
@@ -41,10 +47,11 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
       requestSequence: state.requestSequence + 1,
       requestId: 0,
       snapshot: { ...idleSnapshot, conversationVersion },
+      routesRuns: false,
     }));
   },
 
-  async poll(port, onAffected) {
+  async poll(port, onAffected, onRuns) {
     const current = get();
     if (!current.ownerUserId || !current.conversationId || current.requestId !== 0) return;
     const requestId = current.requestSequence + 1;
@@ -63,8 +70,19 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
         await onAffected(result.localTurnIds === undefined ? [] : result.localTurnIds, result.refreshTranscript === true);
         if (!accepts(get, ownerUserId, conversationId, requestId)) return;
       }
+      // Deliver once the history revision is visible. A failed history read must
+      // replay the page, and an idle page must not wake every inspector.
+      const reconcile = !current.routesRuns || (result.affected && result.localTurnIds?.length === 0);
+      if (result.runIds && (reconcile || result.runIds.length > 0 || result.taskTurnIds?.length)) {
+        onRuns?.({
+          runIds: result.runIds, taskTurnIds: result.taskTurnIds ?? [],
+          refreshedTurnIds: result.localTurnIds ?? [], reconcile,
+        });
+        if (!accepts(get, ownerUserId, conversationId, requestId)) return;
+      }
       set({
         requestId: 0,
+        routesRuns: result.runIds !== undefined,
         snapshot: {
           cursor: result.nextCursor,
           conversationVersion: result.conversationVersion,
@@ -75,6 +93,7 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
       if (!accepts(get, ownerUserId, conversationId, requestId)) return;
       set((state) => ({
         requestId: 0,
+        routesRuns: false,
         snapshot: { ...state.snapshot, error: errorMessage(error) },
       }));
     }
@@ -87,6 +106,7 @@ export const useConversationRealtimeStore = create<ConversationRealtimeState>((s
       requestSequence: state.requestSequence + 1,
       requestId: 0,
       snapshot: idleSnapshot,
+      routesRuns: false,
     }));
   },
 }));

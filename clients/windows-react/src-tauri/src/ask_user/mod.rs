@@ -3,11 +3,11 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
+use crate::conversation_history::ConversationContext;
 use chatos_local_agent_protocol::{
-    CancelConversationTurnCommand, CancelTaskCommand, GetConversationCommand, GetRunCommand,
-    HostCommand, HostResult, ListEventsCommand, ListRunsCommand, LocalAgentEventPayloadMode,
-    LocalAgentRunListScope, LocalAgentRunRecord, LocalAgentRunStatus,
-    ResumeConversationTurnCommand, ResumeRunCommand,
+    CancelConversationTurnCommand, CancelTaskCommand, GetRunCommand, HostCommand, HostResult,
+    ListEventsCommand, ListRunsCommand, LocalAgentEventPayloadMode, LocalAgentRunListScope,
+    LocalAgentRunRecord, LocalAgentRunStatus, ResumeConversationTurnCommand, ResumeRunCommand,
 };
 use models::{
     AskUserMutationInput, AskUserPrompt, AskUserPromptStatus, AskUserSelectionInput,
@@ -273,22 +273,9 @@ async fn conversation_version(
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<u64, String> {
-    let result = manager
-        .execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
+    let conversation = ConversationContext::Header
+        .load(manager, owner_user_id, conversation_id)
         .await?;
-    let HostResult::Conversation { conversation } = result else {
-        return Err("Local Agent Host 返回了错误的会话响应。".into());
-    };
-    if conversation.conversation.owner_user_id != owner_user_id
-        || conversation.conversation.conversation_id != conversation_id
-    {
-        return Err("Local Agent Host 返回了不匹配的会话。".into());
-    }
     Ok(conversation.conversation.version)
 }
 

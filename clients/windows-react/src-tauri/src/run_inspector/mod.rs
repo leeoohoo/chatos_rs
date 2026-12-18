@@ -3,11 +3,15 @@ mod projection;
 
 pub(crate) use chatos_local_agent_domain::task_presentation::display_status;
 
+use chatos_local_agent_domain::task_presentation::{
+    execution_error, linked_run_id, needs_review_error, preferred_node, TaskDependencies,
+};
 use chatos_local_agent_protocol::{
     CancelTaskCommand, GetMessageTaskGraphCommand, GetRunCapabilityDisclosuresCommand,
     GetRunCommand, GetTaskRunsCommand, HostCommand, HostResult, ListEventsCommand,
-    LocalAgentEventPayloadMode, LocalAgentEventRecord, LocalAgentRunRecord, LocalMessageTaskGraph,
-    LocalTaskGraph, LocalTaskRecord, RestartTaskCommand, RetryTaskCommand,
+    LocalAgentEventPayloadMode, LocalAgentEventRecord, LocalAgentRunRecord, LocalAgentRunStatus,
+    LocalMessageTaskGraph, LocalMessageTaskGraphNode, LocalMessageTaskGraphSummary, LocalTaskGraph,
+    LocalTaskRecord, LocalTaskRunEvidence, RestartTaskCommand, RetryTaskCommand,
     StartTaskWithoutTerminalCommand,
 };
 use tauri::State;
@@ -15,7 +19,8 @@ use tauri::State;
 use crate::{host_lifecycle::HostManager, terminal_tool_worker::TerminalToolWorker};
 use models::{
     MessageTaskGraphInput, MessageTaskGraphProjection, RunInspectorDetail, RunInspectorRun,
-    TaskInspectorDetail, TaskInspectorInput, TaskMutationInput, TaskMutationReceipt,
+    TaskInspectorDetail, TaskInspectorInput, TaskInspectorSnapshot, TaskMutationInput,
+    TaskMutationReceipt,
 };
 
 const LATEST_EVENT_LIMIT: usize = 40;
@@ -34,93 +39,145 @@ fn event_page_limit(offset: usize, visible_events: Option<usize>) -> usize {
 const PROCESS_EVENT_LIMIT: u32 = 500;
 const MAXIMUM_PROCESS_EVENT_PAGES: usize = 10;
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum MessageGraphPreview {
+    Summary(LocalMessageTaskGraphSummary),
+    Graph(MessageTaskGraphProjection),
+}
+
 #[tauri::command]
 pub async fn load_message_task_graph(
     manager: State<'_, HostManager>,
     input: MessageTaskGraphInput,
-) -> Result<Option<MessageTaskGraphProjection>, String> {
-    Ok(message_graph(&manager, &validate_lookup(input)?)
-        .await?
-        .map(MessageTaskGraphProjection::from_graph))
+    summary_only: Option<bool>,
+) -> Result<Option<MessageGraphPreview>, String> {
+    let input = validate_lookup(input)?;
+    let summary_only = summary_only.unwrap_or(false);
+    match request_graph(&manager, &input, summary_only).await? {
+        Some(HostResult::MessageTaskGraphSummary { summary }) if summary_only => {
+            validate_summary(&summary, &input)?;
+            Ok(Some(MessageGraphPreview::Summary(summary)))
+        }
+        // Earlier v53 Hosts ignore the optional flag and return the full graph.
+        Some(HostResult::MessageTaskGraph { graph }) => {
+            validate_graph(&graph, &input)?;
+            Ok(Some(MessageGraphPreview::Graph(
+                MessageTaskGraphProjection::from_graph(graph),
+            )))
+        }
+        None => Ok(None),
+        _ => Err("Local Agent Host 返回了错误的任务图响应。".into()),
+    }
 }
 
 #[tauri::command]
 pub async fn load_task_inspector(
     manager: State<'_, HostManager>,
     input: TaskInspectorInput,
-) -> Result<TaskInspectorDetail, String> {
+) -> Result<Option<TaskInspectorSnapshot>, String> {
     let lookup = validate_lookup(input.lookup)?;
-    let task_id = required("task_id", input.task_id)?;
-    let graph = message_graph(&manager, &lookup)
-        .await?
-        .ok_or_else(|| "没有找到对应的任务图。".to_owned())?;
-    let node = graph
+    let requested = required("task_id", input.task_id)?;
+    let graph = match request_graph(&manager, &lookup, false).await? {
+        Some(HostResult::MessageTaskGraph { graph }) => graph,
+        None => return Ok(None),
+        _ => return Err("Local Agent Host 返回了错误的任务图响应。".into()),
+    };
+    validate_graph(&graph, &lookup)?;
+    let Some(node) = graph
         .nodes
         .iter()
-        .find(|node| {
-            node.task.task_id == task_id && node.task.owner_user_id == lookup.owner_user_id
-        })
-        .ok_or_else(|| "没有找到对应的任务。".to_owned())?;
-    let dependencies = chatos_local_agent_domain::task_presentation::TaskDependencies::new(
-        &graph.nodes,
-        &graph.edges,
-    );
+        .find(|n| n.task.task_id == requested)
+        .or_else(|| preferred_node(&graph))
+    else {
+        return Ok(None);
+    };
+    // Derive both views from this owner-scoped read. A Run/evidence failure
+    // must not hide a graph change or retain controls from a replacement Run.
+    let selected_task_id = node.task.task_id.clone();
+    let dependencies = TaskDependencies::new(&graph.nodes, &graph.edges);
+    let result = task_detail(&manager, node, &dependencies).await;
+    let (detail, error) = match result {
+        Ok(detail) => (Some(detail), None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(Some(TaskInspectorSnapshot {
+        graph: MessageTaskGraphProjection::from_graph(graph),
+        selected_task_id,
+        detail,
+        error,
+    }))
+}
+
+async fn task_detail(
+    manager: &HostManager,
+    node: &LocalMessageTaskGraphNode,
+    dependencies: &TaskDependencies<'_>,
+) -> Result<TaskInspectorDetail, String> {
+    let owner = &node.task.owner_user_id;
     let run = match linked_run_id(&node.task) {
         Some(id) => {
-            let run = load_run(&manager, &lookup.owner_user_id, id).await?;
-            validate_task_run(&run, &lookup.owner_user_id, &task_id)?;
+            let run = load_run(manager, owner, id).await?;
+            validate_task_run(&run, owner, &node.task.task_id)?;
             Some(run)
         }
         None => None,
     };
-    let (entries, completed_events, requested_events, disclosures) = match run.as_ref() {
-        Some(run) => {
-            let completed = process_events(
-                &manager,
-                &lookup.owner_user_id,
-                &run.run_id,
-                "tool_batch_completed",
-            )
-            .await?;
-            let requested = process_events(
-                &manager,
-                &lookup.owner_user_id,
-                &run.run_id,
-                "tool_batch_requested",
-            )
-            .await?;
-            let disclosures = match manager
-                .execute(HostCommand::GetRunCapabilityDisclosures(
-                    GetRunCapabilityDisclosuresCommand {
-                        owner_user_id: lookup.owner_user_id.clone(),
-                        run_id: run.run_id.clone(),
-                    },
-                ))
-                .await
-            {
-                Ok(HostResult::RunCapabilityDisclosures {
-                    run_id,
-                    disclosures,
-                }) if run_id == run.run_id => disclosures,
-                _ => Vec::new(),
-            };
-            (
-                projection::process_entries(&completed),
-                completed,
-                requested,
-                disclosures,
-            )
-        }
-        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    let evidence = match run.as_ref() {
+        Some(run) => Some(task_evidence(manager, &node.task, run).await?),
+        None => None,
     };
-    Ok(projection::task(
-        node,
-        run.as_ref(),
-        &dependencies,
-        entries,
-        &completed_events,
-        &requested_events,
-        &disclosures,
+    Ok(projection::task(node, run.as_ref(), dependencies, evidence))
+}
+
+async fn task_evidence(
+    manager: &HostManager,
+    task: &LocalTaskRecord,
+    run: &LocalAgentRunRecord,
+) -> Result<LocalTaskRunEvidence, String> {
+    let owner = &run.owner_user_id;
+    let id = &run.run_id;
+    if task.run_evidence_version == Some(1) {
+        let result = manager
+            .execute(HostCommand::GetTaskRunEvidence(GetRunCommand {
+                owner_user_id: owner.clone(),
+                run_id: id.clone(),
+            }))
+            .await?;
+        return match result {
+            HostResult::TaskRunEvidence { evidence }
+                if evidence.run_id == *id && evidence.task_id == task.task_id =>
+            {
+                Ok(evidence)
+            }
+            _ => Err("Local Agent Host 返回了不匹配的任务执行详情。".into()),
+        };
+    }
+    // Earlier v53 Hosts send raw pages. Apply the same domain reducer locally.
+    let disclosures = match manager
+        .execute(HostCommand::GetRunCapabilityDisclosures(
+            GetRunCapabilityDisclosuresCommand {
+                owner_user_id: owner.clone(),
+                run_id: id.clone(),
+            },
+        ))
+        .await
+    {
+        Ok(HostResult::RunCapabilityDisclosures {
+            run_id,
+            disclosures,
+        }) if run_id == *id => disclosures,
+        _ => Vec::new(),
+    };
+    let mut evidence =
+        chatos_local_agent_domain::task_evidence::TaskEvidence::new(id, &task.input, &disclosures);
+    for kind in ["tool_batch_completed", "tool_batch_requested"] {
+        evidence.observe(&process_events(manager, owner, id, kind).await?);
+    }
+    Ok(evidence.finish(
+        &task.task_id,
+        run.terminal_outcome.as_ref(),
+        review_error(manager, run).await,
     ))
 }
 
@@ -162,8 +219,12 @@ pub async fn load_run_inspector(
         .map(projection::event)
         .collect::<Vec<_>>();
     let next_offset = event_offset + selected.len();
+    let mut projected = RunInspectorRun::from_record(&run);
+    if projected.error_message.is_none() {
+        projected.error_message = review_error(&manager, &run).await;
+    }
     Ok(RunInspectorDetail {
-        run: RunInspectorRun::from_record(&run),
+        run: projected,
         events: selected,
         tool_calls: projection::tool_calls(&completed_tool_events),
         events_has_more: events.len() > next_offset,
@@ -267,13 +328,15 @@ pub async fn restart_task_inspector(
     Ok(receipt)
 }
 
-async fn message_graph(
+async fn request_graph(
     manager: &HostManager,
     input: &MessageTaskGraphInput,
-) -> Result<Option<LocalMessageTaskGraph>, String> {
+    summary_only: bool,
+) -> Result<Option<HostResult>, String> {
     let result = manager
         .execute_detailed(HostCommand::GetMessageTaskGraph(
             GetMessageTaskGraphCommand {
+                summary_only,
                 owner_user_id: input.owner_user_id.clone(),
                 source_conversation_id: input.conversation_id.clone(),
                 source_turn_id: input.turn_id.clone(),
@@ -282,17 +345,78 @@ async fn message_graph(
         ))
         .await;
     match result {
-        Ok(HostResult::MessageTaskGraph { graph }) => Ok(Some(graph)),
-        Ok(_) => Err("Local Agent Host 返回了错误的任务图响应。".into()),
+        Ok(result) => Ok(Some(result)),
         Err(error) if error.code.as_deref() == Some("not_found") => Ok(None),
         Err(error) => Err(error.message),
     }
 }
 
-fn linked_run_id(task: &LocalTaskRecord) -> Option<&str> {
-    task.active_run_id
-        .as_deref()
-        .or(task.terminal_run_id.as_deref())
+fn validate_summary(
+    summary: &LocalMessageTaskGraphSummary,
+    lookup: &MessageTaskGraphInput,
+) -> Result<(), String> {
+    if summary.owner_user_id != lookup.owner_user_id
+        || summary.source_conversation_id != lookup.conversation_id
+        || summary.source_turn_id != lookup.turn_id
+        || summary.source_user_message_id.as_deref() != Some(lookup.user_message_id.as_str())
+    {
+        return Err("Local Agent Host 返回了不匹配的任务摘要。".into());
+    }
+    Ok(())
+}
+
+fn validate_graph(
+    graph: &LocalMessageTaskGraph,
+    lookup: &MessageTaskGraphInput,
+) -> Result<(), String> {
+    if graph.source_conversation_id != lookup.conversation_id
+        || graph.source_turn_id != lookup.turn_id
+        || graph
+            .source_user_message_id
+            .as_deref()
+            .is_some_and(|id| id != lookup.user_message_id)
+        || graph
+            .nodes
+            .iter()
+            .any(|node| node.task.owner_user_id != lookup.owner_user_id)
+    {
+        return Err("Local Agent Host 返回了不匹配的任务图。".into());
+    }
+    Ok(())
+}
+
+/// Match the two bounded lookups used by macOS when a review has no terminal error.
+/// Only the selected error text crosses the frontend boundary.
+async fn review_error(manager: &HostManager, run: &LocalAgentRunRecord) -> Option<String> {
+    if run.status != LocalAgentRunStatus::NeedsReview
+        || run
+            .terminal_outcome
+            .as_ref()
+            .and_then(execution_error)
+            .is_some()
+    {
+        return None;
+    }
+    let mut evidence = Vec::new();
+    for kind in ["run_needs_review", "tool_invocation_completed"] {
+        let HostResult::Events { events, .. } = manager
+            .execute(HostCommand::ListEvents(ListEventsCommand {
+                owner_user_id: run.owner_user_id.clone(),
+                after_cursor: 0,
+                limit: 20,
+                run_id: Some(run.run_id.clone()),
+                event_type: Some(kind.to_owned()),
+                newest_first: true,
+                payload_mode: LocalAgentEventPayloadMode::Full,
+            }))
+            .await
+            .ok()?
+        else {
+            return None;
+        };
+        evidence.extend(events);
+    }
+    needs_review_error(&run.run_id, &evidence).map(str::to_owned)
 }
 
 fn validate_task_run(run: &LocalAgentRunRecord, owner: &str, task_id: &str) -> Result<(), String> {
@@ -440,6 +564,48 @@ fn required(field: &str, value: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_graph_is_scoped_before_selecting_a_node() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/local-agent/v53/fixtures/message-task-graph-success.json"
+        ))
+        .unwrap();
+        let mut graph: LocalMessageTaskGraph =
+            serde_json::from_value(fixture["result"]["graph"].clone()).unwrap();
+        let lookup = MessageTaskGraphInput {
+            owner_user_id: "user-1".into(),
+            conversation_id: "conversation-1".into(),
+            turn_id: "turn-1".into(),
+            user_message_id: "message-user-1".into(),
+        };
+        assert!(validate_graph(&graph, &lookup).is_ok());
+        let summary = chatos_local_agent_domain::task_presentation::message_graph_summary(
+            lookup.owner_user_id.clone(),
+            &graph,
+        );
+        assert!(validate_summary(&summary, &lookup).is_ok());
+        let projection = MessageTaskGraphProjection::from_graph(graph.clone());
+        assert_eq!(projection.preferred_task_id, summary.preferred_task_id);
+        assert!(projection
+            .nodes
+            .iter()
+            .all(|node| summary.display_statuses.contains(&node.display_status)));
+        assert_eq!(projection.preferred_task_id.as_deref(), Some("task-4"));
+        for field in ["conversation", "turn", "message", "owner"] {
+            let mut other = lookup.clone();
+            match field {
+                "conversation" => other.conversation_id.push('x'),
+                "turn" => other.turn_id.push('x'),
+                "message" => other.user_message_id.push('x'),
+                _ => other.owner_user_id.push('x'),
+            }
+            assert!(validate_graph(&graph, &other).is_err());
+            assert!(validate_summary(&summary, &other).is_err());
+        }
+        graph.nodes[1].task.owner_user_id = "other".into();
+        assert!(validate_graph(&graph, &lookup).is_err());
+    }
 
     #[test]
     fn event_limits_match_macos_application_use_case() {

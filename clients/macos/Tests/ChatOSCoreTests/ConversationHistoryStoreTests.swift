@@ -2,6 +2,33 @@ import XCTest
 @testable import ChatOSCore
 
 final class ConversationHistoryStoreTests: XCTestCase {
+    func testPartialHistoryKeepsCachedTurnsAndOlderCursorUntilTheTranscriptRecovers() async {
+        let store = ConversationHistoryStore()
+        let session = "session-a"
+        let cached = turn(id: "1", sequence: 1)
+        await store.mergeCachedTurns([cached], sessionID: session)
+        var page = HistoryPage(
+            turns: [turn(id: "2", sequence: 2)], olderCursor: "older", hasOlder: true,
+            snapshotRevision: 3, requestGeneration: 2, unavailableTurnIDs: ["1"]
+        )
+        await store.mergePage(page, sessionID: session)
+        let partial = await store.snapshot(sessionID: session)
+        XCTAssertEqual(partial.turns.map(\.id), ["1", "2"])
+        XCTAssertEqual(partial.unavailableTurnCount, 1)
+        XCTAssertEqual(partial.olderCursor, "older")
+        page.turns = [cached]
+        page.unavailableTurnIDs = []
+        await store.mergePage(page, sessionID: session, origin: .live)
+        page.requestGeneration = 1
+        await store.mergePage(page, sessionID: session)
+        let live = await store.snapshot(sessionID: session)
+        XCTAssertEqual(live.unavailableTurnCount, 1)
+        page.requestGeneration = 3
+        await store.mergePage(page, sessionID: session)
+        let recovered = await store.snapshot(sessionID: session)
+        XCTAssertEqual(recovered.unavailableTurnCount, 0)
+    }
+
     func testDiscardOptimisticTurnNeverDeletesPersistedTurn() async {
         let store = ConversationHistoryStore()
         let optimistic = turn(
@@ -494,6 +521,25 @@ final class ConversationHistoryStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.turns.first?.revision, 5)
         XCTAssertEqual(snapshot.turns.first?.assistantReplies.count, 1)
         XCTAssertEqual(snapshot.turns.first?.assistantReplies.first?.taskCallback?.taskID, "task-1")
+    }
+
+    func testLateLiveReadCannotRestoreAlreadyDeliveredPendingStatus() async {
+        let store = ConversationHistoryStore()
+        var page = HistoryPage(
+            turns: [turn(id: "1", sequence: 1)], olderCursor: nil, hasOlder: false,
+            snapshotRevision: 5, requestGeneration: 2, pendingTurnIDs: []
+        )
+        await store.mergePage(page, sessionID: "session-a")
+        page.requestGeneration = 1
+        page.pendingTurnIDs = ["1"]
+        await store.mergePage(page, sessionID: "session-a", origin: .live)
+        let latest = await store.snapshot(sessionID: "session-a")
+        XCTAssertEqual(latest.pendingTurnCount, 0)
+        page.requestGeneration = 3
+        page.pendingTurnIDs = nil
+        await store.mergePage(page, sessionID: "session-a")
+        let unknown = await store.snapshot(sessionID: "session-a")
+        XCTAssertNil(unknown.pendingTurnCount)
     }
 
     func testStaleLatestPageCannotReplaceEqualRevisionSnapshot() async {

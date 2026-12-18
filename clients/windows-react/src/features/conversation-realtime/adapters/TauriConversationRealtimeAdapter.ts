@@ -8,6 +8,8 @@ const cursorSchema = z.object({
   affected: z.boolean(),
   refreshTranscript: z.boolean().optional(),
   localTurnIds: z.array(z.string().min(1)).nullish(),
+  runIds: z.array(z.string().min(1)).optional(),
+  taskTurnIds: z.array(z.string().min(1)).optional(),
 });
 
 export class TauriConversationRealtimeAdapter implements ConversationRealtimePort {

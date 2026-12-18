@@ -282,6 +282,8 @@ mod result_tests {
             input: json!({"objective": "Inspect the project"}),
             max_iterations: 600,
             status: LocalTaskStatus::Succeeded,
+            display_status: None,
+            run_evidence_version: None,
             active_run_id: None,
             terminal_run_id: Some("run-1".into()),
             terminal_run_status: Some("succeeded".into()),

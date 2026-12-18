@@ -24,6 +24,31 @@ struct MessageTaskGraphPollingStateTests {
     }
 
     @Test
+    func hostPolicyControlsRecoveryWithoutReplenishingTheBudget() throws {
+        var graph = emptyGraph
+        let data = Data("""
+            {"has_active_tasks":false,"realtime_interval_ms":37000,"fallback_interval_ms":1500,
+             "empty_retry_interval_ms":700,"empty_retry_limit":1}
+            """.utf8)
+        graph.refreshPolicy = try JSONDecoder().decode(MessageTaskGraphRefreshPolicy.self, from: data)
+        var state = MessageTaskGraphPollingState()
+        let started = state.observe(graph: graph, expectsTaskGraph: true)
+        #expect(started)
+        #expect(state.emptyGraphRetryAttemptsRemaining == 1)
+        #expect(!state.shouldPoll(graph: graph, expectsTaskGraph: false))
+        #expect(MessageTaskGraphPollingState.interval(
+            isEmptyGraphRetry: true, hasActiveRealtimeStream: true, policy: graph.refreshPolicy
+        ) == .milliseconds(700))
+        let retry = state.recordEmptyGraphRetry(expectsTaskGraph: true, graph: graph)
+        let repeated = state.observe(graph: graph, expectsTaskGraph: true)
+        let reset = state.resetRetryBudgetIfNeeded(expectsTaskGraph: true, graph: graph)
+        #expect(retry == false)
+        #expect(!repeated)
+        #expect(reset == true)
+        #expect(state.emptyGraphRetryAttemptsRemaining == 1)
+    }
+
+    @Test
     func explicitRefreshRestoresEmptyGraphBudgetOnlyWhenExpected() {
         var state = MessageTaskGraphPollingState(emptyGraphRetryAttemptsRemaining: 0)
 

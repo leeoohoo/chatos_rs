@@ -69,8 +69,8 @@ impl ProgramMessage<'_> {
             agent_id,
             name: legacy_agent_name,
         } = identity;
-        let agent_name = memory_identity_value(source_run_input, "agent_name")
-            .or(legacy_agent_name.as_deref());
+        let agent_name =
+            memory_identity_value(source_run_input, "agent_name").or(legacy_agent_name.as_deref());
         let project_id = memory_identity_value(source_run_input, "project_id");
         let project_name = memory_identity_value(source_run_input, "project_name");
         let thread_kind = if agent_id == "jiguli" {

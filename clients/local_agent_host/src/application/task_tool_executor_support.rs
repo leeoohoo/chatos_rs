@@ -11,8 +11,8 @@ use super::{
 use chatos_local_agent_ports::ClientStorageError;
 use chatos_local_agent_protocol::{
     CancelTaskCommand, CreateTaskGraphCommand, GetCapabilityPolicySnapshotCommand, HostCommand,
-    HostResult, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
-    LocalTaskGraph, LocalTaskRecord, LocalTaskStatus,
+    HostResult, LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalTaskGraph,
+    LocalTaskRecord, LocalTaskStatus,
 };
 use chatos_local_agent_runtime::LocalAgentRuntimeError;
 use serde_json::{json, Value};
@@ -83,9 +83,10 @@ impl LocalTaskToolExecutor {
                 && existing.source_entity_id == command.source_entity_id
                 && request_hash.is_some()
                 && !existing.tasks.is_empty()
-                && existing.tasks.iter().all(|task| {
-                    task.input["source_task_request_sha256"].as_str() == request_hash
-                })
+                && existing
+                    .tasks
+                    .iter()
+                    .all(|task| task.input["source_task_request_sha256"].as_str() == request_hash)
             {
                 *side_effects_started = true;
                 return Ok(existing);
@@ -174,7 +175,9 @@ impl LocalTaskToolExecutor {
                 LocalTaskStatus::Cancelled | LocalTaskStatus::Failed | LocalTaskStatus::Succeeded
             ) && !replacing.contains(task_id.as_str())
             {
-                return Err(format!("superseded task must be cancelled or held for replacement: {task_id}"));
+                return Err(format!(
+                    "superseded task must be cancelled or held for replacement: {task_id}"
+                ));
             }
         }
         self.runtime
@@ -183,22 +186,33 @@ impl LocalTaskToolExecutor {
                 &parent.owner_entity_type,
                 &parent.owner_entity_id,
                 |graph| {
-                    let same_message = graph.tasks.iter().any(|task| {
-                        task.input["followup_message_id"].as_str() == message_id
-                    });
+                    let same_message = graph
+                        .tasks
+                        .iter()
+                        .any(|task| task.input["followup_message_id"].as_str() == message_id);
                     if !same_message || !matches_plan(graph) {
                         return false;
                     }
-                    if let Some(existing) = graph.tasks.iter().find_map(|task| {
-                        task.input["source_task_request_sha256"].as_str()
-                    }) {
+                    if let Some(existing) = graph
+                        .tasks
+                        .iter()
+                        .find_map(|task| task.input["source_task_request_sha256"].as_str())
+                    {
                         return existing == request_sha256;
                     }
                     // Older active graphs have no request hash. Use their declared
                     // replacement links to distinguish an ordinary graph from a replacement.
-                    let existing = graph.tasks.iter().flat_map(|task| {
-                        task.input["supersedes_task_ids"].as_array().into_iter().flatten()
-                    }).filter_map(Value::as_str).collect::<HashSet<_>>();
+                    let existing = graph
+                        .tasks
+                        .iter()
+                        .flat_map(|task| {
+                            task.input["supersedes_task_ids"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                        })
+                        .filter_map(Value::as_str)
+                        .collect::<HashSet<_>>();
                     existing == unique
                 },
             )

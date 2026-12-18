@@ -73,14 +73,14 @@ impl Default for GeneralSettingsSnapshot {
 }
 
 impl GeneralSettingsStore {
-    pub(crate) fn new(app_data_directory: PathBuf) -> Self {
-        Self {
+    pub(crate) fn new(app_data_directory: PathBuf) -> std::io::Result<Self> {
+        Ok(Self {
             path: app_data_directory
                 .join("preferences")
                 .join("general-settings.json"),
             lock: Arc::new(Mutex::new(())),
-            power: IdleSleepController::new(),
-        }
+            power: IdleSleepController::new()?,
+        })
     }
 
     fn snapshot(&self, owner_user_id: &str) -> Result<GeneralSettingsSnapshot, String> {
@@ -266,7 +266,7 @@ struct IdleSleepController {
 
 #[cfg(target_os = "windows")]
 impl IdleSleepController {
-    fn new() -> Self {
+    fn new() -> std::io::Result<Self> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(4);
         std::thread::Builder::new()
             .name("chatos-idle-sleep".into())
@@ -283,9 +283,8 @@ impl IdleSleepController {
                     let _ = unsafe { SetThreadExecutionState(flags) };
                 }
                 let _ = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
-            })
-            .expect("failed to start idle sleep controller");
-        Self { sender }
+            })?;
+        Ok(Self { sender })
     }
 
     fn set(&self, enabled: bool) -> Result<(), String> {
@@ -301,8 +300,8 @@ struct IdleSleepController;
 
 #[cfg(not(target_os = "windows"))]
 impl IdleSleepController {
-    fn new() -> Self {
-        Self
+    fn new() -> std::io::Result<Self> {
+        Ok(Self)
     }
 
     fn set(&self, _enabled: bool) -> Result<(), String> {
@@ -321,7 +320,7 @@ mod tests {
     #[test]
     fn settings_are_owner_scoped_and_versioned() {
         let directory = tempfile::tempdir().unwrap();
-        let store = GeneralSettingsStore::new(directory.path().to_path_buf());
+        let store = GeneralSettingsStore::new(directory.path().to_path_buf()).unwrap();
         let alice = store.snapshot("alice").unwrap();
         assert_eq!(alice.interface_language, "zh-CN");
         let updated = store
@@ -368,7 +367,7 @@ mod tests {
     #[test]
     fn exposes_owner_scoped_languages_to_native_runtimes() {
         let directory = tempfile::tempdir().unwrap();
-        let store = GeneralSettingsStore::new(directory.path().to_path_buf());
+        let store = GeneralSettingsStore::new(directory.path().to_path_buf()).unwrap();
         let initial = store.snapshot("alice").unwrap();
         store
             .update(UpdateGeneralSettingsInput {

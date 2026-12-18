@@ -1,9 +1,7 @@
-use chatos_local_agent_domain::task_presentation::{
-    display_status, manual_actions, TaskDependencies,
-};
+use chatos_local_agent_domain::task_presentation::{display_status, TaskDependencies};
 use chatos_local_agent_protocol::{
-    LocalAgentEventRecord, LocalAgentRunRecord, LocalMessageTaskGraphNode,
-    LocalRunCapabilityDisclosure, LocalTaskRecord,
+    LocalAgentEventRecord, LocalAgentRunRecord, LocalMessageTaskGraphNode, LocalTaskProcessEntry,
+    LocalTaskProcessKind, LocalTaskRunEvidence,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -13,22 +11,38 @@ use super::models::{
     TaskInspectorDetail, TaskInspectorTask,
 };
 
-const PROCESS_TOOL_NAME: &str = "task_run_process_record_process";
-
 pub fn task(
     node: &LocalMessageTaskGraphNode,
     run: Option<&LocalAgentRunRecord>,
     dependencies: &TaskDependencies,
-    process_entries: Vec<RunInspectorProcessEntry>,
-    completed_events: &[LocalAgentEventRecord],
-    requested_events: &[LocalAgentEventRecord],
-    disclosures: &[LocalRunCapabilityDisclosure],
+    evidence: Option<LocalTaskRunEvidence>,
 ) -> TaskInspectorDetail {
     let record = &node.task;
-    let projected_run = run.map(RunInspectorRun::from_record);
-    let actions = manual_actions(
-        record,
-        dependencies.has_prerequisite(record),
+    let (process_entries, acceptance, capability_usage, review_error) = match evidence {
+        Some(evidence) => (
+            evidence
+                .process_entries
+                .into_iter()
+                .map(process_entry)
+                .collect(),
+            evidence.acceptance,
+            evidence.capability_usage,
+            evidence.review_error,
+        ),
+        None => (
+            Vec::new(),
+            chatos_local_agent_domain::task_evidence::criteria(&record.input),
+            None,
+            None,
+        ),
+    };
+    let mut projected_run = run.map(RunInspectorRun::from_record);
+    if let Some(run) = projected_run.as_mut() {
+        run.error_message = run.error_message.take().or(review_error);
+    }
+    let presentation = dependencies.detail_presentation(
+        node,
+        run,
         projected_run
             .as_ref()
             .and_then(|run| run.error_message.as_deref()),
@@ -38,14 +52,10 @@ pub fn task(
         title: record.title.clone(),
         status: display_status(record),
         write_lock_blocker: node.write_lock_blocker.clone(),
-        presentation_status: dependencies.status(
-            node,
-            run.map(|r| r.status),
-            run.and_then(|r| r.terminal_outcome.as_ref()),
-        ),
-        can_retry: actions.can_retry,
-        can_cancel: actions.can_cancel,
-        can_force_restart: actions.can_force_restart,
+        presentation_status: presentation.status,
+        can_retry: presentation.can_retry,
+        can_cancel: presentation.can_cancel,
+        can_force_restart: presentation.can_force_restart,
         version: record.version,
         description: string_field(&record.input, &["description"]),
         objective: string_field(&record.input, &["objective"]),
@@ -55,13 +65,14 @@ pub fn task(
                 .and_then(|value| value.result_summary.clone())
         }),
         process_entries,
+        acceptance,
         last_run_id: run
             .map(|value| value.run_id.clone())
             .or_else(|| record.active_run_id.clone())
             .or_else(|| record.terminal_run_id.clone()),
         model_config_ref: record.model_config_ref.clone(),
         thinking_level: thinking_level(&record.input),
-        capability_usage: capability_usage(record, requested_events, completed_events, disclosures),
+        capability_usage,
         created_at_unix_ms: record.created_at_unix_ms,
         updated_at_unix_ms: record.updated_at_unix_ms,
     };
@@ -69,176 +80,6 @@ pub fn task(
         task,
         run: projected_run,
     }
-}
-
-/// Build the same small, redacted capability summary shown by macOS. Raw tool
-/// arguments and results are deliberately never included in this projection.
-pub fn capability_usage(
-    task: &LocalTaskRecord,
-    requested_events: &[LocalAgentEventRecord],
-    completed_events: &[LocalAgentEventRecord],
-    disclosures: &[LocalRunCapabilityDisclosure],
-) -> Option<Value> {
-    let hints = task
-        .input
-        .pointer("/tool_options/plugin_hints")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let object = item.as_object()?;
-                    let key = object.get("plugin_key")?.as_str()?.trim();
-                    let component = object.get("component_key")?.as_str()?.trim();
-                    if key.is_empty() || component.is_empty() {
-                        return None;
-                    }
-                    Some((key.to_owned(), component.to_owned()))
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let release_ids = task
-        .input
-        .pointer("/tool_options/plugin_release_snapshots")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let object = item.as_object()?;
-                    let key = object.get("plugin_key")?.as_str()?.trim();
-                    let id = object.get("plugin_id")?.as_str()?.trim();
-                    if key.is_empty() || id.is_empty() {
-                        return None;
-                    }
-                    Some((id.to_owned(), key.to_owned()))
-                })
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-
-    #[derive(Clone)]
-    struct Call {
-        name: String,
-        display: String,
-        route: String,
-        plugin: Option<String>,
-        status: String,
-        at: i64,
-    }
-    let mut requested = BTreeMap::<String, (String, Option<String>, Option<String>)>::new();
-    for event in requested_events {
-        let Some(calls) = event.payload.get("tool_calls").and_then(Value::as_array) else {
-            continue;
-        };
-        for call in calls {
-            let Some(object) = call.as_object() else {
-                continue;
-            };
-            let Some(id) = object.get("call_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(name) = object.get("tool_name").and_then(Value::as_str) else {
-                continue;
-            };
-            let args = object.get("arguments").and_then(Value::as_object);
-            let plugin = args
-                .and_then(|value| value.get("plugin_option"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let tool = args
-                .and_then(|value| value.get("tool_option"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            requested.insert(id.to_owned(), (name.to_owned(), plugin, tool));
-        }
-    }
-    let mut calls = Vec::<Call>::new();
-    for event in completed_events {
-        let Some(invocations) = event.payload.get("invocations").and_then(Value::as_array) else {
-            continue;
-        };
-        for invocation in invocations {
-            let Some(object) = invocation.as_object() else {
-                continue;
-            };
-            let Some(id) = object.get("call_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(name) = object.get("tool_name").and_then(Value::as_str) else {
-                continue;
-            };
-            let (requested_name, plugin_option, tool_option) = requested
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| (name.to_owned(), None, None));
-            let disclosure = plugin_option.as_ref().and_then(|plugin| {
-                disclosures.iter().find(|item| {
-                    item.plugin_option == *plugin
-                        && tool_option
-                            .as_deref()
-                            .is_some_and(|tool| item.tool_option == tool)
-                })
-            });
-            let plugin = disclosure
-                .and_then(|item| item.provider_id.strip_prefix("plugin:"))
-                .map(|value| value.split(':').next().unwrap_or(value).to_owned())
-                .or(plugin_option);
-            let plugin = plugin.map(|value| release_ids.get(&value).cloned().unwrap_or(value));
-            let display = disclosure
-                .map(|item| item.tool_name.clone())
-                .unwrap_or_else(|| humanized_tool_name(&requested_name));
-            let route = object
-                .get("execution_route")
-                .and_then(Value::as_str)
-                .unwrap_or("platform")
-                .to_owned();
-            let status = object
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("running")
-                .to_owned();
-            calls.push(Call {
-                name: requested_name,
-                display,
-                route,
-                plugin,
-                status,
-                at: event.created_at_unix_ms,
-            });
-        }
-    }
-    if hints.is_empty() && calls.is_empty() {
-        return None;
-    }
-    let mut counts = BTreeMap::<String, usize>::new();
-    for call in &calls {
-        if let Some(plugin) = &call.plugin {
-            *counts.entry(plugin.clone()).or_default() += 1;
-        }
-    }
-    let plugins = hints.iter().map(|(key, component)| {
-        let count = counts.get(key).copied().unwrap_or(0);
-        serde_json::json!({"id": key, "key": key, "component_key": component, "display_name": key, "call_count": count, "status": if count > 0 { "used" } else { "available" }})
-    }).collect::<Vec<_>>();
-    let mut grouped = BTreeMap::<String, Vec<&Call>>::new();
-    for call in &calls {
-        grouped
-            .entry(format!(
-                "{}:{}:{}",
-                call.plugin.as_deref().unwrap_or("builtin"),
-                call.display,
-                call.status
-            ))
-            .or_default()
-            .push(call);
-    }
-    let tools = grouped.into_values().filter_map(|group| {
-        let latest = group.iter().max_by_key(|call| call.at)?;
-        Some(serde_json::json!({"name": latest.name, "display_name": latest.display, "route": latest.route, "plugin_id": latest.plugin, "plugin_name": latest.plugin, "status": latest.status, "call_count": group.len(), "latest_at_unix_ms": latest.at}))
-    }).collect::<Vec<_>>();
-    Some(serde_json::json!({"version": 1, "plugins": plugins, "tools": tools}))
 }
 
 fn humanized_tool_name(name: &str) -> String {
@@ -299,58 +140,24 @@ pub fn tool_calls(events: &[LocalAgentEventRecord]) -> Vec<RunInspectorToolCall>
     latest.into_values().collect()
 }
 
-pub fn process_entries(events: &[LocalAgentEventRecord]) -> Vec<RunInspectorProcessEntry> {
-    let mut ordered = events.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|event| event.cursor);
-    let mut entries = Vec::new();
-    for event in ordered {
-        let Some(invocations) = event.payload.get("invocations").and_then(Value::as_array) else {
-            continue;
-        };
-        for (index, invocation) in invocations.iter().enumerate() {
-            if string_field(invocation, &["tool_name"]).as_deref() != Some(PROCESS_TOOL_NAME)
-                || string_field(invocation, &["status"]).as_deref() != Some("succeeded")
-            {
-                continue;
-            }
-            let Some(arguments) = invocation.get("arguments") else {
-                continue;
-            };
-            let operation =
-                string_field(arguments, &["operation"]).unwrap_or_else(|| "append".to_owned());
-            let heading = string_field(arguments, &["heading"]);
-            let content = string_field(arguments, &["content"]);
-            match operation.as_str() {
-                "clear" => entries.clear(),
-                "replace" => {
-                    entries.clear();
-                    if let Some(content) = content {
-                        entries.push(process_entry(event, index, heading, content));
-                    }
-                }
-                "append" => {
-                    if let Some(content) = content {
-                        entries.push(process_entry(event, index, heading, content));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    entries
-}
-
-fn process_entry(
-    event: &LocalAgentEventRecord,
-    index: usize,
-    heading: Option<String>,
-    content: String,
-) -> RunInspectorProcessEntry {
+fn process_entry(entry: LocalTaskProcessEntry) -> RunInspectorProcessEntry {
+    let (heading, content) = match entry.kind {
+        LocalTaskProcessKind::Checkpoint => (
+            Some("终端状态已交回 Agent".to_owned()),
+            "后台进程仍在运行，已把当前状态交回 Agent 检查。".to_owned(),
+        ),
+        LocalTaskProcessKind::InspectionRequested => (
+            Some("终端状态已交回 Agent".to_owned()),
+            "收到检查请求，已把后台进程状态交回 Agent。".to_owned(),
+        ),
+        _ => (entry.heading, entry.content.unwrap_or_default()),
+    };
     RunInspectorProcessEntry {
-        id: format!("{}-{index}", event.event_id),
+        id: entry.id,
+        kind: entry.kind,
         heading,
         content,
-        created_at_unix_ms: event.created_at_unix_ms,
+        created_at_unix_ms: entry.created_at_unix_ms,
     }
 }
 
@@ -378,19 +185,15 @@ pub fn model_output(outcome: &Value) -> Option<String> {
     string_field(outcome, &["content", "answer", "text", "output"])
 }
 
-pub fn execution_error(outcome: &Value) -> Option<String> {
-    if string_field(outcome, &["reason_code"]).as_deref() == Some("execution_interrupted") {
-        return Some("任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。".to_owned());
-    }
-    string_field(outcome, &["error", "reason"])
-}
-
 #[cfg(test)]
 mod tests {
     use chatos_local_agent_protocol::{LocalAgentEventRecord, LocalTaskRecord, LocalTaskStatus};
     use serde_json::json;
 
     use super::*;
+    use chatos_local_agent_domain::task_evidence::TaskEvidence;
+    use chatos_local_agent_protocol::LocalRunCapabilityDisclosure;
+    const PROCESS_TOOL_NAME: &str = "task_run_process_record_process";
 
     fn process_event(cursor: i64, operation: &str, content: Option<&str>) -> LocalAgentEventRecord {
         LocalAgentEventRecord {
@@ -414,11 +217,26 @@ mod tests {
             process_event(2, "replace", Some("two")),
             process_event(3, "append", Some("three")),
         ];
-        let entries = process_entries(&events);
+        let mut evidence = TaskEvidence::new("run-1", &Value::Null, &[]);
+        evidence.observe(&events);
+        let entries: Vec<_> = evidence
+            .finish("task-1", None, None)
+            .process_entries
+            .into_iter()
+            .map(process_entry)
+            .collect();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].content, "two");
         assert_eq!(entries[1].content, "three");
-        assert!(process_entries(&[process_event(4, "clear", None)]).is_empty());
+        assert_eq!(entries[0].kind, LocalTaskProcessKind::Replace);
+        assert_eq!(entries[0].heading, None);
+        let mut evidence = TaskEvidence::new("run-1", &Value::Null, &[]);
+        evidence.observe(&events);
+        evidence.observe(&[process_event(4, "clear", None)]);
+        assert!(evidence
+            .finish("task-1", None, None)
+            .process_entries
+            .is_empty());
     }
 
     #[test]
@@ -447,9 +265,11 @@ mod tests {
             model_config_ref: "model-1".to_owned(),
             model_config_revision: "revision-1".to_owned(),
             capability_policy_revision: "policy-1".to_owned(),
-            input: json!({"tool_options":{"plugin_hints":[{"plugin_key":"document-plugin","component_key":"document-mcp"}],"plugin_release_snapshots":[{"plugin_key":"document-plugin","plugin_id":"release-document"}]}}),
+            input: json!({"tool_options":{"plugin_hints":[{"plugin_key":"document-plugin","component_key":"document-mcp"}],"release_snapshots":[{"plugin_key":"document-plugin","plugin_id":"release-document"}]}}),
             max_iterations: 8,
             status: LocalTaskStatus::Succeeded,
+            display_status: None,
+            run_evidence_version: None,
             active_run_id: Some("run-1".to_owned()),
             terminal_run_id: None,
             terminal_run_status: None,
@@ -474,6 +294,7 @@ mod tests {
         record.active_run_id = None;
         let node = LocalMessageTaskGraphNode {
             task: record,
+            presentation: None,
             latest_run: None,
             write_lock_blocker: Some(LocalTaskWriteLockBlocker {
                 task_id: "writer".into(),
@@ -486,6 +307,7 @@ mod tests {
             is_root: true,
         };
         let mut graph = LocalMessageTaskGraph {
+            refresh_policy: None,
             root_task_ids: vec!["task-1".into()],
             nodes: vec![node],
             edges: vec![],
@@ -495,15 +317,14 @@ mod tests {
         };
         let projected = MessageTaskGraphProjection::from_graph(graph.clone());
         assert!(projected.has_active_tasks);
+        assert_eq!(projected.refresh_policy.fallback_interval_ms, 2_000);
+        assert_eq!(projected.refresh_policy.realtime_interval_ms, 60_000);
         assert_eq!(projected.nodes[0].display_status, "waiting_project_lock");
         let detail = serde_json::to_value(task(
             &graph.nodes[0],
             None,
             &TaskDependencies::new(&graph.nodes, &graph.edges),
-            vec![],
-            &[],
-            &[],
-            &[],
+            None,
         ))
         .unwrap();
         assert_eq!(
@@ -515,12 +336,45 @@ mod tests {
         assert_eq!(lock["paused"], true);
         assert_eq!(lock["can_start_without_terminal"], true);
         graph.nodes[0].write_lock_blocker = None;
+        let mut restricted = graph.clone();
+        restricted.nodes[0].presentation =
+            Some(chatos_local_agent_protocol::LocalMessageTaskPresentation {
+                status: "waiting_confirmation".into(),
+                can_retry: false,
+                can_cancel: false,
+                can_force_restart: false,
+            });
+        let detail = task(
+            &restricted.nodes[0],
+            None,
+            &TaskDependencies::new(&restricted.nodes, &restricted.edges),
+            None,
+        );
+        let projected = MessageTaskGraphProjection::from_graph(restricted);
+        assert!(projected.has_active_tasks);
+        assert!(!detail.task.can_cancel);
+        assert_eq!(detail.task.presentation_status, "waiting_confirmation");
+        assert_eq!(
+            projected.nodes[0].display_status,
+            detail.task.presentation_status
+        );
         for gate in ["pending", "held"] {
             graph.nodes[0].task.input["followup_review_state"] = json!(gate);
             assert!(MessageTaskGraphProjection::from_graph(graph.clone()).has_active_tasks);
         }
         graph.nodes[0].task.status = LocalTaskStatus::Succeeded;
         assert!(!MessageTaskGraphProjection::from_graph(graph).has_active_tasks);
+    }
+
+    fn review_run() -> LocalAgentRunRecord {
+        serde_json::from_value(json!({
+            "run_id":"run-1", "owner_user_id":"owner-1", "owner_entity_type":"task",
+            "owner_entity_id":"task-1", "profile_key":"task_execution", "model_config_ref":"model-1",
+            "model_config_revision":"r", "capability_policy_revision":"p", "input":{},
+            "status":"needs_review", "iteration":1, "model_attempt":1, "max_iterations":8,
+            "version":1, "checkpoint":{}, "created_at_unix_ms":1, "updated_at_unix_ms":2,
+            "terminal_outcome":{"reason_code":"execution_interrupted"}
+        })).unwrap()
     }
 
     #[test]
@@ -531,6 +385,7 @@ mod tests {
         let project = |record: &LocalTaskRecord, run: Option<&LocalAgentRunRecord>| {
             let node = LocalMessageTaskGraphNode {
                 task: record.clone(),
+                presentation: None,
                 latest_run: None,
                 write_lock_blocker: None,
                 depth: 1,
@@ -542,29 +397,14 @@ mod tests {
                 source_task_id: "root".into(),
                 target_task_id: record.task_id.clone(),
             }];
-            serde_json::to_value(task(
-                &node,
-                run,
-                &TaskDependencies::new(&[], &edges),
-                vec![],
-                &[],
-                &[],
-                &[],
-            ))
-            .unwrap()
+            serde_json::to_value(task(&node, run, &TaskDependencies::new(&[], &edges), None))
+                .unwrap()
         };
         let blocked = project(&record, None);
         assert_eq!(blocked["task"]["presentationStatus"], "dependency_blocked");
         assert_eq!(blocked["task"]["canRetry"], false);
         record.terminal_run_id = Some("run-1".into());
-        let run: LocalAgentRunRecord = serde_json::from_value(json!({
-            "run_id":"run-1", "owner_user_id":"owner-1", "owner_entity_type":"task",
-            "owner_entity_id":"task-1", "profile_key":"task_execution", "model_config_ref":"model-1",
-            "model_config_revision":"r", "capability_policy_revision":"p", "input":{},
-            "status":"needs_review", "iteration":1, "model_attempt":1, "max_iterations":8,
-            "version":1, "checkpoint":{}, "created_at_unix_ms":1, "updated_at_unix_ms":2,
-            "terminal_outcome":{"reason_code":"execution_interrupted"}
-        })).unwrap();
+        let run = review_run();
         assert_eq!(super::super::linked_run_id(&record), Some("run-1"));
         assert!(super::super::validate_task_run(&run, "owner-1", "task-1").is_ok());
         assert!(super::super::validate_task_run(&run, "other", "task-1").is_err());
@@ -576,6 +416,47 @@ mod tests {
         assert_eq!(interrupted["task"]["canCancel"], false);
         record.active_run_id = Some("run-2".into());
         assert_eq!(super::super::linked_run_id(&record), Some("run-2"));
+        let stale = project(&record, Some(&run));
+        assert_eq!(stale["task"]["canForceRestart"], false);
+    }
+
+    #[test]
+    fn fresher_review_evidence_replaces_the_graph_decision_only_in_details() {
+        use chatos_local_agent_protocol::LocalMessageTaskGraph;
+        let envelope: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/local-agent/v53/fixtures/message-task-graph-success.json"
+        ))
+        .unwrap();
+        let mut graph: LocalMessageTaskGraph =
+            serde_json::from_value(envelope["result"]["graph"].clone()).unwrap();
+        let mut node = graph.nodes.remove(1);
+        let mut run = review_run();
+        run.owner_user_id.clone_from(&node.task.owner_user_id);
+        run.owner_entity_id.clone_from(&node.task.task_id);
+        let summary = node.latest_run.as_mut().unwrap();
+        run.run_id.clone_from(&summary.run_id);
+        run.terminal_outcome = None;
+        summary.status = run.status;
+        summary.terminal_outcome = None;
+        let dependencies = TaskDependencies::new(&graph.nodes, &graph.edges);
+        node.presentation = Some(dependencies.presentation(&node));
+        assert!(!node.presentation.as_ref().unwrap().can_force_restart);
+        let detail = task(
+            &node,
+            Some(&run),
+            &dependencies,
+            Some(TaskEvidence::new(&run.run_id, &run.input, &[]).finish(
+                &node.task.task_id,
+                None,
+                Some("heartbeat lost".into()),
+            )),
+        );
+        assert_eq!(
+            detail.run.unwrap().error_message.as_deref(),
+            Some("heartbeat lost")
+        );
+        assert!(detail.task.can_force_restart);
+        assert!(!node.presentation.as_ref().unwrap().can_force_restart);
     }
 
     #[test]
@@ -601,10 +482,16 @@ mod tests {
             plugin_option: "document-plugin".to_owned(),
             tool_option: "document-create".to_owned(),
             tool_name: "Document Create".to_owned(),
-            provider_id: "plugin:release-document:document-mcp".to_owned(),
+            provider_id: "plugin:release-document".to_owned(),
             schema_sha256: "a".repeat(64),
         }];
-        let usage = capability_usage(&task, &requested, &completed, &disclosures).expect("usage");
+        let mut evidence = TaskEvidence::new("run-1", &task.input, &disclosures);
+        evidence.observe(&completed);
+        evidence.observe(&requested);
+        let usage = evidence
+            .finish(&task.task_id, None, None)
+            .capability_usage
+            .expect("usage");
         assert_eq!(usage["plugins"][0]["call_count"], 1);
         assert_eq!(usage["tools"][0]["call_count"], 1);
         assert!(usage.to_string().contains("document-plugin"));

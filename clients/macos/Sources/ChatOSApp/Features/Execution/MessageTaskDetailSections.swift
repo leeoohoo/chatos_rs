@@ -395,6 +395,9 @@ struct MessageTaskDetailSections: View {
     }
 
     private func currentAcceptanceCheck(at index: Int) -> MessageTaskAcceptanceReport.Check? {
+        if let checks = task.hostAcceptance?.checks, checks.indices.contains(index) {
+            return checks[index]
+        }
         if let terminal = task.lastRun?.acceptanceReport?.checks.first(where: {
             $0.criterionIndex == index
         }) {
@@ -404,6 +407,9 @@ struct MessageTaskDetailSections: View {
     }
 
     private var acceptanceProgressSummary: String {
+        if let progress = task.hostAcceptance {
+            return "\(progress.passed) / \(progress.applicable) 已通过"
+        }
         let statuses = task.acceptanceCriteria.indices.map { currentAcceptanceCheck(at: $0)?.status }
         let passed = statuses.filter { $0 == .passed }.count
         let applicable = statuses.filter { $0 != .notApplicable }.count

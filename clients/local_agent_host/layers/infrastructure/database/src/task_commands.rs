@@ -5,6 +5,7 @@ use super::{
     task_conversation_writeback::reconcile_graph_writeback,
     task_graph_store::fetch_graph,
     task_lifecycle::{propagate_blocked, reconcile_task_after_run, unlock_satisfied},
+    task_replacement_validation::validate_replacement_tasks,
     ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt,
 };
 use chatos_local_agent_protocol::{
@@ -97,35 +98,6 @@ pub(super) async fn cancel_task(
     reconcile_graph_writeback(connection, &graph, now_unix_ms).await?;
     SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
-}
-
-async fn validate_replacement_tasks(
-    connection: &mut SqliteConnection,
-    owner_user_id: &str,
-    task_id: &str,
-    replacement_task_ids: &[String],
-) -> Result<(), ClientStorageError> {
-    for replacement_task_id in replacement_task_ids {
-        if replacement_task_id == task_id {
-            return Err(ClientStorageError::InvalidState(
-                "a cancelled task cannot replace itself".to_string(),
-            ));
-        }
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM local_tasks task \
-             JOIN local_task_graphs graph ON graph.graph_id = task.graph_id \
-             WHERE task.task_id = ? AND graph.owner_user_id = ?",
-        )
-        .bind(replacement_task_id)
-        .bind(owner_user_id)
-        .fetch_one(&mut *connection)
-        .await
-        .db()?;
-        if exists != 1 {
-            return Err(ClientStorageError::NotFound(replacement_task_id.clone()));
-        }
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -480,7 +452,9 @@ async fn validate_retry_coordinator(
     .fetch_optional(&mut *connection)
     .await
     .db()?
-    .ok_or_else(|| ClientStorageError::Conflict("retry coordinator is not an active Main Chat".into()))?;
+    .ok_or_else(|| {
+        ClientStorageError::Conflict("retry coordinator is not an active Main Chat".into())
+    })?;
     let query = format!(
         "SELECT EXISTS(SELECT 1 FROM ({} AND t.task_id = ?))",
         super::task_store::SCOPED_TASK_SELECT
@@ -526,23 +500,31 @@ pub(super) async fn remove_task_terminal(
     )
     .bind(&start.task_id)
     .bind(&start.owner_user_id)
-    .bind(i64::try_from(start.expected_version)
-        .map_err(|_| ClientStorageError::Conflict("invalid task version".into()))?)
+    .bind(
+        i64::try_from(start.expected_version)
+            .map_err(|_| ClientStorageError::Conflict("invalid task version".into()))?,
+    )
     .bind(now_unix_ms)
     .fetch_optional(&mut *connection)
     .await
     .db()?
-    .ok_or_else(|| ClientStorageError::Conflict(
-        "task is no longer ready to start without terminal access".into()
-    ))?;
+    .ok_or_else(|| {
+        ClientStorageError::Conflict(
+            "task is no longer ready to start without terminal access".into(),
+        )
+    })?;
     let graph_id: String = candidate.try_get("graph_id").db()?;
     let input: String = candidate.try_get("input_json").db()?;
     let input = task_input_without_terminal(&serde_json::from_str(&input)?, &start.task_id)
         .map_err(ClientStorageError::InvalidState)?
-        .ok_or_else(|| ClientStorageError::Conflict(
-            "task still needs write or remote capabilities without the terminal".into()
-        ))?;
-    require_satisfied_prerequisites(connection, &graph_id, &start.task_id).await.db()?;
+        .ok_or_else(|| {
+            ClientStorageError::Conflict(
+                "task still needs write or remote capabilities without the terminal".into(),
+            )
+        })?;
+    require_satisfied_prerequisites(connection, &graph_id, &start.task_id)
+        .await
+        .db()?;
     sqlx::query(
         "UPDATE local_tasks SET input_json = ?, version = version + 1, updated_at_unix_ms = ? \
          WHERE task_id = ? AND graph_id = ?",

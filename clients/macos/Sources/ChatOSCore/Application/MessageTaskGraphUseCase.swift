@@ -12,9 +12,10 @@ public struct MessageTaskGraphUseCase: Sendable {
     public func loadTask(
         messageID: String,
         taskID: String,
-        lookup: MessageTaskLookup?
+        lookup: MessageTaskLookup?,
+        reader: (any MessageTaskInspectorReading)? = nil
     ) async throws -> MessageTask {
-        try await graphService.fetchTask(
+        try await (reader ?? graphService).fetchTask(
             messageID: messageID,
             taskID: taskID,
             lookup: lookup
@@ -28,24 +29,39 @@ public struct MessageTaskGraphUseCase: Sendable {
         lookup: MessageTaskLookup?,
         preservingStable current: MessageTaskGraphSnapshot?
     ) async throws -> MessageTaskGraphSnapshot {
-        let fetched = try await graphService.fetchGraph(
+        try await readWorkspaceGraph(messageID: messageID, lookup: lookup, preservingStable: current).graph
+    }
+
+    public func readWorkspaceGraph(
+        messageID: String,
+        lookup: MessageTaskLookup?,
+        preservingStable current: MessageTaskGraphSnapshot?
+    ) async throws -> MessageTaskGraphRead {
+        let fetched = try await graphService.readWorkspaceGraph(
             messageID: messageID,
             lookup: lookup
         )
-        guard fetched.nodes.isEmpty,
+        guard fetched.graph.nodes.isEmpty,
               let current,
               !current.nodes.isEmpty else {
             return fetched
         }
-        return current
+        return MessageTaskGraphRead(graph: current)
     }
 
     /// Reconcile is session-wide. Terminal and persistence signals refresh only the turn
     /// whose Task Graph they belong to.
     public func shouldRefreshWorkspace(
         for signal: ConversationRealtimeSignal,
-        turnID: String
+        turnID: String,
+        graph: MessageTaskGraphSnapshot? = nil
     ) -> Bool {
+        if !signal.taskGraphTurnIDs.isEmpty {
+            return signal.taskGraphTurnIDs.contains(turnID) || graph?.nodes.contains { node in
+                guard let source = node.task.sourceTurnID else { return false }
+                return signal.taskGraphTurnIDs.contains(source)
+            } == true
+        }
         if signal.kind == .reconcile { return true }
         guard signal.turnID == turnID else { return false }
         return switch signal.kind {

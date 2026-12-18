@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use crate::planner_support::{
     apply_run_thinking_level, checkpoint_is_task_route_phase, completed_async_task_handoff,
-    durable_step_input, initial_step_input, main_chat_scoped_tools,
-    merge_instructions, merge_local_tools, tool_name, validate_unique_tool_names,
+    durable_step_input, initial_step_input, main_chat_scoped_tools, merge_instructions,
+    merge_local_tools, tool_name, validate_unique_tool_names,
 };
 use crate::planner_tools::{configure_attachment_tools, task_scoped_tools};
 

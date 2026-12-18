@@ -245,7 +245,9 @@ pub(crate) async fn claimed_final_generation(
     .expect("finalization generation claim")
 }
 
-pub(crate) fn successful_job_result(input_count: usize) -> crate::models::FinishEngineJobRunRequest {
+pub(crate) fn successful_job_result(
+    input_count: usize,
+) -> crate::models::FinishEngineJobRunRequest {
     crate::models::FinishEngineJobRunRequest {
         status: "done".to_string(),
         input_count: input_count as i64,

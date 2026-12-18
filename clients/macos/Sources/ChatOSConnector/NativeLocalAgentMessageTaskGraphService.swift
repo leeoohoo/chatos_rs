@@ -16,6 +16,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     private let pluginActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private let terminalActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private var ownerUserID: String?
+    private(set) var ownerGeneration = UUID()
     private var terminalRunCache: [String: TerminalRunCacheEntry] = [:]
 
     public init(
@@ -37,11 +38,15 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     }
 
     public func configure(ownerUserID: String) {
-        if self.ownerUserID != ownerUserID { terminalRunCache.removeAll() }
+        if self.ownerUserID != ownerUserID {
+            ownerGeneration = UUID()
+            terminalRunCache.removeAll()
+        }
         self.ownerUserID = ownerUserID
     }
 
     public func reset() {
+        ownerGeneration = UUID()
         ownerUserID = nil
         terminalRunCache.removeAll()
     }
@@ -50,41 +55,70 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         messageID: String,
         lookup: MessageTaskLookup?
     ) async throws -> MessageTaskGraphSnapshot {
-        if let graph = try await messageGraph(lookup: lookup) {
-            guard graph.nodes.allSatisfy(\.hasEmbeddedLatestRun) else {
-                let snapshot = mapMessageGraph(
-                    graph,
-                    messageID: messageID,
-                    lookup: lookup,
-                    pendingApprovals: []
-                )
-                return await addingTerminalResults(snapshot)
-            }
-            let activeRunIDs = Set(graph.nodes.compactMap { node in
-                node.latestRun.flatMap { Self.isTerminal($0.status) ? nil : $0.runID }
-            })
-            let owner = try requireOwner()
-            async let pendingApprovalsRequest = Self.loadPendingApprovals(
-                client: toolClient,
-                ownerUserID: owner,
-                required: !activeRunIDs.isEmpty
+        try await readWorkspaceGraph(messageID: messageID, lookup: lookup).graph
+    }
+
+    public func readWorkspaceGraph(
+        messageID: String,
+        lookup: MessageTaskLookup?
+    ) async throws -> MessageTaskGraphRead {
+        let generation = ownerGeneration
+        guard let graph = try await messageGraph(lookup: lookup) else {
+            let graphs = try await matchingGraphs(lookup: lookup)
+            let snapshot = await addingTerminalResults(mapGraphs(graphs, messageID: messageID, lookup: lookup))
+            return MessageTaskGraphRead(graph: snapshot)
+        }
+        let owner = try requireOwner()
+        guard generation == ownerGeneration,
+              graph.sourceConversationID == lookup?.sessionID,
+              graph.sourceTurnID == lookup?.turnID,
+              graph.nodes.allSatisfy({ $0.task.ownerUserID == owner }) else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        let snapshot = try await workspaceSnapshot(graph, messageID: messageID, lookup: lookup)
+        guard generation == ownerGeneration else { throw CancellationError() }
+        return MessageTaskGraphRead(
+            graph: snapshot,
+            inspector: NativeWorkspaceInspectorReader(
+                service: self, graph: graph, owner: owner, generation: generation, messageID: messageID, lookup: lookup
             )
-            async let pluginActivitiesRequest = liveActivities(activeRunIDs)
-            let (pendingApprovals, livePluginActivities) = await (
-                pendingApprovalsRequest,
-                pluginActivitiesRequest
-            )
+        )
+    }
+
+    private func workspaceSnapshot(
+        _ graph: LocalAgentMessageTaskGraph, messageID: String, lookup: MessageTaskLookup?
+    ) async throws -> MessageTaskGraphSnapshot {
+        guard graph.nodes.allSatisfy(\.hasEmbeddedLatestRun) else {
             let snapshot = mapMessageGraph(
                 graph,
                 messageID: messageID,
                 lookup: lookup,
-                pendingApprovals: pendingApprovals,
-                livePluginActivities: livePluginActivities
+                pendingApprovals: []
             )
-            return applyingDependencyPresentations(to: snapshot)
+            return await addingTerminalResults(snapshot)
         }
-        let graphs = try await matchingGraphs(lookup: lookup)
-        return await addingTerminalResults(mapGraphs(graphs, messageID: messageID, lookup: lookup))
+        let activeRunIDs = Set(graph.nodes.compactMap { node in
+            node.linkedRun.flatMap { Self.isTerminal($0.status) ? nil : $0.runID }
+        })
+        let owner = try requireOwner()
+        async let pendingApprovalsRequest = Self.loadPendingApprovals(
+            client: toolClient,
+            ownerUserID: owner,
+            required: !activeRunIDs.isEmpty
+        )
+        async let pluginActivitiesRequest = liveActivities(activeRunIDs)
+        let (pendingApprovals, livePluginActivities) = await (
+            pendingApprovalsRequest,
+            pluginActivitiesRequest
+        )
+        let snapshot = mapMessageGraph(
+            graph,
+            messageID: messageID,
+            lookup: lookup,
+            pendingApprovals: pendingApprovals,
+            livePluginActivities: livePluginActivities
+        )
+        return applyingDependencyPresentations(to: snapshot)
     }
 
     private func addingTerminalResults(_ snapshot: MessageTaskGraphSnapshot) async -> MessageTaskGraphSnapshot {
@@ -287,20 +321,32 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     ) async throws -> (task: MessageTask, run: MessageTaskRun?) {
         if let messageGraph = try await messageGraph(lookup: lookup),
            let node = messageGraph.nodes.first(where: { $0.task.taskID == taskID }) {
-            let dependencies = messageGraph.edges.compactMap { edge in
-                edge.kind == "prerequisite"
-                    ? LocalAgentTaskDependency(
-                        taskID: edge.targetTaskID,
-                        prerequisiteTaskID: edge.sourceTaskID
-                    )
-                    : nil
-            }
-            var detail = try await mapTask(node.task, dependencies: dependencies, run: run)
-            detail.task.writeLockBlocker = node.writeLockBlocker
-            return detail
+            return try await mapInspectorTask(node, in: messageGraph, run: run)
         }
         let (graph, task) = try await graphTask(taskID, lookup: lookup)
         return try await mapTask(task, dependencies: graph.dependencies, run: run)
+    }
+
+    func mapInspectorTask(
+        _ node: LocalAgentMessageTaskGraphNode,
+        in messageGraph: LocalAgentMessageTaskGraph,
+        run: LocalAgentRunRecord? = nil
+    ) async throws -> (task: MessageTask, run: MessageTaskRun?) {
+        guard node.task.ownerUserID == (try requireOwner()) else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        let dependencies = messageGraph.edges.compactMap { edge in
+            edge.kind == "prerequisite"
+                ? LocalAgentTaskDependency(
+                    taskID: edge.targetTaskID,
+                    prerequisiteTaskID: edge.sourceTaskID
+                )
+                : nil
+        }
+        var detail = try await mapTask(node.task, dependencies: dependencies, run: run)
+        detail.task.writeLockBlocker = node.writeLockBlocker
+        detail.task.hostPresentation = matchingPresentation(for: node, run: detail.run)
+        return detail
     }
 
     public func fetchRun(
@@ -315,6 +361,18 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         let run = try await client.run(ownerUserID: owner, runID: runID)
         let (task, mappedRun) = try await loadTask(run.ownerEntityID, lookup: lookup, run: run)
         guard let mappedRun else { throw NativeLocalAgentHostError.invalidResponse }
+        return try await runPage(
+            owner: owner, task: task, run: mappedRun,
+            includeEvents: includeEvents, eventLimit: eventLimit, eventOffset: eventOffset
+        )
+    }
+
+    func runPage(
+        owner: String, task: MessageTask, run mappedRun: MessageTaskRun,
+        includeEvents: Bool, eventLimit: Int, eventOffset: Int
+    ) async throws -> MessageTaskRunDetail {
+        guard owner == (try requireOwner()) else { throw CancellationError() }
+        let runID = mappedRun.id
         let offset = max(0, eventOffset)
         let limit = max(1, min(100, eventLimit))
         // Run details are an operational view, so the first page must contain the newest

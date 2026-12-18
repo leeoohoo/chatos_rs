@@ -520,9 +520,9 @@ async fn cancel_turn_reconciles_the_owned_run_without_assistant_message() {
 #[path = "tests/conversation_history_tests.rs"]
 mod conversation_history_tests;
 
-#[path = "conversation_store_tests/reconciliation.rs"]
-mod reconciliation;
 #[path = "conversation_store_tests/guidance.rs"]
 mod guidance;
+#[path = "conversation_store_tests/reconciliation.rs"]
+mod reconciliation;
 #[path = "conversation_store_tests/tool_failures.rs"]
 mod tool_failures;

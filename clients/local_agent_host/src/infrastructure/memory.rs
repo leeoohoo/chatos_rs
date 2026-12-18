@@ -12,7 +12,7 @@ use chatos_local_agent_ports::{
     LocalConversationTranscriptSource, LocalMemoryContextCacheStore, LocalMemoryOutboxRecord,
     LocalMemoryOutboxStore,
 };
-use futures::{stream, StreamExt, TryStreamExt};
+use futures::{stream, StreamExt};
 use memory_engine_sdk::{
     CompactTurnsResponse, EngineRecord, MemoryEngineClient, ProjectHistoryMessage,
     ProjectHistoryPage, ProjectHistoryQuery, ProjectHistoryRequest,
@@ -115,7 +115,10 @@ impl LocalMemoryProjectHistory {
         thread_id: &str,
         lookup: ProjectHistoryQuery,
     ) -> Result<ProjectHistoryPage, String> {
-        let partition = format!("project:{}", project_id.strip_prefix("project:").unwrap_or(project_id));
+        let partition = format!(
+            "project:{}",
+            project_id.strip_prefix("project:").unwrap_or(project_id)
+        );
         let agent = format!("agent:{agent_id}");
         let assertion = self
             .assertion_provider
@@ -306,6 +309,7 @@ impl LocalConversationTranscriptSource for MemoryConversationTranscriptSource {
             .list_compact_turns(
                 thread_id,
                 SdkListCompactTurnsRequest {
+                    include_transcript: true,
                     tenant_id: tenant_id.to_string(),
                     conversation_id: Some(conversation_id.to_string()),
                     record_type: Some("message".to_string()),
@@ -317,12 +321,13 @@ impl LocalConversationTranscriptSource for MemoryConversationTranscriptSource {
         let process_turn_ids = page
             .items
             .iter()
-            .filter(|item| item.has_process)
+            .filter(|item| item.has_process && item.transcript_extras.is_none())
             .map(|item| item.turn_id.clone())
             .collect::<Vec<_>>();
         let process_pages = stream::iter(process_turn_ids)
             .map(|turn_id| async move {
-                self.client
+                let response = self
+                    .client
                     .get_turn_process_records(
                         thread_id,
                         turn_id.as_str(),
@@ -331,19 +336,38 @@ impl LocalConversationTranscriptSource for MemoryConversationTranscriptSource {
                             record_type: Some("message".to_string()),
                         },
                     )
-                    .await
+                    .await;
+                (turn_id, response)
             })
             .buffer_unordered(TRANSCRIPT_PROCESS_RECORD_CONCURRENCY)
-            .try_collect::<Vec<_>>()
-            .await?;
-        let mut process_by_turn = process_pages
-            .into_iter()
-            .map(|page| (page.turn_id, page.items))
-            .collect::<HashMap<_, _>>();
+            .collect::<Vec<_>>()
+            .await;
+        let mut unavailable_turn_ids = page.unavailable_turn_ids;
+        let mut process_by_turn = HashMap::new();
+        for (turn, result) in process_pages {
+            match result {
+                Ok(response) if response.turn_id == turn => {
+                    process_by_turn.insert(turn, response.items);
+                }
+                _ => unavailable_turn_ids.push(turn),
+            }
+        }
         let mut records = Vec::new();
+        let mut complete_turn_ids = Vec::new();
         for item in page.items {
+            if item.has_process
+                && item.transcript_extras.is_none()
+                && !process_by_turn.contains_key(&item.turn_id)
+            {
+                continue;
+            }
             records.push(item.user_record);
-            records.extend(process_by_turn.remove(&item.turn_id).unwrap_or_default());
+            if let Some(extras) = item.transcript_extras {
+                complete_turn_ids.push(item.turn_id);
+                records.extend(extras);
+            } else {
+                records.extend(process_by_turn.remove(&item.turn_id).unwrap_or_default());
+            }
             if let Some(final_assistant) = item.final_assistant_record {
                 records.push(final_assistant);
             }
@@ -354,6 +378,8 @@ impl LocalConversationTranscriptSource for MemoryConversationTranscriptSource {
             .transpose()
             .map_err(|error| format!("encode Memory transcript cursor failed: {error}"))?;
         Ok(AuthoritativeConversationPage {
+            unavailable_turn_ids,
+            complete_turn_ids,
             records: records
                 .into_iter()
                 .map(|record| AuthoritativeConversationRecord {

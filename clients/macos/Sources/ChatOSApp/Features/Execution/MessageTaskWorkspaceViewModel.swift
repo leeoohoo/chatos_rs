@@ -112,14 +112,14 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
     }
 
     var cancellationTarget: MessageTask? {
-        if let selectedTask, selectedTask.canBeCancelled { return selectedTask }
-        return displayGraph?.nodes.lazy.map(\.task).first(where: \.canBeCancelled)
+        if let selectedTask, selectedTask.canCancelExecution { return selectedTask }
+        return displayGraph?.nodes.lazy.map(\.task).first(where: \.canCancelExecution)
     }
 
     func requestCancellation(for task: MessageTask? = nil) {
         guard !isCancelling,
               let target = task ?? cancellationTarget,
-              target.canBeCancelled else { return }
+              target.canCancelExecution else { return }
         cancellationCandidate = target
     }
 
@@ -130,7 +130,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
 
     func confirmCancellation() {
         guard let task = cancellationCandidate,
-              task.canBeCancelled,
+              task.canCancelExecution,
               !isCancelling,
               let session = workspaceLifecycleState.activeSession else { return }
         let target = target(for: task)
@@ -193,7 +193,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
             guard !Task.isCancelled,
                   self?.applyWorkspaceGraphResult(result, request: request) == true,
                   self?.workspaceLifecycleState.accepts(session) == true else { return }
-            if let inspectorRequest = self?.beginSelectedInspectorRefresh() {
+            if let inspectorRequest = self?.beginSelectedInspectorRefresh(reader: try? result.get().inspector) {
                 let outcome = await Self.fetchSelectedInspectorRefresh(inspectorRequest)
                 guard !Task.isCancelled,
                       self?.applySelectedInspectorRefresh(
@@ -210,6 +210,12 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
     }
 
     func select(_ task: MessageTask, section: InspectorSection? = nil) {
+        select(task, section: section, reader: nil)
+    }
+
+    private func select(
+        _ task: MessageTask, section: InspectorSection?, reader: (any MessageTaskInspectorReading)?
+    ) {
         if selectedTask?.id != task.id {
             cancelRetry()
             retryInstruction = ""
@@ -217,7 +223,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
         cancelInspectorRequests()
         selectedTask = task
         if let section { inspectorSection = section }
-        loadInspector(for: task)
+        loadInspector(for: task, reader: reader)
     }
 
     func cancelInspectorRequests() {
@@ -389,7 +395,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
         }
     }
 
-    func applyGraph(_ graph: MessageTaskGraphSnapshot) {
+    func applyGraph(_ graph: MessageTaskGraphSnapshot, reader: (any MessageTaskInspectorReading)? = nil) {
         let nextIsAwaitingInitialGraph = graphPollingState.observe(
             graph: graph,
             expectsTaskGraph: expectsTaskGraph
@@ -427,7 +433,7 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
                 ?? normalized.nodes.first(where: \.isCurrentMessage)
                 ?? normalized.nodes.first
             if let initial {
-                select(initial.task, section: initialRunID == nil ? nil : .run)
+                select(initial.task, section: initialRunID == nil ? nil : .run, reader: reader)
             }
         }
     }
@@ -447,10 +453,4 @@ final class MessageTaskWorkspaceViewModel: ObservableObject {
         }
     }
 
-}
-
-private extension MessageTask {
-    var canBeCancelled: Bool {
-        isActive
-    }
 }

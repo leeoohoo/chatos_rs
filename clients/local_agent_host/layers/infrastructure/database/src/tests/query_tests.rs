@@ -539,6 +539,30 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
         );
     }
 
+    sqlx::query("UPDATE local_agent_runs SET owner_entity_type = 'task', input_json = ? WHERE run_id = 'run-1'")
+        .bind(r#"{"source_conversation_id":"c","source_turn_id":"turn","prompt":"private"}"#)
+        .execute(&storage.pool)
+        .await
+        .expect("route a new task before its Run ID is known");
+    for run_id in [None, Some("run-1")] {
+        let activity = storage
+            .list_events_for_owner(
+                "user-1",
+                0,
+                10,
+                run_id,
+                None,
+                false,
+                chatos_local_agent_protocol::LocalAgentEventPayloadMode::Routing,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            activity[0].payload,
+            serde_json::json!({"conversation_id":"c", "task_turn_id":"turn"})
+        );
+    }
+
     let none = storage
         .list_events_for_owner(
             "user-1",

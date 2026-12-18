@@ -80,7 +80,10 @@ async fn compose_reads_published_dream_states_and_conflicts_until_erasure() {
     .await
     .unwrap();
     assert_eq!(
-        super::compose_context(&db, request).await.unwrap_err().to_string(),
+        super::compose_context(&db, request)
+            .await
+            .unwrap_err()
+            .to_string(),
         "thread not found"
     );
 }

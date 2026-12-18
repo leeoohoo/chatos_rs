@@ -6,34 +6,29 @@ mod task_creation;
 
 mod creation_args;
 mod plugin_search;
-use creation_args::*;
 pub(in crate::application) use creation_args::ConfirmedPlanRef;
+use creation_args::*;
 
 use self::task_creation::{
     normalize_task_owned_paths,
     task_graph_builder::{create_batch_graph, create_single_graph, source_task_request_sha256},
-    validate_task_context_package, GitEvidenceRequirement,
-    TaskPluginReleaseSnapshot,
+    validate_task_context_package, GitEvidenceRequirement, TaskPluginReleaseSnapshot,
 };
 pub(super) use self::task_creation::{
     CreateTaskItem, RequiredTaskPolicy, TaskPluginHint, TaskRequirement, TaskScheduleArgs,
     TaskVerificationContract,
 };
 use super::{
-    task_contract::bind_task_requirements,
-    task_tool_definitions::*,
-    task_tool_source_context::source_conversation_context,
-    task_tool_support::*,
+    task_contract::bind_task_requirements, task_tool_definitions::*,
+    task_tool_source_context::source_conversation_context, task_tool_support::*,
 };
 use crate::LocalToolExecutor;
 use async_trait::async_trait;
 use chatos_local_agent_ports::LocalTaskListFilter;
 use chatos_local_agent_protocol::{
-    HostCommand, HostRequestEnvelope,
-    LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
-    LocalConversationAttachmentSpec, LocalTaskGraphNotificationPolicy, LocalTaskRecord,
-    LocalTaskStatus,
-    LOCAL_AGENT_PROTOCOL_VERSION,
+    HostCommand, HostRequestEnvelope, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
+    LocalAgentToolOutcome, LocalConversationAttachmentSpec, LocalTaskGraphNotificationPolicy,
+    LocalTaskRecord, LocalTaskStatus, LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde::{Deserialize, Serialize};
@@ -148,7 +143,6 @@ impl LocalTaskToolExecutor {
         }
         Ok(chain)
     }
-
 }
 
 #[async_trait]
@@ -201,7 +195,8 @@ impl LocalTaskToolExecutor {
     ) -> Result<Value, String> {
         let output = match invocation.tool_name.as_str() {
             SEARCH_TASK_PLUGINS_TOOL_NAME => {
-                self.search_task_plugins(&parent, &invocation.arguments).await?
+                self.search_task_plugins(&parent, &invocation.arguments)
+                    .await?
             }
             RESOLVE_TASK_FOLLOWUP_TOOL => {
                 *phase = "task_followup_review";
@@ -278,7 +273,9 @@ impl LocalTaskToolExecutor {
                     replacement_chain
                         .iter()
                         .filter(|candidate| candidate.replacement_task_ids.is_empty())
-                        .map(|candidate| with_blocker(candidate, task_for_agent_tool(candidate, &[])))
+                        .map(|candidate| {
+                            with_blocker(candidate, task_for_agent_tool(candidate, &[]))
+                        })
                         .collect::<Vec<_>>()
                 };
                 let chain_values = replacement_chain
@@ -325,10 +322,14 @@ impl LocalTaskToolExecutor {
                     .await?;
                 let existing = self
                     .reusable_source_graph(
-                        &parent, conversation_id, &args.supersedes_task_ids,
+                        &parent,
+                        conversation_id,
+                        &args.supersedes_task_ids,
                         &source_task_request_sha256(invocation),
-                        |graph| matches!(graph.tasks.as_slice(), [task]
-                            if matches_task_plan(task, args.confirmed_plan_ref.as_ref())),
+                        |graph| {
+                            matches!(graph.tasks.as_slice(), [task]
+                            if matches_task_plan(task, args.confirmed_plan_ref.as_ref()))
+                        },
                     )
                     .await?;
                 let task_policy = self.required_task_policy(&parent).await?;
@@ -427,7 +428,9 @@ impl LocalTaskToolExecutor {
                 }
                 let existing = self
                     .reusable_source_graph(
-                        &parent, conversation_id, &args.supersedes_task_ids,
+                        &parent,
+                        conversation_id,
+                        &args.supersedes_task_ids,
                         &source_task_request_sha256(invocation),
                         |graph| {
                             graph.tasks.len() == args.tasks.len()
@@ -437,7 +440,9 @@ impl LocalTaskToolExecutor {
                                             == Some(item.client_ref.as_str())
                                     });
                                     item.is_some_and(|item| {
-                                        let reference = item.confirmed_plan_ref.as_ref()
+                                        let reference = item
+                                            .confirmed_plan_ref
+                                            .as_ref()
                                             .or(args.confirmed_plan_ref.as_ref());
                                         matches_task_plan(task, reference)
                                     })
@@ -555,11 +560,16 @@ impl LocalTaskToolExecutor {
                 if task.version != args.expected_version {
                     return Err(format!("task version changed: {}", args.task_id));
                 }
-                if !matches!(task.status, LocalTaskStatus::Failed | LocalTaskStatus::Blocked) {
+                if !matches!(
+                    task.status,
+                    LocalTaskStatus::Failed | LocalTaskStatus::Blocked
+                ) {
                     return Err("retry_task requires a failed or blocked task".to_string());
                 }
                 if task.terminal_run_status.as_deref() == Some("needs_review") {
-                    return Err("The previous execution needs review before it can be retried".to_string());
+                    return Err(
+                        "The previous execution needs review before it can be retried".to_string(),
+                    );
                 }
                 let command = chatos_local_agent_protocol::RetryTaskCommand {
                     owner_user_id: parent.owner_user_id.clone(),

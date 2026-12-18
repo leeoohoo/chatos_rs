@@ -52,20 +52,27 @@ struct AgentModelPicker: View {
         models.contains(where: { $0.id == id })
     }
 
+    struct Choice: Identifiable, Equatable {
+        let id: String
+        let title: String
+    }
+
     private var hasSelection: Bool { Self.contains(selection, in: models) }
+
+    var choices: [Choice] {
+        var choices = models.map { Choice(id: $0.id, title: "\($0.name) · \($0.modelName)") }
+        if !hasSelection {
+            let title = selection.isEmpty ? String(localized: "请选择模型") : String(localized: "原模型不可用")
+            choices.insert(Choice(id: selection, title: title), at: 0)
+        }
+        return choices
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Picker("模型", selection: $selection) {
-                if !hasSelection {
-                    if selection.isEmpty {
-                        Text("请选择模型").tag(selection)
-                    } else {
-                        Text("原模型不可用").tag(selection)
-                    }
-                }
-                ForEach(models) { model in
-                    Text("\(model.name) · \(model.modelName)").tag(model.id)
+                ForEach(choices) { choice in
+                    Text(choice.title).tag(choice.id)
                 }
             }
             .accessibilityIdentifier("agent-model-picker")

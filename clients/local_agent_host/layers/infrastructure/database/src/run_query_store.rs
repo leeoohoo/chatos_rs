@@ -80,12 +80,10 @@ pub(super) async fn list_runs(
         .collect::<Result<Vec<_>, _>>()?;
     let has_more = runs.len() > limit as usize;
     runs.truncate(limit as usize);
-    let (next_before_updated_at_unix_ms, next_before_run_id) = if has_more {
-        let last = runs.last().expect("positive validated page limit");
-        (Some(last.updated_at_unix_ms), Some(last.run_id.clone()))
-    } else {
-        (None, None)
-    };
+    let (next_before_updated_at_unix_ms, next_before_run_id) =
+        super::continuation_row(&runs, has_more)?
+            .map(|last| (last.updated_at_unix_ms, last.run_id.clone()))
+            .unzip();
     Ok(LocalAgentRunPage {
         runs,
         next_before_updated_at_unix_ms,
@@ -142,7 +140,7 @@ pub(super) async fn next_retry_at(
     owner_user_id: &str,
 ) -> Result<Option<i64>, ClientStorageError> {
     let mut connection = storage.pool.acquire().await.db()?;
-    Ok(sqlx::query_scalar::<_, Option<i64>>(
+    sqlx::query_scalar::<_, Option<i64>>(
         "SELECT MIN(deadline) FROM (\
            SELECT MIN(next_attempt_at_unix_ms) AS deadline FROM local_agent_runs \
              WHERE owner_user_id = ? AND status = 'retry_scheduled' \
@@ -166,7 +164,7 @@ pub(super) async fn next_retry_at(
     .bind(owner_user_id)
     .fetch_one(&mut *connection)
     .await
-    .db()?)
+    .db()
 }
 
 pub(super) async fn ready_host_work_count(

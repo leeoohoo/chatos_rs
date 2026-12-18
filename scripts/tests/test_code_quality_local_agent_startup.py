@@ -11,7 +11,11 @@ class LocalAgentStartupCIPolicyTests(unittest.TestCase):
     def test_native_ci_builds_real_host_and_requires_integration_tests(self):
         script = (ROOT / "scripts/verify-repository.sh").read_text()
         mac = script.split('Darwin)', 1)[1].split('MINGW*', 1)[0]
-        self.assertLess(mac.index('build -p chatos_local_agent_host'), mac.index('run_swiftpm test'))
+        build = mac.index('build --locked -p chatos_local_agent_host')
+        snapshot = mac.index('cp "$ROOT_DIR/target-shared/debug/chatos_local_agent_host" "$CHATOS_LOCAL_AGENT_HOST_PATH"')
+        self.assertLess(build, snapshot)
+        self.assertLess(snapshot, mac.index('test -p chatos_client_storage'))
+        self.assertLess(snapshot, mac.index('run_swiftpm test'))
         self.assertIn('test -p chatos_client_storage --lib', mac)
         self.assertIn('CHATOS_REQUIRE_NATIVE_HOST_TESTS=1', mac)
         self.assertIn('test -x "$CHATOS_LOCAL_AGENT_HOST_PATH"', mac)
@@ -22,6 +26,20 @@ class LocalAgentStartupCIPolicyTests(unittest.TestCase):
         self.assertIn('Required Browser catalog executable/package is missing from native CI', browser_tests)
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn('Setup Rust for macOS Local Agent startup tests', workflow)
+
+    def test_native_history_suites_are_required_on_both_clients(self):
+        script = (ROOT / "scripts/verify-repository.sh").read_text()
+        mac = script.split("Darwin)", 1)[1].split("MINGW*", 1)[0]
+        self.assertIn("--no-parallel --disable-xctest", mac)
+        for variable in ("CHATOS_TEST_AGENT_WORKER_PATH", "CHATOS_TEST_MEDIA_WORKER_PATH", "CHATOS_CODE_READ_WORKER_PATH"):
+            self.assertIn(f'export {variable}=', mac)
+            self.assertIn(f'test -x "${variable}"', mac)
+        self.assertIn("ChatOSConnectorTests.NativeLocalAgentHostLifecycleTests/", mac)
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("cargo test --locked -p chatos_windows_appcontainer --lib", workflow)
+        self.assertIn("--lib prepared_sidecar_ -- --ignored", workflow)
+        self.assertIn("prepared_sidecar_accepts_account_scoped_business_requests", workflow)
+        self.assertIn("if ($LASTEXITCODE -ne 0)", workflow)
 
     def test_missing_required_host_cannot_silently_skip_native_tests(self):
         tests = (ROOT / "clients/macos/Tests/ChatOSConnectorTests/NativeLocalAgentHostLifecycleTests.swift").read_text()

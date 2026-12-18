@@ -52,11 +52,18 @@ async fn resume_message_surfaces_candidates_and_preserves_explicit_holds() {
         main.run.input["task_followup_review"]["review_message_id"],
         "resumed-message"
     );
-    storage.resolve_task_followup(
-        &idempotency("replace-resumed"),
-        &review("run-original", "resumed-message", &[("root", TaskFollowupAction::Replace)]),
-        22_500,
-    ).await.unwrap();
+    storage
+        .resolve_task_followup(
+            &idempotency("replace-resumed"),
+            &review(
+                "run-original",
+                "resumed-message",
+                &[("root", TaskFollowupAction::Replace)],
+            ),
+            22_500,
+        )
+        .await
+        .unwrap();
     let stopped = storage
         .apply_transition(
             &idempotency("exhausted-review"),
@@ -246,7 +253,14 @@ async fn review_gate_survives_database_reopen() {
         )
         .await
         .unwrap();
-    assert_eq!(claim(&reopened, "restart-main", 13_500).await.unwrap().run.run_id, "run-original");
+    assert_eq!(
+        claim(&reopened, "restart-main", 13_500)
+            .await
+            .unwrap()
+            .run
+            .run_id,
+        "run-original"
+    );
     assert_eq!(
         claim(&reopened, "restart-task", 14_000)
             .await

@@ -88,9 +88,9 @@ use agent_conversation::{
     load_agent_conversation_activity, load_agent_profile_activity, load_agent_team,
     load_agent_team_conversation, load_agent_team_dashboard, load_agent_team_member_activity,
     load_agent_team_runs, prepare_agent_conversation, queue_agent_team_message,
-    remove_agent_from_team, review_agent_memory, save_agent_team_asset, send_agent_conversation_draft,
-    set_agent_team_default_agent, set_agent_team_project_manager, update_agent_team_member,
-    AgentConversationStore,
+    remove_agent_from_team, review_agent_memory, save_agent_team_asset,
+    send_agent_conversation_draft, set_agent_team_default_agent, set_agent_team_project_manager,
+    update_agent_team_member, AgentConversationStore,
 };
 use agent_management::{
     agent_avatar_protocol, list_agent_profiles, load_agent_profile_editor,
@@ -153,8 +153,8 @@ use media_studio::{
     list_media_studio_models, list_media_studio_workflows, load_media_studio_image_history,
     load_media_studio_video_history, media_studio_protocol, pick_agent_avatar,
     pick_media_studio_reference_images, pick_media_studio_video_reference_audio,
-    poll_media_studio_video_generation, run_media_studio_workflow, save_media_studio_workflow,
-    recover_media_studio_video_generation, stage_media_studio_history_references,
+    poll_media_studio_video_generation, recover_media_studio_video_generation,
+    run_media_studio_workflow, save_media_studio_workflow, stage_media_studio_history_references,
     start_media_studio_video_generation, MediaStudioManager,
 };
 use notepad::{
@@ -260,22 +260,14 @@ use wechat_companion::{
 };
 use workspace_index::{list_local_projects, refresh_workspace_relations};
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let authentication =
-        AuthenticationManager::from_runtime().expect("failed to configure ChatOS authentication");
-    let attachment_manager =
-        AttachmentManager::from_runtime().expect("failed to configure attachment vault");
-    let media_studio_manager =
-        MediaStudioManager::from_runtime().expect("failed to configure media studio");
-    let story_studio_manager =
-        StoryStudioManager::from_runtime().expect("failed to configure story studio");
-    let agent_profile_store =
-        AgentProfileStore::from_runtime().expect("failed to configure Agent profile store");
-    let agent_conversation_store = AgentConversationStore::from_runtime()
-        .expect("failed to configure Agent conversation store");
-    let agent_skill_store =
-        AgentSkillStore::from_runtime().expect("failed to configure Agent Skill store");
+fn build_app() -> Result<tauri::App, String> {
+    let authentication = AuthenticationManager::from_runtime()?;
+    let attachment_manager = AttachmentManager::from_runtime()?;
+    let media_studio_manager = MediaStudioManager::from_runtime()?;
+    let story_studio_manager = StoryStudioManager::from_runtime()?;
+    let agent_profile_store = AgentProfileStore::from_runtime()?;
+    let agent_conversation_store = AgentConversationStore::from_runtime()?;
+    let agent_skill_store = AgentSkillStore::from_runtime()?;
     let agent_skill_cleanup_root = agent_skill_store.temporary_cleanup_root();
     let protocol_attachment_manager = attachment_manager.clone();
     let protocol_media_studio_manager = media_studio_manager.clone();
@@ -293,7 +285,7 @@ pub fn run() {
     let drop_attachment_manager = attachment_manager.clone();
     let machine_resource_governor = MachineResourceGovernor::default();
     let drop_resource_governor = machine_resource_governor.clone();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(
             |app, _arguments, _cwd| {
                 single_instance::present_main_window(app);
@@ -340,7 +332,7 @@ pub fn run() {
                 app.state::<MachineResourceGovernor>().inner().clone(),
             ));
             app.manage(ProjectFavoriteStore::new(data_dir.clone()));
-            app.manage(GeneralSettingsStore::new(data_dir.clone()));
+            app.manage(GeneralSettingsStore::new(data_dir.clone())?);
             app.manage(GlobalUtilityPreferencesStore::new(data_dir.clone()));
             app.manage(QuickSearchManager::new(data_dir.clone()));
             app.state::<ClipboardHistoryManager>()
@@ -768,9 +760,21 @@ pub fn run() {
             start_local_agent_host,
             stop_local_agent_host,
             machine_resource_snapshot,
-        ])
+        ]);
+    builder
         .build(tauri::generate_context!())
-        .expect("failed to build ChatOS Windows client");
+        .map_err(|error| error.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = match build_app() {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("ChatOS startup failed: {error}");
+            std::process::exit(1);
+        }
+    };
     let app_handle = app.handle().clone();
     let exit_code = app.run_return(|_, _| {});
     tauri::async_runtime::block_on(async {

@@ -362,7 +362,13 @@ async fn replacement_transaction_rejects_old_task_restarted_after_preflight() {
     .await;
     let parent = executor.parent_run("parent-run").await.unwrap();
     assert!(executor
-        .reusable_source_graph(&parent, "conversation-1", &[old_id.into()], "retry-request", |_| true)
+        .reusable_source_graph(
+            &parent,
+            "conversation-1",
+            &[old_id.into()],
+            "retry-request",
+            |_| true
+        )
         .await
         .unwrap()
         .is_none());

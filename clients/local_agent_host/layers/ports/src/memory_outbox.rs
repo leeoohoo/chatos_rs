@@ -156,6 +156,14 @@ pub trait LocalMemoryOutboxStore: Send + Sync {
         conversation_id: &str,
     ) -> Result<Vec<LocalMemoryOutboxRecord>, ClientStorageError>;
 
+    /// Read identifiers only. Local preview must not decode or replay queued payloads.
+    async fn pending_conversation_turn_ids(
+        &self,
+        tenant_id: &str,
+        thread_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<String>, ClientStorageError>;
+
     async fn find_pending_project_memory_records(
         &self,
         tenant_id: &str,

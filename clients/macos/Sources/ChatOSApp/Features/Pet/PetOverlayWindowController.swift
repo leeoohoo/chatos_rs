@@ -428,7 +428,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
 
         if let model {
             Publishers.CombineLatest(
-                model.$projects.map(\.count).removeDuplicates(),
+                model.directory.projectsPublisher.map(\.count).removeDuplicates(),
                 preferences.$favoriteProjectIDs.map(\.count).removeDuplicates()
             )
             .receive(on: RunLoop.main)

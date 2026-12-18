@@ -159,10 +159,7 @@ pub(crate) async fn project_conversation_message_to_memory(
         message_id,
         &run.owner_user_id,
         &source_id,
-        payload
-            .get("conversation_id")
-            .and_then(Value::as_str)
-            .expect("projection thread id"),
+        &thread_id,
         &payload,
         created_at_unix_ms,
     )

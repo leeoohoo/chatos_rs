@@ -3,7 +3,10 @@ import Foundation
 
 enum TaskReplyInspectorPollingPolicy {
     static func interval(hasActiveRealtimeStream: Bool) -> Duration {
-        hasActiveRealtimeStream ? .seconds(60) : .seconds(2)
+        MessageTaskGraphPollingState.interval(
+            isEmptyGraphRetry: false,
+            hasActiveRealtimeStream: hasActiveRealtimeStream
+        )
     }
 }
 
@@ -402,7 +405,7 @@ final class TaskReplyInspectorViewModel: ObservableObject {
     }
 
     var canCancelActiveTask: Bool {
-        task?.isActive == true
+        task?.canCancelExecution == true
     }
 
     var canRestartActiveTask: Bool {
@@ -568,6 +571,10 @@ final class TaskReplyInspectorViewModel: ObservableObject {
                         sessionID: sessionID,
                         inspectorSession: inspectorSession
                     ) == true else { return }
+                    if !signal.taskGraphTurnIDs.isEmpty {
+                        guard let turn = self?.selection.reply.taskCallback?.sourceTurnID ?? self?.selection.turn.id,
+                              signal.taskGraphTurnIDs.contains(turn) else { continue }
+                    }
                     self?.refresh(
                         showsLoadingState: false,
                         inspectorSession: inspectorSession

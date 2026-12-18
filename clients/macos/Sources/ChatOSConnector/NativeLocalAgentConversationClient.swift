@@ -271,24 +271,15 @@ extension LocalAgentConversationMessageRecord {
             )]
         }
         let callbacks = tasks.compactMap { task -> LocalAgentConversationReplyProjection? in
-            guard let values = task.objectValue,
-                  let taskID = values["task_id"]?.trimmedString else { return nil }
-            let status = values["status"]?.trimmedString
-            let displayStatus = values["display_status"]?.trimmedString
+            guard let callback = graphTaskCallback(task, sourceUserMessageID: sourceUserMessageID),
+                  let values = task.objectValue else { return nil }
             let text = values["terminal_outcome"]?.conversationDisplayText
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let fallback = values["title"]?.trimmedString ?? taskID
+            let fallback = values["title"]?.trimmedString ?? callback.taskID
             return LocalAgentConversationReplyProjection(
-                messageID: "\(messageID)::\(taskID)",
+                messageID: "\(messageID)::\(callback.taskID)",
                 text: text.isEmpty ? fallback : text,
-                taskCallback: TaskExecutionCallbackReference(
-                    taskID: taskID,
-                    event: Self.terminalEvent(status),
-                    status: Self.callbackStatus(displayStatus ?? status),
-                    sourceSessionID: conversationID,
-                    sourceTurnID: turnID,
-                    sourceUserMessageID: sourceUserMessageID
-                )
+                taskCallback: callback
             )
         }
         return callbacks.isEmpty
@@ -298,6 +289,43 @@ extension LocalAgentConversationMessageRecord {
                 taskCallback: nil
             )]
             : callbacks
+    }
+
+    func projectedReply(
+        _ reply: LocalAgentVisibleReply,
+        sourceUserMessageID: String
+    ) -> LocalAgentConversationReplyProjection {
+        let callback: TaskExecutionCallbackReference?
+        if let index = reply.taskIndex,
+           let tasks = content.objectValue?["tasks"]?.arrayValue,
+           tasks.indices.contains(index) {
+            callback = graphTaskCallback(tasks[index], sourceUserMessageID: sourceUserMessageID)
+        } else {
+            callback = taskCallbackReference(sourceUserMessageID: sourceUserMessageID)
+        }
+        return LocalAgentConversationReplyProjection(
+            messageID: reply.displayID,
+            text: reply.text ?? content.stringValue ?? "",
+            taskCallback: callback
+        )
+    }
+
+    private func graphTaskCallback(
+        _ task: LocalAgentJSONValue,
+        sourceUserMessageID: String
+    ) -> TaskExecutionCallbackReference? {
+        guard let values = task.objectValue,
+              let taskID = values["task_id"]?.trimmedString else { return nil }
+        let status = values["status"]?.trimmedString
+        let displayStatus = values["display_status"]?.trimmedString
+        return TaskExecutionCallbackReference(
+            taskID: taskID,
+            event: Self.terminalEvent(status),
+            status: Self.callbackStatus(displayStatus ?? status),
+            sourceSessionID: conversationID,
+            sourceTurnID: turnID,
+            sourceUserMessageID: sourceUserMessageID
+        )
     }
 
     private func taskCallbackReference(
@@ -425,7 +453,27 @@ public struct LocalAgentConversationPage: Decodable, Sendable, Equatable {
     }
 }
 
+struct LocalAgentVisibleReply: Decodable, Sendable, Equatable {
+    let messageID: String
+    let displayID: String
+    let replacementKey: String?
+    let text: String?
+    let taskIndex: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case messageID = "message_id"
+        case displayID = "display_id"
+        case replacementKey = "replacement_key"
+        case text
+        case taskIndex = "task_index"
+    }
+}
+
 public struct LocalAgentConversationHistoryPage: Decodable, Sendable, Equatable {
+    let visibleReplies: [LocalAgentVisibleReply]?
+    let taskGraphTurnIDs: Set<String>?
+    let pendingTurnIDs: Set<String>?
+    let unavailableTurnIDs: Set<String>?
     public let conversation: LocalAgentConversationRecord
     public let turns: [LocalAgentConversationTurnRecord]
     public let messages: [LocalAgentConversationMessageRecord]
@@ -435,6 +483,10 @@ public struct LocalAgentConversationHistoryPage: Decodable, Sendable, Equatable 
     private enum CodingKeys: String, CodingKey {
         case conversation, turns, messages, attachments
         case nextBeforeCursor = "next_before_cursor"
+        case visibleReplies = "visible_replies"
+        case taskGraphTurnIDs = "task_graph_turn_ids"
+        case pendingTurnIDs = "pending_turn_ids"
+        case unavailableTurnIDs = "unavailable_turn_ids"
     }
 }
 
@@ -477,14 +529,20 @@ public struct NativeLocalAgentConversationClient: Sendable {
 
     public func context(
         ownerUserID: String,
-        conversationID: String
+        conversationID: String,
+        headerOnly: Bool = false
     ) async throws -> LocalAgentConversationDetail {
         let response: ConversationResult = try await host.request(GetCommand(
             type: "get_conversation_context",
             ownerUserID: ownerUserID,
-            conversationID: conversationID
+            conversationID: conversationID,
+            headerOnly: headerOnly ? true : nil
         ))
         try Self.require(response.type, expected: "conversation")
+        guard response.conversation.conversation.ownerUserID == ownerUserID,
+              response.conversation.conversation.conversationID == conversationID else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
         return response.conversation
     }
 
@@ -538,7 +596,15 @@ public struct NativeLocalAgentConversationClient: Sendable {
             localTurnIDs: localTurnIDs
         ))
         try Self.require(response.type, expected: "conversation_history")
-        return response.page
+        let page = response.page
+        guard page.conversation.ownerUserID == ownerUserID,
+              page.conversation.conversationID == conversationID,
+              page.turns.allSatisfy({ $0.conversationID == conversationID }),
+              page.messages.allSatisfy({ $0.conversationID == conversationID }),
+              page.attachments.allSatisfy({ $0.conversationID == conversationID }) else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        return page
     }
 
     private static func require(_ actual: String, expected: String) throws {
@@ -564,9 +630,11 @@ private struct GetCommand: Encodable, Sendable {
     let type: String
     let ownerUserID: String
     let conversationID: String
+    var headerOnly: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
         case type
+        case headerOnly = "header_only"
         case ownerUserID = "owner_user_id"
         case conversationID = "conversation_id"
     }

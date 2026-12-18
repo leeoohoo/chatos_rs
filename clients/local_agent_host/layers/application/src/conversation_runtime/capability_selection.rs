@@ -1,4 +1,10 @@
-fn normalized_explicit_capability_selection(
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use crate::LocalAgentRuntimeError;
+use serde_json::json;
+
+pub(super) fn normalized_explicit_capability_selection(
     metadata: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>, LocalAgentRuntimeError> {
     let Some(selection) = metadata.get("explicit_capability_selection") else {

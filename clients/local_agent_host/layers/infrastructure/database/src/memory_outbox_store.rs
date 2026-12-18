@@ -21,6 +21,14 @@ const SELECT_RECORD: &str =
      created_at_unix_ms, updated_at_unix_ms FROM local_memory_outbox \
      WHERE source_id = ? AND record_id = ?";
 
+const PENDING_CONVERSATION: &str = "FROM local_memory_outbox \
+             WHERE tenant_id = ? AND thread_id = ? AND status != 'synced' \
+             AND source_id = (SELECT source_id FROM local_memory_projection_config \
+               WHERE owner_user_id = ?) \
+             AND json_extract(payload_json, '$.metadata.conversation_id') = ? \
+             AND json_extract(payload_json, '$.role') IN ('user', 'assistant') \
+             AND COALESCE(json_extract(payload_json, '$.response_status'), '') != 'tool_calls'";
+
 #[async_trait]
 impl LocalMemoryOutboxStore for SqliteClientStorage {
     fn memory_outbox_revision(&self) -> u64 {
@@ -292,18 +300,12 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         validate_scope_value("tenant_id", tenant_id)?;
         validate_scope_value("thread_id", thread_id)?;
         validate_scope_value("conversation_id", conversation_id)?;
-        let rows = sqlx::query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT record_id, tenant_id, source_id, thread_id, payload_json, status, attempt_count, \
              version, claim_token, claim_until_unix_ms, next_attempt_at_unix_ms, last_error, \
-             created_at_unix_ms, updated_at_unix_ms FROM local_memory_outbox \
-             WHERE tenant_id = ? AND thread_id = ? AND status != 'synced' \
-             AND source_id = (SELECT source_id FROM local_memory_projection_config \
-               WHERE owner_user_id = ?) \
-             AND json_extract(payload_json, '$.metadata.conversation_id') = ? \
-             AND json_extract(payload_json, '$.role') IN ('user', 'assistant') \
-             AND COALESCE(json_extract(payload_json, '$.response_status'), '') != 'tool_calls' \
+             created_at_unix_ms, updated_at_unix_ms {PENDING_CONVERSATION} \
              ORDER BY created_at_unix_ms, record_id",
-        )
+        )))
         .bind(tenant_id)
         .bind(thread_id)
         .bind(tenant_id)
@@ -312,6 +314,28 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         .await
         .db()?;
         rows.into_iter().map(decode_record).collect()
+    }
+
+    async fn pending_conversation_turn_ids(
+        &self,
+        tenant_id: &str,
+        thread_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<String>, ClientStorageError> {
+        validate_scope_value("tenant_id", tenant_id)?;
+        validate_scope_value("thread_id", thread_id)?;
+        validate_scope_value("conversation_id", conversation_id)?;
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT json_extract(payload_json, '$.conversation_turn_id') \
+             {PENDING_CONVERSATION} AND json_type(payload_json, '$.conversation_turn_id') = 'text'"
+        )))
+        .bind(tenant_id)
+        .bind(thread_id)
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await
+        .db()
     }
 
     async fn get_memory_sync_status(

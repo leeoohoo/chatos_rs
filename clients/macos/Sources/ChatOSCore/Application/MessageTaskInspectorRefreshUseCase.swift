@@ -21,7 +21,7 @@ public enum MessageTaskInspectorSectionUpdate: Sendable, Equatable {
 public struct MessageTaskInspectorRefreshUseCase: Sendable {
     private let runUseCase: MessageTaskRunUseCase
 
-    public init(graphService: any MessageTaskGraphServicing) {
+    public init(graphService: any MessageTaskInspectorReading) {
         runUseCase = MessageTaskRunUseCase(graphService: graphService)
     }
 

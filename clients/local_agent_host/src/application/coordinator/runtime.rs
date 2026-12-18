@@ -7,7 +7,7 @@ impl LocalAgentHostCoordinator {
             return Ok(());
         };
         let mut accepting_new_work = self.accepting_new_work.subscribe();
-        let mut failure_backoff = Duration::from_millis(100);
+        let mut failure_backoff = Duration::ZERO;
         loop {
             if *shutdown.borrow() {
                 return Ok(());
@@ -37,17 +37,25 @@ impl LocalAgentHostCoordinator {
             match tick {
                 Ok(MemorySyncTick::Synced { .. }) => {
                     self.signal_activity();
-                    failure_backoff = Duration::from_millis(100);
+                    failure_backoff = Duration::ZERO;
                     continue;
                 }
-                Ok(MemorySyncTick::RetryScheduled { .. }) => {
-                    self.signal_activity();
-                    failure_backoff = Duration::from_millis(100);
-                }
                 Ok(MemorySyncTick::Idle) => {
-                    failure_backoff = Duration::from_millis(100);
+                    failure_backoff = Duration::ZERO;
                 }
-                Err(_) => {
+                Ok(MemorySyncTick::RetryScheduled { .. }) | Err(_) => {
+                    // A scheduled retry belongs to one record. Immediately try
+                    // the next eligible row, throttling consecutive failures
+                    // when the remote service is unavailable. Only Idle waits
+                    // for a durable retry deadline or a new outbox revision.
+                    if tick.is_ok() {
+                        self.signal_activity();
+                        if failure_backoff.is_zero() {
+                            failure_backoff = Duration::from_millis(100);
+                            continue;
+                        }
+                    }
+                    failure_backoff = failure_backoff.max(Duration::from_millis(100));
                     tokio::select! {
                         _ = tokio::time::sleep(failure_backoff) => {}
                         changed = shutdown.changed() => {

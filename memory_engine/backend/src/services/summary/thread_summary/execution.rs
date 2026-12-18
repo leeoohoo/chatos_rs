@@ -146,15 +146,14 @@ pub(crate) async fn run_thread_summary_partition_with_thread(
     forced: bool,
 ) -> Result<RunThreadSummaryResponse, String> {
     let settings = load_summary_job_settings(config)?;
-    let mut ctx =
-        build_thread_summary_execution_context(
-            db,
-            thread,
-            settings,
-            Some(requested_partition),
-            forced,
-        )
-            .await?;
+    let mut ctx = build_thread_summary_execution_context(
+        db,
+        thread,
+        settings,
+        Some(requested_partition),
+        forced,
+    )
+    .await?;
     ctx.settings.cloud_resume_kind =
         Some(crate::services::memory_cloud_agent::THREAD_SUMMARY_JOB_RESUME_KIND.to_string());
     if !ctx.should_run() {
@@ -221,14 +220,8 @@ pub(crate) async fn load_thread_summary_execution_context_for_partition(
         .await?
         .ok_or_else(|| "thread not found".to_string())?;
     let settings = load_summary_job_settings(config)?;
-    build_thread_summary_execution_context(
-        db,
-        thread,
-        settings,
-        Some(project_partition_key),
-        false,
-    )
-    .await
+    build_thread_summary_execution_context(db, thread, settings, Some(project_partition_key), false)
+        .await
 }
 
 pub(crate) async fn start_thread_summary_job(

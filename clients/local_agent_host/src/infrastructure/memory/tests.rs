@@ -190,8 +190,10 @@ async fn transcript_pages_complete_interleaved_turns_with_their_user_messages() 
     );
     let fixture = Arc::new(TranscriptClientFixture {
         compact_page: Mutex::new(Some(CompactTurnsResponse {
+            unavailable_turn_ids: Vec::new(),
             items: vec![
                 TurnRecordSlice {
+                    transcript_extras: None,
                     turn_id: "older-turn".to_string(),
                     user_record: older_user,
                     final_assistant_record: None,
@@ -201,6 +203,7 @@ async fn transcript_pages_complete_interleaved_turns_with_their_user_messages() 
                     process_message_count: 1,
                 },
                 TurnRecordSlice {
+                    transcript_extras: None,
                     turn_id: "current-turn".to_string(),
                     user_record: current_user,
                     final_assistant_record: Some(current_final),
@@ -262,12 +265,55 @@ async fn transcript_pages_complete_interleaved_turns_with_their_user_messages() 
 }
 
 #[tokio::test]
+async fn legacy_process_failure_excludes_only_the_failed_turn_and_preserves_the_cursor() {
+    let items = ["bad", "good"]
+        .into_iter()
+        .map(|id| TurnRecordSlice {
+            turn_id: id.into(),
+            user_record: record(id, id, "c", "user", id, "2026-11-07T10:00:00Z"),
+            final_assistant_record: None,
+            transcript_extras: None,
+            has_process: true,
+            tool_call_count: 1,
+            thinking_count: 0,
+            process_message_count: 1,
+        })
+        .collect();
+    let fixture = Arc::new(TranscriptClientFixture {
+        compact_page: Mutex::new(Some(CompactTurnsResponse {
+            unavailable_turn_ids: vec![],
+            items,
+            has_more: true,
+            next_before: Some("bad".into()),
+        })),
+        process_pages: Mutex::new(HashMap::from([(
+            "good".into(),
+            TurnProcessRecordsResponse {
+                turn_id: "good".into(),
+                items: vec![],
+            },
+        )])),
+        compact_requests: Mutex::new(Vec::new()),
+    });
+    let source = MemoryConversationTranscriptSource { client: fixture };
+    let page = source
+        .list_conversation_records("tenant-1", "client-agent:agent:jiguli", "c", None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.unavailable_turn_ids, ["bad"]);
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].record_id, "good");
+    assert!(page.next_before_cursor.unwrap().contains("bad"));
+}
+
+#[tokio::test]
 async fn transcript_process_records_use_bounded_concurrency() {
     let conversation_id = "conversation-1";
     let items = (0..10)
         .map(|index| {
             let turn_id = format!("turn-{index}");
             TurnRecordSlice {
+                transcript_extras: None,
                 turn_id: turn_id.clone(),
                 user_record: record(
                     &format!("user-{index}"),
@@ -287,6 +333,7 @@ async fn transcript_process_records_use_bounded_concurrency() {
         .collect();
     let fixture = Arc::new(ConcurrentTranscriptClientFixture {
         compact_page: Mutex::new(Some(CompactTurnsResponse {
+            unavailable_turn_ids: Vec::new(),
             items,
             has_more: false,
             next_before: None,
@@ -312,4 +359,55 @@ async fn transcript_process_records_use_bounded_concurrency() {
     let peak = fixture.peak_process_requests.load(Ordering::SeqCst);
     assert!(peak > 1);
     assert!(peak <= TRANSCRIPT_PROCESS_RECORD_CONCURRENCY);
+}
+
+#[tokio::test]
+async fn complete_transcript_reads_ten_turns_with_followups_in_one_request() {
+    let items = (0..10).map(|index| {
+        let turn = format!("turn-{index}");
+        let message = |id: &str, role: &str| record(
+            &format!("{id}-{index}"), &turn, "conversation-1", role, id,
+            "2026-11-07T01:00:00Z",
+        );
+        serde_json::from_value(json!({
+            "turn_id": turn,
+            "user_record": message("user", "user"),
+            "final_assistant_record": message("final", "assistant"),
+            "transcript_extras": [message("guide", "user"), message("callback", "assistant")],
+            "has_process": true, "tool_call_count": 1, "thinking_count": 0, "process_message_count": 2
+        })).unwrap()
+    }).collect();
+    let fixture = Arc::new(TranscriptClientFixture {
+        compact_page: Mutex::new(Some(CompactTurnsResponse {
+            unavailable_turn_ids: Vec::new(),
+            items,
+            has_more: true,
+            next_before: Some("turn-0".into()),
+        })),
+        process_pages: Mutex::new(HashMap::new()),
+        compact_requests: Mutex::new(Vec::new()),
+    });
+    let source = MemoryConversationTranscriptSource {
+        client: fixture.clone(),
+    };
+    let page = source
+        .list_conversation_records(
+            "tenant-1",
+            "client-agent:agent:jiguli",
+            "conversation-1",
+            Some(r#"{"before_turn_id":"turn-10"}"#),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.records.len(), 40);
+    assert_eq!(page.records[1].record_id, "guide-0");
+    assert_eq!(page.records[2].record_id, "callback-0");
+    let queries = fixture.compact_requests.lock().unwrap();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].before_turn_id.as_deref(), Some("turn-10"));
+    assert_eq!(
+        serde_json::to_value(&queries[0]).unwrap()["include_transcript"],
+        true
+    );
 }

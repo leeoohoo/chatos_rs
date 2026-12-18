@@ -1,24 +1,19 @@
 import { create } from "zustand";
 import type {
   RunInspectorDetail,
-  RunInspectorGraph,
+  RunInspectorPreview,
   RunInspectorSection,
   TaskInspectorDetail,
 } from "../domain/runInspector";
 import type { RunInspectorLookup, RunInspectorPort } from "../ports/RunInspectorPort";
-
-type ProbePhase =
-  | { kind: "idle" }
-  | { kind: "loading" }
-  | { kind: "unavailable" }
-  | { kind: "available"; graph: RunInspectorGraph };
+import { inspectorKey, invalidateGraphs, observedProbe, type GraphActivity, type GraphProbe } from "./graphRefresh";
 
 export type InspectorAction = "retry" | "cancel" | "restart" | "startWithoutTerminal";
 
 export type OpenInspectorPhase = {
   kind: "open";
   lookup: RunInspectorLookup;
-  graph: RunInspectorGraph;
+  graph: RunInspectorPreview;
   selectedTaskId: string;
   section: RunInspectorSection;
   taskDetail: TaskInspectorDetail | null;
@@ -37,14 +32,15 @@ interface RunInspectorState {
   ownerUserId: string | null;
   lifecycleId: number;
   probeRequestSequence: number;
-  probeRequestIds: Record<string, number>;
   requestSequence: number;
   snapshotRequestId: number;
   paginationRequestId: number;
   mutationRequestId: number;
-  probes: Record<string, ProbePhase>;
+  probes: Record<string, GraphProbe>;
+  invalidateRuns(ownerUserId: string, conversationId: string, activity: GraphActivity): void;
   phase: InspectorPhase;
-  probe(port: RunInspectorPort, lookup: RunInspectorLookup, refresh?: boolean): Promise<void>;
+  probe(port: RunInspectorPort, lookup: RunInspectorLookup, refresh?: boolean,
+    revision?: number, hasStoredTaskGraph?: boolean): Promise<void>;
   open(port: RunInspectorPort, lookup: RunInspectorLookup): Promise<void>;
   selectTask(port: RunInspectorPort, taskId: string): Promise<void>;
   setSection(port: RunInspectorPort, section: RunInspectorSection): Promise<void>;
@@ -63,7 +59,6 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
   ownerUserId: null,
   lifecycleId: 0,
   probeRequestSequence: 0,
-  probeRequestIds: {},
   requestSequence: 0,
   snapshotRequestId: 0,
   paginationRequestId: 0,
@@ -71,64 +66,75 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
   probes: {},
   phase: { kind: "closed" },
 
-  async probe(port, lookup, refresh = false) {
+  invalidateRuns(ownerUserId, conversationId, activity) {
+    const state = get();
+    if (state.ownerUserId !== ownerUserId) return;
+    const probes = invalidateGraphs(state.probes, conversationId, activity);
+    if (probes !== state.probes) set({ probes });
+  },
+
+  async probe(port, lookup, refresh = false, revision, hasStoredTaskGraph) {
     if (get().ownerUserId !== lookup.ownerUserId) get().reset(lookup.ownerUserId);
     const current = get();
-    if (current.probeRequestIds[lookup.userMessageId]
-      || (current.phase.kind === "open" && current.phase.lookup.userMessageId === lookup.userMessageId)) return;
-    const existing = current.probes[lookup.userMessageId];
-    if ((!refresh && existing && existing.kind !== "idle") || existing?.kind === "loading") return;
-    const lifecycleId = current.lifecycleId;
-    const requestId = current.probeRequestSequence + 1;
-    set((state) => ({
-      probeRequestSequence: requestId,
-      probeRequestIds: { ...state.probeRequestIds, [lookup.userMessageId]: requestId },
-      probes: {
-        ...state.probes,
-        [lookup.userMessageId]: refresh && existing ? existing : { kind: "loading" },
-      },
-    }));
-    try {
-      const graph = await port.loadGraph(lookup);
-      if (!acceptsProbe(get, lifecycleId, lookup, requestId)) return;
-      set((state) => ({
-        probeRequestIds: { ...state.probeRequestIds, [lookup.userMessageId]: 0 },
-        probes: {
-          ...state.probes,
-          [lookup.userMessageId]: graph && graph.nodes.length > 0
-            ? { kind: "available", graph }
-            : refresh && existing?.kind === "available" ? existing : { kind: "unavailable" },
-        },
-      }));
-    } catch {
-      if (!acceptsProbe(get, lifecycleId, lookup, requestId)) return;
-      set((state) => ({
-        probeRequestIds: { ...state.probeRequestIds, [lookup.userMessageId]: 0 },
-        probes: {
-          ...state.probes,
-          [lookup.userMessageId]: refresh && existing?.kind === "available"
-            ? existing
-            : { kind: "unavailable" },
-        },
-      }));
+    const key = inspectorKey(lookup);
+    const existing = current.probes[key];
+    const changed = revision !== undefined && revision !== existing?.revision;
+    const sheetOpen = current.phase.kind === "open" && inspectorKey(current.phase.lookup) === key;
+    // Supersede an in-flight negative lookup. A populated graph remains visible
+    // while the sheet or launcher consumes one coalesced follow-up request.
+    if (existing && (sheetOpen || (existing.requestId && existing.phase.kind === "available"))) {
+      if (changed) set({ probes: { ...current.probes, [key]: { ...existing, revision, pending: "refresh" } } });
+      return;
     }
+    const skipped = existing?.phase.kind === "unavailable" && existing.phase.fromHistory;
+    if (!changed && (existing?.requestId || (!refresh && existing && !skipped))) return;
+    // Keep a scoped entry so a later task event can wake a previously empty Turn.
+    if (!refresh && hasStoredTaskGraph === false && !existing?.expectsGraph
+      && !existing?.pending && existing?.phase.kind !== "available") {
+      if (!skipped || changed) set({ probes: { ...current.probes, [key]: {
+        lookup, revision, requestId: 0, pending: null, phase: { kind: "unavailable", fromHistory: true },
+      } } });
+      return;
+    }
+    const requestId = current.probeRequestSequence + 1;
+    const entry: GraphProbe = {
+      lookup, requestId, revision: revision ?? existing?.revision, pending: null,
+      phase: existing?.phase ?? { kind: "loading" }, expectsGraph: existing?.expectsGraph,
+    };
+    set({ probeRequestSequence: requestId, probes: { ...current.probes, [key]: entry } });
+    let graph: RunInspectorPreview | null = null;
+    try {
+      graph = await port.loadGraph(lookup);
+    } catch {
+      // Preserve the last stable graph across transient failures.
+    }
+    if (!acceptsProbe(get, current.lifecycleId, lookup, requestId)) return;
+    const latest = get().probes[key];
+    const phase = observedProbe(entry.phase, graph, refresh && !existing?.pending);
+    const pending = latest.pending === "reconcile" && !(phase.kind === "available" && phase.graph.has_active_tasks)
+      ? null : latest.pending;
+    set({ probes: { ...get().probes, [key]: { ...latest, requestId: 0, phase, pending } } });
   },
 
   async open(port, lookup) {
     const current = get();
     if (current.ownerUserId !== lookup.ownerUserId) return;
-    const probe = current.probes[lookup.userMessageId];
+    const key = inspectorKey(lookup);
+    const entry = current.probes[key];
+    const probe = entry?.phase;
     if (!probe || probe.kind !== "available") return;
-    const selected = preferredTask(probe.graph);
-    if (!selected) return;
+    const selectedTaskId = preferredTaskId(probe.graph);
+    if (!selectedTaskId) return;
     set({
       // The sheet owns refreshes until close. Ignore any older launcher response.
-      probeRequestIds: { ...current.probeRequestIds, [lookup.userMessageId]: 0 },
+      probes: { ...current.probes, [key]: {
+        ...entry, requestId: 0, pending: entry.requestId ? "refresh" : entry.pending,
+      } },
       phase: {
         kind: "open",
         lookup,
         graph: probe.graph,
-        selectedTaskId: selected.task.task_id,
+        selectedTaskId,
         section: "detail",
         taskDetail: null,
         runDetail: null,
@@ -140,7 +146,7 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
         error: null,
       },
     });
-    await get().selectTask(port, selected.task.task_id);
+    await get().selectTask(port, selectedTaskId);
   },
 
   async selectTask(port, taskId) {
@@ -148,10 +154,10 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
     if (current.phase.kind !== "open" || current.phase.action) return;
     const requestId = nextRequest(current);
     const phase = current.phase;
-    // Keep the current pane mounted for background reads of the same revision.
+    const key = inspectorKey(phase.lookup);
+    const reading = current.probes[key];
     const previous = phase.taskDetail;
-    const retain = previous?.task.taskId === taskId && phase.graph.nodes.some(({ task }) =>
-      task.task_id === taskId && task.version === previous.task.version);
+    const retain = matchesTask(phase.graph, taskId, previous);
     set({
       requestSequence: requestId,
       snapshotRequestId: requestId,
@@ -169,27 +175,39 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       },
     });
     try {
-      const detail = await port.loadTask(phase.lookup, taskId);
+      // One scoped native read supplies the graph and its selected Task together.
+      const snapshot = await port.loadTask(phase.lookup, taskId);
       if (!acceptsSnapshot(get, requestId, taskId)) return;
-      set((state) => ({
-        phase: state.phase.kind === "open"
-          ? {
-              ...state.phase,
-              taskDetail: detail,
-              runDetail: state.phase.runDetail?.run.runId === detail.task.lastRunId ? state.phase.runDetail : null,
-              isLoadingTask: false,
-              error: null,
-            }
-          : state.phase,
-      }));
-      if (getOpenPhase(get)?.section === "run" && detail.task.lastRunId) {
-        await loadRunSnapshot(set, get, port, requestId, taskId, detail.task.lastRunId);
-      } else if (acceptsSnapshot(get, requestId, taskId)) {
-        set({ snapshotRequestId: 0 });
-      }
+      const graph = snapshot?.graph ?? phase.graph;
+      const selected = snapshot?.selectedTaskId ?? taskId;
+      const detail = snapshot?.detail ?? (matchesTask(graph, selected, previous) ? previous : null);
+      const runId = detail?.task.lastRunId;
+      const reloadRunId = getOpenPhase(get)?.section === "run" && snapshot?.detail ? runId : null;
+      set((state) => {
+        // A superseded read must not consume a later invalidation.
+        const latest = state.probes[key];
+        return {
+          probes: { ...state.probes, [key]: {
+            ...latest, pending: latest === reading ? null : latest.pending, phase: { kind: "available", graph },
+          } },
+          snapshotRequestId: reloadRunId ? requestId : 0,
+          phase: state.phase.kind === "open"
+            ? {
+                ...state.phase, graph, selectedTaskId: selected, taskDetail: detail,
+                runDetail: state.phase.runDetail?.run.runId === runId ? state.phase.runDetail : null,
+                isLoadingTask: false,
+                retryInstruction: selected === taskId ? state.phase.retryInstruction : "",
+                error: snapshot?.error ?? (detail ? null : "暂时没有找到对应的任务。"),
+              }
+            : state.phase,
+        };
+      });
+      if (reloadRunId) await loadRunSnapshot(set, get, port, requestId, selected, reloadRunId);
     } catch (error) {
       if (!acceptsSnapshot(get, requestId, taskId)) return;
       set((state) => ({
+        probes: state.probes[key] === reading
+          ? { ...state.probes, [key]: { ...reading, pending: null } } : state.probes,
         snapshotRequestId: 0,
         phase: state.phase.kind === "open"
           ? { ...state.phase, isLoadingTask: false, isLoadingSection: false, error: errorMessage(error) }
@@ -282,43 +300,7 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
     if (current.phase.kind !== "open" || current.phase.action || current.snapshotRequestId
       || current.phase.isLoadingTask || current.phase.isLoadingSection
       || current.phase.isLoadingOlder) return;
-    const phase = current.phase;
-    const requestId = nextRequest(current);
-    set({
-      requestSequence: requestId,
-      snapshotRequestId: requestId,
-      paginationRequestId: 0,
-    });
-    try {
-      const fetched = await port.loadGraph(phase.lookup);
-      if (!acceptsSnapshot(get, requestId, phase.selectedTaskId)) return;
-      const graph = preserveStableGraph(phase.graph, fetched);
-      const selectedTaskId = graph.nodes.some(({ task }) => task.task_id === phase.selectedTaskId)
-        ? phase.selectedTaskId
-        : preferredTask(graph)?.task.task_id;
-      if (!selectedTaskId) {
-        set({ snapshotRequestId: 0 });
-        return;
-      }
-      set((state) => ({
-        probes: {
-          ...state.probes,
-          [phase.lookup.userMessageId]: { kind: "available", graph },
-        },
-        phase: state.phase.kind === "open"
-          ? { ...state.phase, graph }
-          : state.phase,
-      }));
-      await get().selectTask(port, selectedTaskId);
-    } catch (error) {
-      if (!acceptsSnapshot(get, requestId, phase.selectedTaskId)) return;
-      set((state) => ({
-        snapshotRequestId: 0,
-        phase: state.phase.kind === "open"
-          ? { ...state.phase, error: errorMessage(error) }
-          : state.phase,
-      }));
-    }
+    await current.selectTask(port, current.phase.selectedTaskId);
   },
 
   async retry(port) {
@@ -352,7 +334,6 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       ownerUserId: ownerUserId.trim() || null,
       lifecycleId: state.lifecycleId + 1,
       probeRequestSequence: state.probeRequestSequence + 1,
-      probeRequestIds: {},
       requestSequence: state.requestSequence + 1,
       snapshotRequestId: 0,
       paginationRequestId: 0,
@@ -469,15 +450,19 @@ async function mutateSelected(
   }
 }
 
-function preferredTask(graph: RunInspectorGraph) {
-  return graph.nodes.find((node) => node.is_current_message)
+function preferredTaskId(graph: RunInspectorPreview) {
+  if (!("nodes" in graph)) return graph.preferred_task_id;
+  const selected = graph.nodes.find((node) => node.task.task_id === graph.preferred_task_id)
+    ?? graph.nodes.find((node) => node.is_current_message)
     ?? graph.nodes.find((node) => node.is_root)
     ?? graph.nodes[0];
+  return selected?.task.task_id;
 }
 
-function preserveStableGraph(current: RunInspectorGraph, fetched: RunInspectorGraph | null) {
-  if (!fetched || (fetched.nodes.length === 0 && current.nodes.length > 0)) return current;
-  return fetched;
+function matchesTask(graph: RunInspectorPreview, taskId: string, detail: TaskInspectorDetail | null) {
+  return detail?.task.taskId === taskId && "nodes" in graph && graph.nodes.some(({ task }) =>
+    task.task_id === taskId && task.version === detail.task.version
+    && (task.active_run_id ?? task.terminal_run_id ?? null) === detail.task.lastRunId);
 }
 
 function nextRequest(state: RunInspectorState) {
@@ -502,7 +487,7 @@ function acceptsProbe(
 ) {
   const state = get();
   return acceptsLifecycle(get, lifecycleId, lookup.ownerUserId)
-    && state.probeRequestIds[lookup.userMessageId] === requestId;
+    && state.probes[inspectorKey(lookup)]?.requestId === requestId;
 }
 
 function acceptsSnapshot(get: GetState, requestId: number, taskId: string) {

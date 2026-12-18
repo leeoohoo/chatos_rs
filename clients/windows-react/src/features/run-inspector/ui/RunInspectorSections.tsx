@@ -4,6 +4,16 @@ import {
   taskExecutionPendingMessage,
 } from "../domain/runInspector";
 
+const acceptanceLabel = {
+  pending: "待校验",
+  in_progress: "校验中",
+  passed: "已通过",
+  failed: "未通过",
+  not_verified: "未核验",
+  blocked: "阻塞",
+  not_applicable: "不适用",
+};
+
 export function TaskDetailSection({ phase, onStartWithoutTerminal }: {
   phase: OpenInspectorPhase;
   onStartWithoutTerminal(): void;
@@ -20,6 +30,20 @@ export function TaskDetailSection({ phase, onStartWithoutTerminal }: {
       </InfoCard>
       {task.description && task.description !== task.objective ? (
         <InfoCard title="说明"><TextValue value={task.description} /></InfoCard>
+      ) : null}
+      {task.acceptance?.checks.length ? (
+        <InfoCard title="验收项目">
+          <p className="inspector-text">{task.acceptance.passed} / {task.acceptance.applicable} 已通过</p>
+          {task.acceptance.checks.map((check) => (
+            <div className="inspector-definition" key={check.criterion_index}>
+              <span>{acceptanceLabel[check.status]}</span>
+              <div>
+                <strong>{check.criterion_index + 1}. {check.criterion}</strong>
+                {check.evidence.trim() ? <TextValue value={check.evidence} /> : null}
+              </div>
+            </div>
+          ))}
+        </InfoCard>
       ) : null}
       {blocker ? (
         <InfoCard tone="attention" title="等待项目写锁">
@@ -72,10 +96,12 @@ export function TaskProcessSection({ phase }: { phase: OpenInspectorPhase }) {
         <article className="process-entry" key={entry.id}>
           <span className="process-entry__marker" />
           <div>
-            <header>
-              <strong>{entry.heading ?? "执行进展"}</strong>
-              <time>{formatDateTime(entry.createdAtUnixMs)}</time>
-            </header>
+            {entry.kind !== "replace" ? (
+              <header>
+                {entry.heading ? <strong>{entry.heading}</strong> : null}
+                <time>{formatDateTime(entry.createdAtUnixMs)}</time>
+              </header>
+            ) : null}
             <p>{entry.content}</p>
           </div>
         </article>
@@ -109,7 +135,7 @@ export function TaskCapabilitiesSection({ phase }: { phase: OpenInspectorPhase }
       </InfoCard>
       <InfoCard title="插件与外部工具调用">
         {usage.tools.length > 0 ? usage.tools.map((tool) => (
-          <div className="capability-row" key={`${tool.plugin_id ?? "builtin"}:${tool.name}:${tool.status}`}>
+          <div className="capability-row" key={`${tool.plugin_id ?? "builtin"}:${tool.display_name}:${tool.status}`}>
             <div><strong>{tool.display_name}</strong><small>{tool.plugin_name ? `插件 · ${tool.plugin_name}` : routeLabel(tool.route)}</small></div>
             <span>{tool.status} · {tool.call_count} 次</span>
           </div>

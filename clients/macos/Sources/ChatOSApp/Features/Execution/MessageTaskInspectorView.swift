@@ -65,7 +65,7 @@ struct MessageTaskInspectorView: View {
                 Spacer()
                 if viewModel.isLoadingInspector { ProgressView().controlSize(.small) }
                 if let task = viewModel.taskDetail ?? viewModel.selectedTask,
-                   task.isCancellableFromInspector {
+                   task.canCancelExecution {
                     Menu {
                         Button(role: .destructive) {
                             viewModel.requestCancellation(for: task)
@@ -362,11 +362,5 @@ struct MessageTaskInspectorView: View {
             for: presentation,
             localized: { model.localized($0, english: $1) }
         )
-    }
-}
-
-private extension MessageTask {
-    var isCancellableFromInspector: Bool {
-        isActive
     }
 }

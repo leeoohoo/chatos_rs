@@ -4,11 +4,11 @@
 use crate::{LocalToolExecutor, LocalToolRegistry};
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
-    CreateRequirementSurveyCommand, GetConversationCommand, HostCommand, HostRequestEnvelope,
-    HostResult, LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
-    LocalConversationResourceKind, LocalRequirementSurveyQuestion, SaveRequirementPlanCommand,
-    LOCAL_AGENT_PROTOCOL_VERSION, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
-    LOCAL_REQUIREMENT_SURVEY_CREATE_TOOL_NAME,
+    CreateRequirementSurveyCommand, GetConversationContextCommand, HostCommand,
+    HostRequestEnvelope, HostResult, LocalAgentRunRecord, LocalAgentToolInvocationRecord,
+    LocalAgentToolOutcome, LocalConversationResourceKind, LocalRequirementSurveyQuestion,
+    SaveRequirementPlanCommand, LOCAL_AGENT_PROTOCOL_VERSION,
+    LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME, LOCAL_REQUIREMENT_SURVEY_CREATE_TOOL_NAME,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde::Deserialize;
@@ -156,7 +156,8 @@ impl LocalRequirementSurveyToolExecutor {
             .request(
                 invocation,
                 "get-conversation",
-                HostCommand::GetConversationContext(GetConversationCommand {
+                HostCommand::GetConversationContext(GetConversationContextCommand {
+                    header_only: false,
                     owner_user_id: self.owner_user_id.clone(),
                     conversation_id: conversation_id.to_string(),
                 }),

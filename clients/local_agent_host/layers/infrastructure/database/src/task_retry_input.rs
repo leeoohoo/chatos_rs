@@ -53,8 +53,12 @@ mod tests {
             r#"{"retry_instructions":["try the safe fallback"]}"#,
             Some(" try the safe fallback "),
             None,
-        ).unwrap();
+        )
+        .unwrap();
         let input: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(input["retry_instructions"], serde_json::json!(["try the safe fallback", "try the safe fallback"]));
+        assert_eq!(
+            input["retry_instructions"],
+            serde_json::json!(["try the safe fallback", "try the safe fallback"])
+        );
     }
 }

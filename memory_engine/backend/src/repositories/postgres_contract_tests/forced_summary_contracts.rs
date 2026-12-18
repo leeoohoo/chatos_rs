@@ -45,7 +45,9 @@ async fn terminal_record_requests_forced_summary_below_normal_threshold() {
             role: "assistant".to_string(),
             record_type: "message".to_string(),
             content: "done".to_string(),
-            structured_payload: Some(json!({"type":"task_graph_terminal","graph_id":format!("graph-{suffix}")})),
+            structured_payload: Some(
+                json!({"type":"task_graph_terminal","graph_id":format!("graph-{suffix}")}),
+            ),
             metadata: Some(json!({
                 "conversation_id": format!("conversation-{suffix}"),
                 "conversation_turn_id": format!("turn-{suffix}"),
@@ -133,7 +135,9 @@ async fn replay_preserves_memory_engine_summary_lifecycle() {
             role: "assistant".to_string(),
             record_type: "message".to_string(),
             content: "done".to_string(),
-            structured_payload: Some(json!({"type":"task_graph_terminal","graph_id":format!("graph-{suffix}")})),
+            structured_payload: Some(
+                json!({"type":"task_graph_terminal","graph_id":format!("graph-{suffix}")}),
+            ),
             metadata: Some(json!({
                 "conversation_id": format!("conversation-{suffix}"),
                 "conversation_turn_id": format!("turn-{suffix}"),

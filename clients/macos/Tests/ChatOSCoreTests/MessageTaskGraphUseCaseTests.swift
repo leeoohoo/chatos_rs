@@ -69,6 +69,18 @@ struct MessageTaskGraphUseCaseTests {
     }
 
     @Test
+    func taskEventsRefreshOnlyTheSourceOrDependentGraph() {
+        let useCase = MessageTaskGraphUseCase(graphService: MessageTaskGraphUseCaseStub(graphs: []))
+        var activity = signal(kind: .updated, turnID: nil)
+        activity.taskGraphTurnIDs = ["turn-2"]
+        var current = graph(taskID: "task-1", status: "running")
+        #expect(useCase.shouldRefreshWorkspace(for: activity, turnID: "turn-2"))
+        #expect(!useCase.shouldRefreshWorkspace(for: activity, turnID: "turn-1", graph: current))
+        current.nodes[0].task.sourceTurnID = "turn-2"
+        #expect(useCase.shouldRefreshWorkspace(for: activity, turnID: "turn-1", graph: current))
+    }
+
+    @Test
     func taskActivityPolicyIncludesReviewAndConfirmationGates() {
         #expect(MessageTask(id: "task", title: "Task", status: " reviewing_followup ").isActive)
         #expect(MessageTask(id: "task", title: "Task", status: "WAITING_CONFIRMATION").isActive)

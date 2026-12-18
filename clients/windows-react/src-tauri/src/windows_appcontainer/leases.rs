@@ -127,47 +127,33 @@ impl DirectoryLease {
         };
         write_lease_journal(journal_path, &journal)?;
 
-        for (granted, entry) in tree.iter().enumerate() {
-            if let Err(failure) =
-                grant_sid_access_handle(&entry.file, sid, access, entry.is_directory)
-            {
-                let restore_result = tree[..granted]
-                    .iter()
-                    .zip(journal.entries[..granted].iter())
-                    .try_for_each(|(tree_entry, journal_entry)| {
-                        restore_dacl_from_sddl_handle(
-                            &tree_entry.file,
-                            &journal_entry.original_dacl_sddl,
-                        )
-                    });
-                if restore_result.is_ok() {
-                    let _ = std::fs::remove_file(journal_path);
-                    return Err(failure);
-                }
-                return Err(format!(
-                    "{failure} Restoring the partial workspace ACL lease also failed: {}",
-                    restore_result.unwrap_err()
-                ));
-            }
-        }
-        if let Err(failure) = grant_sid_traverse_access_handle(&parent.file, sid) {
-            let restore_result = tree.iter().zip(journal.entries.iter()).try_for_each(
-                |(tree_entry, journal_entry)| {
+        let rollback = |granted: usize, failure: String| {
+            let restored = tree
+                .iter()
+                .zip(&journal.entries)
+                .take(granted)
+                .try_for_each(|(tree_entry, journal_entry)| {
                     restore_dacl_from_sddl_handle(
                         &tree_entry.file,
                         &journal_entry.original_dacl_sddl,
                     )
-                },
-            );
-            if restore_result.is_ok() {
-                let _ = std::fs::remove_file(journal_path);
-                return Err(failure);
+                });
+            match restored {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(journal_path);
+                    failure
+                }
+                Err(error) => format!(
+                    "{failure} Restoring the partial workspace ACL lease also failed: {error}"
+                ),
             }
-            return Err(format!(
-                "{failure} Restoring the partial workspace ACL lease also failed: {}",
-                restore_result.unwrap_err()
-            ));
+        };
+        for (granted, entry) in tree.iter().enumerate() {
+            grant_sid_access_handle(&entry.file, sid, access, entry.is_directory)
+                .map_err(|failure| rollback(granted, failure))?;
         }
+        grant_sid_traverse_access_handle(&parent.file, sid)
+            .map_err(|failure| rollback(tree.len(), failure))?;
         let live_entries = tree
             .into_iter()
             .zip(journal.entries)

@@ -72,11 +72,17 @@ mod tests {
     fn recall_snapshot_conflicts_have_a_retryable_wire_response() {
         assert_eq!(
             compose_error(ComposeContextError::RecallChanged),
-            (StatusCode::SERVICE_UNAVAILABLE, MEMORY_RECALL_CHANGED_CODE.to_string())
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                MEMORY_RECALL_CHANGED_CODE.to_string()
+            )
         );
         assert_eq!(
             compose_error(ComposeContextError::Other("database unavailable".into())),
-            (StatusCode::INTERNAL_SERVER_ERROR, "database unavailable".into())
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database unavailable".into()
+            )
         );
     }
 }

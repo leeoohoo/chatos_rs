@@ -94,11 +94,12 @@ impl MemoryEngineClient {
             }
         };
         result.map_err(|error| match error {
-            RequestError::Http { status, ref detail, .. }
-                if (status == StatusCode::SERVICE_UNAVAILABLE
-                    && detail.trim() == MEMORY_RECALL_CHANGED_CODE)
-                    || (status == StatusCode::INTERNAL_SERVER_ERROR
-                        && detail.trim() == "memory recall changed during compose; retry required") =>
+            RequestError::Http {
+                status, ref detail, ..
+            } if (status == StatusCode::SERVICE_UNAVAILABLE
+                && detail.trim() == MEMORY_RECALL_CHANGED_CODE)
+                || (status == StatusCode::INTERNAL_SERVER_ERROR
+                    && detail.trim() == "memory recall changed during compose; retry required") =>
             {
                 ComposeContextError::RecallChanged
             }

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use serde::{Deserialize, Serialize};
+
+/// Only fields intended for the inspector. Never serialize tool payloads here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LocalTaskRunEvidence {
+    pub run_id: String,
+    pub task_id: String,
+    pub process_entries: Vec<LocalTaskProcessEntry>,
+    pub acceptance: LocalTaskAcceptanceProgress,
+    pub capability_usage: Option<serde_json::Value>,
+    pub review_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalTaskProcessKind {
+    Append,
+    Replace,
+    Checkpoint,
+    InspectionRequested,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalTaskProcessEntry {
+    pub id: String,
+    pub kind: LocalTaskProcessKind,
+    pub created_at_unix_ms: i64,
+    pub heading: Option<String>,
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalTaskAcceptanceProgress {
+    pub checks: Vec<LocalTaskAcceptanceCheck>,
+    pub passed: usize,
+    pub applicable: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalTaskAcceptanceCheck {
+    pub criterion_index: usize,
+    pub criterion: String,
+    pub status: String,
+    pub evidence: String,
+}

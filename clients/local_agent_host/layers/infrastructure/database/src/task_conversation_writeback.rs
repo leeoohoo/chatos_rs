@@ -19,13 +19,13 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 #[cfg(test)]
+use super::task_callback_display::callback_prefers_english;
+#[cfg(test)]
 use super::task_callback_display::sanitize_visible_detail;
 use super::task_callback_display::{
     callback_content_with_status, contains_cjk, full_delivery_detail,
     progress_callback_content_with_status, truncate_chars, user_visible_callback_detail,
 };
-#[cfg(test)]
-use super::task_callback_display::callback_prefers_english;
 use chatos_local_agent_domain::summary::{graph_summary_text, task_display_status};
 
 #[cfg(test)]

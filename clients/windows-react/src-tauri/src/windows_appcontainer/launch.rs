@@ -311,21 +311,29 @@ impl SuspendedProcess {
         Ok(pending)
     }
 
+    fn handles(&self) -> Result<&ProcessHandles, String> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| "Missing suspended AppContainer process.".to_owned())
+    }
+
     fn isolate(&self, mode: &str) -> Result<ProcessTermination, String> {
-        let handles = self.0.as_ref().expect("suspended process");
+        let handles = self.handles()?;
         ProcessTermination::attach_raw_handle(handles.process as RawHandle).map_err(|error| {
             format!("Isolating the {mode} AppContainer process tree failed: {error}")
         })
     }
 
     fn resume(mut self, mode: &str) -> Result<ProcessHandles, String> {
-        let handles = self.0.as_ref().expect("suspended process");
+        let handles = self.handles()?;
         if unsafe { ResumeThread(handles.thread) } == u32::MAX {
             return Err(last_error(&format!(
                 "Resuming the {mode} AppContainer process failed"
             )));
         }
-        Ok(self.0.take().expect("resumed process"))
+        self.0
+            .take()
+            .ok_or_else(|| "Missing resumed AppContainer process.".to_owned())
     }
 }
 

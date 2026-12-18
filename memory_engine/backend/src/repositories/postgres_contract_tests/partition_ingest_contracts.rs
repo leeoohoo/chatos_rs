@@ -14,7 +14,10 @@ fn record(id: &str, project: Option<&str>, terminal: bool) -> UpsertRecordInput 
         metadata.insert("memory_project_id".to_string(), json!(project));
     }
     if terminal {
-        metadata.insert("conversation_id".to_string(), json!(format!("conversation-{id}")));
+        metadata.insert(
+            "conversation_id".to_string(),
+            json!(format!("conversation-{id}")),
+        );
         metadata.insert("kind".to_string(), json!("task_graph_terminal"));
         metadata.insert("graph_id".to_string(), json!(format!("graph-{id}")));
     }
@@ -24,7 +27,8 @@ fn record(id: &str, project: Option<&str>, terminal: bool) -> UpsertRecordInput 
         role: if terminal { "assistant" } else { "user" }.to_string(),
         record_type: "message".to_string(),
         content: format!("content-{id}"),
-        structured_payload: terminal.then(|| json!({"type":"task_graph_terminal","graph_id":format!("graph-{id}")})),
+        structured_payload: terminal
+            .then(|| json!({"type":"task_graph_terminal","graph_id":format!("graph-{id}")})),
         metadata: Some(serde_json::Value::Object(metadata)),
         created_at: "2026-11-09T00:00:00Z".to_string(),
     }

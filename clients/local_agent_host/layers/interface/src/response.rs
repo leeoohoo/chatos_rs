@@ -133,6 +133,12 @@ pub enum HostResult {
     MessageTaskGraph {
         graph: LocalMessageTaskGraph,
     },
+    MessageTaskGraphSummary {
+        summary: crate::LocalMessageTaskGraphSummary,
+    },
+    TaskRunEvidence {
+        evidence: crate::LocalTaskRunEvidence,
+    },
     TaskRuns {
         task_id: String,
         runs: Vec<LocalAgentRunRecord>,

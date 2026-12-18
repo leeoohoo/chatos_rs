@@ -13,8 +13,24 @@ pub enum LocalTaskListFilter {
     Never,
 }
 
+/// Use the Task's current criteria and plugin configuration with the selected Run.
+pub struct TaskRunEvidenceSource {
+    pub task_id: String,
+    pub task_input: Value,
+    pub status: LocalAgentRunStatus,
+    pub terminal_outcome: Option<Value>,
+    /// Read-only summary when the final batch closed the Run directly.
+    pub terminal_batch: Option<LocalAgentEventRecord>,
+}
+
 #[async_trait]
 pub trait LocalAgentTaskStore: Send + Sync {
+    async fn task_run_evidence_source(
+        &self,
+        owner_user_id: &str,
+        run_id: &str,
+    ) -> Result<Option<TaskRunEvidenceSource>, ClientStorageError>;
+
     async fn resolve_task_followup(
         &self,
         command: &IdempotentCommand,
@@ -28,6 +44,23 @@ pub trait LocalAgentTaskStore: Send + Sync {
         graph: &CreateTaskGraphCommand,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
+
+    /// Read only the graph presence of the requested history turns, without loading Tasks or Runs.
+    async fn task_graph_turn_ids(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        turn_ids: &[&str],
+    ) -> Result<Vec<String>, ClientStorageError>;
+
+    /// Resolve one breadth of the graph under the same scope as get_task_for_conversation.
+    /// For each visible Task, return its graph-local prerequisite IDs in stable order.
+    async fn message_graph_prerequisites(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        task_ids: &[String],
+    ) -> Result<Vec<(LocalTaskRecord, Vec<String>)>, ClientStorageError>;
 
     async fn get_task_graph(
         &self,

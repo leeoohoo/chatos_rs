@@ -1,5 +1,6 @@
+use crate::conversation_history::ConversationContext;
 use chatos_local_agent_protocol::{
-    CancelConversationTurnCommand, CreateConversationCommand, GetConversationCommand,
+    CancelConversationTurnCommand, CreateConversationCommand,
     GetConversationRuntimeSettingsCommand, GetLatestCapabilityPolicySnapshotCommand, GetRunCommand,
     GuideConversationTurnCommand, HostCommand, HostResult, ListLatestModelConfigSnapshotsCommand,
     LocalAgentRunStatus, LocalConversationAttachmentSpec, LocalConversationDetail,
@@ -66,8 +67,8 @@ pub(crate) use communication_commands::{
     dispatch_next_agent_communication_delivery, reconcile_agent_communication_runs,
 };
 pub(crate) use direct_send_commands::send_agent_conversation_draft;
-pub(crate) use memory_review::review_agent_memory;
 use host_runtime::*;
+pub(crate) use memory_review::review_agent_memory;
 use runtime_support::*;
 pub(crate) use team_admin_commands::{
     archive_agent_team_asset, invite_agent_to_team, list_agent_team_asset_reviews,

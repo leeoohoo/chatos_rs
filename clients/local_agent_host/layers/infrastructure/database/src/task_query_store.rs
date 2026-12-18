@@ -3,7 +3,8 @@
 
 use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
-    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, TaskGraphProgress,
+    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, LocalTaskRecord,
+    TaskGraphProgress,
 };
 use sqlx::Row;
 
@@ -101,12 +102,10 @@ pub(super) async fn list_graphs(
         .collect::<Result<Vec<_>, ClientStorageError>>()?;
     let has_more = graphs.len() > limit as usize;
     graphs.truncate(limit as usize);
-    let (next_before_updated_at_unix_ms, next_before_graph_id) = if has_more {
-        let last = graphs.last().expect("positive validated page limit");
-        (Some(last.updated_at_unix_ms), Some(last.graph_id.clone()))
-    } else {
-        (None, None)
-    };
+    let (next_before_updated_at_unix_ms, next_before_graph_id) =
+        super::continuation_row(&graphs, has_more)?
+            .map(|last| (last.updated_at_unix_ms, last.graph_id.clone()))
+            .unzip();
     Ok(LocalTaskGraphPage {
         graphs,
         next_before_updated_at_unix_ms,
@@ -153,4 +152,71 @@ fn validate_page(
         ));
     }
     Ok(())
+}
+
+// Keep the candidate set limited to the requested page. The source index can
+// seek each Turn directly, including when a conversation has a long history.
+pub(super) async fn graph_turn_ids(
+    storage: &SqliteClientStorage,
+    owner: &str,
+    conversation: &str,
+    turns: &[&str],
+) -> Result<Vec<String>, ClientStorageError> {
+    if turns.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT page.value FROM json_each(?) page WHERE EXISTS (\
+           SELECT 1 FROM local_task_graphs g JOIN local_tasks t ON t.graph_id=g.graph_id \
+           WHERE g.owner_user_id=? AND g.source_entity_type='conversation_turn' \
+             AND g.source_entity_id=page.value \
+             AND json_type(t.input_json, '$.source_conversation_id')='text' \
+             AND trim(json_extract(t.input_json, '$.source_conversation_id'), char(9,10,11,12,13,32))=?\
+         ) ORDER BY page.key",
+    )
+    .bind(serde_json::to_string(turns)?)
+    .bind(owner)
+    .bind(conversation)
+    .fetch_all(&storage.pool)
+    .await
+    .db()
+}
+
+pub(super) async fn prerequisites(
+    storage: &SqliteClientStorage,
+    owner: &str,
+    conversation: &str,
+    ids: &[String],
+) -> Result<Vec<(LocalTaskRecord, Vec<String>)>, ClientStorageError> {
+    use super::task_store::{decode_scoped_task, SCOPED_TASK_SELECT};
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    for id in ids {
+        chatos_local_agent_protocol::validate_identifier("task_id", id)
+            .map_err(ClientStorageError::InvalidState)?;
+    }
+    let sql = format!(
+        "SELECT scoped.*, (SELECT json_group_array(prerequisite_task_id ORDER BY prerequisite_task_id) \
+          FROM local_task_dependencies d WHERE d.graph_id=scoped.graph_id AND d.task_id=scoped.task_id) \
+          AS prerequisite_ids FROM ({SCOPED_TASK_SELECT} AND t.task_id IN (SELECT value FROM json_each(?))) scoped"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(conversation)
+        .bind(owner)
+        .bind(owner)
+        .bind(owner)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&storage.pool)
+        .await
+        .db()?;
+    rows.into_iter()
+        .map(|row| {
+            let prerequisites: String = row.try_get("prerequisite_ids").db()?;
+            Ok((
+                decode_scoped_task(row)?,
+                serde_json::from_str(&prerequisites)?,
+            ))
+        })
+        .collect()
 }

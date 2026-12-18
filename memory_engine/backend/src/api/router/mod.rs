@@ -65,6 +65,8 @@ pub fn build_internal_router(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
+    mod history_benchmark;
+
     use std::sync::Arc;
     use std::time::Duration;
 

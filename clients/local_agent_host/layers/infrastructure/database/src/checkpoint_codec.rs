@@ -41,17 +41,17 @@ pub(super) fn decode(stored: &[u8]) -> Result<Value, ClientStorageError> {
     let Some(encoded) = stored.strip_prefix(HEADER) else {
         return serde_json::from_slice(stored).map_err(Into::into);
     };
-    let size = encoded.get(..8).ok_or_else(|| {
+    let (size, compressed) = encoded.split_first_chunk::<8>().ok_or_else(|| {
         ClientStorageError::InvalidState("missing checkpoint uncompressed size".into())
     })?;
-    let expected_bytes = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
+    let expected_bytes = usize::try_from(u64::from_le_bytes(*size))
         .ok()
         .filter(|bytes| *bytes <= MAXIMUM_DECOMPRESSED_BYTES)
         .ok_or_else(|| {
             ClientStorageError::InvalidState("invalid checkpoint uncompressed size".into())
         })?;
     let mut raw = Vec::with_capacity(expected_bytes);
-    GzDecoder::new(&encoded[8..])
+    GzDecoder::new(compressed)
         .take(expected_bytes.saturating_add(1) as u64)
         .read_to_end(&mut raw)
         .map_err(|error| {
@@ -88,6 +88,22 @@ mod tests {
         assert!(stored.starts_with(HEADER));
         assert!(stored.len() < COMPRESSION_THRESHOLD_BYTES);
         assert_eq!(decode(&stored).expect("decode checkpoint"), checkpoint);
+    }
+
+    #[test]
+    fn truncated_or_oversized_checkpoint_length_is_rejected() {
+        for n in 0..8 {
+            let truncated = [HEADER, &[0; 8][..n]].concat();
+            assert!(
+                matches!(decode(&truncated), Err(ClientStorageError::InvalidState(message))
+                if message == "missing checkpoint uncompressed size")
+            );
+        }
+        let oversized = [HEADER, &u64::MAX.to_le_bytes()].concat();
+        assert!(
+            matches!(decode(&oversized), Err(ClientStorageError::InvalidState(message))
+            if message == "invalid checkpoint uncompressed size")
+        );
     }
 
     #[test]

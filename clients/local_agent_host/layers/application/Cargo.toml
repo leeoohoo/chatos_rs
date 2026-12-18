@@ -21,5 +21,7 @@ tokio = { version = "1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 chatos_client_storage = { path = "../infrastructure/database" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

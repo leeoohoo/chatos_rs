@@ -119,6 +119,8 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
     public var assistantReplies: [ConversationAssistantReply]
     public var messageTaskLookup: MessageTaskLookup?
     public var isTaskGraphAvailable: Bool
+    // Page-local observation. Never persist this with the capability flag.
+    public var hasStoredTaskGraph: Bool?
     public var status: TurnStatus
     public var startedAt: Date
     public var completedAt: Date?
@@ -135,6 +137,7 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         assistantReplies: [ConversationAssistantReply] = [],
         messageTaskLookup: MessageTaskLookup? = nil,
         isTaskGraphAvailable: Bool = true,
+        hasStoredTaskGraph: Bool? = nil,
         status: TurnStatus,
         startedAt: Date,
         completedAt: Date? = nil
@@ -150,6 +153,7 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         self.assistantReplies = assistantReplies
         self.messageTaskLookup = messageTaskLookup
         self.isTaskGraphAvailable = isTaskGraphAvailable
+        self.hasStoredTaskGraph = hasStoredTaskGraph
         self.status = status
         self.startedAt = startedAt
         self.completedAt = completedAt
@@ -169,6 +173,8 @@ public struct ViewportAnchor: Codable, Sendable, Equatable {
 }
 
 public struct HistoryPage: Sendable, Equatable {
+    public var pendingTurnIDs: Set<String>?
+    public var unavailableTurnIDs: Set<String>
     public var turns: [ConversationTurn]
     public var olderCursor: String?
     public var hasOlder: Bool
@@ -180,8 +186,12 @@ public struct HistoryPage: Sendable, Equatable {
         olderCursor: String?,
         hasOlder: Bool,
         snapshotRevision: Int64,
-        requestGeneration: Int64
+        requestGeneration: Int64,
+        unavailableTurnIDs: Set<String> = [],
+        pendingTurnIDs: Set<String>? = nil
     ) {
+        self.pendingTurnIDs = pendingTurnIDs
+        self.unavailableTurnIDs = unavailableTurnIDs
         self.turns = turns
         self.olderCursor = olderCursor
         self.hasOlder = hasOlder
@@ -194,6 +204,13 @@ public enum ConversationHistoryPageOrigin: Sendable, Equatable {
     case latest
     case older
     case live
+    case localPreview
+}
+
+public enum ConversationHistorySource: Sendable, Equatable {
+    case initial
+    case localPreview
+    case transcript
 }
 
 public struct RealtimeTurnEvent: Sendable, Equatable {
@@ -209,6 +226,9 @@ public struct RealtimeTurnEvent: Sendable, Equatable {
 }
 
 public struct ConversationHistorySnapshot: Sendable, Equatable {
+    public var source: ConversationHistorySource
+    public var pendingTurnCount: Int?
+    public var unavailableTurnCount: Int
     public var sessionID: String
     public var turns: [ConversationTurn]
     public var olderCursor: String?
@@ -226,8 +246,14 @@ public struct ConversationHistorySnapshot: Sendable, Equatable {
         snapshotRevision: Int64,
         viewportAnchor: ViewportAnchor?,
         unreadNewerCount: Int,
-        presentationSequence: UInt64 = 0
+        presentationSequence: UInt64 = 0,
+        unavailableTurnCount: Int = 0,
+        source: ConversationHistorySource = .initial,
+        pendingTurnCount: Int? = nil
     ) {
+        self.source = source
+        self.pendingTurnCount = pendingTurnCount
+        self.unavailableTurnCount = unavailableTurnCount
         self.sessionID = sessionID
         self.turns = turns
         self.olderCursor = olderCursor

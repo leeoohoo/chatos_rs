@@ -78,11 +78,12 @@ impl LocalAgentRuntime {
                         })
                         .count()
                         != 1
-                    || !complete_disclosed_tool(tool)
                 {
                     continue;
                 }
-                let schema_sha256 = tool["schema_sha256"].as_str().expect("validated digest");
+                let Some(schema_sha256) = disclosed_tool_digest(tool) else {
+                    continue;
+                };
                 let Some(tool_name) = tool.get("name").and_then(serde_json::Value::as_str) else {
                     continue;
                 };

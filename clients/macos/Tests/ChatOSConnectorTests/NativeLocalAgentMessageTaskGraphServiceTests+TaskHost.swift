@@ -6,10 +6,12 @@ import XCTest
 actor LocalTaskHostStub: LocalAgentHostClientServicing {
     private var commands: [Data] = []
     private var lifecycle: [String] = []
+    private let runEvidence: Data?
     private let runError: String?
     private let retryPrerequisiteConflict: Bool
 
-    init(runError: String? = nil, retryPrerequisiteConflict: Bool = false) {
+    init(runError: String? = nil, retryPrerequisiteConflict: Bool = false, runEvidence: Data? = nil) {
+        self.runEvidence = runEvidence
         self.runError = runError
         self.retryPrerequisiteConflict = retryPrerequisiteConflict
     }
@@ -22,6 +24,9 @@ actor LocalTaskHostStub: LocalAgentHostClientServicing {
         let object = try JSONSerialization.jsonObject(with: command) as? [String: Any]
         lifecycle.append("command:\(object?["type"] as? String ?? "unknown")")
         switch object?["type"] as? String {
+        case "get_task_run_evidence":
+            guard let runEvidence else { throw CocoaError(.featureUnsupported) }
+            return runEvidence
         case "get_message_task_graph":
             return try json(["type": "message_task_graph", "graph": messageGraph()])
         case "list_task_graphs":
@@ -250,13 +255,17 @@ actor LocalTaskHostStub: LocalAgentHostClientServicing {
         ]
         return [
             "root_task_ids": ["task-1", "task-2", "task-3"],
-            "nodes": tasks.map { task in
-                [
+            "nodes": tasks.map { task -> [String: Any] in
+                var node: [String: Any] = [
                     "task": task,
                     "depth": 0,
                     "is_root": true,
                     "is_current_message": true,
                 ]
+                if runEvidence != nil {
+                    node["latest_run"] = task["active_run_id"] as? String == nil ? NSNull() : run()
+                }
+                return node
             },
             "edges": [
                 [
@@ -295,10 +304,12 @@ actor LocalTaskHostStub: LocalAgentHostClientServicing {
             "source_entity_id": "turn-1",
             "task_id": id,
             "title": id,
+            "run_evidence_version": runEvidence == nil ? NSNull() : 1,
             "model_config_ref": "model-1",
             "model_config_revision": "revision-1",
             "input": [
                 "objective": "Ship locally",
+                "acceptance_criteria": runEvidence == nil ? [] : ["构建项目", "部署服务", "检查日志"],
                 "runtime_settings": runtimeSettings,
                 "tool_options": [
                     "plugin_hints": [[

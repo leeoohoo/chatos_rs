@@ -23,7 +23,10 @@ pub(super) async fn execute_attachment_read(
     let delivery = if claim.invocation.tool_name == READ_IMAGE_TOOL_NAME {
         "model"
     } else {
-        arguments.get("delivery").and_then(Value::as_str).unwrap_or("content")
+        arguments
+            .get("delivery")
+            .and_then(Value::as_str)
+            .unwrap_or("content")
     };
     if !matches!(delivery, "model" | "content") {
         return Err(
@@ -174,7 +177,10 @@ pub(super) fn model_image_url(
         return Err("This attachment is not an image. Use content delivery for text.".into());
     }
     let (model_mime, model_bytes) = normalize_verified_image(&attachment.media_type, bytes)?;
-    Ok(format!("data:{model_mime};base64,{}", BASE64.encode(model_bytes)))
+    Ok(format!(
+        "data:{model_mime};base64,{}",
+        BASE64.encode(model_bytes)
+    ))
 }
 
 pub(crate) fn normalize_verified_image(

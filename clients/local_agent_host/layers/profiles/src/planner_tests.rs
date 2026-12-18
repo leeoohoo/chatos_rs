@@ -155,7 +155,14 @@ fn pending_draft_keeps_survey_and_task_tools_for_independent_requests() {
         }),
     );
     let names = scoped.iter().filter_map(tool_name).collect::<Vec<_>>();
-    assert_eq!(names, vec!["requirement_survey_create", "requirement_plan_save", "create_task"]);
+    assert_eq!(
+        names,
+        vec![
+            "requirement_survey_create",
+            "requirement_plan_save",
+            "create_task"
+        ]
+    );
 }
 
 #[test]
@@ -171,16 +178,23 @@ fn task_tools_only_offer_plan_selection_when_the_host_needs_it() {
         .collect::<Vec<_>>();
     for (input, selectable) in [
         (json!({}), false),
-        (json!({"requirement_plan": {"confirmed_at_unix_ms": 42}}), true),
-        (json!({
-            "requirement_plan": {"confirmed_at_unix_ms": 42},
-            "requirement_plan_binding": {"confirmed_for_this_run": true}
-        }), false),
+        (
+            json!({"requirement_plan": {"confirmed_at_unix_ms": 42}}),
+            true,
+        ),
+        (
+            json!({
+                "requirement_plan": {"confirmed_at_unix_ms": 42},
+                "requirement_plan_binding": {"confirmed_for_this_run": true}
+            }),
+            false,
+        ),
     ] {
         let scoped = main_chat_scoped_tools(tools.clone(), &input);
         for tool in scoped {
             assert_eq!(
-                tool.pointer("/parameters/properties/use_confirmed_plan").is_some(),
+                tool.pointer("/parameters/properties/use_confirmed_plan")
+                    .is_some(),
                 selectable
             );
         }
@@ -354,13 +368,23 @@ async fn main_chat_exposes_task_tools_and_current_draft_state_in_the_first_step(
     });
     let prepared = planner.prepare_ai_step(&current).await.unwrap();
     assert_eq!(
-        prepared.request.model_request.tools.iter().filter_map(tool_name).collect::<Vec<_>>(),
+        prepared
+            .request
+            .model_request
+            .tools
+            .iter()
+            .filter_map(tool_name)
+            .collect::<Vec<_>>(),
         vec!["create_task"]
     );
-    let state = prepared.request.prefixed_input_items.iter()
+    let state = prepared
+        .request
+        .prefixed_input_items
+        .iter()
         .filter_map(|item| item["content"].as_str())
         .filter_map(|item| serde_json::from_str::<Value>(item).ok())
-        .find(|item| item["type"] == "requirement_workflow_state").unwrap();
+        .find(|item| item["type"] == "requirement_workflow_state")
+        .unwrap();
     assert_eq!(state["binding"]["plan_id"], "plan-current");
     assert_eq!(state["binding"]["state"], "pending_draft");
 }
@@ -573,9 +597,13 @@ async fn review_tool_resume_sends_fresh_review_with_the_actual_task_tools() {
         OwnerCheckingCapabilityResolver,
     )
     .with_local_tools(
-        ["resolve_task_followup", "create_task", "create_tasks_with_prerequisites"]
-            .map(|name| json!({"type":"function", "name":name, "parameters":{}}))
-            .to_vec(),
+        [
+            "resolve_task_followup",
+            "create_task",
+            "create_tasks_with_prerequisites",
+        ]
+        .map(|name| json!({"type":"function", "name":name, "parameters":{}}))
+        .to_vec(),
     )
     .unwrap();
     let pending = json!({
@@ -598,13 +626,16 @@ async fn review_tool_resume_sends_fresh_review_with_the_actual_task_tools() {
         } else {
             json!(null)
         };
-        let mut resumed = claim(checkpoint.clone(), Some(json!({
-            "type":"tool_results", "invocations":[{
-                "call_id":"review-call", "tool_name":"resolve_task_followup",
-                "status": if applied {"succeeded"} else {"failed"},
-                "result": result, "error": if applied {None} else {Some("stale review message")},
-            }],
-        })));
+        let mut resumed = claim(
+            checkpoint.clone(),
+            Some(json!({
+                "type":"tool_results", "invocations":[{
+                    "call_id":"review-call", "tool_name":"resolve_task_followup",
+                    "status": if applied {"succeeded"} else {"failed"},
+                    "result": result, "error": if applied {None} else {Some("stale review message")},
+                }],
+            })),
+        );
         let mut state = pending.clone();
         state["pending"] = json!(!applied);
         if applied {
@@ -614,16 +645,28 @@ async fn review_tool_resume_sends_fresh_review_with_the_actual_task_tools() {
         resumed.run.input["task_followup_review"] = state;
         let prepared = planner.prepare_ai_step(&resumed).await.unwrap();
         let request = prepared.request;
-        let tools = request.model_request.tools.iter().filter_map(tool_name).collect::<Vec<_>>();
+        let tools = request
+            .model_request
+            .tools
+            .iter()
+            .filter_map(tool_name)
+            .collect::<Vec<_>>();
         assert!(tools.contains(&"create_task"));
         assert!(tools.contains(&"create_tasks_with_prerequisites"));
 
         let input = build_contextual_input(
-            None, None, &request.prefixed_input_items, &request.current_input_items,
-            request.model_request.input, None,
-        ).await.unwrap();
+            None,
+            None,
+            &request.prefixed_input_items,
+            &request.current_input_items,
+            request.model_request.input,
+            None,
+        )
+        .await
+        .unwrap();
         let items = input.as_array().unwrap();
-        let snapshots = items.iter()
+        let snapshots = items
+            .iter()
             .filter(|item| item["role"] == "system")
             .filter_map(|item| item["content"].as_str())
             .filter_map(|content| serde_json::from_str::<Value>(content).ok())
@@ -631,18 +674,21 @@ async fn review_tool_resume_sends_fresh_review_with_the_actual_task_tools() {
             .collect::<Vec<_>>();
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0]["pending"], !applied);
-        assert_eq!(snapshots[0]["tasks"][0]["review_state"], if applied {"released"} else {"pending"});
-        assert_eq!(items[items.len()-3], call);
-        assert_eq!(items[items.len()-2]["type"], "function_call_output");
-        assert_eq!(items[items.len()-2]["call_id"], "review-call");
+        assert_eq!(
+            snapshots[0]["tasks"][0]["review_state"],
+            if applied { "released" } else { "pending" }
+        );
+        assert_eq!(items[items.len() - 3], call);
+        assert_eq!(items[items.len() - 2]["type"], "function_call_output");
+        assert_eq!(items[items.len() - 2]["call_id"], "review-call");
     }
 }
 
 #[path = "planner_tests/context.rs"]
 mod context;
+#[path = "planner_tests/handoff.rs"]
+mod handoff;
 #[path = "planner_tests/model_request.rs"]
 mod model_request;
 #[path = "planner_tests/tool_visibility.rs"]
 mod tool_visibility;
-#[path = "planner_tests/handoff.rs"]
-mod handoff;

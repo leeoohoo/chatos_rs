@@ -17,6 +17,15 @@ describe("Conversation and Run shared Host v53 fixtures", () => {
     expect(graph.source_conversation_id).toBe(history.conversation.conversation_id);
     expect(graph.source_turn_id).toBe(history.turns[0]?.turn_id);
     expect(graph.source_user_message_id).toBe(history.messages[0]?.message_id);
+    expect(graph.nodes[0]?.task).toMatchObject({ status: "running", display_status: "reviewing_followup" });
+    expect(graph.nodes.map((node) => node.presentation?.status)).toEqual([
+      "reviewing_followup", "execution_failed", "result_blocked", "dependency_delivery_blocked",
+      "waiting_project_lock", "evidence_incomplete",
+    ]);
+    expect(graph.nodes[1]?.presentation).toMatchObject({
+      can_retry: true, can_cancel: false, can_force_restart: true,
+    });
+    expect(graph.nodes[3]?.presentation?.can_retry).toBe(false);
     expect(graph.nodes[0]?.task.active_run_id).toBe(history.turns[0]?.run_id);
     expect(graph.nodes[0]?.latest_run?.run_id).toBe(graph.nodes[0]?.task.active_run_id);
     expect(graph.nodes[0]?.latest_run?.owner_entity_id).toBe(graph.nodes[0]?.task.task_id);

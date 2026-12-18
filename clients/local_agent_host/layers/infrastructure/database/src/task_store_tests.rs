@@ -223,6 +223,46 @@ async fn latest_task_run_batch_returns_one_run_per_requested_task() {
 }
 
 #[tokio::test]
+async fn evidence_uses_current_task_input_for_an_owner_scoped_historical_run() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .create_task_graph(
+            &command("create-evidence", "graph-evidence"),
+            &graph("graph-evidence", &["first", "second"]),
+            10_000,
+        )
+        .await
+        .unwrap();
+    storage
+        .start_next_task_run("user-1", "older", "start-older", 11_000)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE local_tasks SET input_json = ?, active_run_id = NULL WHERE task_id = 'first'",
+    )
+    .bind(json!({"acceptance_criteria":["Current criterion"]}).to_string())
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    let source = storage
+        .task_run_evidence_source("user-1", "older")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.task_id, "first");
+    assert_eq!(
+        source.task_input["acceptance_criteria"][0],
+        "Current criterion"
+    );
+    assert!(storage
+        .task_run_evidence_source("user-2", "older")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
 async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
     let storage = SqliteClientStorage::connect_memory()
         .await
@@ -247,6 +287,7 @@ async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
     let visible = "v".repeat(20_000);
     let outcome = json!({
         "content": visible,
+        "reason_code": "execution_interrupted",
         "private_internal_state": hidden,
         "task_acceptance": {
             "result_status": "blocked",
@@ -277,6 +318,10 @@ async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
         "graph Run presentation must stay bounded"
     );
     assert!(!text.contains("private-checkpoint"));
+    assert_eq!(
+        runs[0].terminal_outcome.as_ref().unwrap()["reason_code"],
+        "execution_interrupted"
+    );
     assert_eq!(
         runs[0]
             .terminal_outcome

@@ -1,10 +1,14 @@
 import ChatOSCore
 import Foundation
+import Observation
 
-/// Owns process lifetimes and account-scoped work. AppModel publishes UI state
-/// and supplies the concrete service adapters.
+/// Account-bound process tasks and their observable state share one generation.
 @MainActor
+@Observable
 final class AgentHostLifecycleCoordinator {
+    private(set) var runtimeState = LocalAgentRuntimeState()
+    private(set) var workspaceOwnerUserID: String?
+    private(set) var lastError: String?
     private(set) var generation: UInt64 = 0
     private var owner: String?
     private var accountGeneration: UInt64 = 0
@@ -38,7 +42,35 @@ final class AgentHostLifecycleCoordinator {
         recovery.cancelRestart()
         resetBootstrap()
         generation &+= 1
+        workspaceOwnerUserID = nil
+        lastError = nil
+        runtimeState.beginLaunch(ownerUserID: ownerUserID, generation: generation)
         return generation
+    }
+
+    func transition(
+        _ step: LocalAgentHostLaunchTransition, ownerUserID: String, generation: UInt64
+    ) throws {
+        guard !Task.isCancelled, accepts(ownerUserID, generation: generation) else {
+            throw CancellationError()
+        }
+        switch step {
+        case .handshaking:
+            runtimeState.beginHandshake(ownerUserID: ownerUserID, generation: generation)
+        case .synchronizing:
+            runtimeState.beginSynchronization(ownerUserID: ownerUserID, generation: generation)
+        case .restoredServicesReady:
+            runtimeState.becomeReady(ownerUserID: ownerUserID, generation: generation)
+            lastError = nil
+        case .workspaceReady:
+            workspaceOwnerUserID = ownerUserID
+        }
+    }
+
+    func fail(_ message: String, ownerUserID: String, generation: UInt64) {
+        guard accepts(ownerUserID, generation: generation) else { return }
+        lastError = message
+        runtimeState.becomeDegraded(ownerUserID: ownerUserID, generation: generation, errorMessage: message)
     }
 
     @discardableResult
@@ -60,6 +92,9 @@ final class AgentHostLifecycleCoordinator {
         let pendingBootstrap = bootstrapTask
         owner = nil
         generation &+= 1
+        runtimeState.stop(generation: generation)
+        lastError = nil
+        workspaceOwnerUserID = nil
         cancelProbes()
         resetRestarts()
         resetBootstrap()
@@ -116,11 +151,20 @@ final class AgentHostLifecycleCoordinator {
         case ignored, exhausted, scheduled(Int)
     }
 
+    @discardableResult
     func scheduleRestart(restart: @escaping @MainActor (String) -> Void) -> Restart {
         guard let owner, restartTask == nil else { return .ignored }
         guard let plan = recovery.scheduleRestart(
             ownerUserID: owner, accountGeneration: accountGeneration, lifecycleGeneration: generation
-        ) else { return recovery.hasExhaustedRestarts ? .exhausted : .ignored }
+        ) else {
+            guard recovery.hasExhaustedRestarts else { return .ignored }
+            let message = NSLocalizedString("任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。", comment: "Local task service failed to recover")
+            fail(message, ownerUserID: owner, generation: generation)
+            return .exhausted
+        }
+        runtimeState.scheduleRestart(
+            ownerUserID: owner, generation: generation, attempt: plan.token.attempt, errorMessage: lastError
+        )
         restartTask = Task { [weak self] in
             do { try await Task.sleep(for: plan.delay) } catch { return }
             guard let self,
@@ -173,7 +217,16 @@ final class AgentHostLifecycleCoordinator {
             guard let self, accepts(token), bootstrap.finish(token) else { return }
             bootstrapTask = nil
             if failure is CancellationError { return }
-            if failure == nil {
+            if let failure {
+                if runtimeState.isReady(for: ownerUserID) {
+                    // A failed gateway refresh must not discard restored local services.
+                    lastError = failure.localizedDescription
+                } else {
+                    fail(failure.localizedDescription, ownerUserID: ownerUserID, generation: token.lifecycleGeneration)
+                }
+            } else {
+                runtimeState.becomeReady(ownerUserID: ownerUserID, generation: token.lifecycleGeneration)
+                lastError = nil
                 configured = true
                 resetRestarts()
             }

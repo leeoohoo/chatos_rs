@@ -53,6 +53,7 @@ mod requirement_survey_tests;
 mod run_factory;
 mod run_transition;
 mod skill_runtime;
+mod task_evidence;
 #[cfg(test)]
 mod task_query_tests;
 mod task_runtime;
@@ -311,6 +312,11 @@ impl LocalAgentRuntime {
                     .await?;
                 Ok(HostResult::Run { run: created })
             }
+            HostCommand::GetTaskRunEvidence(command) => Ok(HostResult::TaskRunEvidence {
+                evidence: self
+                    .task_run_evidence(&command.owner_user_id, &command.run_id)
+                    .await?,
+            }),
             HostCommand::GetRun(command) => {
                 let run = self
                     .store
@@ -577,50 +583,8 @@ impl LocalAgentRuntime {
                     .await?;
                 Ok(HostResult::EventCursor { cursor })
             }
-            HostCommand::ListEvents(command) => {
-                let events = self
-                    .store
-                    .list_events_for_owner(
-                        &command.owner_user_id,
-                        command.after_cursor,
-                        command.limit,
-                        command.run_id.as_deref(),
-                        command.event_type.as_deref(),
-                        command.newest_first,
-                        command.payload_mode,
-                    )
-                    .await?;
-                let next_cursor = events
-                    .last()
-                    .map(|event| event.cursor)
-                    .unwrap_or(command.after_cursor);
-                Ok(HostResult::Events {
-                    events,
-                    next_cursor,
-                })
-            }
-            HostCommand::WaitEvents(command) => {
-                let events = self
-                    .store
-                    .list_events_for_owner(
-                        &command.owner_user_id,
-                        command.after_cursor,
-                        command.limit,
-                        command.run_id.as_deref(),
-                        None,
-                        false,
-                        command.payload_mode,
-                    )
-                    .await?;
-                let next_cursor = events
-                    .last()
-                    .map(|event| event.cursor)
-                    .unwrap_or(command.after_cursor);
-                Ok(HostResult::Events {
-                    events,
-                    next_cursor,
-                })
-            }
+            HostCommand::ListEvents(command) => self.event_page(command).await,
+            HostCommand::WaitEvents(command) => self.event_page(command.into()).await,
             command @ (HostCommand::CreateTaskGraph(_)
             | HostCommand::CreateDirectProjectTaskGraph(_)
             | HostCommand::ListTaskGraphs(_)
@@ -713,6 +677,36 @@ impl LocalAgentRuntime {
                     .await
             }
         }
+    }
+
+    async fn event_page(
+        &self,
+        command: chatos_local_agent_protocol::ListEventsCommand,
+    ) -> Result<HostResult, LocalAgentRuntimeError> {
+        let mut events = self
+            .store
+            .list_events_for_owner(
+                &command.owner_user_id,
+                command.after_cursor,
+                command.limit,
+                command.run_id.as_deref(),
+                command.event_type.as_deref(),
+                command.newest_first,
+                command.payload_mode,
+            )
+            .await?;
+        chatos_local_agent_domain::conversation_events::project_events(
+            command.payload_mode,
+            &mut events,
+        );
+        let next_cursor = events
+            .last()
+            .map(|event| event.cursor)
+            .unwrap_or(command.after_cursor);
+        Ok(HostResult::Events {
+            events,
+            next_cursor,
+        })
     }
 
     fn now(&self) -> Result<i64, LocalAgentRuntimeError> {

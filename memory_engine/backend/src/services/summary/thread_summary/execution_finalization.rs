@@ -99,8 +99,8 @@ pub(crate) async fn execute_prepared_thread_summary_job(
     let terminal_lineages = selection
         .selected
         .iter()
-        .filter_map(|record| {
-            match crate::models::record_summary_policy::classify_record(record) {
+        .filter_map(
+            |record| match crate::models::record_summary_policy::classify_record(record) {
                 crate::models::record_summary_policy::RecordSummaryDisposition::Terminal {
                     conversation_id,
                     lineage_key,
@@ -122,8 +122,8 @@ pub(crate) async fn execute_prepared_thread_summary_job(
                     }))
                 }
                 _ => None,
-            }
-        })
+            },
+        )
         .collect::<Vec<_>>();
     let terminal_memory_merge_requested = !terminal_lineages.is_empty();
     let summary_text = if no_durable_memory {

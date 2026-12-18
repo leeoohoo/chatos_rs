@@ -50,13 +50,14 @@ extension NativeLocalAgentMessageTaskGraphService {
                     )
                 }
             }
-            if let run = node.latestRun {
+            if let run = node.linkedRun {
                 task = task.merging(run: mapRun(
                     run,
                     pendingApprovals: pendingApprovals,
                     livePluginActivity: livePluginActivities[run.runID]
                 ))
             }
+            task.hostPresentation = node.presentation
             nodes.append(MessageTaskGraphNode(
                 task: task,
                 depth: Int(node.depth),
@@ -88,8 +89,25 @@ extension NativeLocalAgentMessageTaskGraphService {
             sourceTurnID: graph.sourceTurnID,
             sourceUserMessageID: graph.sourceUserMessageID
                 ?? lookup?.sourceUserMessageID
-                ?? messageID
+                ?? messageID,
+            refreshPolicy: graph.refreshPolicy
         )
+    }
+
+    /// A detail request may select an older Run or reveal errors and acceptance
+    /// evidence that the bounded graph response did not include.
+    func matchingPresentation(
+        for node: LocalAgentMessageTaskGraphNode,
+        run: MessageTaskRun?
+    ) -> MessageTaskHostPresentation? {
+        guard let presentation = node.presentation else { return nil }
+        guard let run else { return node.linkedRun == nil ? presentation : nil }
+        guard let summary = node.linkedRun, summary.runID == run.id,
+              summary.status == run.status else { return nil }
+        let projected = mapRun(summary)
+        guard projected.errorMessage == run.errorMessage,
+              projected.acceptanceReport == run.acceptanceReport else { return nil }
+        return presentation
     }
 
     func taskRecord(_ taskID: String, lookup: MessageTaskLookup?) async throws -> LocalAgentTaskRecord {
@@ -271,7 +289,14 @@ extension NativeLocalAgentMessageTaskGraphService {
             required: ["waiting_tool_result", "needs_review"].contains(run.status)
         )
         var mappedRun = await mapRunWithLiveActivity(run, pendingApprovals: pendingApprovals)
-        if mappedRun.errorMessage == nil, run.status == "needs_review" {
+        let evidence = task.runEvidenceVersion == 1
+            ? try await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID)
+            : nil
+        if let evidence {
+            if mappedRun.errorMessage == nil, run.status == "needs_review" {
+                mappedRun.errorMessage = evidence.reviewError
+            }
+        } else if mappedRun.errorMessage == nil, run.status == "needs_review" {
             mappedRun.errorMessage = try? await needsReviewError(
                 ownerUserID: owner,
                 runID: run.runID
@@ -281,6 +306,14 @@ extension NativeLocalAgentMessageTaskGraphService {
         if requestedRun != nil {
             mapped.resultSummary = mappedRun.resultSummary ?? mappedRun.reportContent
         }
+        if let evidence {
+            mapped.processLog = evidence.processLog
+            mapped.hostAcceptance = evidence.acceptance
+            mapped.acceptanceProgress = evidence.acceptance.checks
+            mapped.taskToolStateJSON = evidence.capabilityUsage.flatMap(Self.json)
+            return (mapped, mappedRun)
+        }
+        // Older v53 peers provide only event pages and capability disclosures.
         let completedToolEvents = (try? await events(
             ownerUserID: owner,
             runID: run.runID,
@@ -330,6 +363,8 @@ extension NativeLocalAgentMessageTaskGraphService {
     }
 
     static func taskDisplayStatus(_ task: LocalAgentTaskRecord) -> String {
+        if let status = task.displayStatus { return status }
+        // Compatibility for v53 hosts predating the shared Task projection.
         if ["pending", "ready", "running"].contains(task.status) {
             switch Self.string("followup_review_state", in: task.input) {
             case "pending": return "reviewing_followup"

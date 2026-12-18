@@ -1,25 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  runInspectorGraphSchema,
+  runInspectorPreviewSchema,
   runInspectorDetailSchema,
-  taskInspectorDetailSchema,
+  taskInspectorSnapshotSchema,
   taskMutationReceiptSchema,
 } from "../domain/runInspector";
 import type { RunInspectorPort, TaskMutationRequest } from "../ports/RunInspectorPort";
 
 export class TauriRunInspectorAdapter implements RunInspectorPort {
   async loadGraph(lookup: Parameters<RunInspectorPort["loadGraph"]>[0]) {
-    const value = await invoke("load_message_task_graph", { input: lookup });
-    return value == null ? null : runInspectorGraphSchema.parse(value);
+    const value = await invoke("load_message_task_graph", { input: lookup, summaryOnly: true });
+    return value == null ? null : runInspectorPreviewSchema.parse(value);
   }
 
   async loadTask(
     lookup: Parameters<RunInspectorPort["loadTask"]>[0],
     taskId: string,
   ) {
-    return taskInspectorDetailSchema.parse(
-      await invoke("load_task_inspector", { input: { ...lookup, taskId } }),
-    );
+    const value = await invoke("load_task_inspector", { input: { ...lookup, taskId } });
+    return value == null ? null : taskInspectorSnapshotSchema.parse(value);
   }
 
   async loadRun(ownerUserId: string, runId: string, eventOffset: number, visibleEvents?: number) {

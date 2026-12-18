@@ -7,14 +7,7 @@ use uuid::Uuid;
 use super::*;
 use crate::models::{BatchSyncRecordsRequest, UpsertRecordInput, UpsertThreadRequest};
 
-async fn pool() -> Option<crate::db::Db> {
-    let url = std::env::var("MEMORY_ENGINE_DATABASE_URL").ok()?;
-    sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()
-}
+use crate::repositories::postgres_contract_tests::pool;
 
 fn test_config() -> crate::config::AppConfig {
     crate::config::test_app_config("unused")
@@ -148,9 +141,11 @@ async fn oversized_thread_record_uses_splitter_without_pending_decrement_on_fail
 
 async fn seed_rollup_partition(pool: &crate::db::Db, tenant: &str, source: &str, thread: &str) {
     let mut tx = pool.begin().await.unwrap();
-    crate::repositories::thread_partitions::lock_or_create(&mut tx, tenant, source, thread, "__none__")
-        .await
-        .expect("create projectless rollup partition");
+    crate::repositories::thread_partitions::lock_or_create(
+        &mut tx, tenant, source, thread, "__none__",
+    )
+    .await
+    .expect("create projectless rollup partition");
     tx.commit().await.unwrap();
 }
 

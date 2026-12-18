@@ -1,9 +1,5 @@
 use super::*;
 
-pub(crate) fn probe_isolation() -> Result<AppContainerProbe, String> {
-    PROBE.get_or_init(run_probe).clone()
-}
-
 pub(super) fn run_probe() -> Result<AppContainerProbe, String> {
     let scratch = ProbeScratch::create()?;
     let filesystem_probe = scratch.child("filesystem")?;

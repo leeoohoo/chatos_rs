@@ -14,12 +14,31 @@ use crate::models::{EngineRecord, EngineSummary, UpsertSubjectMemoryRequest, Ups
 use crate::repositories::postgres::{json, timestamp};
 
 pub(crate) async fn pool() -> Option<crate::db::Db> {
-    let url = std::env::var("MEMORY_ENGINE_DATABASE_URL").ok()?;
-    sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()
+    let url = match std::env::var("MEMORY_ENGINE_DATABASE_URL") {
+        Ok(url) => url,
+        Err(std::env::VarError::NotPresent)
+            if std::env::var_os("CHATOS_REQUIRE_MEMORY_POSTGRES_TESTS").is_none() =>
+        {
+            static NOTICE: std::sync::Once = std::sync::Once::new();
+            NOTICE.call_once(|| {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "SKIPPED Memory PostgreSQL contracts (MEMORY_ENGINE_DATABASE_URL is unset)"
+                );
+            });
+            return None;
+        }
+        Err(_) => panic!("Memory PostgreSQL contracts require MEMORY_ENGINE_DATABASE_URL"),
+    };
+    assert!(!url.trim().is_empty(), "empty Memory test database URL");
+    Some(
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+            .expect("connect to configured Memory PostgreSQL test database"),
+    )
 }
 
 mod agent_directory_contracts;

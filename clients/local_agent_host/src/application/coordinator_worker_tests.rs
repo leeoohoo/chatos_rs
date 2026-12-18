@@ -486,3 +486,4 @@ async fn model_commit_wakes_idle_memory_sync_for_final_response() {
 }
 
 mod admission;
+mod memory_delivery;

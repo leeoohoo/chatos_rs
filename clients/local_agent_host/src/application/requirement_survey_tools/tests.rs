@@ -1,9 +1,9 @@
 use super::*;
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, ClaimNextRunCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, GetRequirementSurveyCommand, GuideConversationTurnCommand,
-    ListRequirementSurveysCommand, LocalAgentRunStatus, LocalAgentStepOutcome,
-    LocalRequirementSurveyStatus, ResolveRequirementSurveyCommand,
+    CreateRunCommand, GetConversationCommand, GetRequirementSurveyCommand,
+    GuideConversationTurnCommand, ListRequirementSurveysCommand, LocalAgentRunStatus,
+    LocalAgentStepOutcome, LocalRequirementSurveyStatus, ResolveRequirementSurveyCommand,
 };
 use std::collections::BTreeMap;
 
@@ -344,8 +344,10 @@ async fn survey_flow(
                 ))
                 .await
                 .expect("queue guidance without resuming the survey");
-            assert!(matches!(guided, HostResult::ConversationTurnUpdated { result }
-                if result.run.status == LocalAgentRunStatus::WaitingUser));
+            assert!(
+                matches!(guided, HostResult::ConversationTurnUpdated { result }
+                if result.run.status == LocalAgentRunStatus::WaitingUser)
+            );
         }
     }
     let replayed_commit = runtime

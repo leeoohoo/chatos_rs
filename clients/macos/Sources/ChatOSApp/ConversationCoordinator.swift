@@ -1,10 +1,18 @@
+import ChatOSCore
 import Foundation
+import Observation
 
 @MainActor
+@Observable
 final class ConversationCoordinator {
-    private(set) var sessions: [String: ConversationSessionViewModel] = [:]
-    private var recency = ConversationCacheRecency(capacity: 8)
-    private var preparations: [String: Task<Void, Never>] = [:]
+    var projectConversation: ConversationSessionViewModel?
+    var contactConversation: ConversationSessionViewModel?
+    var preparation = ProjectConversationPreparationState()
+    private(set) var historyStore = ConversationHistoryStore()
+
+    @ObservationIgnored private(set) var sessions: [String: ConversationSessionViewModel] = [:]
+    @ObservationIgnored private var recency = ConversationCacheRecency(capacity: 8)
+    @ObservationIgnored private var preparations: [String: Task<Void, Never>] = [:]
 
     func session(
         _ id: String, protecting active: [String?],
@@ -30,6 +38,11 @@ final class ConversationCoordinator {
         sessions.values.forEach { $0.deactivate() }
         sessions.removeAll()
         recency.removeAll()
+        cancelPreparations()
+        projectConversation = nil
+        contactConversation = nil
+        // Outstanding responses still reference the previous account's actor.
+        historyStore = ConversationHistoryStore()
     }
 
     func prepare(projectID: String, operation: @escaping @MainActor () async -> Void) {
@@ -48,6 +61,7 @@ final class ConversationCoordinator {
     func cancelPreparations() {
         preparations.values.forEach { $0.cancel() }
         preparations.removeAll()
+        preparation.reset()
     }
 }
 

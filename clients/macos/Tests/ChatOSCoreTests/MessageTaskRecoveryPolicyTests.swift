@@ -5,6 +5,27 @@ import XCTest
 final class MessageTaskRecoveryPolicyTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 10_000)
 
+    func testHostActionsAreIndependentOfPollingAndExpireWithTheTask() throws {
+        var task = MessageTask(id: "task-1", title: "Inspect", status: "running")
+        let restricted = Data("""
+        {"status":"waiting_confirmation","can_cancel":false,"can_retry":false,"can_force_restart":false}
+        """.utf8)
+        task.hostPresentation = try JSONDecoder().decode(MessageTaskHostPresentation.self, from: restricted)
+        XCTAssertTrue(task.isActive)
+        XCTAssertFalse(task.canCancelExecution)
+        XCTAssertEqual(task.presentationStatus, .waitingConfirmation)
+
+        task.status = "blocked"
+        task.lastRun = .init(id: "run-1", status: "failed", errorMessage: "process exited")
+        XCTAssertNil(task.hostPresentation)
+        XCTAssertTrue(task.canRetryExecution)
+        XCTAssertTrue(MessageTaskRecoveryPolicy.canForceRestart(task))
+        task.hostPresentation = try JSONDecoder().decode(MessageTaskHostPresentation.self, from: restricted)
+        task.lastRun?.reportContent = "More detail"
+        XCTAssertFalse(task.canRetryExecution)
+        XCTAssertFalse(MessageTaskRecoveryPolicy.canForceRestart(task))
+    }
+
     func testNormalRunningTaskIsNotForceRestartable() {
         let task = runningTask(activity: MessageTaskRunActivity(
             kind: .runningModel,

@@ -2,10 +2,10 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use crate::db::Db;
+use crate::models::record_summary_policy::{classify_record, RecordSummaryDisposition};
 use crate::models::{EngineRecord, EngineSummary};
 use crate::repositories::summaries;
 use crate::services::ai_pipeline::estimate_tokens_text;
-use crate::models::record_summary_policy::{classify_record, RecordSummaryDisposition};
 
 use super::render::{record_to_summary_block, summary_to_rollup_block};
 use super::PendingRecordSelection;
@@ -21,14 +21,16 @@ pub(crate) fn select_pending_records_for_forced_summary(
     records: Vec<EngineRecord>,
     token_limit: i64,
 ) -> PendingRecordSelection {
-    let terminal = records.iter().enumerate().find_map(|(index, record)| {
-        match classify_record(record) {
-            RecordSummaryDisposition::Terminal {
-                conversation_id, ..
-            } => Some((index, record.id.clone(), conversation_id)),
-            _ => None,
-        }
-    });
+    let terminal =
+        records
+            .iter()
+            .enumerate()
+            .find_map(|(index, record)| match classify_record(record) {
+                RecordSummaryDisposition::Terminal {
+                    conversation_id, ..
+                } => Some((index, record.id.clone(), conversation_id)),
+                _ => None,
+            });
     let Some((terminal_index, terminal_record_id, conversation_id)) = terminal else {
         return select_pending_records(records, token_limit, None);
     };
@@ -95,9 +97,9 @@ fn select_pending_records(
         selected.extend(unit);
     }
 
-    let terminal_boundary_selected = terminal_boundary_record_id.as_ref().is_some_and(|id| {
-        selected.iter().any(|record| &record.id == id)
-    });
+    let terminal_boundary_selected = terminal_boundary_record_id
+        .as_ref()
+        .is_some_and(|id| selected.iter().any(|record| &record.id == id));
     PendingRecordSelection {
         selected,
         oversized,

@@ -4,8 +4,7 @@
 use crate::LocalToolExecutor;
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
-    LocalAgentRunRecord, LocalAgentToolInvocationRecord,
-    LocalAgentToolOutcome,
+    LocalAgentRunRecord, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
 };
 use chatos_local_agent_runtime::LocalAgentRuntime;
 use serde::{Deserialize, Serialize};

@@ -34,6 +34,32 @@ describe("conversation realtime store", () => {
     });
   });
 
+  it("reconciles on subscription and reconnect, ignores idle pages and falls back for older peers", async () => {
+    const idle = { nextCursor: 9, conversationVersion: 3, affected: false };
+    const poll = vi.fn().mockResolvedValueOnce(idle)
+      .mockResolvedValueOnce({ ...idle, runIds: [] })
+      .mockResolvedValueOnce({ ...idle, runIds: [] })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ ...idle, runIds: ["child"], taskTurnIds: ["t"] });
+    const runs = vi.fn();
+    const read = () => useConversationRealtimeStore.getState().poll({ poll }, vi.fn(), runs);
+    await read();
+    expect(useConversationRealtimeStore.getState().routesRuns).toBe(false);
+    await read();
+    await read();
+    expect(runs).toHaveBeenCalledExactlyOnceWith({
+      runIds: [], taskTurnIds: [], refreshedTurnIds: [], reconcile: true,
+    });
+    expect(useConversationRealtimeStore.getState().routesRuns).toBe(true);
+    await read();
+    expect(useConversationRealtimeStore.getState().routesRuns).toBe(false);
+    await read();
+    expect(runs).toHaveBeenLastCalledWith({
+      runIds: ["child"], taskTurnIds: ["t"], refreshedTurnIds: [], reconcile: true,
+    });
+    expect(useConversationRealtimeStore.getState().routesRuns).toBe(true);
+  });
+
   it("replays the same event after a failed history read even if pagination saw its version", async () => {
     const state = useConversationRealtimeStore.getState();
     const poll = vi.fn().mockResolvedValue({
@@ -55,8 +81,10 @@ describe("conversation realtime store", () => {
 
   it("does not acknowledge a previous conversation after awaiting its refresh", async () => {
     const state = useConversationRealtimeStore.getState();
-    const poll = async () => ({ nextCursor: 30, conversationVersion: 5, affected: true });
-    await state.poll({ poll }, async () => state.activate("owner-1", "conversation-2", 1));
+    const poll = async () => ({ nextCursor: 30, conversationVersion: 5, affected: true, runIds: ["old"] });
+    const runs = vi.fn();
+    await state.poll({ poll }, async () => state.activate("owner-1", "conversation-2", 1), runs);
+    expect(runs).not.toHaveBeenCalled();
     expect(useConversationRealtimeStore.getState().snapshot).toEqual({
       cursor: null, conversationVersion: 1, error: null,
     });

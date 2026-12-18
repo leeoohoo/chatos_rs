@@ -342,6 +342,8 @@ fn decode_task(row: SqliteRow, graph: &SqliteRow) -> Result<LocalTaskRecord, Cli
         max_iterations: u32::try_from(row.try_get::<i64, _>("max_iterations").db()?)
             .map_err(|_| ClientStorageError::InvalidState("invalid max_iterations".to_string()))?,
         status: LocalTaskStatus::from_str(&status).map_err(ClientStorageError::InvalidState)?,
+        display_status: None,
+        run_evidence_version: None,
         active_run_id: row.try_get("active_run_id").db()?,
         terminal_run_id: row.try_get("terminal_run_id").db()?,
         terminal_run_status: row.try_get("terminal_run_status").db()?,

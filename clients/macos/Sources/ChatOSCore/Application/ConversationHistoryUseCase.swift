@@ -50,6 +50,20 @@ public struct ConversationHistoryUseCase: Sendable {
         )
     }
 
+    /// Explicit opt-in. A failed transcript request must never silently become a local one.
+    public func loadLocalPreview(
+        sessionID: String,
+        requestGeneration: Int64
+    ) async throws -> ConversationHistorySnapshot {
+        try await load(
+            sessionID: sessionID,
+            before: nil,
+            requestGeneration: requestGeneration,
+            origin: .localPreview,
+            localTurnIDs: []
+        )
+    }
+
     public func loadLive(
         sessionID: String,
         turnIDs: [String],

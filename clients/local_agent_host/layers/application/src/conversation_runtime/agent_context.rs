@@ -1,4 +1,20 @@
-fn normalized_conversation_agent_identity(
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use super::{
+    team_context::{
+        agent_context_identifiers, agent_context_optional_text, agent_context_string,
+        invalid_agent_context,
+    },
+    JIGULI_AGENT_ID,
+};
+use crate::LocalAgentRuntimeError;
+use chatos_local_agent_protocol::{
+    LocalConversationResourceBinding, LocalConversationResourceKind,
+};
+use serde_json::json;
+
+pub(super) fn normalized_conversation_agent_identity(
     metadata: &serde_json::Value,
     conversation_resource: Option<&LocalConversationResourceBinding>,
 ) -> Result<(String, Option<String>), LocalAgentRuntimeError> {
@@ -36,7 +52,7 @@ fn normalized_conversation_agent_identity(
     Ok((agent_id.to_string(), agent_name))
 }
 
-fn normalized_agent_execution_context(
+pub(super) fn normalized_agent_execution_context(
     metadata: &serde_json::Value,
     conversation_id: &str,
     conversation_resource: Option<&LocalConversationResourceBinding>,
@@ -221,7 +237,7 @@ fn normalized_agent_execution_context(
             .ok_or_else(|| invalid_agent_context("is_project_manager must be a boolean"))?;
         let object = normalized
             .as_object_mut()
-            .expect("normalized Agent context is an object");
+            .ok_or_else(|| invalid_agent_context("normalized Agent context must be an object"))?;
         object.insert("schema_version".into(), json!(2));
         object.insert("project_id".into(), json!(project_id));
         object.insert("team_name".into(), json!(team_name));

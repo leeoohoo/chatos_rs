@@ -7,7 +7,7 @@ use super::{
     SqliteResultExt,
 };
 use async_trait::async_trait;
-use chatos_local_agent_ports::LocalTaskListFilter;
+use chatos_local_agent_ports::{LocalTaskListFilter, TaskRunEvidenceSource};
 use chatos_local_agent_protocol::{
     validate_identifier, CreateTaskGraphCommand, LocalAgentRunRecord,
     LocalMessageTaskGraphRunSummary, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskGraphPage,
@@ -125,6 +125,26 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         Self::finish_write(&mut connection, result).await
     }
 
+    async fn task_graph_turn_ids(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        turn_ids: &[&str],
+    ) -> Result<Vec<String>, ClientStorageError> {
+        super::task_query_store::graph_turn_ids(self, owner_user_id, conversation_id, turn_ids)
+            .await
+    }
+
+    async fn message_graph_prerequisites(
+        &self,
+        owner_user_id: &str,
+        conversation_id: &str,
+        task_ids: &[String],
+    ) -> Result<Vec<(LocalTaskRecord, Vec<String>)>, ClientStorageError> {
+        validate_task_query(owner_user_id, conversation_id, None, None, None, None, 1, 0)?;
+        super::task_query_store::prerequisites(self, owner_user_id, conversation_id, task_ids).await
+    }
+
     async fn get_task_graph(
         &self,
         owner_user_id: &str,
@@ -132,6 +152,15 @@ impl LocalAgentTaskStore for SqliteClientStorage {
     ) -> Result<Option<LocalTaskGraph>, ClientStorageError> {
         let mut connection = self.pool.acquire().await.db()?;
         fetch_graph_for_owner(&mut connection, owner_user_id, graph_id).await
+    }
+
+    async fn task_run_evidence_source(
+        &self,
+        owner_user_id: &str,
+        run_id: &str,
+    ) -> Result<Option<TaskRunEvidenceSource>, ClientStorageError> {
+        let mut connection = self.pool.acquire().await.db()?;
+        super::task_evidence::source(&mut connection, owner_user_id, run_id).await
     }
 
     async fn get_task_graph_for_task(
@@ -285,6 +314,9 @@ impl LocalAgentTaskStore for SqliteClientStorage {
                AND json_type(run.terminal_outcome_json, '$.reason') = 'text' \
                THEN substr(json_extract(run.terminal_outcome_json, '$.reason'), 1, 4096) END \
                AS outcome_reason, \
+             CASE WHEN json_valid(run.terminal_outcome_json) \
+               AND json_extract(run.terminal_outcome_json, '$.reason_code') = 'execution_interrupted' \
+               THEN 'execution_interrupted' END AS interruption_code, \
              CASE WHEN json_valid(run.terminal_outcome_json) \
                AND length(json_extract(run.terminal_outcome_json, '$.task_acceptance')) <= 16384 \
                THEN json_extract(run.terminal_outcome_json, '$.task_acceptance') END AS acceptance_json \
@@ -568,7 +600,10 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         let mut connection = self.acquire_write().await.db()?;
         Self::begin_immediate(&mut connection).await.db()?;
         let result = super::task_commands::remove_task_terminal(
-            &mut connection, command, start, now_unix_ms,
+            &mut connection,
+            command,
+            start,
+            now_unix_ms,
         )
         .await;
         Self::finish_write(&mut connection, result).await
@@ -637,6 +672,7 @@ fn decode_message_task_graph_run(
         ("outcome_report", "report"),
         ("outcome_error", "error"),
         ("outcome_reason", "reason"),
+        ("interruption_code", "reason_code"),
     ] {
         if let Some(value) = row.try_get::<Option<String>, _>(column).db()? {
             terminal.insert(key.to_string(), serde_json::Value::String(value));
@@ -660,7 +696,7 @@ fn decode_message_task_graph_run(
     })
 }
 
-fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, ClientStorageError> {
+pub(super) fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let (result_status, result_reason) = decode_result_gate(&row)?;
     Ok(LocalTaskRecord {
@@ -678,6 +714,8 @@ fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, ClientStorageEr
         max_iterations: u32::try_from(row.try_get::<i64, _>("max_iterations").db()?)
             .map_err(|_| ClientStorageError::InvalidState("invalid max_iterations".to_string()))?,
         status: LocalTaskStatus::from_str(&status).map_err(ClientStorageError::InvalidState)?,
+        display_status: None,
+        run_evidence_version: None,
         active_run_id: row.try_get("active_run_id").db()?,
         terminal_run_id: row.try_get("terminal_run_id").db()?,
         terminal_run_status: row.try_get("terminal_run_status").db()?,

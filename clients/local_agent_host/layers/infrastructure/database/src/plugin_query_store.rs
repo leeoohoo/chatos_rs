@@ -66,15 +66,10 @@ pub(super) async fn list_installations(
         .collect::<Result<Vec<_>, ClientStorageError>>()?;
     let has_more = installations.len() > limit as usize;
     installations.truncate(limit as usize);
-    let (next_before_updated_at_unix_ms, next_before_installation_id) = if has_more {
-        let last = installations.last().expect("positive validated page limit");
-        (
-            Some(last.updated_at_unix_ms),
-            Some(last.installation_id.clone()),
-        )
-    } else {
-        (None, None)
-    };
+    let (next_before_updated_at_unix_ms, next_before_installation_id) =
+        super::continuation_row(&installations, has_more)?
+            .map(|last| (last.updated_at_unix_ms, last.installation_id.clone()))
+            .unzip();
     Ok(LocalPluginInstallationPage {
         installations,
         next_before_updated_at_unix_ms,

@@ -102,6 +102,32 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
                 && conversation.attachments.len() == 1
     ));
 
+    let context = |owner: &str, header_only| {
+        HostCommand::GetConversationContext(
+            chatos_local_agent_protocol::GetConversationContextCommand {
+                owner_user_id: owner.into(),
+                conversation_id: "conversation-1".into(),
+                header_only,
+            },
+        )
+    };
+    for (id, header_only, turns) in [("header", true, 0), ("context", false, 1)] {
+        let loaded = runtime
+            .try_handle(request(id, context("user-1", header_only)))
+            .await
+            .unwrap();
+        let HostResult::Conversation { conversation } = loaded else {
+            panic!("unexpected context result");
+        };
+        assert_eq!(conversation.conversation, result.conversation);
+        assert_eq!(conversation.turns.len(), turns);
+        assert!(conversation.messages.is_empty() && conversation.attachments.is_empty());
+    }
+    assert!(runtime
+        .try_handle(request("foreign-header", context("user-2", true)))
+        .await
+        .is_err());
+
     let listed = runtime
         .try_handle(request(
             "list-conversation-1",
@@ -142,6 +168,7 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
         };
         assert_eq!(page.conversation.version, 2);
         assert_eq!(page.messages.len(), expected_messages);
+        assert_eq!(page.visible_replies, Some(vec![]));
         assert_eq!(page.attachments.len(), expected_messages);
         assert!(page.next_before_cursor.is_none());
     }
@@ -461,4 +488,72 @@ async fn host_routes_guidance_into_the_next_local_model_claim() {
         projected.payload["metadata"]["ui_attachments"][0]["attachment_id"],
         "attachment-guidance"
     );
+}
+
+#[tokio::test]
+async fn list_and_wait_route_the_same_turn_without_changing_full_payloads() {
+    use chatos_local_agent_protocol::{
+        ListEventsCommand, LocalAgentEventPayloadMode as Mode, WaitEventsCommand,
+    };
+
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
+    runtime.initialize("user-1").await.unwrap();
+    runtime
+        .try_handle(request(
+            "create",
+            HostCommand::CreateConversation(create_conversation()),
+        ))
+        .await
+        .unwrap();
+    runtime
+        .try_handle(request(
+            "start",
+            HostCommand::StartConversationTurn(start_turn(1)),
+        ))
+        .await
+        .unwrap();
+    let list = |payload_mode| {
+        HostCommand::ListEvents(ListEventsCommand {
+            owner_user_id: "user-1".into(),
+            after_cursor: 0,
+            limit: 10,
+            run_id: None,
+            event_type: None,
+            newest_first: false,
+            payload_mode,
+        })
+    };
+    let wait = HostCommand::WaitEvents(WaitEventsCommand {
+        owner_user_id: "user-1".into(),
+        after_cursor: 0,
+        limit: 10,
+        run_id: None,
+        timeout_ms: 500,
+        payload_mode: Mode::Routing,
+    });
+    for (id, command) in [
+        ("list", list(Mode::Routing)),
+        ("wait", wait),
+        ("full", list(Mode::Full)),
+    ] {
+        let HostResult::Events { events, .. } =
+            runtime.try_handle(request(id, command)).await.unwrap()
+        else {
+            panic!("expected events")
+        };
+        let event = events
+            .iter()
+            .find(|e| e.event_type == "conversation_turn_started")
+            .unwrap();
+        if id == "full" {
+            assert!(event.payload.get("conversation_change").is_none());
+        } else {
+            assert_eq!(
+                event.payload,
+                json!({"conversation_id":"conversation-1", "turn_id":"turn-1",
+                "conversation_change":"writeback","conversation_version":2,"history_refresh":"always"})
+            );
+        }
+    }
 }

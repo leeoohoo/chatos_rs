@@ -20,8 +20,8 @@ pub(super) fn project_history_tool() -> Value {
         }
     })
 }
-use serde_json::{json, Value};
 use chatos_local_agent_protocol::TaskToolOptions;
+use serde_json::{json, Value};
 
 pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
     let has_history = tools.iter().any(|tool| {
@@ -80,7 +80,10 @@ pub(super) fn configure_attachment_tools(tools: &mut Vec<Value>) {
 
 pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<Value>, String> {
     let TaskToolOptions {
-        requires_execution, enabled, plugin_components, external_mcps
+        requires_execution,
+        enabled,
+        plugin_components,
+        external_mcps,
     } = TaskToolOptions::read(input)?;
     let plugins_enabled = !plugin_components.is_empty();
     let skill_controls_enabled = plugins_enabled

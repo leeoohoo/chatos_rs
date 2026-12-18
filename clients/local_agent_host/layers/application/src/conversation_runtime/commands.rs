@@ -1,3 +1,21 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use super::{
+    agent_context::{normalized_agent_execution_context, normalized_conversation_agent_identity},
+    capability_selection::normalized_explicit_capability_selection,
+    team_context::{agent_context_string, invalid_agent_context, normalized_team_executor_context},
+};
+use crate::{new_event_id, LocalAgentRuntime, LocalAgentRuntimeError};
+use chatos_local_agent_ports::{ClientStorageError, IdempotentCommand};
+use chatos_local_agent_protocol::{
+    CancelConversationTurnCommand, CreateConversationCommand, HostCommand, HostResult,
+    LocalAgentRunRecord, LocalAgentRunStatus, LocalConversationAttachmentRecord,
+    LocalConversationDetail, LocalConversationRecord, LocalConversationResourceBinding,
+    LocalConversationResourceKind, ResumeConversationTurnCommand, StartConversationTurnCommand,
+};
+use serde_json::json;
+
 impl LocalAgentRuntime {
     /// Trusted Task-contract lookup. Native callers use the owner-scoped IPC command.
     #[doc(hidden)]
@@ -129,7 +147,7 @@ impl LocalAgentRuntime {
             .await
     }
 
-    pub(super) async fn handle_conversation_command(
+    pub(crate) async fn handle_conversation_command(
         &self,
         idempotency: &IdempotentCommand,
         command: HostCommand,
@@ -145,6 +163,21 @@ impl LocalAgentRuntime {
                     .await?
                     .ok_or(ClientStorageError::NotFound(command.conversation_id))?,
             }),
+            HostCommand::GetConversationContext(command) if command.header_only => {
+                let conversation = self
+                    .store
+                    .get_conversation_record(&command.owner_user_id, &command.conversation_id)
+                    .await?
+                    .ok_or(ClientStorageError::NotFound(command.conversation_id))?;
+                Ok(HostResult::Conversation {
+                    conversation: LocalConversationDetail {
+                        conversation,
+                        turns: Vec::new(),
+                        messages: Vec::new(),
+                        attachments: Vec::new(),
+                    },
+                })
+            }
             HostCommand::GetConversationContext(command) => Ok(HostResult::Conversation {
                 conversation: self
                     .store
@@ -168,28 +201,7 @@ impl LocalAgentRuntime {
                 attachment: Some(self.resolve_tool_attachment(command).await?),
             }),
             HostCommand::GetConversationHistory(command) => Ok(HostResult::ConversationHistory {
-                page: Box::new(match command.local_turn_ids.as_deref() {
-                    Some([]) => {
-                        self.store
-                            .get_conversation_history(
-                                &command.owner_user_id,
-                                &command.conversation_id,
-                                None,
-                                command.limit,
-                            )
-                            .await?
-                    }
-                    Some(turn_ids) => {
-                        self.store
-                            .get_conversation_turns(
-                                &command.owner_user_id,
-                                &command.conversation_id,
-                                turn_ids,
-                            )
-                            .await?
-                    }
-                    None => self.authoritative_conversation_history(command).await?,
-                }),
+                page: Box::new(self.conversation_history(command).await?),
             }),
             HostCommand::ListConversations(command) => Ok(HostResult::Conversations {
                 page: self
@@ -330,10 +342,10 @@ impl LocalAgentRuntime {
                 "reasoning_enabled": settings.reasoning_enabled,
             })),
         });
+        let object = input
+            .as_object_mut()
+            .ok_or_else(|| invalid_agent_context("conversation Run input must be an object"))?;
         if let Some((agent_id, agent_name)) = conversation_agent_identity {
-            let object = input
-                .as_object_mut()
-                .expect("conversation Run input is an object");
             object.insert("agent_id".to_string(), json!(agent_id));
             if let Some(agent_name) = agent_name {
                 object.insert("agent_name".to_string(), json!(agent_name));
@@ -344,14 +356,11 @@ impl LocalAgentRuntime {
             resource_id,
         }) = conversation.resource.as_ref()
         {
-            let object = input
-                .as_object_mut()
-                .expect("conversation Run input is an object");
             object.insert("project_id".to_string(), json!(resource_id));
             let metadata = command
                 .message_metadata
                 .as_object()
-                .expect("validated message metadata is an object");
+                .ok_or_else(|| invalid_agent_context("message metadata must be an object"))?;
             if metadata.get("project_name").is_some() {
                 object.insert(
                     "project_name".to_string(),
@@ -360,25 +369,16 @@ impl LocalAgentRuntime {
             }
         }
         if let Some(selection) = explicit_capability_selection {
-            input
-                .as_object_mut()
-                .expect("conversation Run input is an object")
-                .insert("explicit_capability_selection".to_string(), selection);
+            object.insert("explicit_capability_selection".to_string(), selection);
         }
         if let Some(context) = agent_execution_context {
-            input
-                .as_object_mut()
-                .expect("conversation Run input is an object")
-                .insert("agent_execution_context".to_string(), context);
+            object.insert("agent_execution_context".to_string(), context);
         }
         let profile_key = if let Some(context) = team_executor_context {
-            let object = input
-                .as_object_mut()
-                .expect("conversation Run input is an object");
             let todo_id = context
                 .get("todo_id")
                 .and_then(serde_json::Value::as_str)
-                .expect("normalized executor context has todo_id");
+                .ok_or_else(|| invalid_agent_context("executor context requires todo_id"))?;
             object.insert("todo_id".to_string(), json!(todo_id));
             object.insert(
                 "memory_thread_id".to_string(),
@@ -388,17 +388,16 @@ impl LocalAgentRuntime {
             object.insert("owned_paths".to_string(), json!([]));
             object.insert(
                 "tool_options".to_string(),
-                context
-                    .get("tool_options")
-                    .cloned()
-                    .expect("normalized executor context has tool_options"),
+                context.get("tool_options").cloned().ok_or_else(|| {
+                    invalid_agent_context("executor context requires tool_options")
+                })?,
             );
             object.insert(
                 "project_id".to_string(),
                 context
                     .get("project_id")
                     .cloned()
-                    .expect("normalized executor context has project_id"),
+                    .ok_or_else(|| invalid_agent_context("executor context requires project_id"))?,
             );
             object.insert("team_executor_context".to_string(), context);
             "task_execution"

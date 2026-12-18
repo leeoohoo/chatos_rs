@@ -1,6 +1,56 @@
 use super::*;
 
 impl ConnectorRelay {
+    pub(super) async fn publish_dispatch(
+        &self,
+        request: RelayRequest,
+        target: DevicePresence,
+        cleanup: &mut PendingRequestCleanupGuard,
+    ) -> Result<(), RelayError> {
+        let distributed = self.distributed.as_ref().ok_or(RelayError::Offline)?;
+        let correlation = RelayCorrelation {
+            requester_instance_id: distributed.instance_id.clone(),
+            source: target.relay_identity(),
+        };
+        let remaining = cleanup
+            .deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(RelayError::Timeout)?;
+        let registered = distributed
+            .coordinator
+            .register_relay_correlation(
+                &request.request_id,
+                &correlation,
+                remaining.saturating_add(distributed.correlation_grace_ttl),
+            )
+            .await
+            .map_err(RelayError::Coordination)?;
+        if !registered {
+            return Err(RelayError::DuplicateRequestId(request.request_id));
+        }
+        cleanup.registered = true;
+        // Instants are process-local. Only the inter-instance envelope uses
+        // wall time, computed from the budget left after registration.
+        let now = chrono::Utc::now().timestamp_millis();
+        let remaining = cleanup.deadline.saturating_duration_since(Instant::now());
+        let remaining_ms = i64::try_from(remaining.as_millis()).unwrap_or(i64::MAX);
+        if remaining_ms == 0 {
+            return Err(RelayError::Timeout);
+        }
+        distributed
+            .coordinator
+            .publish_instance_message(
+                &target.instance_id,
+                &InterInstanceRelayMessage::Dispatch {
+                    request: Box::new(request),
+                    requester_instance_id: distributed.instance_id.clone(),
+                    expires_at_unix_ms: Some(now.saturating_add(remaining_ms)),
+                },
+            )
+            .await
+            .map_err(RelayError::Coordination)
+    }
+
     pub(crate) async fn handle_inter_instance_message(
         &self,
         message: InterInstanceRelayMessage,
@@ -9,8 +59,16 @@ impl ConnectorRelay {
             InterInstanceRelayMessage::Dispatch {
                 request,
                 requester_instance_id,
+                expires_at_unix_ms,
             } => {
-                if let Err(error) = self.send_to_local_session(&request).await {
+                if let Err(error) = self
+                    .send_to_local_session(&request, expires_at_unix_ms)
+                    .await
+                {
+                    if matches!(error, RelayError::Timeout) {
+                        // The requester has already exhausted its response budget.
+                        return Ok(());
+                    }
                     let distributed = self
                         .distributed
                         .as_ref()
@@ -224,7 +282,11 @@ impl ConnectorRelay {
         Ok(true)
     }
 
-    async fn send_to_local_session(&self, request: &RelayRequest) -> Result<(), RelayError> {
+    async fn send_to_local_session(
+        &self,
+        request: &RelayRequest,
+        expires_at_unix_ms: Option<i64>,
+    ) -> Result<(), RelayError> {
         let Some(session) = self
             .local_session(request.device_id.as_str(), request.owner_user_id.as_str())
             .await
@@ -233,11 +295,21 @@ impl ConnectorRelay {
         };
         let text = serde_json::to_string(request)
             .map_err(|error| RelayError::RequestEncode(error.to_string()))?;
+        if expires_at_unix_ms.is_some_and(|end| chrono::Utc::now().timestamp_millis() >= end) {
+            return Err(RelayError::Timeout);
+        }
+        // The instance subscriber is shared by every connected device. Fail
+        // fast on backpressure instead of pausing unrelated dispatches.
         session
             .outbound
-            .send(text)
-            .await
-            .map_err(|_| RelayError::Offline)
+            .try_send(text)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Closed(_) => RelayError::Offline,
+                mpsc::error::TrySendError::Full(_) => RelayError::TooManyPendingRequests {
+                    device_id: request.device_id.clone(),
+                    limit: session.outbound.max_capacity(),
+                },
+            })
     }
 
     pub(super) async fn local_session(
@@ -362,34 +434,11 @@ impl ConnectorRelay {
 
     pub(super) async fn reap_expired_pending(&self) -> usize {
         let now = Instant::now();
-        let expired_request_ids = {
-            let inner = self.inner.lock().await;
-            inner
-                .pending
-                .iter()
-                .filter(|(_, pending)| pending.expires_at <= now)
-                .map(|(request_id, _)| request_id.clone())
-                .collect::<Vec<_>>()
-        };
-        for request_id in &expired_request_ids {
-            self.cleanup_request(request_id.as_str()).await;
-        }
-        expired_request_ids.len()
-    }
-
-    pub(super) async fn remove_pending(&self, request_id: &str) {
         let mut inner = self.inner.lock().await;
-        inner.pending.remove(request_id);
-    }
-
-    pub(super) async fn cleanup_request(&self, request_id: &str) {
-        self.remove_pending(request_id).await;
-        if let Some(distributed) = self.distributed.as_ref() {
-            let _ = distributed
-                .coordinator
-                .delete_relay_correlation(request_id, distributed.instance_id.as_str())
-                .await;
-        }
+        let before = inner.pending.len();
+        // Dropping the sender wakes the dispatch and its cleanup guard.
+        inner.pending.retain(|_, pending| pending.expires_at > now);
+        before - inner.pending.len()
     }
 
     pub(super) fn runtime_config(&self) -> RelayRuntimeConfig {

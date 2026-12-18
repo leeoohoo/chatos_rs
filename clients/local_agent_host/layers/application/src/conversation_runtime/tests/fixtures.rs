@@ -1,6 +1,7 @@
 struct TranscriptFixture;
 
 struct LiveTranscriptFixture {
+    complete: std::sync::atomic::AtomicBool,
     storage: Arc<SqliteClientStorage>,
     records: std::sync::Mutex<Vec<AuthoritativeConversationRecord>>,
     sync_during_read: std::sync::atomic::AtomicBool,
@@ -45,6 +46,12 @@ impl LocalConversationTranscriptSource for LiveTranscriptFixture {
             }
         }
         Ok(AuthoritativeConversationPage {
+            unavailable_turn_ids: Vec::new(),
+            complete_turn_ids: if self.complete.load(std::sync::atomic::Ordering::SeqCst) {
+                vec!["turn-1".into()]
+            } else {
+                vec![]
+            },
             records,
             next_before_cursor: Some("older".to_string()),
         })
@@ -67,6 +74,8 @@ impl LocalConversationTranscriptSource for TranscriptFixture {
         assert_eq!(before_cursor, None);
         assert_eq!(limit, 10);
         Ok(AuthoritativeConversationPage {
+            unavailable_turn_ids: Vec::new(),
+            complete_turn_ids: vec![],
             records: vec![
                 AuthoritativeConversationRecord {
                     record_id: "remote-assistant".to_string(),

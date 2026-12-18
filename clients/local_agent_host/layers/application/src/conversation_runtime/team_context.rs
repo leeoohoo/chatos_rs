@@ -1,4 +1,11 @@
-fn normalized_team_executor_context(
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use crate::LocalAgentRuntimeError;
+use chatos_local_agent_protocol::LocalConversationResourceBinding;
+use serde_json::json;
+
+pub(super) fn normalized_team_executor_context(
     metadata: &serde_json::Value,
     conversation_id: &str,
     conversation_resource: Option<&LocalConversationResourceBinding>,
@@ -200,7 +207,7 @@ fn normalized_team_executor_context(
     })))
 }
 
-fn agent_context_optional_text<'a>(
+pub(super) fn agent_context_optional_text<'a>(
     values: &'a serde_json::Map<String, serde_json::Value>,
     field: &str,
     maximum: usize,
@@ -215,7 +222,7 @@ fn agent_context_optional_text<'a>(
     Ok(value)
 }
 
-fn agent_context_string<'a>(
+pub(super) fn agent_context_string<'a>(
     values: &'a serde_json::Map<String, serde_json::Value>,
     field: &str,
     maximum: usize,
@@ -239,7 +246,7 @@ fn agent_context_string<'a>(
     Ok(value)
 }
 
-fn agent_context_identifiers<'a>(
+pub(super) fn agent_context_identifiers<'a>(
     values: &'a serde_json::Map<String, serde_json::Value>,
     field: &str,
 ) -> Result<Vec<&'a str>, LocalAgentRuntimeError> {
@@ -268,6 +275,6 @@ fn agent_context_identifiers<'a>(
     Ok(result)
 }
 
-fn invalid_agent_context(detail: &str) -> LocalAgentRuntimeError {
+pub(super) fn invalid_agent_context(detail: &str) -> LocalAgentRuntimeError {
     LocalAgentRuntimeError::InvalidRequest(format!("invalid Agent execution context: {detail}"))
 }

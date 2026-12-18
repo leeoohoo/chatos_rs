@@ -28,9 +28,16 @@ mod run_query;
 mod skill;
 mod task;
 mod task_acceptance;
+mod task_evidence;
+pub use task_evidence::{
+    LocalTaskAcceptanceCheck, LocalTaskAcceptanceProgress, LocalTaskProcessEntry,
+    LocalTaskProcessKind, LocalTaskRunEvidence,
+};
 mod task_followup;
-mod task_write_scope;
+mod task_refresh;
+pub use task_refresh::{LocalMessageTaskGraphSummary, LocalTaskGraphRefreshPolicy};
 mod task_input;
+mod task_write_scope;
 pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};
 mod tool;
 
@@ -50,11 +57,12 @@ pub use control_plane::{
 };
 pub use conversation::{
     CancelConversationTurnCommand, CreateConversationCommand, GetConversationAttachmentCommand,
-    GetConversationCommand, GetConversationHistoryCommand, GetConversationRuntimeSettingsCommand,
-    GuideConversationTurnCommand, ListConversationsCommand, LocalConversationAttachmentRecord,
-    LocalConversationAttachmentSpec, LocalConversationDetail, LocalConversationHistoryPage,
-    LocalConversationMessageRecord, LocalConversationMessageRole, LocalConversationPage,
-    LocalConversationRecord, LocalConversationResourceBinding, LocalConversationResourceKind,
+    GetConversationCommand, GetConversationContextCommand, GetConversationHistoryCommand,
+    GetConversationRuntimeSettingsCommand, GuideConversationTurnCommand, ListConversationsCommand,
+    LocalConversationAttachmentRecord, LocalConversationAttachmentSpec, LocalConversationDetail,
+    LocalConversationHistoryPage, LocalConversationMessageRecord, LocalConversationMessageRole,
+    LocalConversationPage, LocalConversationRecord, LocalConversationReply,
+    LocalConversationResourceBinding, LocalConversationResourceKind,
     LocalConversationRuntimeSettings, LocalConversationTurnRecord, LocalConversationTurnStart,
     LocalConversationTurnStatus, LocalConversationTurnUpdate,
     PutConversationRuntimeSettingsCommand, ResumeConversationTurnCommand,
@@ -120,13 +128,13 @@ pub use task_followup::{ResolveTaskFollowupCommand, TaskFollowupAction, TaskFoll
 
 pub use task::{
     resolve_local_task_graph_notification_policy, CancelTaskCommand, CreateTaskGraphCommand,
-    GetMessageTaskGraphCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand, GetTaskRunsCommand,
-    ListTaskGraphsCommand,
-    LocalMessageTaskGraph, LocalMessageTaskGraphEdge, LocalMessageTaskGraphNode,
-    LocalMessageTaskGraphRunSummary, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
-    LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,
-    LocalTaskGraphSummary, LocalTaskRecord, LocalTaskSpec, LocalTaskStatus, RestartTaskCommand,
-    LocalTaskWriteLockBlocker, RetryTaskCommand, StartTaskWithoutTerminalCommand, TaskGraphProgress,
+    GetMessageTaskGraphCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand,
+    GetTaskRunsCommand, ListTaskGraphsCommand, LocalMessageTaskGraph, LocalMessageTaskGraphEdge,
+    LocalMessageTaskGraphNode, LocalMessageTaskGraphRunSummary, LocalMessageTaskPresentation,
+    LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskGraphNotificationPolicy,
+    LocalTaskGraphPage, LocalTaskGraphStatus, LocalTaskGraphSummary, LocalTaskRecord,
+    LocalTaskSpec, LocalTaskStatus, LocalTaskWriteLockBlocker, RestartTaskCommand,
+    RetryTaskCommand, StartTaskWithoutTerminalCommand, TaskGraphProgress,
 };
 pub use task_write_scope::{
     local_task_runtime_write_scope, local_task_runtime_write_scope_for_executor,

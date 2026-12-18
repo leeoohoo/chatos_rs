@@ -411,6 +411,12 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         )
         XCTAssertEqual(created.conversation.conversationID, "conversation-1")
         XCTAssertEqual(created.conversation.version, 1)
+        let local = try await conversations.history(
+            ownerUserID: "user-1", conversationID: "conversation-1", limit: 10, localTurnIDs: []
+        )
+        XCTAssertTrue(local.turns.isEmpty)
+        XCTAssertEqual(local.pendingTurnIDs, [])
+        XCTAssertNil(local.nextBeforeCursor)
         let page = try await conversations.list(ownerUserID: "user-1")
         XCTAssertEqual(page.conversations.map(\.conversationID), ["conversation-1"])
         let controlPlane = NativeLocalAgentControlPlaneClient(host: lifecycle)

@@ -64,7 +64,18 @@ const attachmentSchema = z.object({
 export const conversationHistoryPageSchema = z.object({
   conversation: conversationIdentitySchema,
   turns: z.array(turnSchema),
+  task_graph_turn_ids: z.array(z.string().min(1)).optional(),
+  pending_turn_ids: z.array(z.string().min(1)).optional(),
+  unavailable_turn_ids: z.array(z.string().min(1)).optional(),
   messages: z.array(messageSchema),
+  visible_replies: z.array(z.object({
+    message_id: z.string().min(1),
+    display_id: z.string().min(1),
+    replacement_key: z.string().min(1).optional(),
+    text: z.string().optional(),
+    task_index: z.number().int().nonnegative().optional(),
+    expects_task_graph: z.boolean().optional(),
+  })).optional(),
   attachments: z.array(attachmentSchema),
   next_before_cursor: z.string().min(1).nullable().default(null),
 });
@@ -78,6 +89,13 @@ export const conversationHistoryResponseSchema = successEnvelope(
 
 export type ConversationHistoryPage = z.infer<typeof conversationHistoryPageSchema>;
 
+export const taskDisplayStatusSchema = z.enum([
+  "pending", "ready", "queued", "running", "succeeded", "failed", "cancelled", "blocked",
+  "reviewing_followup", "waiting_confirmation",
+  "execution_failed", "dependency_blocked", "result_blocked", "waiting_project_lock", "dependency_delivery_blocked",
+  "acceptance_failed", "acceptance_passed", "evidence_incomplete",
+]);
+
 const taskSchema = z.object({
   graph_id: z.string().min(1),
   owner_user_id: z.string().min(1),
@@ -89,6 +107,8 @@ const taskSchema = z.object({
   model_config_revision: z.string().min(1),
   input: z.unknown(),
   status: z.enum(["pending", "ready", "running", "succeeded", "failed", "cancelled", "blocked"]),
+  display_status: taskDisplayStatusSchema.optional(),
+  run_evidence_version: z.number().int().positive().optional(),
   active_run_id: z.string().min(1).nullable(),
   terminal_run_id: z.string().min(1).nullish(),
   terminal_run_status: z.string().min(1).nullish(),
@@ -97,18 +117,24 @@ const taskSchema = z.object({
   updated_at_unix_ms: z.number().int().nonnegative(),
 });
 
-export const taskDisplayStatusSchema = z.enum([
-  "pending", "ready", "queued", "running", "succeeded", "failed", "cancelled", "blocked",
-  "reviewing_followup", "waiting_confirmation",
-  "execution_failed", "dependency_blocked", "result_blocked", "waiting_project_lock", "dependency_delivery_blocked",
-  "acceptance_failed", "acceptance_passed", "evidence_incomplete",
-]);
-
 export const messageTaskGraphSchema = z.object({
+      refresh_policy: z.object({
+        has_active_tasks: z.boolean(),
+        realtime_interval_ms: z.number().int().positive(),
+        fallback_interval_ms: z.number().int().positive(),
+        empty_retry_interval_ms: z.number().int().positive(),
+        empty_retry_limit: z.number().int().nonnegative().max(255),
+      }).optional(),
       root_task_ids: z.array(z.string().min(1)),
       nodes: z.array(
         z.object({
           task: taskSchema,
+          presentation: z.object({
+            status: taskDisplayStatusSchema,
+            can_retry: z.boolean(),
+            can_cancel: z.boolean(),
+            can_force_restart: z.boolean(),
+          }).optional(),
           latest_run: z.object({
             run_id: z.string().min(1),
             owner_entity_id: z.string().min(1),

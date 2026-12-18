@@ -132,7 +132,11 @@ async fn fixture() -> (SqliteClientStorage, LocalRequirementPlan) {
         4_000,
     )
     .await;
-    assert!(storage.get_requirement_plan("user-1", "survey-1", None).await.unwrap().is_none());
+    assert!(storage
+        .get_requirement_plan("user-1", "survey-1", None)
+        .await
+        .unwrap()
+        .is_none());
     let plan = storage
         .save_requirement_plan(
             &idempotency("publish-fixture-proposal"),
@@ -552,11 +556,11 @@ async fn project_isolation_unbound_snapshots_and_bound_input_limit_are_enforced(
     );
 }
 
-#[path = "requirement_plan_tests/publication.rs"]
-mod publication;
-#[path = "requirement_plan_tests/confirmation.rs"]
-mod confirmation;
 #[path = "requirement_plan_tests/binding.rs"]
 mod binding;
+#[path = "requirement_plan_tests/confirmation.rs"]
+mod confirmation;
+#[path = "requirement_plan_tests/publication.rs"]
+mod publication;
 #[path = "requirement_plan_tests/revisions.rs"]
 mod revisions;

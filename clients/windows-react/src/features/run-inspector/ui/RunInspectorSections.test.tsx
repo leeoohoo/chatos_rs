@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
-import { TaskDetailSection } from "./RunInspectorSections";
+import evidenceFixture from "../../../../../contracts/local-agent/v53/fixtures/task-run-evidence-success.json";
+import { taskInspectorDetailSchema } from "../domain/runInspector";
+import { TaskCapabilitiesSection, TaskDetailSection, TaskProcessSection } from "./RunInspectorSections";
 
 const phase: OpenInspectorPhase = {
   kind: "open",
@@ -68,6 +70,32 @@ const phase: OpenInspectorPhase = {
 
 describe("Run Inspector task detail", () => {
   afterEach(cleanup);
+
+  it("renders host acceptance totals, evidence and tools still in progress", () => {
+    const { evidence } = evidenceFixture.result;
+    const taskDetail = taskInspectorDetailSchema.parse({
+      ...phase.taskDetail,
+      task: {
+        ...phase.taskDetail!.task,
+        acceptance: evidence.acceptance,
+        capabilityUsage: evidence.capability_usage,
+        processEntries: [{ id: "replace", kind: "replace", heading: null, content: "当前进展", createdAtUnixMs: 4000 }],
+      },
+    });
+    const projected = { ...phase, taskDetail };
+    const { rerender } = render(<TaskDetailSection phase={projected} onStartWithoutTerminal={() => {}} />);
+    expect(screen.getByText("1 / 2 已通过")).toBeVisible();
+    expect(screen.getByText("2. 部署服务")).toBeVisible();
+    expect(screen.getByText("不适用")).toBeVisible();
+    expect(screen.getByText("正在收集日志")).toBeVisible();
+    rerender(<TaskCapabilitiesSection phase={projected} />);
+    expect(screen.getByText("List Dir")).toBeVisible();
+    expect(screen.getByText("running · 1 次")).toBeVisible();
+    expect(screen.getByText("Document Create")).toBeVisible();
+    rerender(<TaskProcessSection phase={projected} />);
+    expect(screen.getByText("当前进展")).toBeVisible();
+    expect(screen.queryByRole("time")).toBeNull();
+  });
 
   it("shows the paused lock owner and only offers the permitted action", () => {
     const start = vi.fn();

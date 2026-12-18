@@ -48,15 +48,10 @@ pub(super) async fn list_conversations(
         .collect::<Result<Vec<_>, _>>()?;
     let has_more = conversations.len() > limit as usize;
     conversations.truncate(limit as usize);
-    let (next_before_updated_at_unix_ms, next_before_conversation_id) = if has_more {
-        let last = conversations.last().expect("positive validated page limit");
-        (
-            Some(last.updated_at_unix_ms),
-            Some(last.conversation_id.clone()),
-        )
-    } else {
-        (None, None)
-    };
+    let (next_before_updated_at_unix_ms, next_before_conversation_id) =
+        super::continuation_row(&conversations, has_more)?
+            .map(|last| (last.updated_at_unix_ms, last.conversation_id.clone()))
+            .unzip();
     Ok(LocalConversationPage {
         conversations,
         next_before_updated_at_unix_ms,

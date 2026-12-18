@@ -11,8 +11,8 @@ use crate::services::context;
 use crate::state::AppState;
 
 use super::auth::SdkAuthContext;
-use crate::api::context_api::compose_error;
 use super::requests::SdkComposeContextRequest;
+use crate::api::context_api::compose_error;
 
 pub async fn recall_epoch(
     State(state): State<Arc<AppState>>,

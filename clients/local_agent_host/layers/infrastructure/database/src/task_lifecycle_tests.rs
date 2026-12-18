@@ -417,11 +417,11 @@ async fn finish_next_with_outcome(
         .expect("finish run");
 }
 
-#[path = "task_lifecycle_tests/write_locks.rs"]
-mod write_locks;
-#[path = "task_lifecycle_tests/runtime_locks.rs"]
-mod runtime_locks;
 #[path = "task_lifecycle_tests/dependencies.rs"]
 mod dependencies;
 #[path = "task_lifecycle_tests/recovery.rs"]
 mod recovery;
+#[path = "task_lifecycle_tests/runtime_locks.rs"]
+mod runtime_locks;
+#[path = "task_lifecycle_tests/write_locks.rs"]
+mod write_locks;

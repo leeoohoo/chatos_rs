@@ -7,7 +7,7 @@ use chatos_local_agent_protocol::{
     LocalMessageTaskGraphNode, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskRecord,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 const MAX_MESSAGE_GRAPH_TASKS: usize = 200;
 
@@ -17,119 +17,92 @@ impl LocalAgentRuntime {
         command: GetMessageTaskGraphCommand,
     ) -> Result<LocalMessageTaskGraph, LocalAgentRuntimeError> {
         let current_graphs = self.current_turn_graphs(&command).await?;
-        let mut graphs = current_graphs
-            .iter()
-            .cloned()
-            .map(|graph| (graph.graph_id.clone(), graph))
-            .collect::<HashMap<_, _>>();
         let mut root_task_ids = Vec::new();
         let mut ordered_ids = Vec::new();
         let mut tasks = HashMap::<String, LocalTaskRecord>::new();
         let mut depths = HashMap::<String, u32>::new();
-        let mut queue = VecDeque::new();
-        for graph in &current_graphs {
-            for task in &graph.tasks {
-                if task_conversation(task) != Some(command.source_conversation_id.as_str()) {
+        let mut dependencies = HashMap::<String, Vec<String>>::new();
+        for graph in current_graphs {
+            for edge in graph.dependencies {
+                dependencies
+                    .entry(edge.task_id)
+                    .or_default()
+                    .push(edge.prerequisite_task_id);
+            }
+            for task in graph.tasks {
+                if task_conversation(&task) != Some(command.source_conversation_id.as_str()) {
                     continue;
                 }
-                root_task_ids.push(task.task_id.clone());
-                if tasks.insert(task.task_id.clone(), task.clone()).is_none() {
-                    ordered_ids.push(task.task_id.clone());
-                    queue.push_back(task.task_id.clone());
+                let id = task.task_id.clone();
+                if tasks.insert(id.clone(), task).is_none() {
+                    depths.insert(id.clone(), 0);
+                    root_task_ids.push(id.clone());
+                    ordered_ids.push(id);
                 }
-                depths.insert(task.task_id.clone(), 0);
             }
         }
-        if tasks.len() > MAX_MESSAGE_GRAPH_TASKS {
-            return Err(LocalAgentRuntimeError::InvalidRequest(format!(
-                "message Task Graph exceeds the {MAX_MESSAGE_GRAPH_TASKS} Task limit"
-            )));
-        }
+        check_graph_size(tasks.len())?;
 
-        let mut prerequisite_edges = Vec::new();
-        let mut prerequisite_edge_ids = HashSet::new();
-        while let Some(task_id) = queue.pop_front() {
-            let Some(task) = tasks.get(&task_id).cloned() else {
-                continue;
-            };
-            let current_depth = depths.get(&task_id).copied().unwrap_or(0);
-            let graph = self
-                .graph_for_task(&command.owner_user_id, &task, &mut graphs)
-                .await?;
-            for prerequisite_id in direct_prerequisite_ids(&task, &graph) {
-                let Some(prerequisite) = self
+        // Resolve one breadth at a time. SQL row order must not change the
+        // original graph order, shortest depths or shared prerequisite edges.
+        let mut checked = HashSet::new();
+        let mut visible = HashSet::new();
+        let mut edges = Vec::new();
+        let mut start = 0;
+        while start < ordered_ids.len() {
+            let end = ordered_ids.len();
+            let mut candidates = Vec::new();
+            let mut lookup = Vec::new();
+            for target in &ordered_ids[start..end] {
+                let local = dependencies.remove(target).unwrap_or_default();
+                for id in direct_prerequisite_ids(&tasks[target], &local) {
+                    // Even roots need the scoped prerequisite check. Cache misses
+                    // too, so invisible tasks cannot cause repeated reads.
+                    if checked.insert(id.clone()) {
+                        lookup.push(id.clone());
+                    }
+                    candidates.push((id, target.clone()));
+                }
+            }
+            for chunk in lookup.chunks(MAX_MESSAGE_GRAPH_TASKS) {
+                let batch = self
                     .store
-                    .get_task_for_conversation(
+                    .message_graph_prerequisites(
                         &command.owner_user_id,
                         &command.source_conversation_id,
-                        &prerequisite_id,
+                        chunk,
                     )
-                    .await?
-                else {
-                    continue;
-                };
-                if task_conversation(&prerequisite) != Some(command.source_conversation_id.as_str())
-                {
-                    continue;
-                }
-                let edge_key = (prerequisite_id.clone(), task_id.clone());
-                if prerequisite_edge_ids.insert(edge_key) {
-                    prerequisite_edges.push(LocalMessageTaskGraphEdge {
-                        source_task_id: prerequisite_id.clone(),
-                        target_task_id: task_id.clone(),
-                        kind: "prerequisite".to_string(),
-                    });
-                }
-                let next_depth = current_depth.saturating_add(1);
-                let needs_visit = match depths.get_mut(&prerequisite_id) {
-                    Some(depth) if next_depth < *depth => {
-                        *depth = next_depth;
-                        true
+                    .await?;
+                for (task, local) in batch {
+                    if task_conversation(&task) != Some(command.source_conversation_id.as_str()) {
+                        continue;
                     }
-                    Some(_) => false,
-                    None => {
-                        depths.insert(prerequisite_id.clone(), next_depth);
-                        true
-                    }
-                };
-                if tasks
-                    .insert(prerequisite_id.clone(), prerequisite)
-                    .is_none()
-                {
-                    ordered_ids.push(prerequisite_id.clone());
-                    if tasks.len() > MAX_MESSAGE_GRAPH_TASKS {
-                        return Err(LocalAgentRuntimeError::InvalidRequest(format!(
-                            "message Task Graph exceeds the {MAX_MESSAGE_GRAPH_TASKS} Task limit"
-                        )));
-                    }
-                }
-                if needs_visit {
-                    queue.push_back(prerequisite_id);
+                    visible.insert(task.task_id.clone());
+                    dependencies.insert(task.task_id.clone(), local);
+                    tasks.insert(task.task_id.clone(), task);
+                    check_graph_size(tasks.len())?;
                 }
             }
+            for (source, target) in candidates {
+                if !visible.contains(&source) {
+                    continue;
+                }
+                if !depths.contains_key(&source) {
+                    depths.insert(source.clone(), depths[&target] + 1);
+                    ordered_ids.push(source.clone());
+                }
+                edges.push(LocalMessageTaskGraphEdge {
+                    source_task_id: source,
+                    target_task_id: target,
+                    kind: "prerequisite".to_string(),
+                });
+            }
+            start = end;
         }
-
-        let task_ids = tasks.keys().cloned().collect::<HashSet<_>>();
-        let mut edges = prerequisite_edges;
-        let mut edge_ids = edges
-            .iter()
-            .map(|edge| {
-                (
-                    edge.source_task_id.clone(),
-                    edge.target_task_id.clone(),
-                    edge.kind.clone(),
-                )
-            })
-            .collect::<HashSet<_>>();
-        for graph in graphs.values() {
-            append_context_edges(graph, &task_ids, &mut edge_ids, &mut edges);
-        }
-        let latest_runs = self
+        append_context_edges(&tasks, &mut edges);
+        let mut latest_runs = self
             .store
-            .latest_task_runs(
-                &command.owner_user_id,
-                &tasks.keys().cloned().collect::<Vec<_>>(),
-            )
+            .latest_task_runs(&command.owner_user_id, &ordered_ids)
             .await?
             .into_iter()
             .map(|run| (run.owner_entity_id.clone(), run))
@@ -143,7 +116,8 @@ impl LocalAgentRuntime {
             .filter_map(|task_id| {
                 let task = tasks.remove(&task_id)?;
                 Some(LocalMessageTaskGraphNode {
-                    latest_run: latest_runs.get(&task_id).cloned(),
+                    presentation: None,
+                    latest_run: latest_runs.remove(&task_id),
                     write_lock_blocker: write_lock_blockers.remove(&task_id),
                     depth: depths.get(&task_id).copied().unwrap_or(0),
                     is_root: root_set.contains(&task_id),
@@ -153,6 +127,7 @@ impl LocalAgentRuntime {
             })
             .collect();
         Ok(LocalMessageTaskGraph {
+            refresh_policy: None,
             root_task_ids,
             nodes,
             edges,
@@ -204,29 +179,15 @@ impl LocalAgentRuntime {
         }
         Ok(graphs)
     }
+}
 
-    async fn graph_for_task(
-        &self,
-        owner_user_id: &str,
-        task: &LocalTaskRecord,
-        graphs: &mut HashMap<String, LocalTaskGraph>,
-    ) -> Result<LocalTaskGraph, LocalAgentRuntimeError> {
-        if let Some(graph) = graphs.get(&task.graph_id) {
-            return Ok(graph.clone());
-        }
-        let graph = self
-            .store
-            .get_task_graph(owner_user_id, &task.graph_id)
-            .await?
-            .ok_or_else(|| {
-                LocalAgentRuntimeError::InvalidRequest(format!(
-                    "Task Graph not found: {}",
-                    task.graph_id
-                ))
-            })?;
-        graphs.insert(task.graph_id.clone(), graph.clone());
-        Ok(graph)
+fn check_graph_size(count: usize) -> Result<(), LocalAgentRuntimeError> {
+    if count > MAX_MESSAGE_GRAPH_TASKS {
+        return Err(LocalAgentRuntimeError::InvalidRequest(format!(
+            "message Task Graph exceeds the {MAX_MESSAGE_GRAPH_TASKS} Task limit"
+        )));
     }
+    Ok(())
 }
 
 fn task_conversation(task: &LocalTaskRecord) -> Option<&str> {
@@ -237,13 +198,11 @@ fn task_conversation(task: &LocalTaskRecord) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-fn direct_prerequisite_ids(task: &LocalTaskRecord, graph: &LocalTaskGraph) -> Vec<String> {
+fn direct_prerequisite_ids(task: &LocalTaskRecord, local: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    graph
-        .dependencies
+    local
         .iter()
-        .filter(|edge| edge.task_id == task.task_id)
-        .map(|edge| edge.prerequisite_task_id.as_str())
+        .map(String::as_str)
         .chain(
             task.input
                 .get("prerequisite_task_ids")
@@ -259,37 +218,26 @@ fn direct_prerequisite_ids(task: &LocalTaskRecord, graph: &LocalTaskGraph) -> Ve
 }
 
 fn append_context_edges(
-    graph: &LocalTaskGraph,
-    included_task_ids: &HashSet<String>,
-    edge_ids: &mut HashSet<(String, String, String)>,
+    tasks: &HashMap<String, LocalTaskRecord>,
     edges: &mut Vec<LocalMessageTaskGraphEdge>,
 ) {
-    let by_client_ref = graph
-        .tasks
+    let mut ordered = tasks.values().collect::<Vec<_>>();
+    ordered.sort_by_key(|task| (&task.graph_id, &task.task_id));
+    let by_ref = ordered
         .iter()
         .filter_map(|task| {
-            task_client_ref(task).map(|client_ref| (client_ref.to_string(), task.task_id.clone()))
+            task_client_ref(task).map(|key| ((task.graph_id.as_str(), key), &task.task_id))
         })
         .collect::<HashMap<_, _>>();
-    for task in &graph.tasks {
-        if !included_task_ids.contains(&task.task_id) {
-            continue;
-        }
+    for task in &ordered {
+        let mut seen = HashSet::new();
         for context_ref in task_context_refs(task) {
-            let Some(source_task_id) = by_client_ref.get(context_ref) else {
+            let Some(&source) = by_ref.get(&(task.graph_id.as_str(), context_ref)) else {
                 continue;
             };
-            if source_task_id == &task.task_id || !included_task_ids.contains(source_task_id) {
-                continue;
-            }
-            let key = (
-                source_task_id.clone(),
-                task.task_id.clone(),
-                "context".to_string(),
-            );
-            if edge_ids.insert(key) {
+            if source != &task.task_id && seen.insert(source) {
                 edges.push(LocalMessageTaskGraphEdge {
-                    source_task_id: source_task_id.clone(),
+                    source_task_id: source.clone(),
                     target_task_id: task.task_id.clone(),
                     kind: "context".to_string(),
                 });

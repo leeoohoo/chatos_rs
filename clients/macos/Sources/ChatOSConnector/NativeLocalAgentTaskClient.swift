@@ -12,6 +12,8 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
     public let modelConfigRevision: String?
     public let input: LocalAgentJSONValue
     public let status: String
+    public let displayStatus: String?
+    public let runEvidenceVersion: UInt8?
     public let activeRunID: String?
     public let terminalRunID: String?
     public let resultSummary: String?
@@ -29,6 +31,8 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
         case modelConfigRef = "model_config_ref"
         case modelConfigRevision = "model_config_revision"
         case input, status
+        case displayStatus = "display_status"
+        case runEvidenceVersion = "run_evidence_version"
         case activeRunID = "active_run_id"
         case terminalRunID = "terminal_run_id"
         case resultSummary = "result_summary"
@@ -116,7 +120,15 @@ public struct LocalAgentTaskGraphPage: Decodable, Sendable, Equatable {
 
 public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
     public let task: LocalAgentTaskRecord
+    public let presentation: MessageTaskHostPresentation?
     public let latestRun: LocalAgentMessageTaskGraphRunSummary?
+
+    var linkedRun: LocalAgentMessageTaskGraphRunSummary? {
+        guard let latestRun, latestRun.ownerEntityID == task.taskID,
+              latestRun.runID == (task.activeRunID ?? task.terminalRunID) else { return nil }
+        return latestRun
+    }
+
     public let writeLockBlocker: MessageTaskWriteLockBlocker?
     /// Distinguishes an authoritative `null` (the Host batch query found no Run) from an older
     /// fixture/peer that omitted the field and still requires the compatibility lookup path.
@@ -126,7 +138,7 @@ public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
     public let isCurrentMessage: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case task, depth
+        case task, depth, presentation
         case latestRun = "latest_run"
         case writeLockBlocker = "write_lock_blocker"
         case isRoot = "is_root"
@@ -136,6 +148,7 @@ public struct LocalAgentMessageTaskGraphNode: Decodable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         task = try container.decode(LocalAgentTaskRecord.self, forKey: .task)
+        presentation = try container.decodeIfPresent(MessageTaskHostPresentation.self, forKey: .presentation)
         hasEmbeddedLatestRun = container.contains(.latestRun)
         latestRun = try container.decodeIfPresent(
             LocalAgentMessageTaskGraphRunSummary.self,
@@ -164,6 +177,7 @@ public struct LocalAgentMessageTaskGraphEdge: Decodable, Sendable, Equatable {
 }
 
 public struct LocalAgentMessageTaskGraph: Decodable, Sendable, Equatable {
+    public let refreshPolicy: MessageTaskGraphRefreshPolicy?
     public let rootTaskIDs: [String]
     public let nodes: [LocalAgentMessageTaskGraphNode]
     public let edges: [LocalAgentMessageTaskGraphEdge]
@@ -173,6 +187,7 @@ public struct LocalAgentMessageTaskGraph: Decodable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case nodes, edges
+        case refreshPolicy = "refresh_policy"
         case rootTaskIDs = "root_task_ids"
         case sourceConversationID = "source_conversation_id"
         case sourceTurnID = "source_turn_id"
@@ -279,6 +294,21 @@ public struct NativeLocalAgentTaskClient: Sendable {
             throw NativeLocalAgentHostError.invalidResponse
         }
         return result.run
+    }
+
+    func taskRunEvidence(
+        ownerUserID: String, taskID: String, runID: String
+    ) async throws -> NativeLocalAgentTaskRunEvidence {
+        struct Result: Decodable, Sendable {
+            let type: String
+            let evidence: NativeLocalAgentTaskRunEvidence
+        }
+        let result: Result = try await host.request(GetRunCommand(
+            type: "get_task_run_evidence", ownerUserID: ownerUserID, runID: runID
+        ))
+        guard result.type == "task_run_evidence", result.evidence.taskID == taskID,
+              result.evidence.runID == runID else { throw NativeLocalAgentHostError.invalidResponse }
+        return result.evidence
     }
 
     public func events(

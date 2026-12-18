@@ -7,10 +7,13 @@ use chatos_local_agent_protocol::{
 };
 use serde_json::Value;
 
+pub mod conversation_events;
+pub mod conversation_presentation;
 pub mod memory;
 pub mod recovery;
 pub mod summary;
 pub mod task_callback_display;
+pub mod task_evidence;
 pub mod task_presentation;
 
 /// A completed model step may report a failed or blocked delivery. An uncertain

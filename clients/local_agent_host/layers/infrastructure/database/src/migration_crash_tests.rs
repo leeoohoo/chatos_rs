@@ -656,4 +656,4 @@ async fn kill_inside_main_vacuum_preserves_complete_database() {
 }
 
 mod verification;
-use verification::{open_read_only, assert_source};
+use verification::{assert_source, open_read_only};

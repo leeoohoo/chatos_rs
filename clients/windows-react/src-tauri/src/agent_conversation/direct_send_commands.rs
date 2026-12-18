@@ -50,8 +50,9 @@ pub(crate) async fn send_agent_conversation_draft(
     let attachment_ids = input.submission.attachment_ids.clone();
     let attachments =
         attachment_manager.resolve_specs(attachment_scope.clone(), &attachment_ids)?;
-    let detail =
-        agent_conversation_context(&manager, &input.owner_user_id, &conversation_id).await?;
+    let detail = ConversationContext::for_send(input.guidance_turn_id.as_deref())
+        .load(&manager, &input.owner_user_id, &conversation_id)
+        .await?;
     authentication
         .require_session_generation(&input.owner_user_id, generation)
         .await?;

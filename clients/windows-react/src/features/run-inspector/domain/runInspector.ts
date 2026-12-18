@@ -5,6 +5,7 @@ import {
 } from "../../../contracts/conversationRunContract";
 
 export const runInspectorGraphSchema = messageTaskGraphSchema.extend({
+  preferred_task_id: z.string().min(1).nullish(),
   has_active_tasks: z.boolean(),
   nodes: z.array(messageTaskGraphSchema.shape.nodes.element.extend({
     display_status: taskDisplayStatusSchema,
@@ -12,6 +13,17 @@ export const runInspectorGraphSchema = messageTaskGraphSchema.extend({
 });
 
 export type RunInspectorGraph = z.infer<typeof runInspectorGraphSchema>;
+const graphSummarySchema = z.object({
+  preferred_task_id: z.string().min(1).nullable(),
+  display_statuses: z.array(taskDisplayStatusSchema),
+  run_ids: z.array(z.string().min(1)),
+  task_turn_ids: z.array(z.string().min(1)),
+  refresh_policy: messageTaskGraphSchema.shape.refresh_policy.unwrap(),
+}).transform((summary) => ({ ...summary, has_active_tasks: summary.refresh_policy.has_active_tasks }));
+
+// Older v53 Hosts and a sheet that is already open supply a complete graph.
+export const runInspectorPreviewSchema = z.union([graphSummarySchema, runInspectorGraphSchema]);
+export type RunInspectorPreview = z.infer<typeof runInspectorPreviewSchema>;
 export type RunInspectorSection = "detail" | "process" | "capabilities" | "run";
 
 export const taskCapabilityUsageSchema = z.object({
@@ -19,7 +31,7 @@ export const taskCapabilityUsageSchema = z.object({
   plugins: z.array(z.object({
     id: z.string().min(1),
     key: z.string().min(1),
-    component_key: z.string().min(1),
+    component_key: z.string().nullable(),
     display_name: z.string().min(1),
     call_count: z.number().int().nonnegative(),
     status: z.string().min(1),
@@ -36,7 +48,19 @@ export const taskCapabilityUsageSchema = z.object({
   })),
 });
 
+export const taskAcceptanceSchema = z.object({
+  checks: z.array(z.object({
+    criterion_index: z.number().int().nonnegative(),
+    criterion: z.string(),
+    status: z.enum(["pending", "in_progress", "passed", "failed", "not_verified", "blocked", "not_applicable"]),
+    evidence: z.string(),
+  })),
+  passed: z.number().int().nonnegative(),
+  applicable: z.number().int().nonnegative(),
+});
+
 export const runInspectorProcessEntrySchema = z.object({
+  kind: z.enum(["append", "replace", "checkpoint", "inspection_requested"]).optional(),
   id: z.string().min(1),
   heading: z.string().nullable(),
   content: z.string().min(1),
@@ -77,6 +101,7 @@ export const taskInspectorDetailSchema = z.object({
     objective: z.string().nullable(),
     resultSummary: z.string().nullable(),
     processEntries: z.array(runInspectorProcessEntrySchema),
+    acceptance: taskAcceptanceSchema.optional(),
     lastRunId: z.string().min(1).nullable(),
     modelConfigRef: z.string().min(1),
     thinkingLevel: z.string().nullable(),
@@ -86,6 +111,23 @@ export const taskInspectorDetailSchema = z.object({
   }),
   run: runInspectorRunSchema.nullable(),
 });
+
+export const taskInspectorSnapshotSchema = z.object({
+  graph: runInspectorGraphSchema,
+  selectedTaskId: z.string().min(1),
+  detail: taskInspectorDetailSchema.nullable(),
+  error: z.string().nullable(),
+}).refine(({ graph, selectedTaskId, detail, error }) => {
+  const node = graph.nodes.find(({ task }) => task.task_id === selectedTaskId);
+  if (!node) return false;
+  if (!detail) return Boolean(error);
+  const runId = node.task.active_run_id ?? node.task.terminal_run_id ?? null;
+  return !error && detail.task.taskId === selectedTaskId && detail.task.version === node.task.version
+    && detail.task.lastRunId === runId && (detail.run === null
+      || (detail.run.taskId === selectedTaskId && detail.run.runId === runId));
+}, "任务详情与当前任务图不一致。");
+
+export type TaskInspectorSnapshot = z.infer<typeof taskInspectorSnapshotSchema>;
 
 export const runInspectorDetailSchema = z.object({
   run: runInspectorRunSchema,
@@ -141,8 +183,10 @@ const taskTimelinePriority = [
   "cancelled",
 ] as const;
 
-export function primaryTaskDisplayStatus(graph: RunInspectorGraph) {
-  const statuses = new Set(graph.nodes.map(({ display_status: status }) => normalizedTaskStatus(status)));
+export function primaryTaskDisplayStatus(graph: RunInspectorPreview) {
+  const statuses = new Set("display_statuses" in graph
+    ? graph.display_statuses
+    : graph.nodes.map(({ display_status: status }) => normalizedTaskStatus(status)));
   return taskTimelinePriority.find((status) => statuses.has(status)) ?? null;
 }
 

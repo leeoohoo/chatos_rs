@@ -189,10 +189,8 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
             .take(limit as usize)
             .map(decode_artifact)
             .collect::<Result<Vec<_>, _>>()?;
-        let next_cursor = has_more.then(|| {
-            let last = artifacts.last().expect("non-empty page with continuation");
-            format!("{}:{}", last.updated_at_unix_ms, last.artifact_id)
-        });
+        let next_cursor = super::continuation_row(&artifacts, has_more)?
+            .map(|last| format!("{}:{}", last.updated_at_unix_ms, last.artifact_id));
         Ok(LocalAgentArtifactPage {
             artifacts,
             next_cursor,

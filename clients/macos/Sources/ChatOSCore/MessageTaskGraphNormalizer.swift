@@ -27,7 +27,8 @@ public enum MessageTaskGraphNormalizer {
             finalDeliveryTaskID: graph.finalDeliveryTaskID,
             sourceSessionID: graph.sourceSessionID,
             sourceTurnID: graph.sourceTurnID,
-            sourceUserMessageID: graph.sourceUserMessageID
+            sourceUserMessageID: graph.sourceUserMessageID,
+            refreshPolicy: graph.refreshPolicy
         )
         if mode == .reduced {
             snapshot = collapseProjectTaskStages(snapshot)
@@ -149,7 +150,8 @@ public enum MessageTaskGraphNormalizer {
             },
             sourceSessionID: graph.sourceSessionID,
             sourceTurnID: graph.sourceTurnID,
-            sourceUserMessageID: graph.sourceUserMessageID
+            sourceUserMessageID: graph.sourceUserMessageID,
+            refreshPolicy: graph.refreshPolicy
         )
     }
 

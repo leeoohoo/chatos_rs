@@ -19,6 +19,8 @@ fn record(status: LocalTaskStatus) -> LocalTaskRecord {
         input: Value::Null,
         max_iterations: 4,
         status,
+        display_status: None,
+        run_evidence_version: None,
         active_run_id: None,
         terminal_run_id: None,
         terminal_run_status: None,
@@ -156,8 +158,11 @@ fn isolated_project_terminal_keeps_write_scope_when_writes_are_authorized() {
     let mut external = task.input.clone();
     external["tool_options"]["external_mcp_config_ids"] = json!(["external-1"]);
     assert_eq!(scope(&external), Some(Vec::new()));
-    task.input["tool_options"]["enabled_builtin_kinds"] =
-        json!(["CodeMaintainerRead", "TerminalController", "CodeMaintainerWrite"]);
+    task.input["tool_options"]["enabled_builtin_kinds"] = json!([
+        "CodeMaintainerRead",
+        "TerminalController",
+        "CodeMaintainerWrite"
+    ]);
     assert_eq!(scope(&task.input), Some(Vec::new()));
 }
 
@@ -383,7 +388,11 @@ fn notification_policy_defaults_when_task_preferences_differ() {
     );
     multiple[1].input["graph_notification_policy"] = json!("all_tasks");
     assert_eq!(
-        resolve_local_task_graph_notification_policy(multiple.iter().map(|task| &task.input), multiple.len()).unwrap(),
+        resolve_local_task_graph_notification_policy(
+            multiple.iter().map(|task| &task.input),
+            multiple.len()
+        )
+        .unwrap(),
         LocalTaskGraphNotificationPolicy::GraphSummary
     );
 }

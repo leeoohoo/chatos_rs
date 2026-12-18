@@ -6,8 +6,8 @@ use chatos_client_storage::SqliteClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore};
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
-    CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand,
-    LocalAgentToolCall, LocalTaskSpec, LocalTaskStatus, LOCAL_AGENT_PROTOCOL_VERSION,
+    CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand, LocalAgentToolCall,
+    LocalTaskSpec, LocalTaskStatus, LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use serde_json::Value;
 
@@ -217,7 +217,11 @@ async fn task_execution_finishes_without_reporting_an_outcome() {
             max_iterations: 1 }],
         dependencies: vec![],
     }))).await.unwrap();
-    runtime.start_next_task_run("user-1").await.unwrap().unwrap();
+    runtime
+        .start_next_task_run("user-1")
+        .await
+        .unwrap()
+        .unwrap();
     let claimed = runtime
         .handle(envelope(
             "claim-task-run",
@@ -303,6 +307,25 @@ async fn task_report_finishes_without_a_relay_model_step() {
             ))
             .await
             .unwrap();
+        let evidence_query = || {
+            HostCommand::GetTaskRunEvidence(chatos_local_agent_protocol::GetRunCommand {
+                owner_user_id: "user-1".into(),
+                run_id: claim.run.run_id.clone(),
+            })
+        };
+        let HostResult::TaskRunEvidence { evidence } = runtime
+            .try_handle(envelope("evidence-pending", evidence_query()))
+            .await
+            .unwrap()
+        else {
+            panic!("pending evidence")
+        };
+        assert_eq!(evidence.acceptance.passed, 0);
+        assert_eq!(evidence.acceptance.applicable, 2);
+        assert_eq!(
+            evidence.capability_usage.unwrap()["tools"][0]["status"],
+            "running"
+        );
         let HostResult::ToolClaim { claim: Some(tool) } = runtime
             .try_handle(envelope(
                 "tool",
@@ -341,10 +364,31 @@ async fn task_report_finishes_without_a_relay_model_step() {
             ))
             .await
             .unwrap();
-        let run = runtime.get_run_for_host_worker(&claim.run.run_id).await.unwrap().unwrap();
+        let run = runtime
+            .get_run_for_host_worker(&claim.run.run_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
         assert_eq!(run.iteration, 1);
-        assert_eq!(run.terminal_outcome.unwrap()["content"], report["final_response"]);
+        assert_eq!(
+            run.terminal_outcome.unwrap()["content"],
+            report["final_response"]
+        );
+        let HostResult::TaskRunEvidence { evidence } = runtime
+            .try_handle(envelope("evidence-complete", evidence_query()))
+            .await
+            .unwrap()
+        else {
+            panic!("final evidence")
+        };
+        assert_eq!(evidence.acceptance.checks[0].status, first_check_status);
+        assert_eq!(evidence.acceptance.checks[1].status, "not_verified");
+        assert_eq!(evidence.acceptance.applicable, 2);
+        let usage = evidence.capability_usage.unwrap();
+        assert_eq!(usage["tools"][0]["status"], "succeeded");
+        assert_eq!(usage["tools"][0]["call_count"], 1);
+        assert!(!usage.to_string().contains("Review result"));
         let HostResult::TaskGraph { graph } = runtime
             .try_handle(envelope(
                 "graph",

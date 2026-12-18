@@ -80,18 +80,22 @@ pub(crate) fn record_has_text(record: &EngineRecord) -> bool {
 }
 
 pub(crate) fn record_is_hidden(record: &EngineRecord) -> bool {
-    record
-        .metadata
-        .as_ref()
+    metadata_is_hidden(record.metadata.as_ref())
+}
+
+pub(super) fn metadata_is_hidden(metadata: Option<&serde_json::Value>) -> bool {
+    metadata
         .and_then(|metadata| metadata.get("hidden"))
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
 }
 
 pub(crate) fn is_session_summary_record(record: &EngineRecord) -> bool {
-    record
-        .metadata
-        .as_ref()
+    metadata_is_session_summary(record.metadata.as_ref())
+}
+
+pub(super) fn metadata_is_session_summary(metadata: Option<&serde_json::Value>) -> bool {
+    metadata
         .and_then(|metadata| metadata.get("type"))
         .and_then(|value| value.as_str())
         == Some("session_summary")
@@ -346,6 +350,7 @@ pub async fn delete_compact_turns_by_thread(
 
 fn compact_turn_to_slice(item: EngineCompactTurn) -> TurnRecordSlice {
     TurnRecordSlice {
+        transcript_extras: None,
         turn_id: item.turn_id,
         user_record: item.user_record,
         final_assistant_record: item.final_assistant_record,
@@ -365,6 +370,7 @@ pub async fn list_compact_turn_slices(
     record_type: Option<&str>,
     limit: i64,
     before_turn_id: Option<&str>,
+    mut unavailable: Option<&mut Vec<String>>,
 ) -> Result<(Vec<TurnRecordSlice>, bool, Option<String>), String> {
     let Some(tenant_id) = tenant_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok((Vec::new(), false, None));
@@ -416,8 +422,9 @@ pub async fn list_compact_turn_slices(
         None
     };
 
-    let mut query =
-        QueryBuilder::<Postgres>::new("SELECT data FROM engine_compact_turns WHERE tenant_id=");
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT turn_id,data FROM engine_compact_turns WHERE tenant_id=",
+    );
     query
         .push_bind(tenant_id)
         .push(" AND source_id=")
@@ -444,28 +451,35 @@ pub async fn list_compact_turn_slices(
     query
         .push(" ORDER BY user_created_at DESC,user_record_id DESC LIMIT ")
         .push_bind(page_limit + 1);
-    let raw = query
-        .build_query_scalar::<Json<serde_json::Value>>()
+    let mut raw = query
+        .build_query_as::<(String, Json<serde_json::Value>)>()
         .fetch_all(db)
         .await
         .map_err(|error| error.to_string())?;
-    let mut rows: Vec<EngineCompactTurn> = raw.into_iter().map(decode).collect::<Result<_, _>>()?;
-
-    let has_more = rows.len() > page_limit as usize;
-    if has_more {
-        rows.truncate(page_limit as usize);
-    }
-    let next_before = rows
+    // Anchor on the relational key, even if the boundary row cannot be decoded.
+    // The look-ahead row belongs to the next page.
+    let has_more = raw.len() > page_limit as usize;
+    raw.truncate(page_limit as usize);
+    let next_before = raw
         .last()
-        .map(|item| item.turn_id.clone())
-        .filter(|_| has_more);
-    rows.reverse();
-
-    Ok((
-        rows.into_iter().map(compact_turn_to_slice).collect(),
-        has_more,
-        next_before,
-    ))
+        .filter(|_| has_more)
+        .map(|(turn, _)| turn.clone());
+    let mut items = Vec::with_capacity(raw.len());
+    for (turn, data) in raw.into_iter().rev() {
+        match decode::<EngineCompactTurn>(data) {
+            Ok(row) if row.turn_id == turn => items.push(compact_turn_to_slice(row)),
+            result => {
+                if let Some(ids) = unavailable.as_deref_mut() {
+                    ids.push(turn);
+                } else {
+                    return Err(result
+                        .err()
+                        .unwrap_or_else(|| "compact Turn identity mismatch".into()));
+                }
+            }
+        }
+    }
+    Ok((items, has_more, next_before))
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
+use crate::conversation_history::ConversationContext;
 use chatos_local_agent_protocol::{
-    GetCapabilityPolicySnapshotCommand, GetConversationCommand,
-    GetConversationRuntimeSettingsCommand, GetLatestCapabilityPolicySnapshotCommand,
-    GuideConversationTurnCommand, HostCommand, HostResult, ListLatestModelConfigSnapshotsCommand,
-    LocalConversationAttachmentSpec, LocalConversationDetail, LocalConversationResourceBinding,
-    LocalConversationResourceKind, LocalConversationRuntimeSettings, LocalConversationTurnStatus,
-    LocalModelConfigSnapshot, PutConversationRuntimeSettingsCommand, StartConversationTurnCommand,
+    GetCapabilityPolicySnapshotCommand, GetConversationRuntimeSettingsCommand,
+    GetLatestCapabilityPolicySnapshotCommand, GuideConversationTurnCommand, HostCommand,
+    HostResult, ListLatestModelConfigSnapshotsCommand, LocalConversationAttachmentSpec,
+    LocalConversationDetail, LocalConversationResourceBinding, LocalConversationResourceKind,
+    LocalConversationRuntimeSettings, LocalConversationTurnStatus, LocalModelConfigSnapshot,
+    PutConversationRuntimeSettingsCommand, StartConversationTurnCommand,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -82,7 +83,9 @@ pub async fn send_conversation_draft(
     let attachment_ids = input.submission.attachment_ids.clone();
     let attachments =
         attachment_manager.resolve_specs(attachment_scope.clone(), &attachment_ids)?;
-    let detail = conversation_context(&manager, &owner_user_id, &conversation_id).await?;
+    let detail = ConversationContext::for_send(input.guidance_turn_id.as_deref())
+        .load(&manager, &owner_user_id, &conversation_id)
+        .await?;
     if let Some(turn_id) = input.guidance_turn_id.as_deref() {
         if detail.turns.iter().any(|turn| {
             turn.turn_id == turn_id && turn.status == LocalConversationTurnStatus::Running
@@ -105,8 +108,9 @@ pub async fn send_conversation_draft(
                     return Ok(ack);
                 }
                 Err(error) if error.code.as_deref() == Some("conflict") => {
-                    let refreshed =
-                        conversation_context(&manager, &owner_user_id, &conversation_id).await?;
+                    let refreshed = ConversationContext::WithTurns
+                        .load(&manager, &owner_user_id, &conversation_id)
+                        .await?;
                     if refreshed.turns.iter().any(|turn| {
                         turn.turn_id == turn_id
                             && turn.status == LocalConversationTurnStatus::Running
@@ -292,25 +296,6 @@ fn append_conversation_identity(
         }
     }
     Ok(())
-}
-
-async fn conversation_context(
-    manager: &HostManager,
-    owner_user_id: &str,
-    conversation_id: &str,
-) -> Result<LocalConversationDetail, String> {
-    let result = manager
-        .execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
-        .await?;
-    let HostResult::Conversation { conversation } = result else {
-        return Err("Local Agent Host 返回了错误的会话响应。".into());
-    };
-    Ok(conversation)
 }
 
 async fn ensure_runtime_settings(

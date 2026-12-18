@@ -4,7 +4,6 @@
 use super::tests::{invocation, runtime_with_parent};
 use super::*;
 
-
 #[tokio::test]
 async fn model_supplied_source_message_id_is_ignored_and_rebound() {
     let executor = LocalTaskToolExecutor::new(runtime_with_parent().await, "user-1").unwrap();
@@ -52,7 +51,6 @@ async fn model_supplied_source_message_id_is_ignored_and_rebound() {
     );
 }
 
-
 #[tokio::test]
 async fn replay_keeps_the_prior_graphs_frozen_checklist() {
     let runtime = runtime_with_parent().await;
@@ -89,8 +87,6 @@ async fn replay_keeps_the_prior_graphs_frozen_checklist() {
         call.arguments["acceptance_criteria"]
     );
 }
-
-
 
 #[tokio::test]
 async fn notepad_execution_owns_a_change_requirement() {

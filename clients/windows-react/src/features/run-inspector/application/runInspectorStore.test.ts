@@ -1,11 +1,14 @@
+import { inspectorKey } from "./graphRefresh";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   RunInspectorDetail,
   RunInspectorGraph,
   TaskInspectorDetail,
+  TaskInspectorSnapshot,
 } from "../domain/runInspector";
 import type { RunInspectorPort } from "../ports/RunInspectorPort";
 import { useRunInspectorStore } from "./runInspectorStore";
+import { taskInspectorSnapshotSchema } from "../domain/runInspector";
 
 const lookup = {
   ownerUserId: "user-1",
@@ -91,15 +94,54 @@ const latest: RunInspectorDetail = {
   nextOffset: 2,
 };
 
+function snapshot(detail: TaskInspectorDetail = taskDetail, source = graph): TaskInspectorSnapshot {
+  const { task } = detail;
+  return {
+    graph: { ...source, nodes: source.nodes.map((node) => ({
+      ...node, task: { ...node.task, task_id: task.taskId, version: task.version, active_run_id: task.lastRunId },
+    })) },
+    selectedTaskId: task.taskId, detail, error: null,
+  };
+}
+
 describe("run inspector store", () => {
   beforeEach(() => useRunInspectorStore.getState().reset("user-1"));
+
+  it("reads one native snapshot per refresh and replaces a missing selection in both views", async () => {
+    const loadGraph = vi.fn().mockResolvedValue(graph);
+    const replacement = snapshot({ ...taskDetail, task: { ...taskDetail.task, taskId: "task-2", lastRunId: "run-2" } });
+    const loadTask = vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(replacement);
+    const port = stubPort({ loadGraph, loadTask });
+    await open(port);
+    const store = useRunInspectorStore.getState();
+    store.setRetryInstruction("for task 1");
+    await store.refresh(port);
+    expect(loadGraph).toHaveBeenCalledOnce();
+    expect(loadTask).toHaveBeenCalledTimes(2);
+    expect(openPhase().selectedTaskId).toBe("task-2");
+    expect(openPhase().taskDetail?.task.lastRunId).toBe("run-2");
+    expect(openPhase().retryInstruction).toBe("");
+    expect(useRunInspectorStore.getState().probes[inspectorKey(lookup)].phase).toEqual({
+      kind: "available", graph: replacement.graph,
+    });
+  });
+
+  it("rejects mismatched node, version or Run identities in the native snapshot", () => {
+    const value = snapshot();
+    expect(taskInspectorSnapshotSchema.safeParse(value).success).toBe(true);
+    for (const change of [{ taskId: "other" }, { version: 2 }, { lastRunId: "old" }]) {
+      expect(taskInspectorSnapshotSchema.safeParse({
+        ...value, detail: { ...taskDetail, task: { ...taskDetail.task, ...change } },
+      }).success).toBe(false);
+    }
+  });
 
   it("loads task details before the selected section", async () => {
     const calls: string[] = [];
     const port = stubPort({
       loadTask: async () => {
         calls.push("task");
-        return taskDetail;
+        return snapshot();
       },
       loadRun: async () => {
         calls.push("run");
@@ -144,7 +186,7 @@ describe("run inspector store", () => {
     const pending = new Promise<TaskInspectorDetail>((resolve) => { resolveTask = resolve; });
     const loadTask = vi.fn().mockResolvedValueOnce(taskDetail).mockReturnValueOnce(pending)
       .mockResolvedValueOnce({ ...taskDetail, task: { ...taskDetail.task, lastRunId: "run-2" } });
-    const port = stubPort({ loadRun, loadTask });
+    const port = stubPort({ loadRun, loadTask: async () => snapshot(await loadTask()) });
     await open(port);
     const store = useRunInspectorStore.getState();
     await store.setSection(port, "run");
@@ -162,17 +204,48 @@ describe("run inspector store", () => {
     expect(openPhase().runDetail).toBeNull();
   });
 
-  it("preserves a stable graph across a transient empty refresh", async () => {
-    let graphCalls = 0;
+  it("drops superseded evidence before a replacement Run detail finishes", async () => {
+    const replacement = { ...graph, nodes: graph.nodes.map((node) => ({
+      ...node, task: { ...node.task, active_run_id: "run-2" },
+    })) };
     const port = stubPort({
-      loadGraph: async () => {
-        graphCalls += 1;
-        return graphCalls === 1 ? graph : { ...graph, nodes: [] };
-      },
+      loadTask: vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce({
+        graph: replacement, selectedTaskId: "task-1", detail: null, error: "offline",
+      }),
     });
     await open(port);
+    const store = useRunInspectorStore.getState();
+    await store.setSection(port, "run");
+    expect(openPhase().runDetail?.run.runId).toBe("run-1");
+    await store.refresh(port);
+    expect(openPhase().graph).toBe(replacement);
+    expect(openPhase().error).toBe("offline");
+    expect(openPhase().taskDetail).toBeNull();
+    expect(openPhase().runDetail).toBeNull();
+  });
+
+  it("hands an unread event back to the launcher if the sheet closes mid-refresh", async () => {
+    let finish!: (value: RunInspectorGraph) => void;
+    const pending = new Promise<RunInspectorGraph>((resolve) => { finish = resolve; });
+    const port = stubPort({ loadTask: vi.fn().mockResolvedValueOnce(snapshot())
+      .mockImplementationOnce(async () => snapshot(taskDetail, await pending)) });
+    await open(port);
+    const store = useRunInspectorStore.getState();
+    store.invalidateRuns(lookup.ownerUserId, lookup.conversationId,
+      { runIds: ["run-1"], refreshedTurnIds: [], reconcile: false });
+    const reading = store.refresh(port);
+    store.close();
+    finish(graph);
+    await reading;
+    expect(useRunInspectorStore.getState().probes[inspectorKey(lookup)].pending).toBe("refresh");
+  });
+
+  it("preserves a stable graph across a transient empty refresh", async () => {
+    const port = stubPort({ loadTask: vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(null) });
+    await open(port);
     await useRunInspectorStore.getState().refresh(port);
-    expect(openPhase().graph.nodes).toHaveLength(1);
+    const stable = openPhase().graph;
+    expect("nodes" in stable && stable.nodes).toHaveLength(1);
     expect(openPhase().selectedTaskId).toBe("task-1");
   });
 
@@ -187,7 +260,7 @@ describe("run inspector store", () => {
     await useRunInspectorStore.getState().probe(port, lookup);
     await useRunInspectorStore.getState().probe(port, lookup, true);
     expect(graphCalls).toBe(2);
-    expect(useRunInspectorStore.getState().probes[lookup.userMessageId]).toEqual({
+    expect(useRunInspectorStore.getState().probes[inspectorKey(lookup)]?.phase).toEqual({
       kind: "available",
       graph,
     });
@@ -196,7 +269,7 @@ describe("run inspector store", () => {
   it("rejects a late task response after the inspector closes", async () => {
     let resolveTask!: (value: TaskInspectorDetail) => void;
     const deferred = new Promise<TaskInspectorDetail>((resolve) => { resolveTask = resolve; });
-    const port = stubPort({ loadTask: async () => deferred });
+    const port = stubPort({ loadTask: async () => snapshot(await deferred) });
     await useRunInspectorStore.getState().probe(port, lookup);
     const opening = useRunInspectorStore.getState().open(port, lookup);
     useRunInspectorStore.getState().close();
@@ -225,7 +298,7 @@ describe("run inspector store", () => {
     let allowed = false;
     const port = stubPort({
       startWithoutTerminal,
-      loadTask: async () => ({
+      loadTask: async () => snapshot({
         ...taskDetail,
         task: {
           ...taskDetail.task, status: "ready", presentationStatus: "waiting_project_lock",
@@ -253,8 +326,10 @@ describe("run inspector store", () => {
     const pendingProbe = new Promise<RunInspectorGraph>((resolve) => { resolveProbe = resolve; });
     const pendingRefresh = new Promise<RunInspectorGraph>((resolve) => { resolveRefresh = resolve; });
     const loadGraph = vi.fn().mockResolvedValueOnce(graph)
-      .mockReturnValueOnce(pendingProbe).mockReturnValueOnce(pendingRefresh).mockResolvedValue(graph);
-    const port = stubPort({ loadGraph });
+      .mockReturnValueOnce(pendingProbe).mockResolvedValue(graph);
+    const loadTask = vi.fn().mockResolvedValueOnce(snapshot())
+      .mockImplementationOnce(async () => snapshot(taskDetail, await pendingRefresh));
+    const port = stubPort({ loadGraph, loadTask });
     const store = useRunInspectorStore.getState();
     await store.probe(port, lookup);
     const late = store.probe(port, lookup, true);
@@ -263,15 +338,16 @@ describe("run inspector store", () => {
     const refreshing = store.refresh(port);
     await store.probe(port, lookup, true);
     await store.refresh(port);
-    expect(loadGraph).toHaveBeenCalledTimes(3);
+    expect(loadGraph).toHaveBeenCalledTimes(2);
+    expect(loadTask).toHaveBeenCalledTimes(2);
     resolveRefresh(graph);
     await refreshing;
     resolveProbe({ ...graph, has_active_tasks: false });
     await late;
-    expect(useRunInspectorStore.getState().probes[lookup.userMessageId]).toEqual({ kind: "available", graph });
+    expect(useRunInspectorStore.getState().probes[inspectorKey(lookup)]?.phase).toEqual({ kind: "available", graph });
     store.close();
     await store.probe(port, lookup, true);
-    expect(loadGraph).toHaveBeenCalledTimes(4);
+    expect(loadGraph).toHaveBeenCalledTimes(3);
   });
 
   it("does not submit a retry for a dependent that has never run", async () => {
@@ -281,7 +357,7 @@ describe("run inspector store", () => {
       loadGraph: async () => ({ ...graph, edges: [
         { kind: "prerequisite", source_task_id: "root", target_task_id: "task-1" },
       ] }),
-      loadTask: async () => ({ ...taskDetail, task: { ...taskDetail.task, status: "blocked", canCancel: false, lastRunId: null } }),
+      loadTask: async () => snapshot({ ...taskDetail, task: { ...taskDetail.task, status: "blocked", canCancel: false, lastRunId: null } }),
     });
     await open(port);
     await useRunInspectorStore.getState().retry(port);
@@ -318,7 +394,7 @@ describe("run inspector store", () => {
     }));
     const port = stubPort({
       retryTask,
-      loadTask: async () => ({ ...taskDetail, task: { ...taskDetail.task, status: "failed", canRetry: true, canCancel: false } }),
+      loadTask: async () => snapshot({ ...taskDetail, task: { ...taskDetail.task, status: "failed", canRetry: true, canCancel: false } }),
     });
     await open(port);
     useRunInspectorStore.getState().setRetryInstruction("use current data");
@@ -336,7 +412,7 @@ describe("run inspector store", () => {
 function stubPort(overrides: Partial<RunInspectorPort> = {}): RunInspectorPort {
   return {
     loadGraph: async () => graph,
-    loadTask: async () => taskDetail,
+    loadTask: async () => snapshot(),
     loadRun: async () => latest,
     retryTask: async () => ({ taskId: "task-1", status: "ready", activeRunId: "run-2", version: 2 }),
     cancelTask: async () => ({ taskId: "task-1", status: "cancelled", activeRunId: null, version: 2 }),

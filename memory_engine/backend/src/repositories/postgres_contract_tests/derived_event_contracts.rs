@@ -11,7 +11,9 @@ fn terminal_record(id: &str) -> UpsertRecordInput {
         role: "assistant".to_string(),
         record_type: "message".to_string(),
         content: format!("content-{id}"),
-        structured_payload: Some(json!({"type":"task_graph_terminal","graph_id":format!("graph-{id}")})),
+        structured_payload: Some(
+            json!({"type":"task_graph_terminal","graph_id":format!("graph-{id}")}),
+        ),
         metadata: Some(json!({
             "conversation_id": format!("conversation-{id}"),
             "conversation_turn_id": format!("turn-{id}"),

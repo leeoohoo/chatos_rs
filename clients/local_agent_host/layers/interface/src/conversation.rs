@@ -395,6 +395,23 @@ pub struct GetConversationCommand {
     pub conversation_id: String,
 }
 
+/// Context reads never include message bodies. Older v53 clients request all
+/// Turns by default, while subscriptions only need the scoped header.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GetConversationContextCommand {
+    pub owner_user_id: String,
+    pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub header_only: bool,
+}
+
+impl GetConversationContextCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("conversation_id", &self.conversation_id)
+    }
+}
+
 impl GetConversationCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
@@ -643,11 +660,44 @@ pub struct LocalConversationDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalConversationHistoryPage {
+    /// Visible turns with committed changes awaiting Memory delivery at read time.
+    /// Missing on targeted updates, older pages, and hosts without this information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_turn_ids: Option<Vec<String>>,
+    /// Turns omitted because individual records could not be read reliably.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_turn_ids: Vec<String>,
+    /// Turns on this page with at least one locally inspectable root Task.
+    /// Absent for older hosts or when availability could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_graph_turn_ids: Option<Vec<String>>,
     pub conversation: LocalConversationRecord,
     pub turns: Vec<LocalConversationTurnRecord>,
     pub messages: Vec<LocalConversationMessageRecord>,
     pub attachments: Vec<LocalConversationAttachmentRecord>,
     pub next_before_cursor: Option<String>,
+    /// Absent on older hosts and on unprojected storage reads. An empty list means
+    /// that this page has no visible assistant replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_replies: Option<Vec<LocalConversationReply>>,
+}
+
+/// A visible reply points at the durable message for timestamps and attachments.
+/// A legacy graph message may expand to one reply per task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalConversationReply {
+    pub message_id: String,
+    pub display_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_key: Option<String>,
+    /// Plain string messages reuse their original content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_index: Option<usize>,
+    /// Passive timeline probes retry empty graphs only for known Task replies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expects_task_graph: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -24,12 +24,9 @@ pub(crate) async fn reconcile_agent_communication_runs(
     let mut orphaned_deliveries = Vec::new();
     for binding in bindings {
         let result = manager
-            .execute_detailed(HostCommand::GetConversationContext(
-                GetConversationCommand {
-                    owner_user_id: owner_user_id.clone(),
-                    conversation_id: binding.conversation_id.clone(),
-                },
-            ))
+            .execute_detailed(
+                ConversationContext::WithTurns.command(&owner_user_id, &binding.conversation_id),
+            )
             .await;
         let detail = match result {
             Ok(HostResult::Conversation { conversation }) => conversation,
@@ -144,7 +141,9 @@ pub(crate) async fn dispatch_next_agent_communication_delivery(
         },
     )
     .await?;
-    let detail = agent_conversation_context(&manager, &owner_user_id, &conversation_id).await?;
+    let detail = ConversationContext::WithTurns
+        .load(&manager, &owner_user_id, &conversation_id)
+        .await?;
     let model =
         selected_agent_model(&manager, &owner_user_id, &pending.binding.model_config_id).await?;
     let settings = ensure_agent_runtime_settings(

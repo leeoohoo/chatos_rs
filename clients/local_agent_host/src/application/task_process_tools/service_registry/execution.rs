@@ -94,12 +94,16 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                 }
             }
             TASK_OUTCOME_REPORT_TOOL => {
-                let args: ReportOutcomeArgs = match serde_json::from_value(invocation.arguments.clone()) {
+                let args: ReportOutcomeArgs = match serde_json::from_value(
+                    invocation.arguments.clone(),
+                ) {
                     Ok(args) => args,
-                    Err(error) => return Ok(LocalAgentToolOutcome::Failed {
-                        error: format!("invalid Task outcome input: {error}"),
-                        detail: json!({"phase": "task_outcome_validation", "reported": false}),
-                    }),
+                    Err(error) => {
+                        return Ok(LocalAgentToolOutcome::Failed {
+                            error: format!("invalid Task outcome input: {error}"),
+                            detail: json!({"phase": "task_outcome_validation", "reported": false}),
+                        })
+                    }
                 };
                 let reason = args.reason;
                 let result_status = match args.result_status {

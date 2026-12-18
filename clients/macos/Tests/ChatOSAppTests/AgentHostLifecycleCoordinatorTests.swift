@@ -4,6 +4,28 @@ import Testing
 
 @MainActor
 struct AgentHostLifecycleCoordinatorTests {
+    @Test func lateTransitionsAndFailuresCannotChangeTheNewOwner() throws {
+        let lifecycle = AgentHostLifecycleCoordinator()
+        lifecycle.bind(ownerUserID: "a", accountGeneration: 1)
+        let first = try #require(lifecycle.beginLaunch(ownerUserID: "a"))
+        try lifecycle.transition(.workspaceReady, ownerUserID: "a", generation: first)
+        #expect(lifecycle.workspaceOwnerUserID == "a")
+        lifecycle.stop {}
+        #expect(lifecycle.runtimeState.phase == .stopped)
+        #expect(lifecycle.workspaceOwnerUserID == nil)
+        lifecycle.bind(ownerUserID: "b", accountGeneration: 2)
+        let second = try #require(lifecycle.beginLaunch(ownerUserID: "b"))
+        #expect(throws: CancellationError.self) {
+            try lifecycle.transition(.workspaceReady, ownerUserID: "a", generation: first)
+        }
+        lifecycle.fail("old", ownerUserID: "a", generation: first)
+        #expect(lifecycle.lastError == nil)
+        #expect(lifecycle.workspaceOwnerUserID == nil)
+        #expect(lifecycle.runtimeState.phase == .launching)
+        try lifecycle.transition(.restoredServicesReady, ownerUserID: "b", generation: second)
+        #expect(lifecycle.runtimeState.isReady(for: "b"))
+    }
+
     @Test func launchIsSharedAndShutdownPrecedesNextAccount() async throws {
         let lifecycle = AgentHostLifecycleCoordinator()
         var events: [String] = []

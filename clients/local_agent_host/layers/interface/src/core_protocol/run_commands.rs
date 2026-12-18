@@ -200,18 +200,23 @@ pub enum LocalAgentEventPayloadMode {
     None,
 }
 
-impl WaitEventsCommand {
-    pub fn validate(&self) -> Result<(), String> {
-        ListEventsCommand {
-            owner_user_id: self.owner_user_id.clone(),
-            after_cursor: self.after_cursor,
-            limit: self.limit,
-            run_id: self.run_id.clone(),
+impl From<WaitEventsCommand> for ListEventsCommand {
+    fn from(wait: WaitEventsCommand) -> Self {
+        Self {
+            owner_user_id: wait.owner_user_id,
+            after_cursor: wait.after_cursor,
+            limit: wait.limit,
+            run_id: wait.run_id,
             event_type: None,
             newest_first: false,
-            payload_mode: self.payload_mode,
+            payload_mode: wait.payload_mode,
         }
-        .validate()?;
+    }
+}
+
+impl WaitEventsCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        ListEventsCommand::from(self.clone()).validate()?;
         if self.timeout_ms == 0 || self.timeout_ms > 60_000 {
             return Err("timeout_ms must be between 1 and 60000".to_string());
         }

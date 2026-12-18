@@ -29,12 +29,14 @@ pub fn task_display_status(
         "blocked" => "blocked",
         "cancelled" => "cancelled",
         "failed" if run_status == Some("failed") => "execution_failed",
-        "failed" if run_status == Some("succeeded") => match acceptance() {
-            Some(status @ ("acceptance_failed" | "evidence_incomplete" | "result_blocked")) => {
-                status
-            }
-            _ => "failed",
-        },
+        "failed" if run_status == Some("succeeded") => acceptance()
+            .filter(|status| {
+                matches!(
+                    *status,
+                    "acceptance_failed" | "evidence_incomplete" | "result_blocked"
+                )
+            })
+            .unwrap_or("failed"),
         "failed" => "failed",
         _ => "running",
     }

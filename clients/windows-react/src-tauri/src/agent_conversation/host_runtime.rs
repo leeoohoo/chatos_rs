@@ -1,25 +1,5 @@
 use super::*;
 
-pub(super) async fn agent_conversation_context(
-    manager: &HostManager,
-    owner_user_id: &str,
-    conversation_id: &str,
-) -> Result<LocalConversationDetail, String> {
-    let result = manager
-        .execute(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
-        .await?;
-    let HostResult::Conversation { conversation } = result else {
-        return Err("Local Agent Host 返回了错误的 Agent 会话响应。".into());
-    };
-    validate_host_conversation(&conversation, owner_user_id, conversation_id)?;
-    Ok(conversation)
-}
-
 pub(super) async fn ensure_agent_host_conversation(
     manager: &HostManager,
     owner_user_id: &str,
@@ -28,10 +8,7 @@ pub(super) async fn ensure_agent_host_conversation(
     resource: LocalConversationResourceBinding,
 ) -> Result<(), String> {
     let existing = manager
-        .execute_detailed(HostCommand::GetConversation(GetConversationCommand {
-            owner_user_id: owner_user_id.to_owned(),
-            conversation_id: conversation_id.to_owned(),
-        }))
+        .execute_detailed(ConversationContext::Header.command(owner_user_id, conversation_id))
         .await;
     match existing {
         Ok(HostResult::Conversation { conversation }) => {
@@ -78,10 +55,10 @@ pub(super) async fn ensure_agent_host_conversation(
                 }
                 Ok(_) => Err("Local Agent Host 返回了错误的 Agent 会话响应。".into()),
                 Err(create_error) => {
-                    let retry = agent_conversation_context(manager, owner_user_id, conversation_id)
+                    let retry = ConversationContext::Header
+                        .load(manager, owner_user_id, conversation_id)
                         .await
                         .map_err(|_| create_error)?;
-                    validate_host_conversation(&retry, owner_user_id, conversation_id)?;
                     if retry.conversation.resource.as_ref() != Some(&resource) {
                         return Err("Local Agent Host 返回了不匹配的 Agent 资源绑定。".into());
                     }
@@ -100,12 +77,7 @@ pub(super) async fn ensure_team_executor_host_conversation(
     title: &str,
 ) -> Result<LocalConversationDetail, String> {
     let existing = manager
-        .execute_detailed(HostCommand::GetConversationContext(
-            GetConversationCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
+        .execute_detailed(ConversationContext::WithTurns.command(owner_user_id, conversation_id))
         .await;
     match existing {
         Ok(HostResult::Conversation { conversation }) => {
@@ -138,12 +110,9 @@ pub(super) async fn ensure_team_executor_host_conversation(
                 Ok(_) => Err("Local Agent Host 返回了错误的 executor 会话响应。".into()),
                 Err(create_error) => {
                     let retry = manager
-                        .execute(HostCommand::GetConversationContext(
-                            GetConversationCommand {
-                                owner_user_id: owner_user_id.to_owned(),
-                                conversation_id: conversation_id.to_owned(),
-                            },
-                        ))
+                        .execute(
+                            ConversationContext::WithTurns.command(owner_user_id, conversation_id),
+                        )
                         .await
                         .map_err(|_| create_error)?;
                     let HostResult::Conversation { conversation } = retry else {

@@ -67,7 +67,7 @@ struct PetTaskProcessInlineView: View {
 
                         stalledToolNotice(task)
 
-                        if task.isActive
+                        if task.canCancelExecution
                             || MessageTaskRecoveryPolicy.canForceRestart(task) {
                             HStack {
                                 Spacer()
@@ -79,7 +79,7 @@ struct PetTaskProcessInlineView: View {
                                             Label("恢复执行", systemImage: "arrow.clockwise.circle")
                                         }
                                     }
-                                    if task.isActive {
+                                    if task.canCancelExecution {
                                         Button(role: .destructive) {
                                             confirmsCancellation = true
                                         } label: {

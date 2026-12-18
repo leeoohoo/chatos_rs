@@ -350,8 +350,12 @@ pub async fn build_contextual_input(
     excluded_memory_turn_id: Option<&str>,
 ) -> Result<Value, String> {
     build_contextual_input_checked(
-        memory_composer, memory_scope, prefixed_input_items, current_input_items,
-        fallback_input, excluded_memory_turn_id,
+        memory_composer,
+        memory_scope,
+        prefixed_input_items,
+        current_input_items,
+        fallback_input,
+        excluded_memory_turn_id,
     )
     .await
     .map_err(|error| error.to_string())

@@ -66,7 +66,10 @@ pub fn local_task_runtime_write_scope_for_executor(
     let external_mcp_selected = task_selects_external_mcp(input, task_id)?;
     let code_write_scope = local_task_write_scope(input, task_id)?;
     let isolated_terminal = isolates_project_terminal
-        && input.pointer("/tool_options/requires_execution").and_then(Value::as_bool) == Some(true)
+        && input
+            .pointer("/tool_options/requires_execution")
+            .and_then(Value::as_bool)
+            == Some(true)
         && task_uses_terminal_and_project_reads(input)
         && input
             .get("remote_connection_id")
@@ -107,7 +110,12 @@ fn task_uses_terminal_and_project_reads(input: &Value) -> bool {
                 kinds.iter().all(|kind| {
                     matches!(
                         kind.as_str(),
-                        Some("TerminalController" | "CodeMaintainerRead" | "AskUser" | "RequirementSurveyRead")
+                        Some(
+                            "TerminalController"
+                                | "CodeMaintainerRead"
+                                | "AskUser"
+                                | "RequirementSurveyRead"
+                        )
                     )
                 })
             })

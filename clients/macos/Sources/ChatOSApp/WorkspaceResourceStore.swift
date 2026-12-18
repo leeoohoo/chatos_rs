@@ -12,6 +12,8 @@ final class WorkspaceResourceStore {
         let generation: UInt64
     }
 
+    let directory = WorkspaceDirectoryStore()
+    private(set) var generation: UInt64 = 0
     private(set) var account: Account?
     private(set) var remoteConnections: [RemoteConnection] = []
     private(set) var isRemoteConnectionsLoading = false
@@ -41,8 +43,14 @@ final class WorkspaceResourceStore {
         listCapabilities = capabilities
     }
 
+    func bindOwner(_ owner: String?) {
+        bind(owner.map { Account(ownerUserID: $0, generation: generation &+ 1) })
+    }
+
     func bind(_ next: Account?) {
         stop()
+        generation = next?.generation ?? (generation &+ 1)
+        directory.bind(next)
         if account?.ownerUserID != next?.ownerUserID {
             remoteConnections = []
             pluginApplications = []
@@ -56,6 +64,7 @@ final class WorkspaceResourceStore {
     }
 
     func stop() {
+        directory.stop()
         remotes.stop()
         applications.stop()
         capabilities.stop()

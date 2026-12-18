@@ -212,6 +212,9 @@ impl MemoryEngineClient {
                 append_optional_query(&mut query, "record_type", req.record_type.as_deref());
                 append_optional_i64_query(&mut query, "limit", req.limit);
                 append_optional_query(&mut query, "before_turn_id", req.before_turn_id.as_deref());
+                if req.include_transcript {
+                    append_optional_query(&mut query, "include_transcript", Some("true"));
+                }
                 self.send_json(
                     Method::GET,
                     &format!(

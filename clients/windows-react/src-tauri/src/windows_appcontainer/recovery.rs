@@ -44,11 +44,8 @@ pub(super) fn restore_tree_lease(journal: &DirectoryLeaseJournal) -> Result<(), 
             let current = open_acl_handle(&path)?;
             if !current.is_directory
                 || (journal.version == 3
-                    && current.identity
-                        != (FileIdentity {
-                            volume_serial_number: entry.volume_serial_number.unwrap(),
-                            file_index: entry.file_index.unwrap(),
-                        }))
+                    && (entry.volume_serial_number != Some(current.identity.volume_serial_number)
+                        || entry.file_index != Some(current.identity.file_index)))
             {
                 return Err("The workspace ACL parent changed identity.".to_owned());
             }
@@ -127,11 +124,9 @@ pub(super) fn restore_tree_lease(journal: &DirectoryLeaseJournal) -> Result<(), 
                 return Err("A workspace ACL recovery entry changed type.".to_owned());
             }
             if journal.version == 3
-                && current.identity
-                    != (FileIdentity {
-                        volume_serial_number: journal_entry.volume_serial_number.unwrap(),
-                        file_index: journal_entry.file_index.unwrap(),
-                    })
+                && (journal_entry.volume_serial_number
+                    != Some(current.identity.volume_serial_number)
+                    || journal_entry.file_index != Some(current.identity.file_index))
             {
                 return Err("A workspace ACL recovery entry changed identity.".to_owned());
             }

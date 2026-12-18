@@ -327,7 +327,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         }
         let detail = try await conversations.context(
             ownerUserID: ownerUserID,
-            conversationID: conversationID
+            conversationID: conversationID,
+            headerOnly: true
         )
         guard detail.conversation.ownerUserID == ownerUserID else {
             throw NativeLocalAgentPlatformToolError.invalidRunContext

@@ -1,13 +1,23 @@
+// The Host also loads this file via #[path]. Resolve children relative to
+// this file in both crates, regardless of the parent module name.
+#[path = "windows_appcontainer/probe.rs"]
 mod probe;
+#[path = "windows_appcontainer/workspace.rs"]
 mod workspace;
-pub(crate) use probe::*;
+#[cfg(test)]
+use probe::*;
+#[path = "windows_appcontainer/launch.rs"]
 mod launch;
+#[path = "windows_appcontainer/leases.rs"]
 mod leases;
 use leases::*;
+#[path = "windows_appcontainer/recovery.rs"]
 mod recovery;
 use recovery::*;
+#[path = "windows_appcontainer/acl.rs"]
 mod acl;
 use acl::*;
+#[path = "windows_appcontainer/handles.rs"]
 mod handles;
 pub use handles::*;
 
@@ -95,6 +105,11 @@ pub(crate) struct AppContainerProbe {
 }
 
 static PROBE: OnceLock<Result<AppContainerProbe, String>> = OnceLock::new();
+
+pub(crate) fn probe_isolation() -> Result<AppContainerProbe, String> {
+    PROBE.get_or_init(probe::run_probe).clone()
+}
+
 static FIXED_PROFILE_IN_USE: Mutex<bool> = Mutex::new(false);
 static FIXED_PROFILE_AVAILABLE: Condvar = Condvar::new();
 const MAXIMUM_LEASE_TREE_ENTRIES: usize = 100_000;

@@ -53,6 +53,7 @@ mod notepad_support;
 mod plugin_hook_store;
 mod plugin_query_store;
 mod plugin_store;
+mod project_history_write;
 mod receipt_cache;
 #[cfg(test)]
 mod receipt_cache_tests;
@@ -67,7 +68,6 @@ mod remote_connection_store;
 mod requirement_plan_store;
 mod requirement_survey_store;
 mod run_commands;
-mod project_history_write;
 mod run_continuation;
 mod run_owner_store;
 mod run_query_store;
@@ -78,6 +78,7 @@ mod schema;
 use chatos_local_agent_domain::task_callback_display;
 mod task_commands;
 mod task_conversation_writeback;
+mod task_evidence;
 mod task_followup_gate;
 mod task_followup_resolution;
 mod task_graph_store;
@@ -389,6 +390,17 @@ impl SqliteClientStorage {
         })?;
         Ok(())
     }
+}
+
+/// Only the last returned row can be a continuation cursor. The extra row
+/// fetched to detect another page is never part of the cursor.
+fn continuation_row<T>(page: &[T], has_more: bool) -> Result<Option<&T>, ClientStorageError> {
+    if !has_more {
+        return Ok(None);
+    }
+    page.last()
+        .map(Some)
+        .ok_or_else(|| ClientStorageError::InvalidState("empty page with a continuation".into()))
 }
 
 fn json_option(value: &Option<Value>) -> Result<Option<String>, ClientStorageError> {

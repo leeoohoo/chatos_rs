@@ -1,0 +1,233 @@
+{
+  "input": {
+    "acceptance_criteria": [
+      "构建项目",
+      "部署服务",
+      "检查日志"
+    ],
+    "tool_options": {
+      "plugin_hints": [
+        {
+          "plugin_key": "document"
+        },
+        {
+          "plugin_key": "document"
+        },
+        {
+          "plugin_key": "unused-tool"
+        }
+      ],
+      "release_snapshots": [
+        {
+          "plugin_id": "plugin-document",
+          "plugin_key": "document",
+          "component_key": "document-mcp"
+        }
+      ]
+    }
+  },
+  "disclosures": [
+    {
+      "plugin_option": "plugin_1",
+      "tool_option": "tool_1",
+      "tool_name": "document_create",
+      "provider_id": "plugin:plugin-document",
+      "schema_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "requested": [
+    {
+      "cursor": 1,
+      "event_id": "event-1",
+      "event_type": "tool_batch_requested",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 1000,
+      "payload": {
+        "tool_calls": [
+          {
+            "tool_name": "capability_invoke",
+            "call_id": "a",
+            "arguments": {
+              "plugin_option": "plugin_1",
+              "tool_option": "tool_1",
+              "secret": "not-for-ui"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "cursor": 6,
+      "event_id": "event-6",
+      "event_type": "tool_batch_requested",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 6000,
+      "payload": {
+        "calls": [
+          {
+            "tool_name": "list_dir",
+            "call_id": "b",
+            "arguments": {
+              "secret": "not-for-ui"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "completed": [
+    {
+      "cursor": 2,
+      "event_id": "event-2",
+      "event_type": "tool_batch_completed",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 2000,
+      "payload": {
+        "invocations": [
+          {
+            "call_id": "a",
+            "status": "running"
+          },
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "succeeded",
+            "arguments": {
+              "operation": "append",
+              "content": "旧记录",
+              "heading": "  测试  ",
+              "acceptance_checks": [
+                {
+                  "criterion_index": 0,
+                  "status": "failed",
+                  "evidence": "未编译"
+                }
+              ]
+            }
+          },
+          {
+            "tool_name": "process_wait",
+            "terminal_inspection": "checkpoint",
+            "status": "succeeded"
+          }
+        ]
+      }
+    },
+    {
+      "cursor": 3,
+      "event_id": "event-3",
+      "event_type": "tool_batch_completed",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 3000,
+      "payload": {
+        "invocations": [
+          {
+            "call_id": "a",
+            "status": "succeeded",
+            "execution_route": "plugin",
+            "result": "not-for-ui"
+          },
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "succeeded",
+            "arguments": {
+              "operation": "clear",
+              "content": null,
+              "heading": "  测试  ",
+              "acceptance_checks": []
+            }
+          },
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "succeeded",
+            "arguments": {
+              "operation": "append",
+              "content": "即将替换",
+              "heading": "  测试  ",
+              "acceptance_checks": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "cursor": 4,
+      "event_id": "event-4",
+      "event_type": "tool_batch_completed",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 4000,
+      "payload": {
+        "invocations": [
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "succeeded",
+            "arguments": {
+              "operation": "replace",
+              "content": "  当前进展  ",
+              "heading": "  测试  ",
+              "acceptance_checks": [
+                {
+                  "criterion_index": 0,
+                  "status": "passed",
+                  "evidence": "编译完成"
+                }
+              ]
+            }
+          },
+          {
+            "tool_name": "process_wait",
+            "terminal_inspection": "inspection_requested",
+            "status": "succeeded"
+          }
+        ]
+      }
+    },
+    {
+      "cursor": 5,
+      "event_id": "event-5",
+      "event_type": "tool_batch_completed",
+      "run_id": "run-task-2",
+      "created_at_unix_ms": 5000,
+      "payload": {
+        "invocations": [
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "succeeded",
+            "arguments": {
+              "operation": "append",
+              "content": "  测试中  ",
+              "heading": "  测试  ",
+              "acceptance_checks": [
+                {
+                  "criterion_index": 1,
+                  "status": "not_applicable",
+                  "evidence": "没有部署目标"
+                },
+                {
+                  "criterion_index": 2,
+                  "status": "in_progress",
+                  "evidence": "正在收集日志"
+                }
+              ]
+            }
+          },
+          {
+            "tool_name": "task_run_process_record_process",
+            "status": "failed",
+            "arguments": {
+              "operation": "clear",
+              "content": null,
+              "heading": "  测试  ",
+              "acceptance_checks": [
+                {
+                  "criterion_index": 0,
+                  "status": "failed",
+                  "evidence": "not-for-ui"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

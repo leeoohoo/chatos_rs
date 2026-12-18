@@ -267,7 +267,9 @@ fn task_requirements_schema() -> Value {
 }
 
 fn task_acceptance_criteria_schema() -> Value {
-    let mut schema = task_contract_list_schema("Optional criteria for the worker to consider when assessing its deliverables.");
+    let mut schema = task_contract_list_schema(
+        "Optional criteria for the worker to consider when assessing its deliverables.",
+    );
     schema["minItems"] = json!(0);
     schema
 }
@@ -378,7 +380,6 @@ fn builtin_kind_selection_schema() -> Value {
         "description": "Select only capabilities required by the requested deliverable. For read-only version or deployment diagnosis, use CodeMaintainerRead for project files and project_git_snapshot/project_git_diff for local Git evidence. Select the browser Plugin for page and network observation when needed. Select TerminalController only if the Task requires a command with no suitable scoped tool. Terminal work with shared project write access takes a project write lock. Never add a capability because it might be useful for scratch work or generic persistence. In particular, select Notepad only when the user explicitly requests a Notepad record or identifies an existing note as input. AskUser is added automatically when required by policy; CodeMaintainerWrite implies CodeMaintainerRead; RequirementSurveyWrite implies RequirementSurveyRead."
     })
 }
-
 
 fn plugin_hints_schema() -> Value {
     json!({

@@ -11,11 +11,11 @@ enum MessageTaskStatusPresentation {
         if task.writeLockBlocker != nil {
             return localized("等待项目写锁", "Waiting for project lock")
         }
-        if task.presentationStatus == .dependencyBlocked,
-           task.dependencyBlockingPrerequisites.contains(where: {
-               $0.resultStatus?.trimmingCharacters(in: .whitespacesAndNewlines)
-                   .lowercased() == "blocked"
-           }) {
+        let blockedDelivery = task.hostPresentation.map { $0.status == "dependency_delivery_blocked" }
+            ?? task.dependencyBlockingPrerequisites.contains(where: {
+                $0.resultStatus?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "blocked"
+            })
+        if task.presentationStatus == .dependencyBlocked, blockedDelivery {
             return localized(
                 "前置任务交付阻塞 · 未启动",
                 "Prerequisite Delivery Blocked · Not Started"

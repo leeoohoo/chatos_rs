@@ -208,7 +208,8 @@ mod tests {
         transport::{health_check, request, terminate},
     };
     use chatos_local_agent_protocol::{
-        HostCommand, HostResult, ListConversationsCommand, LocalAgentResourcePressureLevel,
+        GetMessageTaskGraphCommand, HostCommand, HostResult, ListConversationsCommand,
+        LocalAgentResourcePressureLevel,
     };
 
     fn test_concurrency() -> HostConcurrencyConfiguration {
@@ -268,7 +269,9 @@ mod tests {
         .await
         .expect("spawn prepared Host");
 
-        health_check(&mut host).await.expect("Host health handshake");
+        health_check(&mut host)
+            .await
+            .expect("Host health handshake");
         apply_scheduler_pressure(&mut host, LocalAgentResourcePressureLevel::Serious)
             .await
             .expect("apply serious resource pressure");
@@ -385,7 +388,9 @@ mod tests {
         .await
         .expect("spawn prepared Host");
 
-        health_check(&mut host).await.expect("Host health handshake");
+        health_check(&mut host)
+            .await
+            .expect("Host health handshake");
         let result = request(
             &mut host,
             HostCommand::ListConversations(ListConversationsCommand {
@@ -402,6 +407,74 @@ mod tests {
             panic!("expected conversations result")
         };
         assert!(page.conversations.is_empty());
+
+        use chatos_local_agent_protocol::{
+            CreateConversationCommand, GetConversationHistoryCommand,
+            LocalConversationResourceBinding, LocalConversationResourceKind,
+        };
+        request(
+            &mut host,
+            HostCommand::CreateConversation(CreateConversationCommand {
+                conversation_id: "offline".into(),
+                owner_user_id: owner.into(),
+                title: "Offline preview".into(),
+                resource: Some(LocalConversationResourceBinding {
+                    kind: LocalConversationResourceKind::Contact,
+                    resource_id: "jiguli".into(),
+                }),
+            }),
+        )
+        .await
+        .map_err(|error| error.message)
+        .expect("create offline conversation");
+        let history = |account: &str, local_turn_ids| {
+            HostCommand::GetConversationHistory(GetConversationHistoryCommand {
+                owner_user_id: account.into(),
+                conversation_id: "offline".into(),
+                before_cursor: None,
+                limit: 10,
+                local_turn_ids,
+            })
+        };
+        let offline = request(&mut host, history(owner, None))
+            .await
+            .expect_err("Memory is offline");
+        assert!(!offline.fatal);
+        let local = request(&mut host, history(owner, Some(vec![])))
+            .await
+            .map_err(|error| error.message)
+            .expect("preview without Memory");
+        let HostResult::ConversationHistory { page } = local else {
+            panic!("expected local preview")
+        };
+        assert_eq!(page.conversation.owner_user_id, owner);
+        assert_eq!(page.pending_turn_ids, Some(vec![]));
+        assert!(page.next_before_cursor.is_none());
+        assert!(page.turns.is_empty());
+        let foreign = request(&mut host, history("another-owner", Some(vec![])))
+            .await
+            .expect_err("preview requires the active owner");
+        assert!(!foreign.fatal);
+
+        let preview = request(
+            &mut host,
+            HostCommand::GetMessageTaskGraph(GetMessageTaskGraphCommand {
+                summary_only: true,
+                owner_user_id: owner.into(),
+                source_conversation_id: "conversation".into(),
+                source_turn_id: "turn".into(),
+                source_user_message_id: Some("message".into()),
+            }),
+        )
+        .await
+        .map_err(|error| error.message)
+        .expect("request graph preview");
+        let HostResult::MessageTaskGraphSummary { summary } = preview else {
+            panic!("expected a compact preview")
+        };
+        assert_eq!(summary.owner_user_id, owner);
+        assert!(summary.preferred_task_id.is_none());
+        assert_eq!(summary.refresh_policy.empty_retry_limit, 3);
 
         let rejected = request(
             &mut host,

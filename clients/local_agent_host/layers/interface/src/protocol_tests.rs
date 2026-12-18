@@ -17,6 +17,28 @@ fn shared_fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn conversation_context_keeps_existing_wire_format_by_default() {
+    let legacy = serde_json::json!({
+        "type": "get_conversation_context",
+        "conversation_id": "c",
+        "owner_user_id": "user-1"
+    });
+    let command: HostCommand = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&command).unwrap(), legacy);
+    let HostCommand::GetConversationContext(mut context) = command else {
+        panic!("unexpected command");
+    };
+    assert!(!context.header_only);
+    context.header_only = true;
+    let header = serde_json::to_value(HostCommand::GetConversationContext(context)).unwrap();
+    assert_eq!(header["header_only"], true);
+    // This was the DTO used by earlier v53 Hosts for both read commands.
+    let old_reader: GetConversationCommand = serde_json::from_value(header).unwrap();
+    assert_eq!(old_reader.conversation_id, "c");
+    assert_eq!(old_reader.owner_user_id, "user-1");
+}
+
+#[test]
 fn shared_health_fixtures_match_protocol_v53() {
     let request: HostRequestEnvelope =
         serde_json::from_slice(&shared_fixture("health-request.json")).expect("health request");
@@ -98,6 +120,10 @@ fn shared_conversation_run_fixtures_preserve_cross_platform_links() {
     );
     assert_eq!(graph.nodes[0].task.active_run_id.as_deref(), Some("run-1"));
     assert_eq!(
+        graph.nodes[0].task.display_status.as_deref(),
+        Some("reviewing_followup")
+    );
+    assert_eq!(
         graph.nodes[0]
             .latest_run
             .as_ref()
@@ -120,6 +146,23 @@ fn shared_conversation_run_fixtures_preserve_cross_platform_links() {
         .all(|pair| pair[0].cursor > pair[1].cursor));
     assert!(events.iter().all(|event| event.run_id == "run-1"));
     assert_eq!(next_cursor, events.last().expect("oldest event").cursor);
+}
+
+#[test]
+fn graph_summary_is_opt_in_and_preserves_legacy_requests() {
+    let input = serde_json::json!({
+        "owner_user_id": "user-1", "source_conversation_id": "conversation-1",
+        "source_turn_id": "turn-1", "source_user_message_id": "message-user-1"
+    });
+    let command: GetMessageTaskGraphCommand = serde_json::from_value(input.clone()).unwrap();
+    assert!(!command.summary_only);
+    assert_eq!(serde_json::to_value(command).unwrap(), input);
+    let response: HostResponseEnvelope =
+        serde_json::from_slice(&shared_fixture("message-task-graph-summary-success.json")).unwrap();
+    let Some(HostResult::MessageTaskGraphSummary { summary }) = response.result else {
+        panic!("expected graph summary")
+    };
+    assert_eq!(summary.preferred_task_id.as_deref(), Some("task-4"));
 }
 
 #[test]

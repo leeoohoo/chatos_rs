@@ -30,7 +30,11 @@ fn result_gate_from_reports(
     let report = result
         .filter(|value| value.get("reported").and_then(Value::as_bool) == Some(true))
         .and_then(|value| {
-            if value.get("result_status").or_else(|| value.get("status")).is_some() {
+            if value
+                .get("result_status")
+                .or_else(|| value.get("status"))
+                .is_some()
+            {
                 Some(value)
             } else {
                 arguments

@@ -10,7 +10,8 @@ mod workflow;
 mod preview;
 mod story_image;
 mod story_video;
-use preview::*;
+#[cfg(test)]
+use preview::media_preview_response;
 mod cleanup;
 use cleanup::*;
 mod history_commands;

@@ -130,7 +130,10 @@ pub(super) async fn reconcile_conversation_after_run(
     .execute(&mut *connection)
     .await
     .db()?;
-    if matches!(run.status, LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::Failed) {
+    if matches!(
+        run.status,
+        LocalAgentRunStatus::Succeeded | LocalAgentRunStatus::Failed
+    ) {
         super::task_conversation_writeback::recover_failed_graphs_for_finished_turn(
             connection,
             &turn_id,

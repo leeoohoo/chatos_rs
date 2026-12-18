@@ -292,6 +292,8 @@ pub struct GetTaskGraphForTaskCommand {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GetMessageTaskGraphCommand {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_only: bool,
     pub owner_user_id: String,
     pub source_conversation_id: String,
     pub source_turn_id: String,
@@ -662,6 +664,12 @@ pub struct LocalTaskRecord {
     pub input: Value,
     pub max_iterations: u32,
     pub status: LocalTaskStatus,
+    /// Host presentation only. Scheduling and mutation checks always use status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_status: Option<String>,
+    /// The serving Host supports a scoped, read-only evidence query for this Task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_evidence_version: Option<u8>,
     pub active_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_run_id: Option<String>,
@@ -737,9 +745,20 @@ pub struct LocalTaskWriteLockBlocker {
     pub can_start_without_terminal: bool,
 }
 
+/// Display and manual actions for this graph snapshot only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalMessageTaskPresentation {
+    pub status: String,
+    pub can_retry: bool,
+    pub can_cancel: bool,
+    pub can_force_restart: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalMessageTaskGraphNode {
     pub task: LocalTaskRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<LocalMessageTaskPresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_lock_blocker: Option<LocalTaskWriteLockBlocker>,
     #[serde(default)]
@@ -758,6 +777,8 @@ pub struct LocalMessageTaskGraphEdge {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalMessageTaskGraph {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_policy: Option<crate::LocalTaskGraphRefreshPolicy>,
     pub root_task_ids: Vec<String>,
     pub nodes: Vec<LocalMessageTaskGraphNode>,
     pub edges: Vec<LocalMessageTaskGraphEdge>,

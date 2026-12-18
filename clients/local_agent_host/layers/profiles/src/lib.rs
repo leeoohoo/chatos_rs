@@ -9,7 +9,6 @@ mod planner;
 mod planner_support;
 mod planner_tools;
 
-pub use planner_support::task_plugin_choices;
 pub use ai_step::{
     reduce_ai_step_outcome, ChatosAiRuntimeStepExecutor, ConservativeToolSafetyPolicy,
     DurableAiProfile, ExecutedLocalAiStep, LocalAiStepExecutor, LocalAiStepPlanner,
@@ -17,6 +16,7 @@ pub use ai_step::{
 };
 pub use planner::{
     ControlPlaneLocalAiStepPlanner, LocalCapabilityResolver, LocalHookContextProvider,
-    LocalModelRuntimeResolver, ResolvedLocalCapabilities,
-    TransientLocalModelRuntime, MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
+    LocalModelRuntimeResolver, ResolvedLocalCapabilities, TransientLocalModelRuntime,
+    MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
 };
+pub use planner_support::task_plugin_choices;
