@@ -69,6 +69,18 @@ public actor ChatOSAPIClient {
 
     enum Service { case userService, memoryEngine, localConnector }
 
+    public func deviceHistory(owner: String, cursor: Data?) async throws -> Data {
+        guard DeviceMemoryMode.enabled else { throw ChatOSAPIError.invalidResponse }
+        let session = try currentAuthenticationSessionID()
+        var payload: [String: Any] = ["owner": owner]
+        if let cursor { payload["cursor"] = try JSONSerialization.jsonObject(with: cursor) }
+        let reply: JSONValue = try await request(
+            "/device-history", method: "POST", body: JSONSerialization.data(withJSONObject: payload),
+            service: .memoryEngine, expectedAuthenticationSessionID: session
+        )
+        return try JSONEncoder().encode(reply)
+    }
+
     /// Only the signed, ciphertext-only Host packet crosses the network.
     public func exchangeDeviceMemory(packet: String) async throws -> Data {
         guard DeviceMemoryMode.enabled, packet.utf8.count <= 14 * 1_024 * 1_024 else {

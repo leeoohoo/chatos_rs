@@ -12,6 +12,7 @@ import {
   type AiModelProviderDraft,
 } from "../domain/aiModelSettings";
 import type { AiModelSettingsPort } from "../ports/AiModelSettingsPort";
+import { HistoryArchive } from "./HistoryArchive";
 import { MemorySyncControls } from "./MemorySyncControls";
 import "./aiModelSettings.css";
 
@@ -94,6 +95,13 @@ export function AiModelSettingsView({ ownerUserId, port }: { ownerUserId: string
         <ModelCard icon="⇅" title={english ? "Encrypted memory sync" : "加密记忆同步"}
           subtitle={english ? "Optional. Model keys stay on this device." : "可选。同步对话正文、摘要和记忆修改，模型密钥留在本机。"}>
           <MemorySyncControls key={ownerUserId} port={port} owner={ownerUserId} english={english} />
+        </ModelCard>
+      )}
+
+      {device && !pending && port.deviceHistory && (
+        <ModelCard icon="▤" title={english ? "Local history archive" : "本机历史归档"}
+          subtitle={english ? "Read-only copy of eligible legacy messages. Excluded from summaries and sync." : "只读保存旧服务中符合条件的对话正文，不参与总结和同步。"}>
+          <HistoryArchive key={ownerUserId} port={port} owner={ownerUserId} english={english} />
         </ModelCard>
       )}
 

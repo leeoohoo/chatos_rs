@@ -28,12 +28,12 @@ pub fn build_public_router(state: Arc<AppState>) -> Router {
                 memory_auth::require_user_memory_auth,
             )))
             .merge(
-                crate::api::device_sync::routes(state.pool.clone()).route_layer(
-                    middleware::from_fn_with_state(
+                crate::api::device_sync::routes(state.pool.clone())
+                    .merge(crate::api::device_history::routes(state.pool.clone()))
+                    .route_layer(middleware::from_fn_with_state(
                         protected_state.clone(),
                         memory_auth::require_user_memory_auth,
-                    ),
-                ),
+                    )),
             )
             .merge(sdk::routes())
             .merge(core::public_routes())

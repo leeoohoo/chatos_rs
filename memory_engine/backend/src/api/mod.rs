@@ -9,6 +9,7 @@ use crate::state::AppState;
 
 mod admin_api;
 mod context_api;
+mod device_history;
 pub(crate) mod device_sync;
 mod erasure_api;
 mod health_api;

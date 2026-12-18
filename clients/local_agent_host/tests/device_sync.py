@@ -5,6 +5,7 @@
 loopback resources. The real API server uses a synthetic identity verifier."""
 import contextlib
 import http.server
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,9 +59,13 @@ def relay():
                 break
             time.sleep(.25)
         pg = subprocess.check_output(["docker", "port", container, "5432/tcp"], text=True).strip()
-        sql = (ROOT / "memory_engine/backend/migrations/postgres/0057_device_sync.sql").read_bytes()
-        subprocess.run(["docker", "exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"],
-                       input=sql, check=True, stdout=subprocess.DEVNULL)
+        database = f"postgresql://postgres:{password}@{pg}/postgres"
+        subprocess.run([BIN / "migrate"], check=True,
+                       env={**os.environ, "MEMORY_ENGINE_MIGRATION_DATABASE_URL": database})
+        subprocess.run(["cargo", "test", "--locked", "--offline", "--bin", "memory_engine",
+                        "api::device_history::tests", "--", "--ignored"], check=True,
+                       cwd=ROOT / "memory_engine/backend",
+                       env={**os.environ, "CHATOS_ARCHIVE_TEST_DATABASE": database})
         with VerifyServer() as auth, socket.socket() as sock:
             threading.Thread(target=auth.serve_forever, daemon=True).start()
             sock.bind(("127.0.0.1", 0))
@@ -138,7 +143,33 @@ def post(url, packet, expected=200, token=AUTH):
         assert error.code == expected, (error.code, expected)
 
 
+def legacy_history(a):
+    rows = [json.dumps(dict(id=str(i), thread="legacy", conversation="chat", project="__none__",
+                            role="user", text=f"private archive {i}", created_at="2026-12-18T12:00:00Z"))
+            for i in range(2)]
+    digest = hashlib.sha256(b"".join(hashlib.sha256(row.encode()).digest() for row in rows)).hexdigest()
+    page = dict(owner="alice", source="chatos", digest=digest, total=2, epoch=1)
+    def read():
+        return transfer(a, "history", query="archive", offset=0)["status"]
+    for iteration in range(2):
+        transfer(a, "import_history", page=dict(page, after=None, more=True, lines=rows[:1]))
+        assert read()["total"] == iteration * 2
+        for bad in [dict(owner="bob"), dict(after="skipped"), dict(lines=[rows[1].replace("private", "edited")])]:
+            try:
+                invalid = dict(page, after="0", more=False, lines=rows[1:])
+                invalid.update(bad)
+                transfer(a, "import_history", page=invalid)
+                raise AssertionError("corrupt or mismatched archive accepted")
+            except ValueError:
+                pass
+        transfer(a, "import_history", page=dict(page, after="0", more=False, lines=rows[1:]))
+        assert len(read()["entries"]) == 2 and read()["total"] == 2
+    print("PASS staged migration, atomic verification, local archive search, idempotent import")
+
+
 def exercise(url, a, b):
+    legacy_history(a)
+    post(url.replace("device-sync", "device-history"), "{}", 404)
     code = transfer(a, "generate")["code"]
 
     def send(client, kind, **kw):

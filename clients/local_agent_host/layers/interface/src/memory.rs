@@ -177,6 +177,8 @@ pub struct DeviceTransferCommand {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceTransferAction {
+    ImportHistory { page: serde_json::Value },
+    History { query: String, offset: u32 },
     Generate,
     Enroll { code: String },
     Exchange { credential: String },

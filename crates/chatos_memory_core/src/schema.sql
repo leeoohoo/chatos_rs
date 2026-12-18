@@ -98,3 +98,14 @@ CREATE VIEW IF NOT EXISTS mem_muted AS
     SELECT f.ns,f.scope,i.unit,f.summary_id,f.fact_id
     FROM mem_facts f JOIN mem_inputs i USING(ns,scope,summary_id) JOIN mem_overrides e USING(ns,fact_id)
     WHERE e.field='forget' OR (e.field='value' AND json_extract(e.payload,'$.action.kind')='correct');
+
+-- Imported legacy data has no path to the job queue, model context or sync outbox.
+CREATE TABLE IF NOT EXISTS mem_archive(
+    ns TEXT NOT NULL, staged INTEGER NOT NULL, id TEXT NOT NULL, at_us INTEGER NOT NULL,
+    payload TEXT NOT NULL, checksum BLOB NOT NULL, PRIMARY KEY(ns,staged,id)
+);
+CREATE INDEX IF NOT EXISTS mem_archive_time ON mem_archive(ns,staged,at_us DESC,id DESC);
+CREATE TABLE IF NOT EXISTS mem_archive_progress(
+    ns TEXT PRIMARY KEY, digest TEXT NOT NULL, total INTEGER NOT NULL, epoch INTEGER NOT NULL,
+    last_id TEXT NOT NULL, received INTEGER NOT NULL
+);

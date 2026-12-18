@@ -527,6 +527,25 @@ impl AuthenticationApiClient {
         })
     }
 
+    pub(super) async fn history_page(
+        &self,
+        token: &str,
+        owner: &str,
+        cursor: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let fail = "无法读取旧历史。请确认旧版服务仍可用，然后重试。";
+        let url = self
+            .gateway_url
+            .join("api/memory/device-history")
+            .map_err(|_| fail)?;
+        let body = serde_json::json!({"owner":owner,"cursor":cursor});
+        let reply = self
+            .send(url, "POST", Some(&body), Some(token))
+            .await
+            .map_err(|_| fail)?;
+        Ok(reply.value)
+    }
+
     pub(super) async fn exchange_device_packet(
         &self,
         token: &str,

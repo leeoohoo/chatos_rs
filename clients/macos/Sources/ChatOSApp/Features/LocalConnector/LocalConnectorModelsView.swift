@@ -16,6 +16,7 @@ struct LocalConnectorModelsView: View {
             actionBar
             if DeviceMemoryMode.enabled, let owner = model.authenticatedUserID {
                 DeviceSyncView(sync: model.memorySync).id(owner)
+                DeviceHistoryView(owner: owner).id(owner)
             }
             if let catalog = viewModel.modelCatalog {
                 LocalConnectorModelDefaultsSection(

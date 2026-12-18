@@ -14,7 +14,13 @@ export interface MemorySyncState {
   status?: { device: string; devices: string[]; uploaded: number; downloaded: number; more: boolean };
 }
 
+export interface DeviceHistory {
+  total: number;
+  entries: { id: string; conversation: string; role: string; text: string; created_at: string }[];
+  more: boolean;
+}
 export interface AiModelSettingsPort {
+  deviceHistory?(owner: string, migrate: boolean, query: string, offset: number): Promise<DeviceHistory>;
   syncMemory?(owner: string, action: MemorySyncAction): Promise<MemorySyncState>;
   setDeviceMemoryNextLaunch?(active: boolean): Promise<void>;
   reloadDeviceHost?(ownerUserId: string): Promise<void>;

@@ -28,6 +28,21 @@ describe("AiModelSettingsView", () => {
     }));
   });
 
+  it("keeps local archive searches separate from confirmed legacy imports", async () => {
+    const port = aiModelSettingsPort({
+      load: async () => ({ ...aiModelSettingsSnapshot(), deviceMemory: true }),
+      deviceHistory: vi.fn(async () => ({ total: 0, entries: [], more: false })),
+    });
+    render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);
+    fireEvent.click(await screen.findByRole("button", { name: "搜索归档" }));
+    await screen.findByText("暂无匹配记录");
+    expect(port.deviceHistory).toHaveBeenCalledWith("owner-1", false, "", 0);
+    fireEvent.click(screen.getByText("导入旧历史"));
+    expect(port.deviceHistory).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("确认导入"));
+    await waitFor(() => expect(port.deviceHistory).toHaveBeenLastCalledWith("owner-1", true, "", 0));
+  });
+
   it("requires explicit consent after generating a recovery code", async () => {
     const port = aiModelSettingsPort({
       load: async () => ({ ...aiModelSettingsSnapshot(), deviceMemory: true }),

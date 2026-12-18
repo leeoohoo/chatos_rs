@@ -27,6 +27,15 @@ impl LocalAgentHostCoordinator {
         let mut result = ResultBody::default();
         let mut session = self.transfer.lock().await;
         match &cmd.action {
+            Action::ImportHistory { page } => {
+                let cursor = db
+                    .migrate_history(serde_json::from_value(page.clone())?)
+                    .await?;
+                result.status = Some(serde_json::json!({"cursor":cursor}));
+            }
+            Action::History { query, offset } => {
+                result.status = Some(db.archive(query, *offset).await?);
+            }
             Action::Generate => result.code = Some(recovery_code()?),
             Action::Apply { response } => {
                 let reply: memory_engine_sdk::replication::Response =

@@ -590,6 +590,7 @@ fn build_app() -> Result<tauri::App, String> {
             update_general_settings,
             host_lifecycle::reload_device_model_host,
             authentication::device::set_device_memory_next_launch,
+            authentication::replication::device_history,
             authentication::replication::device_memory_sync,
             load_ai_model_settings,
             create_ai_model_provider,
