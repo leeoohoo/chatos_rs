@@ -66,6 +66,11 @@ def relay():
                         "api::device_history::tests", "--", "--ignored"], check=True,
                        cwd=ROOT / "memory_engine/backend",
                        env={**os.environ, "CHATOS_ARCHIVE_TEST_DATABASE": database})
+        if os.environ.get("CHATOS_REQUIRE_MEMORY_POSTGRES_TESTS") == "1":
+            subprocess.run(["cargo", "test", "--locked", "--offline", "--bin", "memory_engine",
+                            "--quiet", "--", "--test-threads=1"], check=True,
+                           cwd=ROOT / "memory_engine/backend",
+                           env={**os.environ, "MEMORY_ENGINE_DATABASE_URL": database})
         with VerifyServer() as auth, socket.socket() as sock:
             threading.Thread(target=auth.serve_forever, daemon=True).start()
             sock.bind(("127.0.0.1", 0))

@@ -520,3 +520,78 @@ async fn dream_scopes_edits_and_encrypted_forget_converge_even_before_sources() 
         );
     }
 }
+
+#[tokio::test]
+async fn dream_merges_equivalents_and_withholds_unresolved_conflicts() {
+    use memory_engine_sdk::{MemoryReviewAction as Action, MemoryReviewScope as Layer};
+    let db = device().await;
+    let policy = ComposeContextPolicy {
+        max_agent_memory_tokens: 256,
+        ..policy()
+    };
+    for (i, value) in ["green", "green", "red", "blue"].iter().enumerate() {
+        let mut records = turn(i as u32);
+        if i == 3 {
+            for r in &mut records {
+                r.created_at = "2026-12-19T11:00:00Z".into();
+            }
+        }
+        db.import(&scope(), &records).await.unwrap();
+        db.request_summary(&scope()).await.unwrap();
+        let job = db.claim(4096).await.unwrap().unwrap();
+        db.finish(
+            job,
+            Some(
+                json!({"summary":value,"facts":[{"scope":"agent","key":"Color","value":value}]})
+                    .to_string(),
+            ),
+        )
+        .await
+        .unwrap();
+        let facts = db.review(&scope(), Layer::Agent).await.unwrap();
+        assert_eq!(facts.len(), 1);
+        let current = &facts[0];
+        let ctx = db.compose(&scope(), None, "r", &policy).await.unwrap();
+        match i {
+            1 => {
+                assert_eq!(current.equivalent_to.len(), 1);
+                assert_eq!(ctx.blocks.len(), 2);
+            }
+            2 => {
+                assert!(!current.conflicts_with.is_empty());
+                assert!(ctx.blocks.is_empty());
+                db.change(
+                    &scope(),
+                    Layer::Agent,
+                    &current.fact_id,
+                    &uuid::Uuid::new_v4().to_string(),
+                    current.revision,
+                    Action::Correct {
+                        replacement: "black".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            3 => {
+                assert_eq!(current.value, "black");
+                assert_eq!(ctx.blocks.len(), 1);
+                assert_eq!(ctx.blocks[0].text, "color: black");
+                db.change(
+                    &scope(),
+                    Layer::Agent,
+                    &current.fact_id,
+                    &uuid::Uuid::new_v4().to_string(),
+                    current.revision,
+                    Action::ClearCorrection,
+                )
+                .await
+                .unwrap();
+                let ctx = db.compose(&scope(), None, "r", &policy).await.unwrap();
+                assert!(ctx.blocks.iter().all(|b| b.text.contains("blue")));
+                assert_eq!(ctx.blocks.len(), 2);
+            }
+            _ => {}
+        }
+    }
+}

@@ -25,7 +25,9 @@ async fn provider(server: TcpListener) {
         ("GET /v1/models ", json!({"data":[{"id":"chat-test"}]})),
         (
             "POST /v1/chat/completions ",
-            json!({"id":"completed","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"device summary"}}]}),
+            json!({"id":"completed","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({
+                "summary":"device summary","facts":[{"scope":"agent","key":"theme","value":"light"}]
+            }).to_string()}}]}),
         ),
     ] {
         let (mut socket, _) = server.accept().await.unwrap();
@@ -53,6 +55,31 @@ async fn provider(server: TcpListener) {
         let body = response.to_string();
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
     }
+}
+
+async fn device_command(
+    host: &mut tokio::process::Child,
+    operation: serde_json::Value,
+) -> serde_json::Value {
+    let bytes = serde_json::to_vec(&json!({
+        "command_id":uuid::Uuid::new_v4().to_string(),
+        "protocol_version":chatos_local_agent_protocol::LOCAL_AGENT_PROTOCOL_VERSION,
+        "command":{"type":"device_agent_memory","tenant_id":"account","source_id":"chatos",
+            "thread_id":"client-agent:agent:a","subject_id":"agent:a","operation":operation}
+    }))
+    .unwrap();
+    let input = host.stdin.as_mut().unwrap();
+    input.write_u32(bytes.len() as u32).await.unwrap();
+    input.write_all(&bytes).await.unwrap();
+    input.flush().await.unwrap();
+    let output = host.stdout.as_mut().unwrap();
+    let length = output.read_u32().await.unwrap();
+    assert!(length < 65536);
+    let mut response = vec![0; length as usize];
+    output.read_exact(&mut response).await.unwrap();
+    let mut response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["ok"], true);
+    response["result"]["context"].take()
 }
 
 #[tokio::test]
@@ -92,7 +119,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("agent.sqlite");
     let scope = Scope {
-        thread: "thread".into(),
+        thread: "client-agent:agent:a".into(),
         agent: "a".into(),
         project: "__none__".into(),
     };
@@ -128,7 +155,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         let db = store.device_memory("account", "chatos").await.unwrap();
         let records = ["user", "assistant"].map(|role| {
             serde_json::from_value(json!({
-                "id":role,"thread_id":"thread","source_id":"chatos","tenant_id":"account",
+                "id":role,"thread_id":scope.thread,"source_id":"chatos","tenant_id":"account",
                 "role":role,"record_type":"message","content":format!("test-turn {role}"),
                 "metadata":{"agent_id":"a","conversation_id":"chat","conversation_turn_id":"turn"},
                 "created_at":"2026-12-18T00:00:00Z"
@@ -163,7 +190,33 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         .await
         .unwrap()
         .unwrap();
-    sleep(Duration::from_millis(500)).await;
+    timeout(Duration::from_secs(8), async {
+        let fact = loop {
+            let values = device_command(&mut host, json!({"kind":"review","scope":"agent"})).await;
+            if !values[0].is_null() {
+                break values[0].clone();
+            }
+            sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(fact["value"], "light");
+        let id = uuid::Uuid::new_v4().to_string();
+        let receipt = device_command(
+            &mut host,
+            json!({"kind":"change","scope":"agent",
+            "fact_id":fact["fact_id"],"expected_revision":fact["revision"],"operation_id":id,
+            "action":{"kind":"pin"}}),
+        )
+        .await;
+        assert_eq!(receipt["operation_id"], id);
+        let ctx = device_command(
+            &mut host,
+            json!({"kind":"compose","revision":"device-v1","budget":512,"current_turn_id":"new"}),
+        )
+        .await;
+        assert_eq!(ctx["blocks"][0]["selection_reason"], "pinned");
+    })
+    .await
+    .unwrap();
     drop(host.stdin.take());
     let status = timeout(Duration::from_secs(10), host.wait())
         .await
