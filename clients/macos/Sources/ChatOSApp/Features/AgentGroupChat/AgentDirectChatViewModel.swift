@@ -65,8 +65,8 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var schedulerIssue: AgentSchedulerIssue?
     @Published private(set) var scrollToLatestRequest = 0
 
-    private let ownerUserID: String
-    private let conversationID: String
+    let ownerUserID: String
+    let conversationID: String
     private let service: NativeAgentGroupChatService
     private let scheduler: LocalAgentGroupChatScheduler
     private let builderService: LocalAgentBuilderService
@@ -465,6 +465,27 @@ final class AgentDirectChatViewModel: ObservableObject {
             .filter { ids.contains($0.id) }
         guard projects.count == ids.count else { throw ProjectRegistryError.notFound }
         return projects.map { .init(id: $0.id, name: $0.draft.name) }
+    }
+
+    /// Voice and the composer share room authority, never draft or attachment state.
+    func sendVoice(_ text: String, utterance: UUID, projects: Set<String>, agent: String) async throws -> String {
+        let store = try await resolveStore()
+        let selection = try await selectedProjectsForSend(projects)
+        try Task.checkCancellation()
+        guard isHumanDirect, conversation?.defaultAgentID == agent, projects == selectedProjectIDs else {
+            throw VoiceError.changedProject
+        }
+        let result = try await store.postMessageIdempotently(
+            ownerUserID: ownerUserID, roomID: conversationID,
+            draft: .init(
+                senderKind: .human, senderID: ownerUserID, content: text,
+                causationID: "voice-" + utterance.uuidString, selectedProjects: selection
+            )
+        )
+        if !result.deliveries.isEmpty { startScheduler() }
+        await load()
+        scrollToLatestRequest &+= 1
+        return result.message.id
     }
 
     func sendMessage() async {

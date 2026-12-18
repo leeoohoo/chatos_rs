@@ -204,6 +204,9 @@ def finish(repository, app, captured, commands, symbols):
                      "Contents/MacOS/ChatOSMediaWorker",
                      "Contents/MacOS/ChatOSCodeReadWorker",
                      "Contents/MacOS/ChatOSAgentWorker",
+                     "Contents/MacOS/chatos_voice_worker",
+                     "Contents/Frameworks/libonnxruntime.1.24.4.dylib",
+                     "Contents/Frameworks/libsherpa-onnx-c-api.dylib",
                      "Contents/Resources/Tools/darwin-arm64/ps", "Contents/Resources/Tools/darwin-arm64/rg"):
         path = app / relative
         if not path.is_file() or path.is_symlink():

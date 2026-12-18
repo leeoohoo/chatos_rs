@@ -162,6 +162,8 @@ if [[ ! -x "$AGENT_WORKER" ]]; then
   exit 1
 fi
 
+record_command "$SCRIPT_DIR/build-voice-worker.sh"
+"$SCRIPT_DIR/build-voice-worker.sh"
 CARGO_PROFILE_ARGUMENTS=()
 RUST_PROFILE=debug
 if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
@@ -180,13 +182,14 @@ if [[ "$CARGO_TARGET_ROOT" != /* ]]; then
   CARGO_TARGET_ROOT="$REPOSITORY_DIR/$CARGO_TARGET_ROOT"
 fi
 LOCAL_AGENT_HOST="$CARGO_TARGET_ROOT/$RUST_PROFILE/chatos_local_agent_host"
+VOICE_BIN="$CARGO_TARGET_ROOT/voice/release"
 if [[ ! -x "$LOCAL_AGENT_HOST" ]]; then
   echo "Local Agent Host executable not found at $LOCAL_AGENT_HOST" >&2
   exit 1
 fi
 
 if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
-  for SYMBOL_BINARY in "$EXECUTABLE" "$LOCAL_AGENT_HOST" "$PLUGIN_PROCESS_LIST" "$MEDIA_WORKER" "$CODE_READ_WORKER" "$AGENT_WORKER"; do
+  for SYMBOL_BINARY in "$EXECUTABLE" "$LOCAL_AGENT_HOST" "$PLUGIN_PROCESS_LIST" "$MEDIA_WORKER" "$CODE_READ_WORKER" "$AGENT_WORKER" "$VOICE_BIN/chatos_voice_worker"; do
     SYMBOL_PATH="$EVIDENCE_DIR/${SYMBOL_BINARY:t}.dSYM"
     record_command dsymutil "$SYMBOL_BINARY" -o "$SYMBOL_PATH"
     dsymutil "$SYMBOL_BINARY" -o "$SYMBOL_PATH"
@@ -213,6 +216,15 @@ cp "$LOCAL_AGENT_HOST" "$MACOS_DIR/chatos_local_agent_host"
 cp "$MEDIA_WORKER" "$MACOS_DIR/ChatOSMediaWorker"
 cp "$CODE_READ_WORKER" "$MACOS_DIR/ChatOSCodeReadWorker"
 cp "$AGENT_WORKER" "$MACOS_DIR/ChatOSAgentWorker"
+VOICE_LIBS=(libonnxruntime.1.24.4.dylib libsherpa-onnx-c-api.dylib)
+mkdir -p "$CONTENTS_DIR/Frameworks"
+for lib in "${VOICE_LIBS[@]}"; do
+  cp "$VOICE_BIN/$lib" "$CONTENTS_DIR/Frameworks/$lib"
+  chmod 755 "$CONTENTS_DIR/Frameworks/$lib"
+done
+cp "$VOICE_BIN/chatos_voice_worker" "$MACOS_DIR/chatos_voice_worker"
+cp "$REPOSITORY_DIR/clients/voice_worker/models.json" "$RESOURCES_DIR/VoiceModels.json"
+cp -R "$REPOSITORY_DIR/clients/voice_worker/notices" "$RESOURCES_DIR/ThirdPartyNotices/Voice"
 copy_swift_resource_bundle() {
   local bundle_name=$1
   local source_bundle="$BIN_DIR/$bundle_name"
@@ -245,6 +257,7 @@ cp "$PROJECT_DIR/Support/ThirdParty/ripgrep/UNLICENSE" "$RIPGREP_NOTICE_DIR/UNLI
 cp "$PROJECT_DIR/Support/ThirdParty/SwiftTerm/LICENSE" "$SWIFTTERM_NOTICE_DIR/LICENSE"
 cp "$PROJECT_DIR/Support/Pets/fengtuan/pet.json" "$PET_DIR/pet.json"
 cp "$PROJECT_DIR/Support/Pets/fengtuan/spritesheet.webp" "$PET_DIR/spritesheet.webp"
+cp "$PROJECT_DIR/Support/Localization/en.lproj/InfoPlist.strings" "$EN_LOCALIZATION_DIR/InfoPlist.strings"
 cp "$PROJECT_DIR/Support/Localization/en.lproj/Localizable.strings" "$EN_LOCALIZATION_DIR/Localizable.strings"
 cp "$PROJECT_DIR/Support/Localization/zh-Hans.lproj/Localizable.strings" "$ZH_HANS_LOCALIZATION_DIR/Localizable.strings"
 chmod 755 "$TOOLS_DIR/rg"
@@ -269,7 +282,11 @@ if [[ -n "$SIGNING_IDENTITY" ]]; then
   codesign "${CODESIGN_ARGUMENTS[@]}" "$MACOS_DIR/ChatOSMediaWorker"
   codesign "${CODESIGN_ARGUMENTS[@]}" "$MACOS_DIR/ChatOSCodeReadWorker"
   codesign "${CODESIGN_ARGUMENTS[@]}" "$MACOS_DIR/ChatOSAgentWorker"
-  codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_DIR"
+  for lib in "${VOICE_LIBS[@]}"; do
+    codesign "${CODESIGN_ARGUMENTS[@]}" "$CONTENTS_DIR/Frameworks/$lib"
+  done
+  codesign "${CODESIGN_ARGUMENTS[@]}" "$MACOS_DIR/chatos_voice_worker"
+  codesign "${CODESIGN_ARGUMENTS[@]}" --entitlements "$PROJECT_DIR/Support/Voice.entitlements" "$APP_DIR"
 else
   # Keep a stable designated requirement across local debug rebuilds. A plain
   # ad-hoc signature falls back to its changing cdhash and makes Keychain treat
@@ -280,9 +297,14 @@ else
   codesign --force --sign - "$MACOS_DIR/ChatOSMediaWorker"
   codesign --force --sign - "$MACOS_DIR/ChatOSCodeReadWorker"
   codesign --force --sign - "$MACOS_DIR/ChatOSAgentWorker"
+  for lib in "${VOICE_LIBS[@]}"; do
+    codesign --force --sign - "$CONTENTS_DIR/Frameworks/$lib"
+  done
+  codesign --force --sign - "$MACOS_DIR/chatos_voice_worker"
   codesign \
     --force \
     --sign - \
+    --entitlements "$PROJECT_DIR/Support/Voice.entitlements" \
     --requirements '=designated => identifier "com.chatos.swift-client"' \
     "$APP_DIR"
 fi

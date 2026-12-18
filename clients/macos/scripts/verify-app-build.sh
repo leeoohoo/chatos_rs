@@ -27,6 +27,18 @@ LOCAL_AGENT_HOST="$APP_PATH/Contents/MacOS/chatos_local_agent_host"
 MEDIA_WORKER="$APP_PATH/Contents/MacOS/ChatOSMediaWorker"
 CODE_READ_WORKER="$APP_PATH/Contents/MacOS/ChatOSCodeReadWorker"
 AGENT_WORKER="$APP_PATH/Contents/MacOS/ChatOSAgentWorker"
+VOICE_WORKER="$APP_PATH/Contents/MacOS/chatos_voice_worker"
+plutil -extract NSMicrophoneUsageDescription raw "$INFO_PLIST" >/dev/null
+codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null | /usr/bin/arch -arm64 /usr/bin/python3 -B -c '
+import plistlib, sys
+if plistlib.loads(sys.stdin.buffer.read()).get("com.apple.security.device.audio-input") is not True:
+    raise SystemExit("Missing audio-input entitlement")
+'
+[[ -x "$VOICE_WORKER" && -s "$APP_PATH/Contents/Resources/VoiceModels.json" ]] || exit 1
+for component in "$VOICE_WORKER" "$APP_PATH/Contents/Frameworks/libonnxruntime.1.24.4.dylib" "$APP_PATH/Contents/Frameworks/libsherpa-onnx-c-api.dylib"; do
+  codesign --verify --strict "$component"
+  lipo -verify_arch arm64 "$component"
+done
 PLUGIN_PROCESS_LIST="$APP_PATH/Contents/Resources/Tools/darwin-arm64/ps"
 APP_ICON="$APP_PATH/Contents/Resources/ChatOS.icns"
 if [[ ! -f "$INFO_PLIST" || ! -x "$EXECUTABLE" || ! -x "$LOCAL_AGENT_HOST" || ! -x "$MEDIA_WORKER" || ! -x "$CODE_READ_WORKER" || ! -x "$AGENT_WORKER" || ! -x "$PLUGIN_PROCESS_LIST" || ! -f "$APP_ICON" ]]; then
@@ -135,6 +147,10 @@ if [[ "$RUN_LAUNCH_SMOKE" == "1" ]]; then
   trap cleanup_smoke EXIT INT TERM
 
   "$LOCAL_AGENT_HOST" --help >"$SMOKE_ROOT/local-agent-host.log" 2>&1
+  if "$VOICE_WORKER" >"$SMOKE_ROOT/voice-worker.log" 2>&1; then
+    echo "Voice worker accepted a launch without a parent PID" >&2
+    exit 1
+  fi
   if "$MEDIA_WORKER" >"$SMOKE_ROOT/media-worker.log" 2>&1; then
     echo "Media Worker accepted a launch without its inherited parent capability" >&2
     exit 1

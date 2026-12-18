@@ -1,0 +1,215 @@
+import AVFoundation
+import Foundation
+
+/// Conversion state is private to one input tap. No file I/O, authorization,
+/// resampling work on the main actor, or synchronous IPC from the tap.
+private final class MicrophoneTap: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let deliver: @MainActor @Sendable (Data, Float) -> Void
+    private let failed: @MainActor @Sendable () -> Void
+    private let slots = DispatchSemaphore(value: 12)
+    private let queue = DispatchQueue(label: "ChatOS.Voice.Capture", qos: .userInitiated)
+
+    init(format: AVAudioFormat, rate: Double,
+         deliver: @escaping @MainActor @Sendable (Data, Float) -> Void,
+         failed: @escaping @MainActor @Sendable () -> Void) throws {
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let target = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let converter = AVAudioConverter(from: format, to: target) else { throw VoiceError.noInput }
+        self.converter = converter
+        self.deliver = deliver
+        self.failed = failed
+    }
+
+    private struct Owned: @unchecked Sendable { let buffer: AVAudioPCMBuffer }
+
+    func receive(_ input: AVAudioPCMBuffer) {
+        guard input.frameLength > 0 else { return }
+        guard let channels = input.floatChannelData,
+              let copy = AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: input.frameLength),
+              let dest = copy.floatChannelData,
+              slots.wait(timeout: .now()) == .success else {
+            DispatchQueue.main.async { self.failed() }
+            return
+        }
+        copy.frameLength = input.frameLength
+        for channel in 0..<Int(input.format.channelCount) {
+            dest[channel].update(from: channels[channel], count: Int(input.frameLength))
+        }
+        let owned = Owned(buffer: copy)
+        queue.async {
+            do {
+                let samples = try Self.convert(owned.buffer, with: self.converter)
+                let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+                let bytes = samples.withUnsafeBytes { Data($0) }
+                DispatchQueue.main.async {
+                    self.slots.signal()
+                    self.deliver(bytes, peak)
+                }
+            } catch {
+                self.slots.signal()
+                DispatchQueue.main.async { self.failed() }
+            }
+        }
+    }
+
+    private final class Input: @unchecked Sendable {
+        var buffer: AVAudioPCMBuffer?
+        init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+    }
+
+    static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter) throws -> [Float] {
+        let format = converter.outputFormat
+        let size = Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(ceil(size)) + 128) else {
+            throw VoiceError.invalidAudio
+        }
+        let input = Input(buffer)
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, status in
+            guard let next = input.buffer else { status.pointee = .noDataNow; return nil }
+            input.buffer = nil
+            status.pointee = .haveData
+            return next
+        }
+        guard error == nil, status != .error, let samples = out.floatChannelData else { throw VoiceError.invalidAudio }
+        return Array(UnsafeBufferPointer(start: samples[0], count: Int(out.frameLength)))
+    }
+}
+
+/// Render system speech through the same player as cloned speech so the
+/// voice-processing unit has a playback reference for echo cancellation.
+final class SystemSpeechRenderer: @unchecked Sendable {
+    private var converter: AVAudioConverter?
+    private let lock = NSLock()
+    private let deliver: @MainActor @Sendable (Data?) -> Void
+
+    init(deliver: @escaping @MainActor @Sendable (Data?) -> Void) {
+        self.deliver = deliver
+    }
+
+    func receive(_ buffer: AVAudioBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+            DispatchQueue.main.async { self.deliver(nil) }
+            return
+        }
+        if converter == nil, let dst = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1) {
+            converter = AVAudioConverter(from: pcm.format, to: dst)
+        }
+        guard let converter, let samples = try? MicrophoneTap.convert(pcm, with: converter) else {
+            DispatchQueue.main.async { self.deliver(nil) }
+            return
+        }
+        let bytes = samples.withUnsafeBytes { Data($0) }
+        DispatchQueue.main.async { self.deliver(bytes) }
+    }
+}
+
+@MainActor
+final class VoiceAudio {
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let speech = AVSpeechSynthesizer()
+    private var generation = UUID()
+    private(set) var echoCancellation = false
+    private var tapped = false
+    private var changeObserver: NSObjectProtocol?
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+
+    nonisolated static func reference(at url: URL) throws -> Data {
+        let attributes = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard attributes.isRegularFile == true, (attributes.fileSize ?? Int.max) <= 24 * 1024 * 1024 else {
+            throw VoiceError.invalidAudio
+        }
+        let file = try AVAudioFile(forReading: url)
+        let src = file.processingFormat
+        guard (8_000...192_000).contains(src.sampleRate), (1...2).contains(src.channelCount),
+              (3...15).contains(Double(file.length) / src.sampleRate),
+              let pcm = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(file.length)),
+              let dst = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1),
+              let converter = AVAudioConverter(from: src, to: dst) else { throw VoiceError.invalidAudio }
+        try file.read(into: pcm)
+        let samples = try MicrophoneTap.convert(pcm, with: converter)
+        return samples.withUnsafeBytes { Data($0) }
+    }
+
+    func start(captureRate: Double?, samples: @escaping @MainActor @Sendable (Data, Float) -> Void,
+               failed: @escaping @MainActor @Sendable () -> Void) throws {
+        engine.attach(player)
+        if let captureRate {
+            let node = engine.inputNode
+            if captureRate == 16_000 {
+                try? node.setVoiceProcessingEnabled(true)
+                echoCancellation = node.isVoiceProcessingEnabled
+            }
+            let src = node.outputFormat(forBus: 0)
+            guard !src.isInterleaved, src.commonFormat == .pcmFormatFloat32 else { throw VoiceError.noInput }
+            let tap = try MicrophoneTap(format: src, rate: captureRate, deliver: samples, failed: failed)
+            node.installTap(onBus: 0, bufferSize: 1024, format: src, block: Self.callback(tap))
+            tapped = true
+        }
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        try engine.start()
+        changeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { _ in Task { @MainActor in failed() } }
+    }
+
+    nonisolated private static func callback(_ tap: MicrophoneTap) -> AVAudioNodeTapBlock {
+        { input, _ in tap.receive(input) }
+    }
+
+    func play(_ data: Data, finished: (@MainActor @Sendable () -> Void)? = nil) {
+        guard engine.isRunning, data.count > 0, data.count.isMultiple(of: 4),
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 4)),
+              let samples = pcm.floatChannelData else { return }
+        pcm.frameLength = pcm.frameCapacity
+        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples[0], count: data.count))
+        player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack,
+                              completionHandler: finished.map(Self.completion))
+        if !player.isPlaying { player.play() }
+    }
+
+    nonisolated private static func completion(
+        _ finished: @escaping @MainActor @Sendable () -> Void
+    ) -> @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void {
+        { _ in DispatchQueue.main.async { finished() } }
+    }
+
+    func speakSystem(_ text: String, finished: @escaping @MainActor @Sendable () -> Void) {
+        let token = UUID()
+        generation = token
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        let renderer = SystemSpeechRenderer { [weak self] bytes in
+            guard let self, self.generation == token else { return }
+            if let bytes {
+                self.play(bytes)
+            } else {
+                self.generation = UUID()
+                self.play(Data(count: 128), finished: finished)
+            }
+        }
+        speech.write(utterance, toBufferCallback: renderer.receive)
+    }
+
+    func stopPlaying() {
+        generation = UUID()
+        speech.stopSpeaking(at: .immediate)
+        player.stop()
+    }
+
+    func close() {
+        if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
+        changeObserver = nil
+        if tapped {
+            engine.inputNode.removeTap(onBus: 0)
+            tapped = false
+        }
+        stopPlaying()
+        engine.stop()
+    }
+}

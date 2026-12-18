@@ -107,6 +107,9 @@ SIGNED_EXECUTABLES=(
   "$APP_PATH/Contents/MacOS/ChatOSMediaWorker"
   "$APP_PATH/Contents/MacOS/ChatOSCodeReadWorker"
   "$APP_PATH/Contents/MacOS/ChatOSAgentWorker"
+  "$APP_PATH/Contents/MacOS/chatos_voice_worker"
+  "$APP_PATH/Contents/Frameworks/libonnxruntime.1.24.4.dylib"
+  "$APP_PATH/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
   "$APP_PATH/Contents/Resources/Tools/darwin-arm64/rg"
   "$APP_PATH/Contents/Resources/Tools/darwin-arm64/ps"
 )

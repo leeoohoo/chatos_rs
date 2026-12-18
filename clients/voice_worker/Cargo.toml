@@ -1,0 +1,20 @@
+[package]
+name = "chatos_voice_worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep native inference libraries out of the server and Local Agent Host.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+libc = "0.2"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sentencepiece-rs = "=0.2.2"
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+sha2 = "0.10"

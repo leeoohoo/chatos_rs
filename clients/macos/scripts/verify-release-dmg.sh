@@ -86,6 +86,9 @@ SIGNED_EXECUTABLES=(
   "$MEDIA_WORKER"
   "$CODE_READ_WORKER"
   "$AGENT_WORKER"
+  "$INSTALLED_APP/Contents/MacOS/chatos_voice_worker"
+  "$INSTALLED_APP/Contents/Frameworks/libonnxruntime.1.24.4.dylib"
+  "$INSTALLED_APP/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
   "$INSTALLED_APP/Contents/Resources/Tools/darwin-arm64/rg"
   "$INSTALLED_APP/Contents/Resources/Tools/darwin-arm64/ps"
 )
