@@ -79,7 +79,6 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         for service in (
             "user-service",
             "plugin-management",
-            "memory-engine",
             "config-center",
         ):
             self.assertIn(f"/api/admin/{service}/*", config)
@@ -90,6 +89,10 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertIn("admin/(?:user-service|plugin-management", config)
         self.assertIn("(?:user|plugin|plugins|memory|local)", config)
         self.assertNotIn("(?:chatos|user|plugin|plugins|memory|local)", config)
+        self.assertNotIn("/api/admin/memory-engine/", config)
+        self.assertNotIn("uri: /api/memory/*", config)
+        self.assertIn("uri: /api/memory/device-sync", config)
+        self.assertIn("uri: /api/memory-engine/v1/device-sync", config)
         self.assertNotIn("/api/admin/task-runner", config)
         self.assertNotIn("/api/task/*", config)
         self.assertNotIn("id: mcp-protocol-api", config)
@@ -245,21 +248,18 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertLess(helper_call, fast_start)
         self.assertIn("PostgreSQL is $health before production import verification", deploy)
 
-    def test_selected_memory_deploy_restores_worker_before_success(self) -> None:
+    def test_memory_deploy_retires_workers_before_success(self) -> None:
         deploy = deployment_source()
-        restore_call = deploy.index("restore_memory_worker_runtime_state\n\n")
-        healthy_status = deploy.index(
-            'write_deploy_status complete healthy "Production release is healthy"'
-        )
-
-        self.assertIn(
-            'write_deploy_status running worker "Starting and verifying the Memory Engine worker"',
-            deploy,
-        )
-        self.assertIn("memory_worker_was_running == 0", deploy)
-        self.assertIn("docker start chatos-rs-memory-engine-worker-1", deploy)
-        self.assertIn("Memory Engine worker did not remain running", deploy)
-        self.assertLess(restore_call, healthy_status)
+        compose = (ROOT / "docker/compose.yml").read_text()
+        self.assertNotIn("memory-engine-worker:", compose)
+        self.assertNotIn("MEMORY_ENGINE_WORKER_ENABLED", compose)
+        self.assertNotIn("docker start chatos-rs-memory-engine-worker", deploy)
+        self.assertIn("label=com.docker.compose.service=memory-engine-worker", deploy)
+        retirement = deploy.index("  retire_memory_workers\n")
+        check = deploy.index('bash "$release_dir/scripts/check-memory-deploy.sh"')
+        self.assertLess(deploy.index("wait_for_http_probe public-memory-device-sync"), retirement)
+        self.assertLess(retirement, check)
+        self.assertLess(check, deploy.index("write_deploy_status complete healthy"))
 
     def test_release_fetches_are_bounded_and_retried(self) -> None:
         deploy = deployment_source()

@@ -76,7 +76,7 @@ def relay():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
             sock.close()
-            env = {"PATH": os.environ["PATH"], "MEMORY_ENGINE_SYNC_ONLY": "1",
+            env = {"PATH": os.environ["PATH"],
                    "MEMORY_ENGINE_HOST": "127.0.0.1", "MEMORY_ENGINE_PORT": str(port),
                    "MEMORY_ENGINE_DATABASE_URL": f"postgresql://postgres:{password}@{pg}/postgres",
                    "MEMORY_ENGINE_USER_SERVICE_BASE_URL": f"http://127.0.0.1:{auth.server_port}"}
@@ -92,6 +92,14 @@ def relay():
                                     break
                         except OSError:
                             time.sleep(.1)
+                    for path in ("device-history", "context/compose", "admin/jobs"):
+                        try:
+                            urllib.request.urlopen(urllib.request.Request(
+                                url + "/api/memory-engine/v1/" + path, data=b"{}"), timeout=3)
+                        except urllib.error.HTTPError as e:
+                            assert e.code == 404, (path, e.code)
+                        else:
+                            raise AssertionError("legacy route still exposed: " + path)
                     yield url + "/api/memory-engine/v1/device-sync"
                 finally:
                     api.terminate()

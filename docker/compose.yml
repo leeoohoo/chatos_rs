@@ -43,40 +43,6 @@ x-config-center-mtls-local-connector-secrets: &config-center-mtls-local-connecto
   - source: plugin_management_mtls_local_connector_identity
     target: plugin_management_mtls_client_identity
 
-x-config-center-mtls-memory-engine-secrets: &config-center-mtls-memory-engine-secrets
-  - source: config_center_mtls_ca
-    target: config_center_mtls_ca
-  - source: config_center_mtls_memory_engine_identity
-    target: config_center_mtls_client_identity
-  - source: plugin_management_mtls_ca
-    target: plugin_management_mtls_ca
-  - source: plugin_management_mtls_memory_engine_identity
-    target: plugin_management_mtls_client_identity
-  - source: user_service_mtls_ca
-    target: user_service_mtls_ca
-  - source: user_service_mtls_memory_engine_identity
-    target: user_service_mtls_client_identity
-
-x-config-center-mtls-memory-engine-api-secrets: &config-center-mtls-memory-engine-api-secrets
-  - source: config_center_mtls_ca
-    target: config_center_mtls_ca
-  - source: config_center_mtls_memory_engine_identity
-    target: config_center_mtls_client_identity
-  - source: memory_engine_mtls_ca
-    target: memory_engine_mtls_ca
-  - source: memory_engine_mtls_server_cert
-    target: memory_engine_mtls_server_cert
-  - source: memory_engine_mtls_server_key
-    target: memory_engine_mtls_server_key
-  - source: plugin_management_mtls_ca
-    target: plugin_management_mtls_ca
-  - source: plugin_management_mtls_memory_engine_identity
-    target: plugin_management_mtls_client_identity
-  - source: user_service_mtls_ca
-    target: user_service_mtls_ca
-  - source: user_service_mtls_memory_engine_identity
-    target: user_service_mtls_client_identity
-
 x-config-center-mtls-official-website-secrets: &config-center-mtls-official-website-secrets
   - source: config_center_mtls_ca
     target: config_center_mtls_ca
@@ -120,12 +86,15 @@ x-rust-service: &rust-service
   networks:
     - cloud
 
-x-service-runtime-env: &service-runtime-env
+x-discovery-env: &discovery-env
   CHATOS_SERVICE_RUNTIME_ENABLED: ${CHATOS_SERVICE_RUNTIME_ENABLED:-true}
   CHATOS_SERVICE_DISCOVERY_MODE: ${CHATOS_SERVICE_DISCOVERY_MODE:-consul,static}
   CHATOS_ENV: ${CHATOS_ENV:-local}
   CHATOS_CONSUL_HTTP_ADDR: ${CHATOS_CONSUL_HTTP_ADDR:-http://consul:8500}
   CHATOS_SERVICE_RUNTIME_REQUEST_TIMEOUT_MS: ${CHATOS_SERVICE_RUNTIME_REQUEST_TIMEOUT_MS:-3000}
+
+x-service-runtime-env: &service-runtime-env
+  <<: *discovery-env
   CONFIG_CENTER_BASE_URL: https://configuration-center-backend:39272
   CONFIG_CENTER_MTLS_CA_CERT_PATH: /run/secrets/config_center_mtls_ca
   PLUGIN_MANAGEMENT_MTLS_CA_CERT_PATH: /run/secrets/plugin_management_mtls_ca
@@ -525,30 +494,17 @@ services:
           cpus: "${MEMORY_ENGINE_API_CPU_RESERVATION:-0.10}"
           memory: ${MEMORY_ENGINE_API_MEMORY_RESERVATION:-256M}
     image: ${MEMORY_ENGINE_BACKEND_IMAGE:-${CHATOS_IMAGE_NAMESPACE:-ghcr.io/leeoohoo}/chatos-rs-memory-engine-backend:${CHATOS_IMAGE_TAG:-latest}}
-    secrets: *config-center-mtls-memory-engine-api-secrets
     environment:
-      <<: *service-runtime-env
+      <<: *discovery-env
       CHATOS_SERVICE_NAME: memory-engine
-      CONFIG_CENTER_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_MEMORY_ENGINE_CALLER_SIGNING_SECRET:-change_me_config_center_memory_engine_signing_secret}
       CHATOS_SERVICE_ID: memory-engine-docker
       CHATOS_SERVICE_ADDRESS: memory-engine-backend
       CHATOS_SERVICE_PORT: 7081
       CHATOS_SERVICE_HEALTH_PATH: /health
       MEMORY_ENGINE_HOST: 0.0.0.0
       MEMORY_ENGINE_PORT: 7081
-      MEMORY_ENGINE_API_ENABLED: "true"
-      MEMORY_ENGINE_WORKER_ENABLED: "false"
-      MEMORY_ENGINE_MTLS_SERVER_CERT_PATH: /run/secrets/memory_engine_mtls_server_cert
-      MEMORY_ENGINE_MTLS_SERVER_KEY_PATH: /run/secrets/memory_engine_mtls_server_key
-      MEMORY_ENGINE_MTLS_CLIENT_CA_CERT_PATH: /run/secrets/memory_engine_mtls_ca
       MEMORY_ENGINE_DATABASE_URL: postgresql://memory_engine_app:${MEMORY_ENGINE_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}@postgres:5432/memory_engine
-      USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET: ${USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET:-change_me_user_service_memory_engine_secret}
-      PLUGIN_MANAGEMENT_SERVICE_URL: http://plugin-management-backend:39260
-      PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET: ${PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET:-change_me_plugin_management_memory_engine_secret}
       MEMORY_ENGINE_USER_SERVICE_BASE_URL: http://user-service-backend:39190
-      MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL: https://user-service-backend:39192
-      USER_SERVICE_MTLS_CA_CERT_PATH: /run/secrets/user_service_mtls_ca
-      USER_SERVICE_MTLS_CLIENT_IDENTITY_PATH: /run/secrets/user_service_mtls_client_identity
     depends_on:
       consul:
         condition: service_healthy
@@ -556,55 +512,13 @@ services:
         condition: service_healthy
       postgres-finalize:
         condition: service_completed_successfully
-      configuration-center-backend:
+      user-service-backend:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7081/health"]
       interval: 10s
       timeout: 5s
       retries: 30
-
-  memory-engine-worker:
-    <<: *rust-service
-    deploy:
-      resources:
-        limits:
-          cpus: "${MEMORY_ENGINE_WORKER_CPU_LIMIT:-2.0}"
-          memory: ${MEMORY_ENGINE_WORKER_MEMORY_LIMIT:-2G}
-        reservations:
-          cpus: "${MEMORY_ENGINE_WORKER_CPU_RESERVATION:-0.25}"
-          memory: ${MEMORY_ENGINE_WORKER_MEMORY_RESERVATION:-256M}
-    image: ${MEMORY_ENGINE_BACKEND_IMAGE:-${CHATOS_IMAGE_NAMESPACE:-ghcr.io/leeoohoo}/chatos-rs-memory-engine-backend:${CHATOS_IMAGE_TAG:-latest}}
-    secrets: *config-center-mtls-memory-engine-secrets
-    environment:
-      <<: *service-runtime-env
-      CHATOS_SERVICE_NAME: memory-engine
-      CONFIG_CENTER_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_MEMORY_ENGINE_CALLER_SIGNING_SECRET:-change_me_config_center_memory_engine_signing_secret}
-      CHATOS_SERVICE_ID: memory-engine-worker-docker
-      CHATOS_SERVICE_ADDRESS: memory-engine-worker
-      CHATOS_SERVICE_PORT: 7081
-      CHATOS_SERVICE_HEALTH_PATH: /health
-      MEMORY_ENGINE_HOST: 0.0.0.0
-      MEMORY_ENGINE_PORT: 7081
-      MEMORY_ENGINE_API_ENABLED: "false"
-      MEMORY_ENGINE_WORKER_ENABLED: "true"
-      MEMORY_ENGINE_DATABASE_URL: postgresql://memory_engine_app:${MEMORY_ENGINE_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}@postgres:5432/memory_engine
-      USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET: ${USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET:-change_me_user_service_memory_engine_secret}
-      PLUGIN_MANAGEMENT_SERVICE_URL: http://plugin-management-backend:39260
-      PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET: ${PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET:-change_me_plugin_management_memory_engine_secret}
-      MEMORY_ENGINE_USER_SERVICE_BASE_URL: http://user-service-backend:39190
-      MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL: https://user-service-backend:39192
-      USER_SERVICE_MTLS_CA_CERT_PATH: /run/secrets/user_service_mtls_ca
-      USER_SERVICE_MTLS_CLIENT_IDENTITY_PATH: /run/secrets/user_service_mtls_client_identity
-    depends_on:
-      consul:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      postgres-finalize:
-        condition: service_completed_successfully
-      configuration-center-backend:
-        condition: service_healthy
 
   plugin-management-backend:
     <<: *rust-service
@@ -782,8 +696,6 @@ secrets:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/server.key
   config_center_mtls_local_connector_identity:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/local-connector-service.identity.pem
-  config_center_mtls_memory_engine_identity:
-    file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/memory-engine.identity.pem
   config_center_mtls_official_website_identity:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/official-website.identity.pem
   config_center_mtls_plugin_management_identity:
@@ -792,10 +704,6 @@ secrets:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/user-service.identity.pem
   memory_engine_mtls_ca:
     file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/ca.crt
-  memory_engine_mtls_server_cert:
-    file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/server.crt
-  memory_engine_mtls_server_key:
-    file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/server.key
   memory_engine_mtls_configuration_center_identity:
     file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/configuration-center.identity.pem
   user_service_mtls_ca:
@@ -804,8 +712,6 @@ secrets:
     file: ${USER_SERVICE_MTLS_DIR:-./secrets/user-service-mtls}/server.crt
   user_service_mtls_server_key:
     file: ${USER_SERVICE_MTLS_DIR:-./secrets/user-service-mtls}/server.key
-  user_service_mtls_memory_engine_identity:
-    file: ${USER_SERVICE_MTLS_DIR:-./secrets/user-service-mtls}/memory-engine.identity.pem
   plugin_management_mtls_ca:
     file: ${PLUGIN_MANAGEMENT_MTLS_DIR:-./secrets/plugin-management-mtls}/ca.crt
   plugin_management_mtls_server_cert:
@@ -814,8 +720,6 @@ secrets:
     file: ${PLUGIN_MANAGEMENT_MTLS_DIR:-./secrets/plugin-management-mtls}/server.key
   plugin_management_mtls_local_connector_identity:
     file: ${PLUGIN_MANAGEMENT_MTLS_DIR:-./secrets/plugin-management-mtls}/local-connector-service.identity.pem
-  plugin_management_mtls_memory_engine_identity:
-    file: ${PLUGIN_MANAGEMENT_MTLS_DIR:-./secrets/plugin-management-mtls}/memory-engine.identity.pem
 
 networks:
   cloud:

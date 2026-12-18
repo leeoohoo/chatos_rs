@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::sync::Arc;
-
 use axum::{
     body::Body,
-    extract::{FromRequestParts, State},
-    http::{request::Parts, HeaderValue, Request, StatusCode},
-    middleware::Next,
+    http::{HeaderValue, Request, StatusCode},
     response::Response,
 };
 use chatos_service_runtime::http_body::{
@@ -15,262 +11,29 @@ use chatos_service_runtime::http_body::{
     ERROR_BODY_PREVIEW_LIMIT_BYTES, JSON_BODY_LIMIT_BYTES,
 };
 use chatos_service_runtime::{
-    bearer_token_from_headers, classify_http_request_error,
-    normalized_identity_text as normalize_optional, BearerTokenError, HttpRequestErrorKind,
+    bearer_token_from_headers, classify_http_request_error, BearerTokenError, HttpRequestErrorKind,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::state::AppState;
-
-use super::internal_audit::MemoryInternalRequestAudit;
-use super::internal_auth::{
-    require_internal_request, scope_for_memory_path, ADMIN_SCOPE, DATA_SCOPE, SOURCE_SCOPE,
-};
+#[cfg(test)]
+include!("historical_auth.rs");
 
 const PRINCIPAL_TYPE_AGENT_ACCOUNT: &str = "agent_account";
 const PRINCIPAL_TYPE_HUMAN_USER: &str = "human_user";
-const USER_ROLE_SUPER_ADMIN: &str = "super_admin";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct UserServiceVerifiedPrincipal {
-    principal_type: String,
-    user_id: Option<String>,
-    role: Option<String>,
-    owner_user_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct UserServiceVerifyResponse {
-    principal: UserServiceVerifiedPrincipal,
+    principal: MemoryPrincipal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MemoryPrincipal {
     pub principal_type: String,
     pub user_id: Option<String>,
+    #[cfg(test)]
     pub role: Option<String>,
+    #[cfg(test)]
     pub owner_user_id: Option<String>,
-}
-
-impl From<UserServiceVerifiedPrincipal> for MemoryPrincipal {
-    fn from(value: UserServiceVerifiedPrincipal) -> Self {
-        Self {
-            principal_type: value.principal_type,
-            user_id: value.user_id,
-            role: value.role,
-            owner_user_id: value.owner_user_id,
-        }
-    }
-}
-
-impl MemoryPrincipal {
-    pub fn effective_owner_user_id(&self) -> Option<&str> {
-        if self.principal_type == PRINCIPAL_TYPE_AGENT_ACCOUNT {
-            return normalize_optional(self.owner_user_id.as_deref())
-                .or_else(|| normalize_optional(self.user_id.as_deref()));
-        }
-        normalize_optional(self.user_id.as_deref())
-            .or_else(|| normalize_optional(self.owner_user_id.as_deref()))
-    }
-
-    pub fn is_super_admin(&self) -> bool {
-        self.principal_type == PRINCIPAL_TYPE_HUMAN_USER
-            && self.role.as_deref() == Some(USER_ROLE_SUPER_ADMIN)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum MemoryAuthContext {
-    User(MemoryPrincipal),
-    Operator,
-}
-
-impl MemoryAuthContext {
-    pub fn operator_audit_id(&self) -> String {
-        match self {
-            Self::Operator => "internal-operator".to_string(),
-            Self::User(principal) => format!(
-                "{}:{}",
-                principal.principal_type,
-                principal
-                    .user_id
-                    .as_deref()
-                    .or(principal.owner_user_id.as_deref())
-                    .unwrap_or("unknown")
-            ),
-        }
-    }
-
-    pub fn is_super_admin_or_operator(&self) -> bool {
-        match self {
-            Self::Operator => true,
-            Self::User(principal) => principal.is_super_admin(),
-        }
-    }
-
-    pub fn require_super_admin_or_operator(&self) -> Result<(), (StatusCode, String)> {
-        if self.is_super_admin_or_operator() {
-            Ok(())
-        } else {
-            Err((
-                StatusCode::FORBIDDEN,
-                "super_admin permission required".to_string(),
-            ))
-        }
-    }
-
-    pub fn ensure_tenant_scope(&self, tenant_id: &str) -> Result<(), (StatusCode, String)> {
-        let tenant_id = normalize_optional(Some(tenant_id))
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "tenant_id is required".to_string()))?;
-        match self {
-            Self::Operator => Ok(()),
-            Self::User(principal) if principal.is_super_admin() => Ok(()),
-            Self::User(principal) => {
-                let effective_owner_user_id =
-                    principal.effective_owner_user_id().ok_or_else(|| {
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            "authenticated principal does not carry a tenant scope".to_string(),
-                        )
-                    })?;
-                if tenant_id == effective_owner_user_id {
-                    Ok(())
-                } else {
-                    Err((
-                        StatusCode::FORBIDDEN,
-                        "tenant_id does not match authenticated user".to_string(),
-                    ))
-                }
-            }
-        }
-    }
-
-    pub fn resolve_tenant_scope(
-        &self,
-        requested_tenant_id: Option<&str>,
-    ) -> Result<Option<String>, (StatusCode, String)> {
-        let requested_tenant_id = normalize_optional(requested_tenant_id).map(ToOwned::to_owned);
-        match self {
-            Self::Operator => Ok(requested_tenant_id),
-            Self::User(principal) if principal.is_super_admin() => Ok(requested_tenant_id),
-            Self::User(principal) => {
-                let effective_owner_user_id =
-                    principal.effective_owner_user_id().ok_or_else(|| {
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            "authenticated principal does not carry a tenant scope".to_string(),
-                        )
-                    })?;
-                if let Some(requested_tenant_id) = requested_tenant_id.as_deref() {
-                    if requested_tenant_id != effective_owner_user_id {
-                        return Err((
-                            StatusCode::FORBIDDEN,
-                            "tenant_id does not match authenticated user".to_string(),
-                        ));
-                    }
-                }
-                Ok(Some(effective_owner_user_id.to_string()))
-            }
-        }
-    }
-}
-
-impl<S> FromRequestParts<S> for MemoryAuthContext
-where
-    S: Send + Sync,
-{
-    type Rejection = (StatusCode, String);
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
-            .extensions
-            .get::<MemoryAuthContext>()
-            .cloned()
-            .ok_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "missing memory auth context".to_string(),
-                )
-            })
-    }
-}
-
-pub async fn require_memory_auth(
-    State(state): State<Arc<AppState>>,
-    mut request: Request<Body>,
-    next: Next,
-) -> Result<Response, (StatusCode, String)> {
-    let required_scope = scope_for_memory_path(request.uri().path());
-    let allowed_callers = allowed_internal_callers(required_scope);
-    if let Some(claims) = require_internal_request(
-        &state.config,
-        request.headers(),
-        required_scope,
-        allowed_callers,
-    )? {
-        let audit = MemoryInternalRequestAudit::from_request(&request, &claims);
-        request.extensions_mut().insert(claims);
-        request.extensions_mut().insert(MemoryAuthContext::Operator);
-        let response = next.run(request).await;
-        audit.record(response.status());
-        return Ok(response);
-    }
-    if let Some(token) = bearer_token_from_request(&request)? {
-        match verify_user_service_principal(
-            token.as_str(),
-            &state.config.user_service_base_url,
-            &state.user_service_http,
-        )
-        .await
-        {
-            Ok((principal, refreshed_access_token)) => {
-                request
-                    .extensions_mut()
-                    .insert(MemoryAuthContext::User(principal));
-                let mut response = next.run(request).await;
-                attach_refreshed_access_token(&mut response, refreshed_access_token)?;
-                return Ok(response);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err((
-        StatusCode::UNAUTHORIZED,
-        "missing authorization header".to_string(),
-    ))
-}
-
-fn allowed_internal_callers(scope: &str) -> &'static [&'static str] {
-    match scope {
-        ADMIN_SCOPE => &["configuration-center"],
-        SOURCE_SCOPE | DATA_SCOPE => &[],
-        _ => &[],
-    }
-}
-
-pub async fn require_user_memory_auth(
-    State(state): State<Arc<AppState>>,
-    mut request: Request<Body>,
-    next: Next,
-) -> Result<Response, (StatusCode, String)> {
-    let token = bearer_token_from_request(&request)?.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            "user Bearer authorization is required on the public Memory Engine API".to_string(),
-        )
-    })?;
-    let (principal, refreshed_access_token) = verify_user_service_principal(
-        token.as_str(),
-        &state.config.user_service_base_url,
-        &state.user_service_http,
-    )
-    .await?;
-    request
-        .extensions_mut()
-        .insert(MemoryAuthContext::User(principal));
-    let mut response = next.run(request).await;
-    attach_refreshed_access_token(&mut response, refreshed_access_token)?;
-    Ok(response)
 }
 
 pub(super) fn attach_refreshed_access_token(
@@ -363,54 +126,5 @@ pub(super) async fn verify_user_service_principal(
             ));
         }
     }
-    Ok((
-        MemoryPrincipal::from(payload.principal),
-        refreshed_access_token,
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{allowed_internal_callers, MemoryAuthContext, MemoryPrincipal};
-    use crate::api::internal_auth::{ADMIN_SCOPE, DATA_SCOPE};
-    use axum::http::StatusCode;
-
-    fn principal(
-        principal_type: &str,
-        user_id: Option<&str>,
-        owner_user_id: Option<&str>,
-        role: Option<&str>,
-    ) -> MemoryPrincipal {
-        MemoryPrincipal {
-            principal_type: principal_type.to_string(),
-            user_id: user_id.map(ToOwned::to_owned),
-            role: role.map(ToOwned::to_owned),
-            owner_user_id: owner_user_id.map(ToOwned::to_owned),
-        }
-    }
-
-    #[test]
-    fn agent_scope_uses_owner_user_id() {
-        let auth = MemoryAuthContext::User(principal("agent_account", None, Some("user_a"), None));
-        assert!(auth.ensure_tenant_scope("user_a").is_ok());
-        let err = auth
-            .ensure_tenant_scope("user_b")
-            .expect_err("should reject mismatched tenant");
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-    }
-
-    #[test]
-    fn operator_scope_can_fall_back_to_global() {
-        let auth = MemoryAuthContext::Operator;
-        assert_eq!(auth.resolve_tenant_scope(None).expect("scope"), None);
-    }
-
-    #[test]
-    fn only_configuration_center_can_call_internal_admin_routes() {
-        assert_eq!(
-            allowed_internal_callers(ADMIN_SCOPE),
-            &["configuration-center"]
-        );
-        assert!(allowed_internal_callers(DATA_SCOPE).is_empty());
-    }
+    Ok((payload.principal, refreshed_access_token))
 }

@@ -3,7 +3,7 @@
 
 //! Authenticated opaque log. This module never receives private keys or
 //! invokes AI services. The public account token and device proof are both required.
-use super::memory_auth::{self, MemoryAuthContext};
+use super::memory_auth::{self, MemoryPrincipal};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
@@ -34,12 +34,9 @@ pub(super) fn routes<S: Clone + Send + Sync + 'static>(pool: PgPool) -> Router<S
 
 async fn sync(
     Extension(pool): Extension<PgPool>,
-    auth: MemoryAuthContext,
+    Extension(user): Extension<MemoryPrincipal>,
     Json(signed): Json<Signed>,
 ) -> Result<Json<Response>, Fail> {
-    let MemoryAuthContext::User(user) = auth else {
-        return Err(DENIED);
-    };
     if user.principal_type != "human_user"
         || user.user_id.as_deref() != Some(signed.request.owner.as_str())
     {
@@ -197,8 +194,7 @@ async fn authenticate(
         memory_auth::verify_user_service_principal(&token, &state.base, &state.http)
             .await
             .map_err(|(status, _)| status)?;
-    req.extensions_mut()
-        .insert(MemoryAuthContext::User(principal));
+    req.extensions_mut().insert(principal);
     let mut response = next.run(req).await;
     memory_auth::attach_refreshed_access_token(&mut response, refresh)
         .map_err(|(status, _)| status)?;
