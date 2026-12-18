@@ -2,7 +2,7 @@
 
 Use this when the user asks to find, recommend, save, or automatically configure inspiration sites.
 
-Search the existing library first. Discover externally only when the requested niche is missing or the user explicitly wants new sources. Reuse one Browser session, inspect the current page, and evaluate:
+Search the existing library first. When allowAiDiscovery is off, stay with provided links and saved sources. Discover externally only when the requested niche is missing or the user explicitly wants new sources. Reuse one Browser session, inspect the current page, and evaluate:
 
 - relevance to a repeatable design task;
 - visible design evidence, even if only previews are accessible;

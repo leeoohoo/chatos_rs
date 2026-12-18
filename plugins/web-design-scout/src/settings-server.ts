@@ -144,7 +144,15 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && url.pathname === '/api/designs') {
       const query = url.searchParams.get('q') ?? '';
       const filter = url.searchParams.get('kind');
-      send(response, 200, { designs: await library.list(query, filter ? designKind(filter) : undefined) }); return;
+      const designs = await library.list(query, filter ? designKind(filter) : undefined);
+      send(response, 200, { designs: designs.map(item => library.workbenchView(item)) }); return;
+    }
+    const directionRoute = url.pathname.match(/^\/api\/designs\/([a-f0-9-]+)\/(draft|delivered)\/([a-f0-9-]+)\/directions\/([0-2])$/);
+    if (request.method === 'GET' && directionRoute) {
+      const selection = selectionValue({ id: directionRoute[1], version: directionRoute[2], revision: directionRoute[3] });
+      const image = await library.directionImage(selection, Number(directionRoute[4]));
+      headers(response, 'image/jpeg');
+      response.end(image); return;
     }
     const boardRoute = url.pathname.match(/^\/api\/designs\/([a-f0-9-]+)\/(draft|delivered)\/([a-f0-9-]+)\/boards\/([a-f0-9-]+)$/);
     if (request.method === 'GET' && boardRoute) {
@@ -171,6 +179,11 @@ const server = createServer(async (request, response) => {
       const selection = selectionValue(body.selection);
       switch (operation) {
         case 'validate-selection': send(response, 200, await library.validateSelection(selection)); return;
+        case 'choose-direction':
+          send(response, 200, await library.chooseDirection(selection, {
+            name: body.name, reason: '用户在设计结果中选定了「' + String(body.name) + '」。'
+          }));
+          return;
         case 'edit': send(response, 200, await library.startEdit(selection)); return;
         case 'board': send(response, 200, await library.saveSvg(selection, body.board)); return;
         case 'files': send(response, 200, await library.saveSiteFiles(selection, body.batch, { allowBinary: true })); return;
@@ -181,12 +194,16 @@ const server = createServer(async (request, response) => {
         case 'close-preview':
           if (typeof body.origin === 'string') previews.closeGrant(selection.id, body.origin);
           send(response, 200, { closed: true }); return;
+        case 'record-motion':
         case 'record-render': {
           if (!token || request.headers['x-chatos-plugin-token'] !== token) {
             send(response, 403, { error: { code: 'HOST_REQUIRED', message: 'Only the Host can record browser evidence.' } }); return;
           }
           const target = typeof body.target === 'string' ? body.target : '';
-          await library.recordRender(selection, target, viewportValue(body.viewport));
+          if (operation === 'record-motion') {
+            send(response, 200, await library.recordMotion(selection, target, viewportValue(body.viewport), body.visual)); return;
+          }
+          await library.recordRender(selection, target, viewportValue(body.viewport), body.visual);
           send(response, 200, { recorded: true }); return;
         }
         case 'remove': {

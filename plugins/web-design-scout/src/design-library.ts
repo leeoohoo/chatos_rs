@@ -1,3 +1,4 @@
+import { changedCells, emptyDocument, reviewValue, sameComposition, visualReport, visualSample, type Review, type VisualSample, type Finding } from './visual-review.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -25,13 +26,19 @@ export type Viewport = 'desktop' | 'mobile';
 type BlobEntry = { hash: string; bytes: number };
 type Board = BlobEntry & { id: string; title: string; variant?: string; group?: string };
 type DesignFile = BlobEntry & { path: string };
-type Evidence = { target: string; viewport: Viewport };
+type Evidence = { target: string; viewport: Viewport; visual?: VisualSample; changedCells?: number };
+type Direction = { name: string; focus: string; image?: BlobEntry };
+type Candidate = Direction & { version: Pick<Revision, 'boards' | 'files' | 'entry' | 'evidence'> };
 type Revision = {
   id: string;
   boards: Board[];
   files: DesignFile[];
   entry: string;
   evidence: Evidence[];
+  candidates?: Candidate[];
+  motionRequired?: boolean;
+  direction?: { options: Direction[]; chosen: string; reason: string };
+  review?: Review;
 };
 export type Design = {
   id: string;
@@ -44,7 +51,6 @@ export type Design = {
 };
 export type Selection = { id: string; revision: string; version: Version; target?: string };
 type Index = { schema: 2; designs: Design[] };
-type Finding = { path: string; reason: string };
 
 function fail(code: ScoutErrorCode, message: string): never {
   throw new ScoutError(code, message);
@@ -104,6 +110,12 @@ function revision(): Revision {
   return { id: randomUUID(), boards: [], files: [], entry: 'index.html', evidence: [] };
 }
 
+function currentDirectionSaved(draft: Revision) {
+  const current = JSON.stringify([draft.files, draft.boards, draft.entry]);
+  return draft.candidates?.some(({ version }) =>
+    current === JSON.stringify([version.files, version.boards, version.entry])) ?? false;
+}
+
 function chooseVersion(item: Design, version?: Version): Version {
   return version ?? (item.delivered ? 'delivered' : 'draft');
 }
@@ -114,6 +126,10 @@ function info(item: Design, version = chooseVersion(item)) {
     title: item.title, summary: item.summary, kind: item.kind, changedAt: item.changedAt,
     state: item.draft && item.delivered ? 'draft-and-delivered' : item.draft ? 'draft' : 'delivered',
     version,
+    ...(snapshot?.motionRequired && { motionRequired: true }),
+    ...(snapshot?.candidates && { exploring: snapshot.candidates.map(({ name, focus, image }) => ({ name, focus, screenshot: !!image })) }),
+    ...(snapshot?.direction && { direction: { ...snapshot.direction,
+      options: snapshot.direction.options.map(({ name, focus }) => ({ name, focus })) } }),
     ...(item.kind === 'svg'
       ? { boards: snapshot?.boards.map(({ title, variant, group }) => ({ title, variant, group })) ?? [] }
       : { entry: snapshot?.entry, routes: (snapshot?.files ?? []).filter(file => /\.html$/i.test(file.path)).map(file => file.path) })
@@ -172,7 +188,9 @@ export class DesignLibrary {
 
   private async collect(index: Index) {
     const used = new Set(index.designs.flatMap(item => [item.draft, item.delivered].flatMap(snapshot =>
-      [...(snapshot?.boards ?? []), ...(snapshot?.files ?? [])].map(file => file.hash))));
+      [...(snapshot?.boards ?? []), ...(snapshot?.files ?? []),
+        ...(snapshot?.candidates ?? []).flatMap(c => [...c.version.boards, ...c.version.files]),
+        ...(snapshot?.candidates ?? snapshot?.direction?.options ?? []).flatMap(c => c.image ? [c.image] : [])].map(file => file.hash))));
     const directory = path.join(this.root, 'blobs');
     for (const file of await readdir(directory)) {
       if (/^[a-f0-9]{64}$/.test(file) && !used.has(file)) await unlink(path.join(directory, file));
@@ -280,16 +298,22 @@ export class DesignLibrary {
 
   async create(value: unknown) {
     const input = objectValue(value, 'design');
-    rejectUnknown(input, ['title', 'kind', 'summary'], 'design');
+    rejectUnknown(input, ['title', 'kind', 'summary', 'directionMode', 'motionRequired'], 'design');
     const title = stringValue(input.title, 'title', 1, 160);
     const kind = designKind(input.kind);
     const summary = optionalString(input.summary, 'summary', 500);
+    if (input.motionRequired !== undefined && typeof input.motionRequired !== 'boolean') fail('INVALID_ARGUMENT', 'Invalid motion requirement.');
+    if (input.directionMode !== undefined && input.directionMode !== 'explore' && input.directionMode !== 'specified') {
+      fail('INVALID_ARGUMENT', 'Use explore or specified for directionMode.');
+    }
     return this.mutate(index => {
       if (index.designs.some(item => item.kind === kind && normalized(item.title) === normalized(title))) {
         fail('DUPLICATE_DESIGN', 'A design of this type already has that title.');
       }
       if (index.designs.length >= maxDesigns) fail('RESULT_LIMIT_EXCEEDED', 'This project already contains 100 designs.');
       const item: Design = { id: randomUUID(), title, kind, summary, changedAt: new Date().toISOString(), draft: revision() };
+      if (input.motionRequired) item.draft!.motionRequired = true;
+      if (input.directionMode === 'explore') item.draft!.candidates = [];
       index.designs.push(item);
       return { binding: this.binding(item, 'draft'), design: info(item, 'draft') };
     });
@@ -299,7 +323,7 @@ export class DesignLibrary {
     return this.mutate(index => {
       const item = this.find(index, selection.id);
       const source = this.snapshot(item, selection);
-      if (!item.draft) item.draft = { ...source, id: randomUUID() };
+      if (!item.draft) item.draft = { ...source, id: randomUUID(), review: undefined };
       return { binding: this.binding(item, 'draft', selection.target), design: info(item, 'draft') };
     });
   }
@@ -312,6 +336,10 @@ export class DesignLibrary {
       if (item.kind !== kind) fail('WRONG_KIND', 'This operation is for a different design type.');
       const snapshot = this.snapshot(item, selection);
       const result = await apply(item, snapshot);
+      delete snapshot.review;
+      if (snapshot.candidates && snapshot.boards.length + snapshot.files.filter(f => /\.html$/i.test(f.path)).length > 1) {
+        fail('INVALID_ARGUMENT', 'Explore one screen at a time. Save and choose a direction before adding more pages.');
+      }
       if (snapshot.files.length + snapshot.boards.length > maxFiles
         || [...snapshot.boards, ...snapshot.files].reduce((size, entry) => size + entry.bytes, 0) > maxDesignBytes) {
         fail('RESULT_TOO_LARGE', 'A design can contain up to 400 files and 50 MB.');
@@ -392,6 +420,17 @@ export class DesignLibrary {
     return { path: name, mediaType: file.mediaType, size: file.bytes.length,
       ...(textExtensions.has(path.extname(name).toLowerCase()) ? { text: file.bytes.toString('utf8') } : {}),
       ...(['image/png', 'image/jpeg', 'image/webp'].includes(file.mediaType) ? { image: file.bytes } : {}) };
+  }
+
+  async checkArtworkTarget(selection: Selection, path: string) {
+    const { item, snapshot } = await this.selected(selection);
+    if (item.kind !== 'static-site') fail('WRONG_KIND', 'Select a static site for generated assets.');
+    if (snapshot.files.some(file => normalized(file.path) === normalized(path))) {
+      fail('DUPLICATE_FILE', 'Use a new image path.');
+    }
+    if (snapshot.files.length >= maxFiles || snapshot.files.reduce((total, file) => total + file.bytes, 0) > maxDesignBytes - maxFileBytes) {
+      fail('RESULT_TOO_LARGE', 'Free one file slot and 1 MB of space before generating artwork.');
+    }
   }
 
   async saveSiteFiles(selection: Selection, value: unknown, options: { allowBinary?: boolean; assets?: ReadonlyMap<string, string> } = {}) {
@@ -476,6 +515,7 @@ export class DesignLibrary {
       if (extension !== '.html' && extension !== '.css') continue;
       const text = (await this.readBlob(file)).toString('utf8');
       if (extension === '.html') {
+        if (emptyDocument(text, false)) findings.push({ path: file.path, reason: 'Empty HTML body.' });
         if (!/<html(?:\s|>)/i.test(text)) findings.push({ path: file.path, reason: 'Expected an HTML document.' });
         for (const match of text.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi)) {
           checkReference(file.path, (match[1] ?? match[2] ?? match[3])!);
@@ -500,7 +540,7 @@ export class DesignLibrary {
     return { kind: item.kind, target, entry: snapshot.entry, paths, binding: { ...selection, target } };
   }
 
-  async recordRender(selection: Selection, target: string, viewport: Viewport) {
+  async recordRender(selection: Selection, target: string, viewport: Viewport, metrics?: unknown) {
     return this.mutate(index => {
       const item = this.find(index, selection.id);
       const snapshot = this.snapshot(item, selection);
@@ -508,7 +548,28 @@ export class DesignLibrary {
         : /\.html$/i.test(target) && snapshot.files.some(file => file.path === target))) {
         fail('INVALID_TARGET', 'This render does not belong to the selected version.');
       }
-      if (!snapshot.evidence.some(entry => entry.target === target && entry.viewport === viewport)) snapshot.evidence.push({ target, viewport });
+      if (selection.version !== 'draft') fail('DRAFT_REQUIRED', 'Only a draft records new evidence.');
+      const visual = visualSample(metrics);
+      const previous = snapshot.evidence.findIndex(entry => entry.target === target && entry.viewport === viewport);
+      if (previous >= 0) snapshot.evidence.splice(previous, 1);
+      snapshot.evidence.push({ target, viewport, visual });
+      if (snapshot.review?.pass) delete snapshot.review;
+    });
+  }
+
+  async recordMotion(selection: Selection, target: string, viewport: Viewport, metrics: unknown) {
+    const visual = visualSample(metrics);
+    return this.mutate(index => {
+      const snapshot = this.snapshot(this.find(index, selection.id), selection);
+      const frame = snapshot.evidence.find(e => e.target === target && e.viewport === viewport);
+      if (selection.version !== 'draft' || !visual || !frame?.visual) {
+        fail('INVALID_TARGET', 'Open the draft at this viewport before checking motion.');
+      }
+      const delta = changedCells(Buffer.from(frame.visual.pixels, 'base64'), Buffer.from(visual.pixels, 'base64'));
+      // A later quiet frame should not erase an observed transition.
+      frame.changedCells = Math.max(frame.changedCells ?? 0, delta);
+      if (snapshot.review?.pass) delete snapshot.review;
+      return { changedCells: delta, sampleCells: 768 };
     });
   }
 
@@ -520,7 +581,128 @@ export class DesignLibrary {
       : snapshot.files.filter(file => /\.html$/i.test(file.path)).flatMap(file =>
         viewports.filter(viewport => !snapshot.evidence.some(seen => seen.target === file.path && seen.viewport === viewport))
           .map(viewport => ({ path: file.path, viewport })));
-    return { findings, missing, ready: findings.length === 0 && missing.length === 0 };
+    if (item.kind === 'svg') for (const board of snapshot.boards) {
+      if (emptyDocument((await this.readBlob(board)).toString('utf8'), true)) {
+        findings.push({ path: board.title, reason: 'Empty SVG board.' });
+      }
+    }
+    const visual = visualReport(snapshot.evidence.map(({ target, viewport, visual }) => {
+      const board = snapshot.boards.find(b => b.id === target);
+      return { label: board ? [board.title, board.variant].filter(Boolean).join(' · ') : target, viewport, visual };
+    }));
+    findings.push(...visual.findings);
+    const moving = snapshot.evidence.filter(e => e.visual && !e.visual.reducedMotion);
+    if (snapshot.motionRequired && moving.length && !moving.some(e => e.changedCells)) {
+      findings.push({ path: '', reason: moving.some(e => e.changedCells === 0)
+        ? 'No visible change detected. Check at another time, trigger a transition or revise the motion.'
+        : 'Motion requested. Inspect an open preview with waitMs (100–3000) and no scroll, optionally clicking a control.' });
+    }
+    const technicalReady = !findings.length && !missing.length;
+    const review = snapshot.review;
+    const next = snapshot.candidates ? 'Render and save 2–3 alternatives, then choose_direction.'
+      : !technicalReady ? 'Resolve findings and render missing previews.'
+      : !review ? 'Inspect the current images, then call review_design.'
+      : !review.pass ? 'Revise the rejected draft and review it again.'
+      : snapshot.motionRequired && !review.motion ? 'Compare two moments, test a transition and record motion in review_design.'
+      : visual.similar.length && !review.similarityReason ? 'Explain intentional similarity or recompose the flagged pages.' : undefined;
+    const motion = snapshot.evidence.filter(e => e.visual).map(e => ({
+      page: snapshot.boards.find(b => b.id === e.target)?.title ?? e.target, viewport: e.viewport,
+      animations: e.visual!.animations, reducedMotion: e.visual!.reducedMotion, changedCells: e.changedCells
+    }));
+    return { findings, missing, technicalReady, motion, similar: visual.similar, unmeasured: visual.unmeasured,
+      review, next, ready: next === undefined };
+  }
+
+  async directionImage(selection: Selection, index: number) {
+    const { snapshot } = await this.selected(selection);
+    const direction = (snapshot.candidates ?? snapshot.direction?.options)?.[index];
+    return this.readBlob(direction?.image ?? fail('FILE_NOT_FOUND', 'No direction screenshot.'));
+  }
+
+  async saveDirection(selection: Selection, value: unknown, screenshot?: unknown) {
+    const input = objectValue(value);
+    if (input.replace !== undefined && typeof input.replace !== 'boolean') fail('INVALID_ARGUMENT', 'replace must be boolean.');
+    const name = stringValue(input.name, 'name', 1, 80);
+    const focus = stringValue(input.focus, 'focus', 4, 500);
+    return this.mutate(async index => {
+      const item = this.find(index, selection.id);
+      const draft = this.snapshot(item, selection);
+      const options = draft.candidates;
+      if (selection.version !== 'draft' || !options) fail('DRAFT_REQUIRED', 'Use a draft in exploration mode.');
+      const prior = options.findIndex(c => normalized(c.name) === normalized(name));
+      if (input.replace === true && prior >= 0) options.splice(prior, 1);
+      else if (options.length >= 3 || prior >= 0 || input.replace === true) {
+        fail('INVALID_ARGUMENT', 'Choose a unique name for each of up to three directions.');
+      }
+      const { boards, files, entry, evidence } = draft;
+      const frame = evidence.at(-1);
+      if (!frame || frame.target !== (item.kind === 'svg' ? boards[0]?.id : entry)) {
+        fail('INVALID_CONTENT', 'Open a clean preview of the representative board or entry first.');
+      }
+      const issue = visualReport(evidence.map(e => ({ label: name, ...e }))).findings[0];
+      if (issue) fail('INVALID_CONTENT', 'Resolve this visual issue and render again. ' + issue.reason);
+      const source = boards[0] ?? files.find(f => f.path === entry)!;
+      if (emptyDocument((await this.readBlob(source)).toString('utf8'), item.kind === 'svg')) {
+        fail('INVALID_CONTENT', 'The representative page is empty.');
+      }
+      const comparisonViewport = options[0]?.version.evidence.at(-1)?.viewport;
+      if (comparisonViewport && comparisonViewport !== frame.viewport) {
+        fail('INVALID_CONTENT', 'Reopen this alternative at the same viewport as the other choices: ' + comparisonViewport + '.');
+      }
+      const rendered = frame.visual && Buffer.from(frame.visual.pixels, 'base64');
+      if (options.some(c => (rendered && c.version.evidence.some(e =>
+          e.viewport === frame.viewport && e.visual && sameComposition(rendered, Buffer.from(e.visual.pixels, 'base64'))))
+        || (item.kind === 'svg' ? c.version.boards[0]!.hash === source.hash
+          : JSON.stringify(c.version.files) === JSON.stringify(files)))) {
+        fail('INVALID_CONTENT', 'This repeats a saved direction. Change the composition and render again.');
+      }
+      const bytes = typeof screenshot === 'string' && screenshot.length < 2_200_000
+        ? Buffer.from(screenshot, 'base64') : undefined;
+      const image = bytes && bytes[0] === 255 && bytes[1] === 216 ? await this.store(bytes) : undefined;
+      options.push({ name, focus, image, version: { boards, files, entry, evidence } });
+      draft.id = randomUUID();
+      item.changedAt = new Date().toISOString();
+      return { binding: this.binding(item, 'draft', selection.target), design: info(item, 'draft') };
+    });
+  }
+
+  async chooseDirection(selection: Selection, value: unknown) {
+    const input = objectValue(value);
+    const name = stringValue(input.name, 'name', 1, 80);
+    const reason = stringValue(input.reason, 'reason', 4, 600);
+    return this.mutate(index => {
+      const item = this.find(index, selection.id);
+      const draft = this.snapshot(item, selection);
+      const options = draft.candidates;
+      const chosen = options?.find(c => c.name === name);
+      if (selection.version !== 'draft' || !options || options.length < 2 || !chosen) {
+        fail('INVALID_ARGUMENT', 'Save at least two directions and choose an exact name.');
+      }
+      if (!currentDirectionSaved(draft)) {
+        fail('WRITE_CONFLICT', 'Save the current alternative before choosing.');
+      }
+      item.draft = { ...chosen.version, id: randomUUID(), motionRequired: draft.motionRequired,
+        direction: { options: options.map(({ name, focus, image }) => ({ name, focus, image })), chosen: name, reason } };
+      item.changedAt = new Date().toISOString();
+      return { binding: this.binding(item, 'draft', item.draft.boards[0]?.id ?? item.draft.entry), design: info(item, 'draft') };
+    });
+  }
+
+  async review(selection: Selection, value: unknown, viewports: Viewport[]) {
+    if (selection.version !== 'draft') fail('DRAFT_REQUIRED', 'Only drafts can be reviewed.');
+    const review = reviewValue(value);
+    return this.mutate(async index => {
+      const item = this.find(index, selection.id);
+      const draft = this.snapshot(item, selection);
+      const checks = await this.checks(item, draft, viewports);
+      if (draft.candidates || !checks.technicalReady) return { ...checks, recorded: false, binding: selection };
+      if (draft.review?.pass === false && review.pass) fail('INVALID_CONTENT', 'Revise the rejected design before passing it.');
+      draft.review = review;
+      draft.id = randomUUID();
+      item.changedAt = new Date().toISOString();
+      return { ...await this.checks(item, draft, viewports), recorded: true,
+        binding: this.binding(item, 'draft', selection.target) };
+    });
   }
 
   async check(selection: Selection, viewports: Viewport[]) {
@@ -557,12 +739,24 @@ export class DesignLibrary {
       }
       if (item.kind !== 'svg') fail('WRONG_KIND', 'Remove site files in the site draft.');
       const board = this.board(snapshot, selection.target, title, variant);
+      delete snapshot.review;
       snapshot.boards = snapshot.boards.filter(value => value.id !== board.id);
       snapshot.evidence = snapshot.evidence.filter(entry => entry.target !== board.id);
       snapshot.id = randomUUID();
       item.changedAt = new Date().toISOString();
       return { title: board.title, removed: 'board', remaining: snapshot.boards.length, binding: this.binding(item, 'draft') };
     });
+  }
+
+  workbenchView(item: Design) {
+    // Archived candidate files and pixel samples stay in the library.
+    const summary = (rev?: Revision) => rev && ({
+      id: rev.id, boards: rev.boards, files: rev.files, entry: rev.entry, review: rev.review,
+      direction: rev.direction && { ...rev.direction, options: rev.direction.options.map(({ name, focus, image }) => ({ name, focus, image: !!image })) },
+      candidates: rev.candidates?.map(({ name, focus, image }) => ({ name, focus, image: !!image })),
+      ...(rev.candidates && { currentSaved: currentDirectionSaved(rev) })
+    });
+    return { ...item, draft: summary(item.draft), delivered: summary(item.delivered) };
   }
 
   modelView(item: Design) { return info(item); }

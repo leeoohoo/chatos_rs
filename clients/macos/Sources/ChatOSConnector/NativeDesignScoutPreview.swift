@@ -22,6 +22,35 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
     private var completion: CheckedContinuation<Void, any Error>?
     private var observedSelectors: Set<String> = []
     private var navigationFailed = false
+    private var lastImage: Data?
+    private var firstImage: Data?
+    private var firstScrollPosition: CGPoint?
+
+    func directionImage(for binding: PluginDesignSelection) -> Data? {
+        binding == selection ? firstImage : nil
+    }
+
+    func reviewImage(for binding: PluginDesignSelection) -> Data? {
+        binding == selection ? lastImage : nil
+    }
+
+    private static func sample(_ image: CGImage) throws -> String {
+        var rgba = [UInt8](repeating: 0, count: 32 * 24 * 4)
+        try rgba.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: 32, height: 24,
+                    bitsPerComponent: 8, bytesPerRow: 128, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                throw NativePluginRuntimeError.invalidMCPResponse("无法采样设计截图。")
+            }
+            context.interpolationQuality = .high
+            context.draw(image, in: .init(x: 0, y: 0, width: 32, height: 24))
+        }
+        var rgb = Data(capacity: 32 * 24 * 3)
+        for index in stride(from: 0, to: rgba.count, by: 4) {
+            rgb.append(contentsOf: rgba[index..<(index + 3)])
+        }
+        return rgb.base64EncodedString()
+    }
 
     static func open(
         service: NativeLocalConnectorService,
@@ -92,7 +121,8 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
-    func capture(click: String? = nil, scroll: Double? = nil, firstRender: Bool = false) async throws -> NativeJSONValue {
+    func capture(click: String? = nil, scroll: Double? = nil, waitMs: Double = 0, firstRender: Bool = false) async throws -> NativeJSONValue {
+        lastImage = nil
         if let click {
             guard grant.kind == "static-site", observedSelectors.contains(click) else {
                 throw NativePluginRuntimeError.invalidRequest("请从上一张预览的可操作元素中选择。")
@@ -112,6 +142,7 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
                 arguments: ["delta": scroll], in: nil, contentWorld: .defaultClient
             )
         }
+        if waitMs > 0 { try await Task.sleep(for: .milliseconds(min(3000, waitMs))) }
         try await waitForDocument()
         let json = try await webView.evaluateJavaScript(Self.inspect) as? String
         guard let json, let data = json.data(using: .utf8),
@@ -144,19 +175,36 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
         if grant.kind == "static-site" { details["path"] = .string(url.path) }
         details.removeValue(forKey: "imageReady")
         try Task.checkCancellation()
-        if firstRender, selection.version == "draft" {
+        let scrollPosition = CGPoint(x: details["scrollX"]?.jsonNumber ?? 0, y: details["scrollY"]?.jsonNumber ?? 0)
+        let compareMotion = !firstRender && waitMs >= 100 && scroll == nil
+            && expected?.path == url.path && firstScrollPosition == scrollPosition
+        if (firstRender || compareMotion), selection.version == "draft" {
             let clean = details["errors"]?.jsonArray?.isEmpty == true
             if clean {
-                _ = try await DesignScoutHostRequest.post(
-                    "record-render",
+                let evidence = try await DesignScoutHostRequest.post(
+                    firstRender ? "record-render" : "record-motion",
                     body: Self.body([
                         "selection": selection.scoutJSON, "target": .string(grant.target), "viewport": .string(viewport),
+                        "visual": .object([
+                            "pixels": .string(try Self.sample(cgImage)),
+                            "issues": details["visualIssues"] ?? .array([]),
+                            "animations": details["animations"] ?? .number(0),
+                            "reducedMotion": details["reducedMotion"] ?? .bool(false)
+                        ]),
                     ]),
                     launch: launch
                 )
+                if compareMotion {
+                    details["frameComparison"] = try JSONDecoder().decode(NativeJSONValue.self, from: evidence)
+                }
             }
-            details["renderRecorded"] = .bool(clean)
+            if firstRender { details["renderRecorded"] = .bool(clean) }
         }
+        if firstRender, details["errors"]?.jsonArray?.isEmpty == true {
+            firstImage = jpeg
+            firstScrollPosition = scrollPosition
+        }
+        lastImage = jpeg
         return .object([
             "structuredContent": .object(details),
             "content": .array([.object([
@@ -169,6 +217,8 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
     }
 
     func close() async {
+        firstImage = nil
+        lastImage = nil
         webView.stopLoading()
         _ = try? await DesignScoutHostRequest.post(
             "close-preview",
@@ -300,10 +350,33 @@ final class NativeDesignScoutPreview: NSObject, WKNavigationDelegate {
           selector: selector(element), label: (element.innerText || element.getAttribute('aria-label') || element.value || '').trim().slice(0,160)
         }));
       const image = document.querySelector('img[src="/board.svg"]');
+      const visualIssues = [];
+      if (document.documentElement.scrollWidth > innerWidth + 2) visualIssues.push('Horizontal page overflow');
+      // Authors mark essential objects only. Decorative scenery can bleed outside the frame.
+      for (const node of document.querySelectorAll('[data-scout-focus]')) {
+        if (visualIssues.length >= 12) break;
+        const box = node.getBoundingClientRect();
+        const label = (node.getAttribute('data-scout-focus') || node.tagName).slice(0, 80);
+        if (box.width < 1 || box.height < 1 || (node.checkVisibility && !node.checkVisibility({opacityProperty:true,visibilityProperty:true}))) {
+          visualIssues.push('Invisible focal element: ' + label);
+          continue;
+        }
+        let left = 0, right = innerWidth, top = -Infinity, bottom = Infinity;
+        for (let p = node.parentElement; p && p !== document.body; p = p.parentElement) {
+          const s = getComputedStyle(p), r = p.getBoundingClientRect();
+          if (/hidden|clip/.test(s.overflowX)) { left = Math.max(left,r.left); right = Math.min(right,r.right); }
+          if (/hidden|clip/.test(s.overflowY)) { top = Math.max(top,r.top); bottom = Math.min(bottom,r.bottom); }
+        }
+        if (box.left < left - 2 || box.right > right + 2 || box.top < top - 2 || box.bottom > bottom + 2) {
+          visualIssues.push('Clipped focal element: ' + label);
+        }
+      }
       return {
         title: document.title.slice(0, 220), text: (document.body?.innerText ?? '').slice(0, 4500),
-        controls, errors: window.__scoutDiagnostics?.slice(0, 20) ?? [],
-        width: innerWidth, height: innerHeight, scrollY: scrollY,
+        controls, visualIssues, animations: document.getAnimations().filter(a => a.playState === 'running').length,
+        reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        errors: window.__scoutDiagnostics?.slice(0, 20) ?? [],
+        width: innerWidth, height: innerHeight, scrollX, scrollY,
         pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
         imageReady: Boolean(image?.complete && image.naturalWidth > 0)
       };

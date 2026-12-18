@@ -118,3 +118,19 @@ dialog footer button{border:1px solid var(--line);background:#22252d;color:var(-
 .site-frame{display:block;min-height:100%;height:100%;width:100%;border:0;margin:auto;background:white}
 .site-frame.mobile{width:min(390px,100%)}
 @media(max-width:760px){.section-heading{align-items:flex-start}.section-help{display:none}.result-pages{grid-template-columns:1fr}}
+.design-comparison{border-top:1px solid var(--line);padding:15px 0;overflow-wrap:anywhere}
+.design-comparison h4{margin:0 0 12px}
+.design-comparison p{font-size:14px;color:#c2c6d0;margin:5px 0 0;line-height:1.65}
+.directions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:14px}
+.directions figure{margin:0;background:var(--panel);overflow:hidden;border:1px solid var(--line);border-radius:12px}
+.directions figcaption{padding:14px}
+.directions .choose-direction{margin-top:12px}
+.choose-direction:hover,.choose-direction:focus-visible{border-color:var(--accent);color:var(--accent)}
+#direction-confirm{max-width:min(460px,calc(100% - 30px));overflow-wrap:anywhere}
+.directions .chosen{border-color:#86b657}
+.chosen strong,.visual-review summary{color:var(--accent)}
+.direction-zoom{display:block;cursor:zoom-in;width:100%;border:0;padding:0;background:#101116}
+.direction-zoom img{display:block;width:100%;aspect-ratio:1365/900;max-height:360px;object-fit:contain}
+.visual-review summary{cursor:pointer;margin:10px 0}
+.visual-review strong{display:block;margin-top:12px;font-size:13px}
+@media(max-width:760px){.result-set-head{flex-wrap:wrap}.result-set-head h3{overflow-wrap:anywhere}.direction-zoom img{max-height:330px}}

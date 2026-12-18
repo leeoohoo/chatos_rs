@@ -1,16 +1,14 @@
-# Design synthesis
+# Compare visual directions
 
-Read only after observing selected pages. Convert evidence into one coherent direction for the user's product.
+Translate the brief into a test a viewer can perform. For instance, in a strongly immersive product the arrival should feel like crossing a threshold. Reading may become quiet without weakening the arrival. In an analytical workspace the main anomaly should be discoverable at a glance.
 
-For each observed source retain at most six useful patterns: concrete composition, type scale, color roles, imagery treatment, spacing rhythm, and interaction behavior. Also record elements that must not be copied, such as logos, branded illustrations, signature layouts, copy, and proprietary UI.
+Decide where visual quality comes from. If the design depends on art, obtain or produce the key art first. If typography carries it, test actual copy and fonts at the target width. Keep product UI and text editable. Exclude internal review notes, technical claims and demo labels from product surfaces unless required.
 
-Build `DesignEvidence` with product, audience, primary message, section order, output, and executable art direction:
+For an exploratory draft:
 
-- composition: grid, hierarchy, section transitions, density;
-- typography: display/body roles, scale, weight, line length;
-- color: background/surface/text/accent roles and contrast;
-- imagery: medium, crop, treatment, or an explicit no-imagery choice;
-- spacing: container width and rhythm;
-- motion: only when it supports comprehension and the output can implement it.
+1. Pick one representative screen. Hold the task and content constant while changing the focal object, viewpoint, negative space, hierarchy or interaction. A palette swap is insufficient. Make the alternatives comparable at the same viewport. Do not implement the other screens in shared scripts yet.
+2. Build the first screen, open its preview, inspect the actual image and call `save_direction` with a short name and what the viewer notices first. Replace that same HTML entry and supporting files or replace the same SVG board for the next idea. Each snapshot preserves its own files. The comparison image is the initial frame of the most recently opened viewport for that revision. Finish each with the same viewport. If the Host cannot save comparison images and the user wants a choice, show the returned previews in chat when available or use separate single-concept drafts so each remains viewable. Compare at least two. Use `replace: true` only to revise a named temporary alternative.
+3. Choose based on what the user values, including legibility and feasibility. If the user requested a choice, leave alternatives in **设计结果** and wait. They can click **选用此方案** or name a direction in chat. On resumption, reselect the draft by title to read its current state. Honor an existing choice. For a pending choice in chat or when the user left the decision to you, call `choose_direction` with the exact name and a specific reason. Selection restores the winner and releases the other temporary sources. Comparison images on supported Hosts and notes remain available.
+4. Recheck the chosen screen at its intended sizes. Improve the weakest part before expanding.
 
-Every adopted principle should name its observed source, but no one source should determine the whole design. Resolve conflicts in favor of the user's content, audience, accessibility, and delivery constraints. Avoid empty labels like “modern” unless translated into these decisions.
+For a multi-scene experience, define a distinct shot and action for each place. A wide establishing view may suit an entrance. A close-up over water with a reachable object may suit retrieving a message. Share materials, lighting logic and type while moving the camera and changing the interaction. For a utilitarian app, keep navigation predictable and vary the working area where the task changes.

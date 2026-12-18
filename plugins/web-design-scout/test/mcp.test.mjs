@@ -23,7 +23,12 @@ test('design tools accept business data and reserve identities for the Host side
   const listed = (await client.listTools()).tools;
   assert.ok(listed.some(tool => tool.name === 'design_scout_open_design_preview'));
   assert.ok(listed.some(tool => tool.name === 'design_scout_read_site_file'));
-  assert.equal(listed.length, 19);
+  assert.equal(listed.length, 24);
+  for (const name of ['generate_artwork', 'critique_preview']) {
+    const entry = listed.find(t => t.name === 'design_scout_' + name);
+    assert.equal(entry._meta['chatos/effect'], 'billable');
+    assert.equal(entry._meta['chatos/approvalMode'], 'per_call');
+  }
   for (const tool of listed) {
     assert.deepEqual(tool._meta['chatos/skillGate'], { allOf: ['web-design-scout'] });
     assert.doesNotMatch(JSON.stringify(tool.inputSchema), /projectId|workspaceId|resultId|boardId|revisionId|previewId|base64|expectedHash/i);
@@ -37,6 +42,24 @@ test('design tools accept business data and reserve identities for the Host side
   assert.equal(source.sources.length, 3);
   assert.equal(source.resultAccess.userProvidedUrlRequired, false);
   assert.deepEqual(source.runtimeContext, { kind: 'project', projectName: 'Site', workspaceBound: false });
+
+  const start = await call('create_design', {title:'Artwork',kind:'static-site'}, {protocol:1});
+  assert.deepEqual(start.structuredContent.design.exploring, []);
+  const current = { protocol:1, selection:start._meta[key].selection };
+  const art = {path:'art/moon.jpg',shape:'landscape',prompt:'Mountain pass at dawn, clear foreground'};
+  assert.equal((await call('generate_artwork',art,current)).structuredContent.error.code,'HOST_UPGRADE_REQUIRED');
+  current.media = true;
+  assert.equal((await call('generate_artwork',{...art, path:'../a.jpg'},current)).isError,true);
+  assert.equal((await call('generate_artwork',{...art, artwork:'inject'},current)).isError,true);
+  assert.equal((await call('generate_artwork',art,current))._meta[key].media,'generate');
+  const artwork = Buffer.from([255,216,255,217]).toString('base64');
+  const completed = await call('generate_artwork',art,{...current,artwork});
+  assert.equal(completed.isError,false);
+  assert.doesNotMatch(JSON.stringify(completed.structuredContent), new RegExp(artwork));
+  current.selection = completed._meta[key].selection;
+  assert.equal((await call('generate_artwork',art,current)).structuredContent.error.code,'DUPLICATE_FILE');
+  assert.equal((await call('read_site_file',{path:art.path},current)).content[1].data,artwork);
+  assert.equal((await call('critique_preview',{brief:'Find any awkward cropping.'},current))._meta[key].media,'critique');
 
   const input = { title: 'New artwork', kind: 'svg' };
   assert.equal((await call('create_design', input)).structuredContent.error.code, 'HOST_UPGRADE_REQUIRED');

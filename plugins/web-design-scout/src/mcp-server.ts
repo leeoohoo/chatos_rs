@@ -69,7 +69,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
     if (designToolNames.has(request.params.name)) {
       const viewports: Viewport[] = [];
-      if (['design_scout_check_design', 'design_scout_deliver_design'].includes(request.params.name)) {
+      if (['design_scout_review_design', 'design_scout_check_design', 'design_scout_deliver_design'].includes(request.params.name)) {
         const { settings } = await repository.snapshot();
         if (settings.verifyDesktop) viewports.push('desktop');
         if (settings.verifyMobile) viewports.push('mobile');

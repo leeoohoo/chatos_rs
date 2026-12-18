@@ -38,6 +38,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         category: "NativeLocalConnector"
     )
 
+    let scoutMedia: NativeDesignScoutMedia?
     let configuration: NativeConnectorConfiguration
     let ticketProvider: any LocalConnectorPairingTicketProviding
     let gateway: NativeConnectorGateway
@@ -121,11 +122,13 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     public init(
         configuration: NativeConnectorConfiguration,
         ticketProvider: any LocalConnectorPairingTicketProviding,
+        scoutMedia: NativeDesignScoutMedia? = nil,
         approvalMemoryProviderFactory: NativeApprovalMemoryProviderFactory? = nil
     ) throws {
         try self.init(
             configuration: configuration,
             ticketProvider: ticketProvider,
+            scoutMedia: scoutMedia,
             approvalMemoryProviderFactory: approvalMemoryProviderFactory,
             pluginInstallerFactory: { NativePluginInstaller(rootURL: $0) },
             customPluginStateSaver: { state, store in try store.save(state) }
@@ -135,12 +138,14 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     init(
         configuration: NativeConnectorConfiguration,
         ticketProvider: any LocalConnectorPairingTicketProviding,
+        scoutMedia: NativeDesignScoutMedia? = nil,
         approvalMemoryProviderFactory: NativeApprovalMemoryProviderFactory? = nil,
         pluginInstallerFactory: @Sendable (URL) -> NativePluginInstaller,
         customPluginStateSaver: @escaping NativeCustomPluginStateSaver = { state, store in
             try store.save(state)
         }
     ) throws {
+        self.scoutMedia = scoutMedia
         self.configuration = configuration
         self.ticketProvider = ticketProvider
         self.gateway = NativeConnectorGateway(baseURL: configuration.gatewayBaseURL)

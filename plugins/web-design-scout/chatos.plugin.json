@@ -1,8 +1,8 @@
 {
   "schemaVersion": 3,
   "name": "chatos-web-design-scout",
-  "version": "0.2.0",
-  "description": "Curate design references and guide AI to research real sites before producing SVG or static websites.",
+  "version": "0.3.0",
+  "description": "Explore visual directions with real references, original artwork and reviewed SVG or interactive site previews.",
   "author": {
     "name": "Chatos"
   },
@@ -36,14 +36,14 @@
   ],
   "interface": {
     "displayName": "Web Design Scout",
-    "shortDescription": "Research strong references, then design.",
-    "longDescription": "Collects inspiration and manages editable SVG boards and multi-file static sites directly in a project design library.",
+    "shortDescription": "Compare directions, then build the chosen design.",
+    "longDescription": "Research specific works, compare rendered compositions and refine a chosen design with responsive previews, visual diagnostics and optional ChatOS image generation and critique.",
     "developerName": "Chatos",
     "category": "Creativity",
     "capabilities": ["Interactive", "Read", "Write"],
     "defaultPrompt": [
       "Find and save strong references for my website.",
-      "Research relevant sites and create a static landing page.",
+      "Compare two rendered concepts for my site before building the full flow.",
       "Use my saved references to produce an SVG design concept."
     ],
     "brandColor": "#6D5EF5",

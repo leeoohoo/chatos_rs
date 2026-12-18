@@ -421,7 +421,7 @@ extension NativeLocalConnectorService {
                 toolName: toolName,
                 requiredPermissions: requiredPermissions
             ),
-            approvalScopeKey: "agent-plugin:\(componentKey):\(toolName):\(requiredPermissions.sorted().joined(separator: ","))",
+            approvalScopeKey: NativeDesignScoutMedia.isBillable(toolName) ? nil : "agent-plugin:\(componentKey):\(toolName):\(requiredPermissions.sorted().joined(separator: ","))",
             approvalSessionReuse: .declaredScope,
             evaluationArguments: [evaluationEvidence.summary],
             automaticApprovalEvidenceComplete: evaluationEvidence.isComplete,

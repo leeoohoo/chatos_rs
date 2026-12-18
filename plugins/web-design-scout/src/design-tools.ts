@@ -1,4 +1,4 @@
-import { DesignLibrary, designKind, versionValue, type Selection, type Viewport } from './design-library.js';
+import { DesignLibrary, assetPath, designKind, versionValue, type Selection, type Viewport } from './design-library.js';
 import { ScoutError } from './errors.js';
 import { objectValue, optionalString, rejectUnknown, stringValue } from './source-schema.js';
 
@@ -19,15 +19,19 @@ const policy = {
 };
 
 function tool(name: string, description: string, properties: Record<string, unknown>,
-  required: string[] = [], readOnly = false, destructive = false) {
+  required: string[] = [], readOnly = false, destructive = false, billable = false) {
   return {
     name: 'design_scout_' + name,
     description,
     inputSchema: { type: 'object' as const, properties, required, additionalProperties: false },
-    annotations: { readOnlyHint: readOnly, destructiveHint: destructive, openWorldHint: false },
-    _meta: destructive ? { ...policy, 'chatos/riskLevel': 'high', 'chatos/approvalMode': 'per_call' } : policy
+    annotations: { readOnlyHint: readOnly, destructiveHint: destructive, openWorldHint: billable },
+    _meta: billable ? mediaPolicy : destructive ? { ...policy, 'chatos/riskLevel': 'high', 'chatos/approvalMode': 'per_call' } : policy
   };
 }
+
+const note = (minLength: number, maxLength: number) => ({ type: 'string', minLength, maxLength });
+const mediaPolicy = { ...policy, 'chatos/approvalMode': 'per_call', 'chatos/riskLevel': 'high',
+  'chatos/effect': 'billable', 'chatos/timeoutMs': 300_000 };
 
 export const designTools = [
   tool('list_designs', 'Search this project’s design library. Listing does not select an edit target.', {
@@ -36,9 +40,21 @@ export const designTools = [
   tool('select_design', 'Select an exact named design or use the selection already attached by ChatOS. Select draft for editing or delivered for implementation.', {
     title: text, kind, version
   }),
-  tool('create_design', 'Create and select a plugin-managed design draft. Then add SVG boards or files directly.', {
-    title: text, kind, summary: { type: 'string', minLength: 1, maxLength: 500 }
+  tool('create_design', 'Start a draft. Default explore: render alternatives of ONE screen, save_direction, then choose_direction. Use specified only for an already settled composition or an explicit single concept.', {
+    title: text, kind, motionRequired: { type: 'boolean' }, directionMode: { type: 'string', enum: ['explore', 'specified'], default: 'explore' }, summary: { type: 'string', minLength: 1, maxLength: 500 }
   }, ['title', 'kind']),
+  tool('save_direction', 'Snapshot one rendered composition and its actual files. Replace the same screen for a different visual idea. Save 2–3 before choosing.', {
+    name: note(1, 80), focus: note(4, 500), replace: { type: 'boolean' }
+  }, ['name', 'focus']),
+  tool('choose_direction', 'Promote a named alternative to the editable draft. Retains its files and comparison notes, discards unselected temporary files. Respect pending user choice.', {
+    name: note(1, 80), reason: note(4, 600)
+  }, ['name', 'reason']),
+  tool('generate_artwork', 'Billable. Send the approved art brief to the configured ChatOS image model. Save one new original JPEG asset inside the selected static site draft. Never retry a paid call automatically.', {
+    path: note(5, 512), prompt: note(10, 3000), shape: { type: 'string', enum: ['landscape', 'portrait', 'square'] }
+  }, ['path', 'prompt', 'shape'], false, false, true),
+  tool('critique_preview', 'Billable. With authorization, send the currently open preview screenshot and brief to an independent vision model for critique. Returns advice, never an approval.', {
+    brief: note(8, 2000)
+  }, ['brief'], false, false, true),
   tool('start_edit', 'Open the draft of the currently selected design for editing. Creates a draft from the selected delivered version when needed.', {}),
   tool('read_svg', 'Read one SVG board. Omit the title and variant for the already selected board.', board, [], true),
   tool('save_svg', 'Add a self-contained SVG board or replace an existing board in the selected draft.', {
@@ -64,13 +80,18 @@ export const designTools = [
     }
   }, ['changes']),
   tool('open_design_preview', 'Render an exact SVG board or site route in the isolated Host preview. Receives the rendered image and browser diagnostics.', {
-    ...board, route: { ...text, maxLength: 512 }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }
+    ...board, waitMs: { type: 'integer', minimum: 0, maximum: 3000 }, route: { ...text, maxLength: 512 }, viewport: { type: 'string', enum: ['desktop', 'mobile'] }
   }),
   tool('inspect_design_preview', 'Inspect the currently open preview or click an observed element in the isolated site. Use selectors grounded in the previous preview response.', {
     click: { type: 'string', minLength: 1, maxLength: 256 },
+    waitMs: { type: 'integer', minimum: 0, maximum: 3000 },
     scroll: { type: 'integer', minimum: -3000, maximum: 3000 }
   }),
-  tool('check_design', 'Check missing local links/resources and which boards or viewports still need rendered evidence.', {}, [], true),
+  tool('review_design', 'Record a visual decision on the rendered draft. Compare intent to observations, give a concrete decision, address flagged similarities and requested motion. A rejection requires edits.', {
+    intent: note(4, 600), observation: note(8, 1200), decision: note(8, 1200), pass: { type: 'boolean' },
+    motion: note(4, 600), similarityReason: note(8, 600)
+  }, ['intent', 'observation', 'decision', 'pass']),
+  tool('check_design', 'Check local resources, rendered evidence, clipping, similar frames and current visual review. Follow next before delivery.', {}, [], true),
   tool('deliver_design', 'Mark this exact checked draft as delivered and switch the binding to that version.', {}),
   tool('delete_design', 'Remove an explicitly requested design, draft or SVG board. Use only when the user has named or selected the deletion target.', {
     ...board, scope: { type: 'string', enum: ['design', 'draft', 'board'] }
@@ -106,8 +127,9 @@ type DesignToolResult = {
   output: Record<string, unknown>;
   host?: {
     selection?: Selection | null;
-    render?: { kind: string; target: string; viewport: Viewport };
-    inspect?: { click?: string | undefined; scroll?: number | undefined };
+    media?: 'generate' | 'critique';
+    render?: { kind: string; target: string; viewport: Viewport; waitMs: number };
+    inspect?: { waitMs?: number; click?: string | undefined; scroll?: number | undefined };
   };
   image?: { type: 'image'; mimeType: string; data: string };
 };
@@ -154,7 +176,31 @@ export async function callDesignTool(library: DesignLibrary, nameWithPrefix: str
         target: title ? undefined : selected?.target
       }));
     }
-    case 'create_design': return selectionResponse(await library.create(args));
+    case 'create_design': return selectionResponse(await library.create({ directionMode: 'explore', ...args }));
+    case 'save_direction': return selectionResponse(await library.saveDirection(requireSelection(), args, context.directionImage));
+    case 'choose_direction': return selectionResponse(await library.chooseDirection(requireSelection(), args));
+    case 'review_design': return selectionResponse(await library.review(requireSelection(), args, viewports));
+    case 'critique_preview':
+    case 'generate_artwork': {
+      const chosen = requireSelection();
+      if (context.media !== true) throw new ScoutError('HOST_UPGRADE_REQUIRED', 'This Host does not provide design media services. Use local assets and visual review.');
+      if (nameOfTool === 'critique_preview') {
+        stringValue(args.brief, 'brief', 8, 2000);
+        await library.validateSelection(chosen);
+        return { output: {}, host: { media: 'critique' } };
+      }
+      const path = assetPath(args.path);
+      stringValue(args.prompt, 'prompt', 10, 3000);
+      if (typeof args.shape !== 'string' || !['landscape', 'portrait', 'square'].includes(args.shape) || !/\.jpe?g$/i.test(path)) {
+        throw new ScoutError('INVALID_ARGUMENT', 'Use a .jpg path and landscape, portrait or square.');
+      }
+      if (chosen.version !== 'draft') throw new ScoutError('DRAFT_REQUIRED', 'Open a draft before generating artwork.');
+      await library.checkArtworkTarget(chosen, path);
+      if (typeof context.artwork !== 'string') return { output: {}, host: { media: 'generate' } };
+      return selectionResponse(await library.saveSiteFiles(chosen, {
+        changes: [{ op: 'write', path, base64: context.artwork }]
+      }, { allowBinary: true }));
+    }
     case 'start_edit': return selectionResponse(await library.startEdit(requireSelection()));
     case 'read_svg': return { output: await library.readSvg(requireSelection(), title, variant) };
     case 'save_svg': return selectionResponse(await library.saveSvg(requireSelection(), args));
@@ -178,7 +224,7 @@ export async function callDesignTool(library: DesignLibrary, nameWithPrefix: str
       const chosen = requireSelection();
       const preview = await library.preview(chosen, title, variant, optionalString(args.route, 'route', 512));
       return { output: { type: preview.kind }, host: { selection: preview.binding, render: {
-        kind: preview.kind, target: preview.target, viewport: viewportValue(args.viewport)
+        kind: preview.kind, target: preview.target, viewport: viewportValue(args.viewport), waitMs: integer(args.waitMs, 0, 0, 3000, 'waitMs')
       } } };
     }
     case 'inspect_design_preview': {
@@ -186,7 +232,7 @@ export async function callDesignTool(library: DesignLibrary, nameWithPrefix: str
       if (scroll !== undefined && (typeof scroll !== 'number' || !Number.isInteger(scroll) || Math.abs(scroll) > 3000)) {
         throw new ScoutError('INVALID_ARGUMENT', 'scroll must be a signed pixel count between -3000 and 3000.');
       }
-      return { output: {}, host: { inspect: { click: optionalString(args.click, 'click', 256), scroll } } };
+      return { output: {}, host: { inspect: { waitMs: integer(args.waitMs, 0, 0, 3000, 'waitMs'), click: optionalString(args.click, 'click', 256), scroll } } };
     }
     case 'check_design': return { output: await library.check(requireSelection(), viewports) };
     case 'deliver_design': return selectionResponse(await library.deliver(requireSelection(), viewports));

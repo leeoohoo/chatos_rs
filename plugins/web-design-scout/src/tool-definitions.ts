@@ -54,7 +54,7 @@ const settingsProperties = {
 const ALL_TOOL_DEFINITIONS = [
   {
     name: 'design_scout_search_sources',
-    description: 'Search the reusable design-reference library and read current generation preferences, result-access guidance, and Host-injected project context. Use before browsing reference sites. Never ask the user for an internal result or preview URL.',
+    description: 'Search the reusable design-reference library and read current generation preferences, result-access guidance, and Host-injected project context. Check coverage. If weak or partial, follow Browser discovery guidance and inspect actual works matching missing terms. Never ask the user for an internal result or preview URL.',
     inputSchema: {
       type: 'object',
       properties: {

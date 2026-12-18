@@ -156,6 +156,8 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             upstream: remoteConnectionMetadataService,
             connectorStateURL: RuntimeConfiguration.nativeConnectorStateURL
         )
+        let mediaService = ChatOSMediaGenerationService(client: apiClient)
+        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
         let localConnectorService = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: RuntimeConfiguration.localConnectorCloudBaseURL,
@@ -163,6 +165,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 deploymentIdentifier: RuntimeConfiguration.deployment.identifier
             ),
             ticketProvider: connectorTicketProvider,
+            scoutMedia: .init(service: mediaService, reviewer: remoteAgentServices),
             approvalMemoryProviderFactory: { tenantID, projectID, runID, runtimeScope in
                 let scope = try AgentMemoryScope(
                     tenantID: tenantID, profile: "approval", projectID: projectID,
@@ -205,11 +208,10 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         self.localConnectorControl = LocalConnectorControlCenterViewModel(
             service: localConnectorService
         )
-        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
         let agentServices: any AgentServiceProviding = remoteAgentServices
         self.agentServices = agentServices
         self.mediaStudio = MediaStudioViewModel(
-            service: ChatOSMediaGenerationService(client: apiClient),
+            service: mediaService,
             storyPlanner: remoteAgentServices,
             textGenerator: remoteAgentServices
         )

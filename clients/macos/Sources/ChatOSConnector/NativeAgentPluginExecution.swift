@@ -178,6 +178,9 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                 projectRootURLs: [projectRootURL]
             ))
         } catch {
+            if NativeDesignScoutMedia.isBillable(call.name) {
+                return .failure("设计模型调用未完成，可能已产生费用。请检查结果，勿自动重试。")
+            }
             return .failure("Plugin 工具运行失败，请检查参数后重试。")
         }
     }
@@ -213,6 +216,11 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         let previous = await bindings.selection(for: key)
         var context: [String: NativeJSONValue] = ["protocol": .number(1)]
         if let previous { context["selection"] = previous.scoutJSON }
+        if call.name == "design_scout_save_direction", let previous,
+           let preview = await bindings.preview(for: key),
+           let image = await preview.directionImage(for: previous) {
+            context["directionImage"] = .string(image.base64EncodedString())
+        }
         if call.name == "design_scout_save_site_files" {
             let names = Set((arguments.jsonObject?["changes"]?.jsonArray ?? []).compactMap {
                 $0.jsonObject?["attachment"]?.jsonString?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,7 +236,9 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                 context["assets"] = .array(values)
             }
         }
-        let result = try await runtimeStore.call(
+        let media = try await service.designMedia(owner: ownerUserID)
+        context["media"] = .bool(media != nil)
+        var result = try await runtimeStore.call(
             adapterSessionID: identity.adapterSessionID,
             invocationID: call.id,
             toolName: call.name,
@@ -236,6 +246,37 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             timeout: timeout,
             hostMetadata: [NativeDesignScoutIdentity.metadataKey: .object(context)]
         )
+        // MCP validates the exact draft and new path before any paid work.
+        // Use only the approved arguments, never a prompt supplied by a plug-in response.
+        if let media, let previous, result.jsonObject?["isError"]?.jsonBool == false,
+           let operation = result.jsonObject?["_meta"]?.jsonObject?[NativeDesignScoutIdentity.metadataKey]?.jsonObject?["media"]?.jsonString {
+            try Task.checkCancellation()
+            if call.name == NativeDesignScoutMedia.generate, operation == "generate",
+               previous.version == "draft", let prompt = arguments.jsonObject?["prompt"]?.jsonString,
+               let shape = arguments.jsonObject?["shape"]?.jsonString {
+                let data = try await media.artwork(prompt: prompt, shape: shape, owner: ownerUserID)
+                try Task.checkCancellation()
+                _ = try await service.designMedia(owner: ownerUserID)
+                context["artwork"] = .string(data.base64EncodedString())
+                result = try await runtimeStore.call(
+                    adapterSessionID: identity.adapterSessionID, invocationID: call.id,
+                    toolName: call.name, arguments: arguments, timeout: timeout,
+                    hostMetadata: [NativeDesignScoutIdentity.metadataKey: .object(context)]
+                )
+            } else if call.name == NativeDesignScoutMedia.critique, operation == "critique",
+                      let brief = arguments.jsonObject?["brief"]?.jsonString {
+                guard let preview = await bindings.preview(for: key),
+                      let jpeg = await preview.reviewImage(for: previous) else {
+                    throw NativePluginRuntimeError.invalidRequest("请先打开要评审的页面。")
+                }
+                let comment = try await media.critique(brief: brief, jpeg: jpeg)
+                try Task.checkCancellation()
+                _ = try await service.designMedia(owner: ownerUserID)
+                return .object(["isError": .bool(false), "content": .array([
+                    .object(["type": .string("text"), "text": .string(String(comment.prefix(6000)))])
+                ])])
+            }
+        }
         guard case var .object(output) = result else { return result }
         // The side channel remains inside the Host on success and failure.
         let instruction = output.removeValue(forKey: "_meta")?.jsonObject?[NativeDesignScoutIdentity.metadataKey]?.jsonObject
@@ -263,7 +304,7 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                 installationSHA256: identity.artifactSHA256
             )
             do {
-                let captured = try await preview.capture(firstRender: true)
+                let captured = try await preview.capture(waitMs: directive["waitMs"]?.jsonNumber ?? 0, firstRender: true)
                 await bindings.setPreview(preview, for: key)
                 return captured
             } catch {
@@ -276,7 +317,8 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             guard let preview = await bindings.preview(for: key) else {
                 throw NativePluginRuntimeError.invalidRequest("请先打开当前设计的预览。")
             }
-            return try await preview.capture(click: inspect["click"]?.jsonString, scroll: inspect["scroll"]?.jsonNumber)
+            return try await preview.capture(click: inspect["click"]?.jsonString, scroll: inspect["scroll"]?.jsonNumber,
+                                             waitMs: inspect["waitMs"]?.jsonNumber ?? 0)
         }
         return .object(output)
     }

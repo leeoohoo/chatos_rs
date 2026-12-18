@@ -205,6 +205,76 @@ export function setupDesigns(request, notice) {
     $('site-entry-label').hidden = !site;
   }
 
+  function chooseButton(selection, option) {
+    return button('选用此方案', report(async () => {
+      const dialog = $('direction-confirm');
+      $('direction-confirm-message').textContent = '将「' + option.name + '」的文件恢复到当前草稿？';
+      dialog.returnValue = '';
+      dialog.showModal();
+      await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+      if (dialog.returnValue !== 'choose') return;
+      await post('choose-direction', { selection, name: option.name });
+      if (previewDialog.open) previewDialog.close();
+      await refresh(true);
+      notice('已选用「' + option.name + '」。点击「让 AI 修改」可继续完善这份草稿。');
+    }), 'edit choose-direction');
+  }
+
+  function comparison(rev, selection) {
+    const region = node('section', '', 'design-comparison');
+    const choices = rev.candidates ?? rev.direction?.options;
+    if (choices) {
+      region.append(node('h4', rev.direction ? '视觉方向对比' : '正在探索视觉方向 · 已保存 ' + choices.length + ' 个方案'));
+      const strip = node('div', '', 'directions');
+      const canChoose = selection.version === 'draft' && rev.candidates?.length >= 2 && rev.currentSaved;
+      choices.forEach((option, index) => {
+        const selected = option.name === rev.direction?.chosen;
+        const card = node('figure', '', selected ? 'chosen' : '');
+        if (option.image) {
+          const url = '/api/designs/' + [selection.id, selection.version, selection.revision, 'directions', index].join('/');
+          const zoom = button('', () => {
+            $('design-preview-title').textContent = option.name;
+            const large = node('img');
+            large.alt = option.focus;
+            large.src = url;
+            const controls = $('design-preview-controls');
+            controls.replaceChildren(button('适应窗口', () => large.classList.remove('actual-size')),
+              button('原始尺寸', () => large.classList.add('actual-size')));
+            if (canChoose) controls.append(chooseButton(selection, option));
+            $('design-preview-content').replaceChildren(large);
+            previewDialog.showModal();
+          }, 'direction-zoom');
+          const thumb = node('img');
+          thumb.src = url;
+          thumb.alt = '放大查看' + option.name;
+          thumb.loading = 'lazy';
+          zoom.append(thumb);
+          card.append(zoom);
+        }
+        const caption = node('figcaption');
+        caption.append(node('strong', (selected ? '已选 · ' : '') + option.name), node('p', option.focus));
+        if (canChoose) caption.append(chooseButton(selection, option));
+        card.append(caption);
+        strip.append(card);
+      });
+      region.append(strip);
+      if (rev.direction) region.append(node('p', rev.direction.reason));
+      else if (canChoose) region.append(node('p', '选定后，草稿切换到该方案。也可以在会话中告诉 AI 你希望保留和修改的部分。'));
+      else if (choices.length >= 2) region.append(node('p', '当前草稿还有未存入方案的修改，请让 AI 先保存当前方案。'));
+    }
+    if (rev.review) {
+      const review = node('details', '', 'visual-review');
+      review.append(node('summary', rev.review.pass ? '查看视觉评审记录' : '评审提出修改意见'));
+      for (const [field, label] of Object.entries({
+        intent: '设计目标', observation: '画面观察', decision: '取舍与修改', motion: '动态体验', similarityReason: '相似页面说明'
+      })) {
+        if (rev.review[field]) review.append(node('strong', label), node('p', rev.review[field]));
+      }
+      region.append(review);
+    }
+    return region;
+  }
+
   function render(items, enabled, hasQuery) {
     $('add-design').disabled = !enabled;
     $('result-count').textContent = items.length + ' 套';
@@ -245,6 +315,7 @@ export function setupDesigns(request, notice) {
       const head = node('header', '', 'result-set-head');
       head.append(title, actions);
       container.append(head);
+      if (rev.candidates || rev.direction || rev.review) container.append(comparison(rev, selection));
       if (item.kind === 'svg') {
         const list = node('div', '', 'result-pages');
         for (const board of rev.boards) {

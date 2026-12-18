@@ -1,15 +1,9 @@
-# Visual verification
+# Verify the actual revision
 
-Use the design preview tools to observe the saved revision. Source research uses the Browser capability. Saved design previews use the Host's isolated browser and return an actual screenshot and structured diagnostics.
+Use Host previews for saved designs. Open each SVG board or required site route and viewport. Inspect typography, clipping, focus, actions, page width and resource errors. Use `inspect_design_preview` with scroll or a previously observed selector to follow a flow. Open linked pages directly to record their renders.
 
-## SVG
+For motion, compare the opening frame with later frames. On current Hosts a motion brief needs a visible change on at least one timed `inspect_design_preview` on the same route and scroll position, using `waitMs` (100–3000) without scroll. Check changedCells out of 768. A zero delta calls for a different time or triggering the transition. The check retains the largest change since opening. For a blank first frame during an intentional reveal, reopen with a short `waitMs` before sampling. If the Host reports reduced motion, verify the static experience and disclose that the transition remains untested. Check an action and its result. Report what changed and what was untested. Animation counts and changing pixels alone cannot prove the effect is correct.
 
-Open each independently delivered board. Examine the screenshot for text clipping, optical alignment, accurate content, contrast and consistency. Reopen a board after changing it. Use the complement of boards to verify important mobile and state variants.
-
-## Static site
-
-Open each required route and viewport. Review the actual screenshot, visible text, document dimensions, resource failures and console diagnostics. Use `inspect_design_preview` with a bounded signed `scroll` distance for lower sections or `click` with a previously observed selector to follow the intended flow. Reopen linked destinations directly to add their render records. Check the narrow layout for horizontal overflow and controls that are off-screen. Check shared resources and behavior after revisions.
-
-## Delivery
-
-Use `check_design` to see missing references and renders. A preview with runtime errors can still show a screenshot and diagnostics. Fix the cause and reopen the route to record a successful render. Make a visual judgment from the returned images and fix material issues before delivering. Call `deliver_design` when the checks are ready, then read back an affected board or file and compare the listed inventory with the user's request. If a browser or resource fails, state what can already be viewed as a draft and what remains to be checked.
+1. Call `check_design`. Resolve findings and missing renders. If unmeasured is positive, older Host records lack pixel checks. Inspect them manually. Similar frames require a side-by-side decision. Recompose unintended repetitions. Explain purposeful shared states in similarityReason.
+2. Call `review_design` for the current revision. Supply intent, observation grounded in the rendered screens, decision and pass. Include motion observations for required motion. If the design fails, revise and re-render. A new render invalidates a pass. Use the current binding after review.
+3. Only call `deliver_design` when ready. Check the delivered inventory and read back an affected file or board. State what can be seen in **设计结果**, any limitations and any choice still awaiting the user.

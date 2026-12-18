@@ -11,7 +11,7 @@
     <div>
       <p class="eyebrow">DESIGN REFERENCE LIBRARY</p>
       <h1>Web Design Scout</h1>
-      <p class="subtitle">让 AI 先看真实世界，再做属于你的设计。</p>
+      <p class="subtitle">对比不同构图，选定视觉方向，再查看完整设计与评审。</p>
     </div>
     <div id="context" class="context">正在读取项目上下文…</div>
   </header>
@@ -50,12 +50,12 @@
       <section class="panel preferences">
         <div class="section-heading"><div><p class="eyebrow">AI DEFAULTS</p><h2>设计偏好</h2></div><button id="save-settings" class="primary">保存偏好</button></div>
         <div class="preference-grid">
-          <label>每次参考数量<select id="max-references"><option>3</option><option>4</option><option>5</option></select></label>
+          <label>每次参考上限<select id="max-references"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
           <label>默认输出<select id="default-output"><option value="auto">自动判断</option><option value="svg">SVG 设计图</option><option value="static-site">静态网站</option></select></label>
           <label class="check"><input id="allow-discovery" type="checkbox"><span>允许 AI 发现并保存新来源</span></label>
           <label class="check"><input id="verify-desktop" type="checkbox"><span>检查桌面视口</span></label>
           <label class="check"><input id="verify-mobile" type="checkbox"><span>检查手机视口</span></label>
-          <label class="check"><input id="allow-remote" type="checkbox"><span>允许最终作品引用远程素材</span></label>
+          <label class="check"><input id="allow-remote" type="checkbox"><span>允许落地时引用远程素材（预览仅用本地文件）</span></label>
         </div>
       </section>
 
@@ -91,6 +91,15 @@
     <header class="dialog-heading"><h2 id="design-preview-title">预览</h2><button class="icon" type="button" data-close="design-preview" aria-label="关闭预览">×</button></header>
     <div id="design-preview-controls" class="preview-controls"></div>
     <div id="design-preview-content" class="design-preview-content"></div>
+  </dialog>
+
+  <dialog id="direction-confirm" aria-labelledby="direction-confirm-title">
+    <form method="dialog">
+      <h2 id="direction-confirm-title">选定视觉方向</h2>
+      <p id="direction-confirm-message"></p>
+      <p>其他方案仅保留截图和说明，临时源文件会被移除。已交付的版本不受影响。</p>
+      <footer><span></span><span></span><button value="cancel" autofocus>再看看</button><button value="choose" class="primary">确认选用</button></footer>
+    </form>
   </dialog>
 
   <dialog id="design-remove" aria-labelledby="design-remove-title">

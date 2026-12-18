@@ -13,6 +13,14 @@ extension NativeLocalConnectorService {
         toolName: String,
         arguments: NativeJSONValue
     ) -> String {
+        if toolName == NativeDesignScoutMedia.generate {
+            return "将提示词发送至已配置的图片模型生成一张图，可能收费。"
+                + String((arguments.jsonObject?["prompt"]?.jsonString ?? "").prefix(240))
+        }
+        if toolName == NativeDesignScoutMedia.critique {
+            return "将当前设计预览截图与评审要求发送至已配置的视觉模型，可能收费。"
+                + String((arguments.jsonObject?["brief"]?.jsonString ?? "").prefix(240))
+        }
         if toolName == "browser_session_open" {
             let object = arguments.jsonObject ?? [:]
             let sessionName = object["session_name"]?.jsonString ?? "ChatOS Browser"
@@ -189,6 +197,10 @@ extension NativeLocalConnectorService {
         toolName: String
     ) -> NativePluginToolPolicy {
         let meta = tool?.jsonObject?["_meta"]?.jsonObject
+        if componentKey == NativeDesignScoutIdentity.componentKey, NativeDesignScoutMedia.isBillable(toolName) {
+            return .init(approvalMode: "per_call", riskLevel: "high", timeoutMilliseconds: 310_000,
+                         requiredPermissions: [], permissionRules: [])
+        }
         let approval = meta?["chatos/approvalMode"]?.jsonString ?? "none"
         let risk = meta?["chatos/riskLevel"]?.jsonString ?? "low"
         let defaultTimeout = defaultPluginToolTimeoutMilliseconds(

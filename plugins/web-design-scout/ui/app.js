@@ -111,7 +111,12 @@ function renderSources() {
   const root = $('source-list');
   root.replaceChildren();
   if (!sources.length) {
-    root.innerHTML = '<div class="empty">没有匹配的来源</div>';
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = $('search').value.trim() && settings?.allowAiDiscovery
+      ? '库中没有足够相关的来源。设计时 AI 可用浏览器继续寻找具体作品。'
+      : '没有匹配的来源，可调整关键词或添加参考作品。';
+    root.append(empty);
     return;
   }
   for (const source of sources) {

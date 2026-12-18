@@ -1,3 +1,4 @@
+import { matchSource, queryTerms } from './source-match.js';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, chmod, copyFile, mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promises';
@@ -50,16 +51,6 @@ function defaultStore(now: string): DesignScoutStoreV1 {
 function sourceView(source: DesignSource): SourceView {
   const { normalizedUrl: _normalizedUrl, ...view } = source;
   return view;
-}
-
-function domainFor(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ''); }
-  catch { return ''; }
-}
-
-function containsQueryToken(value: string, token: string): boolean {
-  const words = value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return words.some((word) => word === token || (token.length >= 3 && word.includes(token)));
 }
 
 function isStale(source: DesignSource, now: Date): boolean {
@@ -135,8 +126,8 @@ export class SourceRepository {
     const read = await this.readStore();
     const filters = this.validateSearch(input, read.store.settings);
     const idSet = filters.sourceIds ? new Set(filters.sourceIds) : undefined;
-    const queryTokens = (filters.query?.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(Boolean);
-    const scored = this.effectiveSources(read.store)
+    const queryTokens = queryTerms(filters.query);
+    const ranked = this.effectiveSources(read.store)
       .filter((source) => !idSet || idSet.has(source.id))
       .filter((source) => !filters.enabledOnly || source.enabled)
       .filter((source) => !filters.kinds || filters.kinds.includes(source.kind))
@@ -145,14 +136,28 @@ export class SourceRepository {
       .filter((source) => !filters.availability || filters.availability.includes(source.availability))
       .filter((source) => !filters.tags || filters.tags.some((tag) => source.tags.includes(tag)))
       .filter((source) => !filters.industries || filters.industries.some((industry) => source.industries.includes(industry)))
-      .map((source) => ({ source, match: this.score(source, queryTokens) }))
+      .map((source) => ({ source, match: matchSource(source, queryTokens) }))
       .filter((item) => queryTokens.length === 0 || item.match.score > 0)
       .sort((left, right) => right.match.score - left.match.score
         || Date.parse(right.source.verifiedAt ?? '1970-01-01') - Date.parse(left.source.verifiedAt ?? '1970-01-01')
         || left.source.title.localeCompare(right.source.title)
         || left.source.id.localeCompare(right.source.id));
+    const scored = ranked.filter(item => item.match.relevant);
+    const best = scored[0]?.match;
+    const discovery = read.store.settings.allowAiDiscovery;
+    const gaps = best?.missing ?? queryTokens;
     const now = this.now();
     return {
+      coverage: {
+        status: !queryTokens.length ? 'browse' : !best ? 'weak' : gaps.length ? 'partial' : 'matched',
+        missing: gaps,
+        next: !gaps.length ? 'Inspect actual work pages, not directory homepages.'
+          : discovery ? 'Use Browser to find specific works for the missing terms. The library did not cover this brief.'
+            : 'Use supplied references or existing assets. External discovery is disabled.',
+        ...(discovery && gaps.length ? { browserQueries: [
+          filters.query + ' design case study', gaps.join(' ') + ' art direction interaction'
+        ] } : {})
+      },
       storeRevision: read.store.revision,
       settings: structuredClone(read.store.settings),
       appliedFilters: filters,
@@ -192,7 +197,7 @@ export class SourceRepository {
   async listForSettings(input: SearchInput = {}): Promise<Record<string, unknown>> {
     const read = await this.readStore();
     const filters = this.validateSearch({ ...input, enabledOnly: false, limit: 20 }, read.store.settings);
-    const queryTokens = (filters.query?.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(Boolean);
+    const queryTokens = queryTerms(filters.query);
     const sources = this.effectiveSources(read.store)
       .filter((source) => !filters.kinds || filters.kinds.includes(source.kind))
       .filter((source) => !filters.origins || filters.origins.includes(source.origin))
@@ -200,9 +205,9 @@ export class SourceRepository {
       .filter((source) => !filters.availability || filters.availability.includes(source.availability))
       .filter((source) => !filters.tags || filters.tags.some((tag) => source.tags.includes(tag)))
       .filter((source) => !filters.industries || filters.industries.some((industry) => source.industries.includes(industry)))
-      .map((source) => ({ source, score: this.score(source, queryTokens).score }))
-      .filter((item) => queryTokens.length === 0 || item.score > 0)
-      .sort((a, b) => b.score - a.score || a.source.title.localeCompare(b.source.title))
+      .map(source => ({ source, match: matchSource(source, queryTokens) }))
+      .filter(item => item.match.relevant)
+      .sort((a, b) => b.match.score - a.match.score || a.source.title.localeCompare(b.source.title))
       .map(({ source }) => sourceView(source));
     if (sources.length > 2000) throw new ScoutError('RESULT_LIMIT_EXCEEDED', 'The source library is too large to display without pagination.');
     const now = this.now();
@@ -379,24 +384,6 @@ export class SourceRepository {
       ...(availability?.length ? { availability } : {}),
       enabledOnly, limit: limit as number
     };
-  }
-
-  private score(source: DesignSource, tokens: string[]): { score: number; reasons: string[] } {
-    if (tokens.length === 0) return { score: source.origin === 'builtin' ? 2 : 1, reasons: ['default'] };
-    let score = 0;
-    const reasons: string[] = [];
-    const title = source.title.toLowerCase();
-    const domain = domainFor(source.url).toLowerCase();
-    const description = (source.description ?? '').toLowerCase();
-    for (const token of tokens) {
-      if (containsQueryToken(title, token)) { score += 8; reasons.push('title'); }
-      if (containsQueryToken(domain, token)) { score += 6; reasons.push('domain'); }
-      if (source.tags.some((tag) => containsQueryToken(tag, token))) { score += 5; reasons.push(`tag:${token}`); }
-      if (source.industries.some((industry) => containsQueryToken(industry, token))) { score += 4; reasons.push(`industry:${token}`); }
-      if (containsQueryToken(description, token)) { score += 2; reasons.push('description'); }
-      if (containsQueryToken(source.kind, token)) { score += 2; reasons.push(`kind:${source.kind}`); }
-    }
-    return { score, reasons: [...new Set(reasons)].slice(0, 12) };
   }
 
   private effectiveSources(store: DesignScoutStoreV1): DesignSource[] {

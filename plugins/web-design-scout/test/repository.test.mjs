@@ -100,3 +100,38 @@ test('serializes concurrent writes without losing sources', async t => {
   assert.equal(snapshot.storeRevision, 8);
   assert.equal(snapshot.sources.filter(item => item.origin === 'user').length, 8);
 });
+
+test('weak category matches do not dilute the brief and discovery respects preferences', async t => {
+  const { repository } = await fixture(t);
+  for (const query of ['immersive nature storytelling illustration','immersive showcase architecture',
+    'coffee brand landing','luxury hotel landing','东方奇幻 漂流瓶 插画','social app']) {
+    const result = await repository.search({ query });
+    assert.deepEqual(result.sources, []);
+    assert.equal(result.coverage.status, 'weak');
+    assert.ok(result.coverage.browserQueries.length);
+    assert.deepEqual((await repository.listForSettings({query})).sources, []);
+  }
+  await repository.updateSettings(0, { allowAiDiscovery: false });
+  const offline = await repository.search({query:'沉浸式插画'});
+  assert.equal(offline.coverage.browserQueries, undefined);
+  assert.match(offline.coverage.next,/disabled/);
+});
+
+test('Chinese brief, hyphens, custom case studies and gaps retain meaningful terms', async t => {
+  const { repository } = await fixture(t);
+  for (const query of ['开发者工具','developer-tools']) {
+    assert.equal((await repository.search({query})).sources[0].title, 'Primer');
+  }
+  assert.ok((await repository.search({ query: '组件库' })).sources.length > 0);
+  const {source: saved} = await repository.createSource({...source, title:'Forest scenes',
+    description:'Immersive nature storytelling', tags:['illustration','social','消息双栏']}, 'user');
+  for (const query of ['沉浸式自然叙事插画','immersive nature storytelling illustration','社交','消息']) {
+    const result = await repository.search({ query });
+    assert.equal(result.sources[0]?.id, saved.id, query);
+  }
+  const partial = await repository.search({query:'immersive nature cinema'});
+  assert.equal(partial.coverage.status,'partial');
+  assert.deepEqual(partial.coverage.missing,['cinema']);
+  await repository.setEnabled(saved.id, false);
+  assert.equal((await repository.search({query:'immersive nature storytelling illustration'})).totalMatched, 0);
+});
