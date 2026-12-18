@@ -37,6 +37,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     var localAgentRuntimeState: LocalAgentRuntimeState { hostLifecycle.runtimeState }
     var historyStore: ConversationHistoryStore { conversations.historyStore }
 
+    let memorySync = DeviceSyncController()
     let apiClient: ChatOSAPIClient
     let authentication: AuthenticationViewModel
     let localConnectorControl: LocalConnectorControlCenterViewModel
@@ -595,6 +596,15 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         machineResourcePressureMonitor.start()
         Task { await machineConcurrencyAllocator.start() }
         authentication.start()
+        if DeviceMemoryMode.enabled {
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    guard let self else { return }
+                    await memorySync.run(self, .automatic)
+                }
+            }
+        }
     }
 
 }

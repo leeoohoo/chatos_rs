@@ -28,6 +28,24 @@ describe("AiModelSettingsView", () => {
     }));
   });
 
+  it("requires explicit consent after generating a recovery code", async () => {
+    const port = aiModelSettingsPort({
+      load: async () => ({ ...aiModelSettingsSnapshot(), deviceMemory: true }),
+      syncMemory: vi.fn(async (_owner: string, action: { kind: string }) => ({
+        enabled: action.kind === "enroll", code: action.kind === "generate" ? "test-code" : undefined,
+      })),
+    });
+    render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);
+    fireEvent.click(await screen.findByText("生成恢复码"));
+    expect(await screen.findByText("test-code")).toBeInTheDocument();
+    expect(port.syncMemory).toHaveBeenCalledTimes(2);
+    expect(port.syncMemory).toHaveBeenNthCalledWith(1, "owner-1", { kind: "inspect" });
+    fireEvent.click(screen.getByText("已保存，启用同步"));
+    expect(await screen.findByText("立即同步")).toBeInTheDocument();
+    expect(screen.queryByText("test-code")).toBeNull();
+    expect(port.syncMemory).toHaveBeenLastCalledWith("owner-1", { kind: "enroll", code: "test-code" });
+  });
+
   it("renders defaults and provider management with model parameters collapsed", async () => {
     const port = aiModelSettingsPort();
     render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);

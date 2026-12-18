@@ -69,6 +69,19 @@ public actor ChatOSAPIClient {
 
     enum Service { case userService, memoryEngine, localConnector }
 
+    /// Only the signed, ciphertext-only Host packet crosses the network.
+    public func exchangeDeviceMemory(packet: String) async throws -> Data {
+        guard DeviceMemoryMode.enabled, packet.utf8.count <= 14 * 1_024 * 1_024 else {
+            throw ChatOSAPIError.invalidResponse
+        }
+        let session = try currentAuthenticationSessionID()
+        let reply: JSONValue = try await request(
+            "/device-sync", method: "POST", body: Data(packet.utf8),
+            service: .memoryEngine, expectedAuthenticationSessionID: session
+        )
+        return try JSONEncoder().encode(reply)
+    }
+
     func request<Response: Decodable & Sendable>(
         _ endpoint: String,
         method: String = "GET",
@@ -98,6 +111,8 @@ public actor ChatOSAPIClient {
         }
         additionalHeaders.forEach { headers[$0] = $1 }
 
+        let syncPacket = service == .memoryEngine && endpoint == "/device-sync"
+        let responseLimit = (syncPacket ? 14 : 8) * 1_024 * 1_024
         let response = try await transport.send(
             HTTPRequest(
                 url: url,
@@ -105,7 +120,7 @@ public actor ChatOSAPIClient {
                 headers: headers,
                 body: body,
                 timeoutInterval: timeoutInterval,
-                maximumResponseBytes: 8 * 1_024 * 1_024
+                maximumResponseBytes: responseLimit
             )
         )
         if let expectedAuthenticationSessionID, expectedAuthenticationSessionID != authenticationSessionID {
@@ -172,7 +187,7 @@ public actor ChatOSAPIClient {
             )
         }
 
-        if service == .memoryEngine, response.body.count > 8 * 1_024 * 1_024 { throw ChatOSAPIError.invalidResponse }
+        if service == .memoryEngine, response.body.count > responseLimit { throw ChatOSAPIError.invalidResponse }
 
         do {
             if response.body.isEmpty, Response.self == EmptyResponse.self,

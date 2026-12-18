@@ -1,6 +1,7 @@
 mod client;
 mod credentials;
 pub(crate) mod device;
+pub(crate) mod replication;
 
 use std::sync::Arc;
 

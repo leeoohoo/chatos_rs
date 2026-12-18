@@ -4,7 +4,18 @@ import type {
   AiModelSettingsSnapshot,
 } from "../domain/aiModelSettings";
 
+export type MemorySyncAction =
+  | { kind: "inspect" | "generate" | "exchange" | "disconnect" }
+  | { kind: "enroll"; code: string }
+  | { kind: "revoke"; target: string };
+export interface MemorySyncState {
+  enabled: boolean;
+  code?: string;
+  status?: { device: string; devices: string[]; uploaded: number; downloaded: number; more: boolean };
+}
+
 export interface AiModelSettingsPort {
+  syncMemory?(owner: string, action: MemorySyncAction): Promise<MemorySyncState>;
   setDeviceMemoryNextLaunch?(active: boolean): Promise<void>;
   reloadDeviceHost?(ownerUserId: string): Promise<void>;
   load(ownerUserId: string): Promise<AiModelSettingsSnapshot>;

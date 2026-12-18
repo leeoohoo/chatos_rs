@@ -20,7 +20,7 @@ use chatos_service_runtime::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{config::AppConfig, state::AppState};
+use crate::state::AppState;
 
 use super::internal_audit::MemoryInternalRequestAudit;
 use super::internal_auth::{
@@ -216,8 +216,12 @@ pub async fn require_memory_auth(
         return Ok(response);
     }
     if let Some(token) = bearer_token_from_request(&request)? {
-        match verify_user_service_principal(token.as_str(), &state.config, &state.user_service_http)
-            .await
+        match verify_user_service_principal(
+            token.as_str(),
+            &state.config.user_service_base_url,
+            &state.user_service_http,
+        )
+        .await
         {
             Ok((principal, refreshed_access_token)) => {
                 request
@@ -255,9 +259,12 @@ pub async fn require_user_memory_auth(
             "user Bearer authorization is required on the public Memory Engine API".to_string(),
         )
     })?;
-    let (principal, refreshed_access_token) =
-        verify_user_service_principal(token.as_str(), &state.config, &state.user_service_http)
-            .await?;
+    let (principal, refreshed_access_token) = verify_user_service_principal(
+        token.as_str(),
+        &state.config.user_service_base_url,
+        &state.user_service_http,
+    )
+    .await?;
     request
         .extensions_mut()
         .insert(MemoryAuthContext::User(principal));
@@ -266,7 +273,7 @@ pub async fn require_user_memory_auth(
     Ok(response)
 }
 
-fn attach_refreshed_access_token(
+pub(super) fn attach_refreshed_access_token(
     response: &mut Response,
     token: Option<String>,
 ) -> Result<(), (StatusCode, String)> {
@@ -281,7 +288,7 @@ fn attach_refreshed_access_token(
     Ok(())
 }
 
-fn bearer_token_from_request(
+pub(super) fn bearer_token_from_request(
     request: &Request<Body>,
 ) -> Result<Option<String>, (StatusCode, String)> {
     match bearer_token_from_headers(request.headers()) {
@@ -296,14 +303,14 @@ fn bearer_token_from_request(
     }
 }
 
-async fn verify_user_service_principal(
+pub(super) async fn verify_user_service_principal(
     token: &str,
-    config: &AppConfig,
+    user_service_base_url: &str,
     client: &reqwest::Client,
 ) -> Result<(MemoryPrincipal, Option<String>), (StatusCode, String)> {
     let endpoint = format!(
         "{}/api/auth/verify",
-        config.user_service_base_url.trim().trim_end_matches('/')
+        user_service_base_url.trim().trim_end_matches('/')
     );
     let response = client
         .get(endpoint)

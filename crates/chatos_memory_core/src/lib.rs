@@ -5,6 +5,7 @@
 //! Host IPC and transport credentials are deliberately outside this crate.
 mod history;
 mod recall;
+pub mod replica;
 mod summary;
 pub mod sync;
 

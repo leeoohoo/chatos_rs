@@ -116,19 +116,24 @@ impl LocalMemory {
              WHERE l.ns=? AND l.seq>? ORDER BY l.seq LIMIT ?")
             .bind(&self.ns).bind(after).bind(limit.clamp(1,MAX_PAGE) as i64).fetch_all(&mut *tx).await?;
         tx.commit().await?;
-        let Some(through) = rows.last().map(|r| r.0) else {
+        if rows.is_empty() {
             return Ok(None);
-        };
+        }
+        let mut through = after;
+        let mut bytes = 0usize;
         let mut envelopes = Vec::new();
-        for (_, op, thread, agent, project, kind, payload) in rows {
-            let Some(payload) = payload else { continue }; // removed before delivery
+        for (seq, op, thread, agent, project, kind, payload) in rows {
+            let Some(payload) = payload else {
+                through = seq;
+                continue;
+            }; // removed before delivery
             let action = match kind.as_str() {
                 "message" => Action::Message(serde_json::from_str(&payload)?),
                 "summary" => Action::Summary(serde_json::from_str(&payload)?),
                 "forget" => Action::Forget(payload),
                 _ => return Err(Error::Invalid("sync operation")),
             };
-            envelopes.push(key.seal(
+            let envelope = key.seal(
                 &self.ns,
                 op,
                 Change {
@@ -139,7 +144,13 @@ impl LocalMemory {
                     },
                     action,
                 },
-            )?);
+            )?;
+            bytes += envelope.ciphertext.len();
+            if bytes > memory_engine_sdk::replication::MAX_CIPHERTEXT {
+                break;
+            }
+            envelopes.push(envelope);
+            through = seq;
         }
         Ok(Some(Upload {
             ns: self.ns.clone(),

@@ -12,6 +12,7 @@ import {
   type AiModelProviderDraft,
 } from "../domain/aiModelSettings";
 import type { AiModelSettingsPort } from "../ports/AiModelSettingsPort";
+import { MemorySyncControls } from "./MemorySyncControls";
 import "./aiModelSettings.css";
 
 export function AiModelSettingsView({ ownerUserId, port }: { ownerUserId: string; port: AiModelSettingsPort }) {
@@ -88,6 +89,13 @@ export function AiModelSettingsView({ ownerUserId, port }: { ownerUserId: string
         {modeError && <p role="alert">{modeError}</p>}
         <div className="ai-model-actions"><div><button disabled={pending || changingMode} onClick={() => setProvidersOpen(true)} type="button"><span aria-hidden="true">▤</span> {english ? "Manage Providers" : "管理供应商"}</button><button disabled={isLoading || isMutating} onClick={() => void load(port, ownerUserId, true)} type="button"><span aria-hidden="true">↻</span> {english ? "Sync" : "同步"}</button></div><button className="is-primary" disabled={!dirty || isMutating} onClick={() => void save(port)} type="button"><span aria-hidden="true">✓</span> {isMutating ? (english ? "Saving…" : "保存中…") : (english ? "Save All" : "保存全部")}</button></div>
       </ModelCard>
+
+      {device && !pending && port.syncMemory && (
+        <ModelCard icon="⇅" title={english ? "Encrypted memory sync" : "加密记忆同步"}
+          subtitle={english ? "Optional. Model keys stay on this device." : "可选。同步对话正文、摘要和记忆修改，模型密钥留在本机。"}>
+          <MemorySyncControls key={ownerUserId} port={port} owner={ownerUserId} english={english} />
+        </ModelCard>
+      )}
 
       <ModelCard icon="⇄" title={english ? "Default Models" : "默认模型"} subtitle={english ? "Only enabled models with available credentials can be selected." : "默认模型只从已启用且凭据可用的配置中选择。"}>
         <DefaultModelRow

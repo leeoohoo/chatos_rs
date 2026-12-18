@@ -527,6 +527,25 @@ impl AuthenticationApiClient {
         })
     }
 
+    pub(super) async fn exchange_device_packet(
+        &self,
+        token: &str,
+        packet: &str,
+    ) -> Result<serde_json::Value, String> {
+        let fail = "无法连接加密同步服务，请检查设备授权和恢复码。";
+        let url = self
+            .gateway_url
+            .join("api/memory/device-sync")
+            .map_err(|_| fail)?;
+        let signed: memory_engine_sdk::replication::Signed =
+            serde_json::from_str(packet).map_err(|_| fail)?;
+        let reply = self
+            .send(url, "POST", Some(&signed), Some(token))
+            .await
+            .map_err(|_| fail)?;
+        Ok(reply.value)
+    }
+
     pub(crate) async fn post_memory_review<B: Serialize, R: DeserializeOwned>(
         &self,
         access_token: &str,
@@ -664,9 +683,14 @@ impl AuthenticationApiClient {
             .get("x-access-token")
             .and_then(|value| value.to_str().ok())
             .and_then(non_empty_owned);
+        let limit = if endpoint.ends_with("/api/memory/device-sync") {
+            memory_engine_sdk::replication::PACKET_LIMIT
+        } else {
+            MAXIMUM_RESPONSE_BYTES
+        };
         if response
             .content_length()
-            .is_some_and(|size| size > MAXIMUM_RESPONSE_BYTES as u64)
+            .is_some_and(|size| size > limit as u64)
         {
             return Err(ApiError {
                 message: "服务器响应过大。".into(),
@@ -677,7 +701,7 @@ impl AuthenticationApiClient {
             message: "无法读取服务器响应。".into(),
             unauthorized: false,
         })?;
-        if bytes.len() > MAXIMUM_RESPONSE_BYTES {
+        if bytes.len() > limit {
             return Err(ApiError {
                 message: "服务器响应过大。".into(),
                 unauthorized: false,

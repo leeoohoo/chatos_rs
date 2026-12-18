@@ -4,6 +4,7 @@
 #[cfg(feature = "client")]
 mod client;
 mod models;
+pub mod replication;
 mod runtime_context;
 mod token_estimator;
 

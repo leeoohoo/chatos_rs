@@ -358,3 +358,32 @@ async fn independent_sources_can_share_one_account_database() {
         .is_empty());
     assert!(other.import(&scope(), &turn(1)).await.is_err());
 }
+
+#[tokio::test]
+async fn enrollment_separates_device_credentials_from_recovery_and_owner() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+    use chatos_memory_core::replica::{recovery_code, Replica};
+    let db = device().await;
+    let code = recovery_code().unwrap();
+    let (first, action) = Replica::enroll(&db, &code).unwrap();
+    let (other, _) = Replica::enroll(&db, &code).unwrap();
+    assert_ne!(first.device(), other.device());
+    let stored = first.credential().unwrap();
+    let (packet, _) = first.begin(&db, action).await.unwrap();
+    let wire = serde_json::to_string(&packet).unwrap();
+    let internal = String::from_utf8(B64.decode(&stored).unwrap()).unwrap();
+    assert!(!internal.contains(&code[5..]) && !wire.contains(&code[5..]));
+    let fields: serde_json::Value = serde_json::from_str(&internal).unwrap();
+    for key in ["encryption", "device_seed"] {
+        assert!(!wire.contains(fields[key].as_str().unwrap()));
+    }
+    assert_eq!(
+        Replica::restore(&db, &stored).unwrap().device(),
+        first.device()
+    );
+    let p = pool().await;
+    let wrong = LocalMemory::open(p.clone(), p, "another", "chatos")
+        .await
+        .unwrap();
+    assert!(Replica::restore(&wrong, &stored).is_err());
+}

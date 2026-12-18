@@ -46,6 +46,10 @@ async fn main() -> Result<(), String> {
         )
         .init();
 
+    if std::env::var("MEMORY_ENGINE_SYNC_ONLY").as_deref() == Ok("1") {
+        return api::device_sync::serve().await;
+    }
+
     chatos_service_runtime::apply_config_center_env("memory-engine")
         .await
         .map_err(|err| format!("apply managed config failed: {err}"))?;

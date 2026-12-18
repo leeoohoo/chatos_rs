@@ -69,6 +69,9 @@ pub enum HostResult {
     SchedulerAdmissionUpdated {
         accepting_new_work: bool,
     },
+    DeviceTransfer {
+        result: crate::DeviceTransferResult,
+    },
     DeviceAgentMemory {
         thread_id: String,
         context: Option<serde_json::Value>,

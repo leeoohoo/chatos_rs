@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ring = "0.17"
+base64 = "0.22"
 axum = { version = "0.8", features = ["json", "macros"] }
 axum-server = { version = "0.8", features = ["tls-rustls"] }
 tokio = { version = "1", features = ["full"] }

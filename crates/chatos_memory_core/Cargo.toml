@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+base64 = "0.22"
 chrono = "0.4"
 memory_engine_sdk = { path = "../memory_engine_sdk", default-features = false }
 ring = "0.17"

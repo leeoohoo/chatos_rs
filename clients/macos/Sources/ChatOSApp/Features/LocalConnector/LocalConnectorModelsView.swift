@@ -14,6 +14,9 @@ struct LocalConnectorModelsView: View {
     var body: some View {
         SettingsGroupedPage {
             actionBar
+            if DeviceMemoryMode.enabled, let owner = model.authenticatedUserID {
+                DeviceSyncView(sync: model.memorySync).id(owner)
+            }
             if let catalog = viewModel.modelCatalog {
                 LocalConnectorModelDefaultsSection(
                     models: catalog.items,

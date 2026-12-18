@@ -316,6 +316,7 @@ fn build_app() -> Result<tauri::App, String> {
         .manage(ConversationRuntimeSettingsManager::default())
         .manage(ProjectCreationManager::default())
         .setup(move |app| {
+            authentication::replication::start(app.handle().clone());
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -589,6 +590,7 @@ fn build_app() -> Result<tauri::App, String> {
             update_general_settings,
             host_lifecycle::reload_device_model_host,
             authentication::device::set_device_memory_next_launch,
+            authentication::replication::device_memory_sync,
             load_ai_model_settings,
             create_ai_model_provider,
             update_ai_model_provider,

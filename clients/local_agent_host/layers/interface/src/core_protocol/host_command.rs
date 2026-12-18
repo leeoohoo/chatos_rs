@@ -4,6 +4,7 @@ pub enum HostCommand {
     Health,
     SetSchedulerPressure(SetSchedulerPressureCommand),
     SetSchedulerAdmission(SetSchedulerAdmissionCommand),
+    DeviceTransfer(DeviceTransferCommand),
     DeviceAgentMemory(DeviceAgentMemoryCommand),
     GetMemorySyncStatus(GetMemorySyncStatusCommand),
     PutModelConfigSnapshot(PutModelConfigSnapshotCommand),
@@ -103,6 +104,7 @@ impl HostCommand {
         match self {
             Self::Health | Self::SetSchedulerAdmission(_) => Ok(()),
             Self::SetSchedulerPressure(command) => command.validate(),
+            Self::DeviceTransfer(command) => command.validate(),
             Self::DeviceAgentMemory(command) => command.validate(),
             Self::GetMemorySyncStatus(command) => command.validate(),
             Self::PutModelConfigSnapshot(command) => command.validate(),

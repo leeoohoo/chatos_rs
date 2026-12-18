@@ -156,6 +156,63 @@ impl DeviceAgentMemoryCommand {
     }
 }
 
+/// Ephemeral, client-only IPC. Neither credentials nor recovery codes may
+/// appear in Debug output, command receipts, tools or the relay packet.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceTransferCommand {
+    pub tenant_id: String,
+    pub action: DeviceTransferAction,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeviceTransferAction {
+    Generate,
+    Enroll { code: String },
+    Exchange { credential: String },
+    Revoke { credential: String, target: String },
+    Apply { response: serde_json::Value },
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DeviceTransferResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<serde_json::Value>,
+}
+impl std::fmt::Debug for DeviceTransferCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceTransferCommand([redacted])")
+    }
+}
+impl std::fmt::Debug for DeviceTransferResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceTransferResult([redacted])")
+    }
+}
+impl DeviceTransferCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("tenant_id", &self.tenant_id)?;
+        match &self.action {
+            DeviceTransferAction::Enroll { code } if code.len() > 100 => {
+                Err("invalid recovery code".into())
+            }
+            DeviceTransferAction::Exchange { credential }
+            | DeviceTransferAction::Revoke { credential, .. }
+                if credential.len() > 4096 =>
+            {
+                Err("invalid device credential".into())
+            }
+            DeviceTransferAction::Revoke { target, .. } => validate_identifier("device", target),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

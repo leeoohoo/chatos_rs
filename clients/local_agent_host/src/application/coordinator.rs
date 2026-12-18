@@ -51,6 +51,7 @@ pub struct LocalAgentHostCoordinator {
     model_scheduler: Option<LocalAgentScheduler>,
     tool_scheduler: Option<LocalToolScheduler>,
     memory_sync_worker: Option<LocalMemorySyncWorker>,
+    transfer: tokio::sync::Mutex<Option<device_transfer::Session>>,
     pub(super) device_memory: Option<chatos_memory_core::LocalMemory>,
     hook_coordinator: Option<Arc<LocalHookCoordinator>>,
     attachment_vision: Option<AttachmentVision>,
@@ -69,6 +70,7 @@ pub struct LocalAgentHostCoordinator {
 }
 
 mod device_memory;
+mod device_transfer;
 include!("coordinator/setup.rs");
 include!("coordinator/scheduler.rs");
 include!("coordinator/runtime.rs");

@@ -38,6 +38,7 @@ impl LocalAgentHostCoordinator {
                 .map(|scheduler| scheduler.with_work_activity(work_activity.clone())),
             memory_sync_worker: None,
             device_memory: None,
+            transfer: tokio::sync::Mutex::new(None),
             hook_coordinator: None,
             attachment_vision: None,
             wakeup: Arc::new(Notify::new()),

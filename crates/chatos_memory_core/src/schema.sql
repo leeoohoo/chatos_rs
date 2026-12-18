@@ -67,3 +67,8 @@ CREATE TABLE IF NOT EXISTS mem_changes(
 );
 CREATE INDEX IF NOT EXISTS mem_by_sequence ON mem_changes(ns,seq);
 CREATE TABLE IF NOT EXISTS mem_seen(ns TEXT NOT NULL, op TEXT NOT NULL, PRIMARY KEY(ns,op));
+
+-- Never reuse cursors if a server is reset or points to a different vault.
+CREATE TABLE IF NOT EXISTS mem_replica(
+    ns TEXT PRIMARY KEY, vault TEXT NOT NULL
+);

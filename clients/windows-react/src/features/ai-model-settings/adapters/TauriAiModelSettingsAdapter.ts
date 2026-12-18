@@ -4,9 +4,13 @@ import {
   type AiModelConfigurationDraft,
   type AiModelProviderDraft,
 } from "../domain/aiModelSettings";
-import type { AiModelSettingsPort } from "../ports/AiModelSettingsPort";
+import type { AiModelSettingsPort, MemorySyncAction, MemorySyncState } from "../ports/AiModelSettingsPort";
 
 export class TauriAiModelSettingsAdapter implements AiModelSettingsPort {
+  async syncMemory(ownerUserId: string, operation: MemorySyncAction) {
+    return invoke<MemorySyncState>("device_memory_sync", { ownerUserId, operation });
+  }
+
   async setDeviceMemoryNextLaunch(active: boolean) {
     await invoke("set_device_memory_next_launch", { active });
   }

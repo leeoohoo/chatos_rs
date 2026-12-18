@@ -30,6 +30,7 @@ impl CommandReceiptPolicy {
             HostCommand::Health
             | HostCommand::SetSchedulerPressure(_)
             | HostCommand::SetSchedulerAdmission(_)
+            | HostCommand::DeviceTransfer(_)
             | HostCommand::DeviceAgentMemory(_) // coordinator owns idempotent imports
             | HostCommand::GetMemorySyncStatus(_)
             | HostCommand::GetModelConfigSnapshot(_)

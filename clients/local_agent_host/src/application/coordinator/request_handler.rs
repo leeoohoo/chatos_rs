@@ -68,6 +68,21 @@ impl HostRequestHandler for LocalAgentHostCoordinator {
                 ),
             );
         }
+        if let HostCommand::DeviceTransfer(command) = &request.command {
+            if let Err(message) = request.validate() {
+                return HostResponseEnvelope::failure(
+                    request.command_id,
+                    HostError::new("invalid_request", message, false),
+                );
+            }
+            return match self.handle_transfer(command).await {
+                Ok(result) => HostResponseEnvelope::success(request.command_id, result),
+                Err(_) => HostResponseEnvelope::failure(
+                    request.command_id,
+                    HostError::new("device_transfer_failed", "device transfer failed", false),
+                ),
+            };
+        }
         if let HostCommand::DeviceAgentMemory(command) = &request.command {
             if let Err(message) = request.validate() {
                 return HostResponseEnvelope::failure(
@@ -257,6 +272,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         HostCommand::Health
         | HostCommand::SetSchedulerPressure(_)
         | HostCommand::SetSchedulerAdmission(_)
+        | HostCommand::DeviceTransfer(_)
         | HostCommand::DeviceAgentMemory(_)
         | HostCommand::GetMemorySyncStatus(_)
         | HostCommand::PutModelConfigSnapshot(_)
