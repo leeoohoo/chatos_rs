@@ -68,6 +68,18 @@ impl HostRequestHandler for LocalAgentHostCoordinator {
                 ),
             );
         }
+        if let HostCommand::DeviceAgentMemory(command) = &request.command {
+            if let Err(message) = request.validate() {
+                return HostResponseEnvelope::failure(
+                    request.command_id,
+                    HostError::new("invalid_request", message, false),
+                );
+            }
+            return match self.handle_device_memory(command).await {
+                Ok(result) => HostResponseEnvelope::success(request.command_id, result),
+                Err(error) => HostResponseEnvelope::failure(request.command_id, error),
+            };
+        }
         if let HostCommand::ResolveAgentTeamHookContext(command) = &request.command {
             if let Err(message) = request.validate() {
                 return HostResponseEnvelope::failure(
@@ -245,6 +257,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         HostCommand::Health
         | HostCommand::SetSchedulerPressure(_)
         | HostCommand::SetSchedulerAdmission(_)
+        | HostCommand::DeviceAgentMemory(_)
         | HostCommand::GetMemorySyncStatus(_)
         | HostCommand::PutModelConfigSnapshot(_)
         | HostCommand::GetModelConfigSnapshot(_)

@@ -454,7 +454,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
               commandObject["type"] is String else {
             throw NativeLocalAgentHostError.invalidCommand
         }
-        let commandOwner = commandObject["owner_user_id"] as? String
+        let commandOwner = commandObject["owner_user_id"] as? String ?? commandObject["tenant_id"] as? String
         let commandID = "native-command-\(UUID().uuidString.lowercased())"
         let envelope: [String: Any] = [
             "protocol_version": NativeLocalAgentHostProtocol.version,

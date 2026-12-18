@@ -185,8 +185,17 @@ impl StoryPlanningRuntime<'_> {
         if resume {
             prepare_for_resume(run)?;
         }
-        let memory = StoryMemoryAdapter::for_owner(self.authentication, self.owner_user_id).await?;
-        bind_memory(run, self.owner_user_id, current_unix_milliseconds())?;
+        bind_memory(
+            run,
+            self.owner_user_id,
+            current_unix_milliseconds(),
+            crate::authentication::device::enabled(),
+        )?;
+        let memory = if run.uses_cloud_memory {
+            Some(StoryMemoryAdapter::for_owner(self.authentication, self.owner_user_id).await?)
+        } else {
+            None
+        };
         self.persist(run, lease, "started", "Agent 运行开始 / 恢复")
             .await?;
         if run.checkpoint.status == StoryPlanningStatus::Completed {
@@ -237,7 +246,7 @@ impl StoryPlanningRuntime<'_> {
                     .await;
                 return Err(message);
             }
-            if let Err(error) = self.synchronize_memory(run, lease, &memory).await {
+            if let Err(error) = self.synchronize_memory(run, lease, memory.as_ref()).await {
                 let _ = self.fail_memory(run, lease, &error).await;
                 return Err(error);
             }
@@ -302,7 +311,13 @@ impl StoryPlanningRuntime<'_> {
                     )
                     .await;
             }
-            if active_model_input.is_none() {
+            if active_model_input.is_none() && memory.is_none() {
+                // Each story thread is private to one run. Preserve the exact live tool
+                // exchange on resume, including provider items omitted from portable memory.
+                active_model_input = Some(checkpoint_input(&run.checkpoint.messages)?);
+                active_checkpoint_message_count = run.checkpoint.messages.len();
+            }
+            if let (None, Some(memory)) = (&active_model_input, memory.as_ref()) {
                 let scope = run
                     .checkpoint
                     .memory

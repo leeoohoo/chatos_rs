@@ -280,6 +280,9 @@ impl LocalAgentHostAssembly {
             .register_into(&mut tools)?;
         LocalToolResultReader::new(Arc::clone(&runtime), owner_user_id.clone())?
             .register_into(&mut tools)?;
+        let device_memory = project_history
+            .as_ref()
+            .and_then(LocalMemoryProjectHistory::device);
         tools.register_shared(
             chatos_local_agent_protocol::SEARCH_PROJECT_HISTORY_TOOL_NAME,
             Arc::new(LocalProjectHistoryTool {
@@ -336,6 +339,7 @@ impl LocalAgentHostAssembly {
                 .chain(TASK_PROCESS_TOOL_NAMES)
                 .chain(TOOL_RESULT_TOOL_NAMES),
         )?;
+        coordinator.device_memory = device_memory;
         if let Some(worker) = memory_sync_worker {
             coordinator = coordinator.with_memory_sync_worker(worker)?;
         }

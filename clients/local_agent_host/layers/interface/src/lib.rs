@@ -78,7 +78,10 @@ pub use hook::{
     LOCAL_PLUGIN_HOOK_HISTORY_MAX_PAGE_SIZE, LOCAL_PLUGIN_HOOK_MAX_BUNDLES,
     LOCAL_PLUGIN_HOOK_MAX_DEFINITIONS,
 };
-pub use memory::{GetMemorySyncStatusCommand, LocalMemorySyncStatus};
+pub use memory::{
+    DeviceAgentMemoryCommand, DeviceAgentMemoryOperation, DeviceAgentMessage,
+    GetMemorySyncStatusCommand, LocalMemorySyncStatus,
+};
 pub use notepad::{
     CreateNotepadFolderCommand, CreateNotepadNoteCommand, DeleteNotepadFolderCommand,
     DeleteNotepadNoteCommand, GetNotepadNoteCommand, InitializeNotepadCommand,

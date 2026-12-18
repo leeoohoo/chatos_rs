@@ -156,8 +156,15 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             upstream: remoteConnectionMetadataService,
             connectorStateURL: RuntimeConfiguration.nativeConnectorStateURL
         )
-        let mediaService = ChatOSMediaGenerationService(client: apiClient)
-        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
+        let deviceModels = NativeDeviceModelReader()
+        let mediaService = ChatOSMediaGenerationService(client: apiClient, deviceModels: deviceModels)
+        let remoteAgentServices = ChatOSStoryPlanningService(
+            client: apiClient, deviceModels: deviceModels,
+            deviceMemory: { scope in
+                guard let localAgentHost else { throw AgentContextError.unavailable }
+                return NativeDeviceAgentMemory(host: localAgentHost, scope: scope)
+            }
+        )
         let localConnectorService = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: RuntimeConfiguration.localConnectorCloudBaseURL,
@@ -171,10 +178,11 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     tenantID: tenantID, profile: "approval", projectID: projectID,
                     runID: runID, runtimeScope: runtimeScope
                 )
-                let memory = try await ChatOSMemoryEngineService(client: apiClient, scope: scope)
+                let memory = try await remoteAgentServices.makeAgentMemory(scope: scope)
                 return AgentMemoryContextProvider(scope: scope, service: memory)
             }
         )
+        deviceModels.connector = localConnectorService
         let localProjectsService = NativeLocalProjectsService(
             connector: localConnectorService,
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()

@@ -109,7 +109,14 @@ fn story_memory_contract_binds_syncs_and_composes_only_the_current_run() {
         1_700_000_000_000,
     )
     .unwrap();
-    bind_memory(&mut run, "alice", 1_700_000_000_000).unwrap();
+    let mut local = run.clone();
+    bind_memory(&mut local, "alice", 1_700_000_000_000, true).unwrap();
+    assert!(!local.uses_cloud_memory);
+    assert!(local.checkpoint.memory.as_ref().unwrap().device);
+    bind_memory(&mut local, "alice", 1_700_000_000_001, true).unwrap();
+    assert!(bind_memory(&mut local, "alice", 1_700_000_000_001, false).is_err());
+    bind_memory(&mut run, "alice", 1_700_000_000_000, false).unwrap();
+    assert!(bind_memory(&mut run, "alice", 1_700_000_000_001, true).is_err());
     let scope = run.checkpoint.memory.as_ref().unwrap().scope.clone();
     assert_eq!(
         scope.thread_id,

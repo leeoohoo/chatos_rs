@@ -8,14 +8,25 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
     private let client: ChatOSAPIClient
     private let transport: any HTTPTransport
     private let workerModelTransportEnabled: Bool
-    public init(client: ChatOSAPIClient, transport: any HTTPTransport = URLSessionHTTPTransport()) {
+    private let deviceModels: (any DeviceModelReading)?
+    public typealias DeviceMemoryFactory = @Sendable (AgentMemoryScope) throws -> any AgentMemoryServicing
+    private let deviceMemory: DeviceMemoryFactory?
+
+    public init(client: ChatOSAPIClient, transport: any HTTPTransport = URLSessionHTTPTransport(),
+                deviceModels: (any DeviceModelReading)? = nil, deviceMemory: DeviceMemoryFactory? = nil) {
+        self.deviceModels = deviceModels
+        self.deviceMemory = deviceMemory
         self.client = client
         self.transport = transport
         self.workerModelTransportEnabled = transport is URLSessionHTTPTransport
     }
 
     public func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
-        try await ChatOSMemoryEngineService(client: client, scope: scope)
+        if DeviceMemoryMode.enabled {
+            guard let deviceMemory else { throw AgentContextError.unavailable }
+            return try deviceMemory(scope)
+        }
+        return try await ChatOSMemoryEngineService(client: client, scope: scope)
     }
 
     public func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient {
@@ -221,6 +232,19 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
         id: String,
         expectedAuthenticationSessionID: UUID? = nil
     ) async throws -> Config {
+        if DeviceMemoryMode.enabled {
+            guard let deviceModels else { throw AgentRuntimeError.modelConfigurationUnavailable }
+            let session = try await client.currentAuthenticationSessionID()
+            if let expectedAuthenticationSessionID, session != expectedAuthenticationSessionID {
+                throw ChatOSAPIError.unauthorized
+            }
+            let local = try await deviceModels.resolveModel(id: id)
+            guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
+            return Config(enabled: true, model: local.model, provider: local.provider, apiKey: local.apiKey,
+                          baseURL: local.baseURL, modelCapabilityRevision: local.revision,
+                          contextWindowTokens: local.contextWindowTokens, outputReserveTokens: local.outputReserveTokens,
+                          protocolOverheadEstimatorID: "responses-json-v1", supportsImages: local.supportsImages)
+        }
         do {
             return try await client.request(
                 "/model-configs/\(id.urlPathEncoded)?include_secret=true",

@@ -69,6 +69,10 @@ pub enum HostResult {
     SchedulerAdmissionUpdated {
         accepting_new_work: bool,
     },
+    DeviceAgentMemory {
+        thread_id: String,
+        context: Option<serde_json::Value>,
+    },
     MemorySyncStatus {
         status: LocalMemorySyncStatus,
     },

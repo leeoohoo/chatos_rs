@@ -1,3 +1,4 @@
+import ChatOSCore
 import ChatOSAgentRuntime
 import CryptoKit
 import Foundation
@@ -70,6 +71,9 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
     private let sessionID: UUID
 
     public init(client: ChatOSAPIClient, scope: AgentMemoryScope) async throws {
+        guard !DeviceMemoryMode.enabled else {
+            throw ChatOSAPIError.server(statusCode: 409, message: "本机模式不连接云端记忆服务。暂不支持事实管理。")
+        }
         self.client = client; self.scope = scope
         self.sessionID = try await client.currentAuthenticationSessionID()
     }

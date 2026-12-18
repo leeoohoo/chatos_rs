@@ -275,3 +275,43 @@ extension NativeLocalConnectorService {
         return DeviceModelStore(owner: user, file: file, credentials: localAgentModelCredentialStore)
     }
 }
+
+/// The connector retains its scout services. A weak reference avoids keeping
+/// the account and its credential reader alive after the app releases them.
+@MainActor
+public final class NativeDeviceModelReader: DeviceModelReading {
+    public weak var connector: NativeLocalConnectorService?
+    public init() {}
+
+    public func availableModels() async throws -> [MediaGenerationModel] {
+        guard let connector else { throw NativeConnectorError.notPaired }
+        let catalog = try await connector.fetchModelCatalog(refresh: false)
+        return catalog.items.filter { $0.enabled && $0.hasAPIKey }.map {
+            .init(id: $0.id, name: $0.name, provider: $0.provider, modelName: $0.modelName,
+                  enabled: $0.enabled, taskEnabled: $0.taskEnabled, hasAPIKey: true, supportsImages: $0.supportsImages)
+        }
+    }
+
+    public func resolveModel(id: String) async throws -> DeviceModelConnection {
+        guard let connector else { throw NativeConnectorError.notPaired }
+        return try await connector.resolveDeviceModel(id: id)
+    }
+}
+
+extension NativeLocalConnectorService {
+    fileprivate func resolveDeviceModel(id: String) throws -> DeviceModelConnection {
+        let store = try deviceModels()
+        guard DeviceMemoryMode.enabled,
+              let item = try store.read().payload().required.first(where: { $0.id == id && $0.isSelectableForChat }),
+              let url = item.baseURL, let revision = item.modelCapabilityRevision,
+              let window = item.contextWindowTokens, let reserve = item.outputReserveTokens,
+              let secret = try store.credentials.loadWithoutUserInteraction(
+                ownerUserID: store.owner, modelConfigRef: NativeLocalAgentModelCredentialStore.credentialID(id)
+              ), !secret.isEmpty else {
+            throw DeviceModelCatalog.invalid("请选择已启用的本机模型。")
+        }
+        return DeviceModelConnection(model: item.model, provider: item.provider, baseURL: url, apiKey: secret,
+            revision: revision, contextWindowTokens: window, outputReserveTokens: reserve,
+            supportsImages: item.supportsImages ?? false)
+    }
+}

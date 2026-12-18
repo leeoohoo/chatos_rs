@@ -296,6 +296,7 @@ public struct AgentMemoryContext: Sendable {
 }
 
 public protocol AgentMemoryServicing: Sendable {
+    var usesDeviceMemory: Bool { get }
     func ensureThread() async throws
     func sync(_ entries: [AgentMemoryEntry], reconciling: Bool) async throws
     func compose(_ request: AgentMemoryComposeRequest) async throws -> AgentMemoryContext
@@ -306,6 +307,7 @@ public protocol AgentMemoryServicing: Sendable {
 }
 
 public extension AgentMemoryServicing {
+    var usesDeviceMemory: Bool { false }
     func compactSummary() async throws { try await flushSummary() }
     func flushSummary() async throws {}
 }
@@ -313,6 +315,8 @@ public extension AgentMemoryServicing {
 /// The full audit transcript stays in AgentRunCheckpoint.messages, not in each model request.
 public struct AgentMemoryCheckpoint: Codable, Equatable, Sendable {
     public let scope: AgentMemoryScope
+    /// Legacy checkpoints predate device memory and belong to the cloud service.
+    public let deviceMemory: Bool?
     public let recordEpoch: Date
     public let pinnedMessageCount: Int
     /// Frozen before the first model call. Optional only so legacy checkpoints remain decodable;
@@ -326,10 +330,12 @@ public struct AgentMemoryCheckpoint: Codable, Equatable, Sendable {
         scope: AgentMemoryScope,
         pinnedMessageCount: Int,
         recordEpoch: Date = Date(),
+        deviceMemory: Bool = false,
         modelCapability: AgentModelCapabilitySnapshot? = nil
     ) {
         self.scope = scope
         self.pinnedMessageCount = pinnedMessageCount
+        self.deviceMemory = deviceMemory ? true : nil
         self.recordEpoch = recordEpoch
         self.modelCapability = modelCapability
     }

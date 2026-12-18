@@ -37,6 +37,7 @@ impl LocalAgentHostCoordinator {
             tool_scheduler: tool_scheduler
                 .map(|scheduler| scheduler.with_work_activity(work_activity.clone())),
             memory_sync_worker: None,
+            device_memory: None,
             hook_coordinator: None,
             attachment_vision: None,
             wakeup: Arc::new(Notify::new()),

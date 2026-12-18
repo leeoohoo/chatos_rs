@@ -51,6 +51,7 @@ pub struct LocalAgentHostCoordinator {
     model_scheduler: Option<LocalAgentScheduler>,
     tool_scheduler: Option<LocalToolScheduler>,
     memory_sync_worker: Option<LocalMemorySyncWorker>,
+    pub(super) device_memory: Option<chatos_memory_core::LocalMemory>,
     hook_coordinator: Option<Arc<LocalHookCoordinator>>,
     attachment_vision: Option<AttachmentVision>,
     wakeup: Arc<Notify>,
@@ -67,6 +68,7 @@ pub struct LocalAgentHostCoordinator {
     admission_barrier: Arc<RwLock<()>>,
 }
 
+mod device_memory;
 include!("coordinator/setup.rs");
 include!("coordinator/scheduler.rs");
 include!("coordinator/runtime.rs");

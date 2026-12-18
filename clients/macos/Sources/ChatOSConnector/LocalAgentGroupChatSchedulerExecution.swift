@@ -376,9 +376,7 @@ extension LocalAgentGroupChatScheduler {
             // Establish the bound thread before attaching Memory to the checkpoint.
             try await memory.ensureThread()
             let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
-            if checkpoint.memory == nil {
-                checkpoint = try provider.bind(checkpoint)
-            }
+            checkpoint = try provider.bind(checkpoint)
             checkpoint.memory?.threadCreated = true
             memoryProvider = provider
             try await session.record(

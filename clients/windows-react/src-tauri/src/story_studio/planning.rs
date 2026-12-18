@@ -160,6 +160,8 @@ pub(super) struct StoryAgentMemoryScope {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StoryAgentMemoryCheckpoint {
+    #[serde(default)]
+    pub device: bool,
     pub scope: StoryAgentMemoryScope,
     pub record_epoch_unix_ms: u64,
     pub pinned_message_count: usize,

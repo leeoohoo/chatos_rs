@@ -5,6 +5,7 @@ import ImageIO
 
 public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, SessionBoundMediaGenerationServicing, Sendable {
     private let client: ChatOSAPIClient
+    private let deviceModels: (any DeviceModelReading)?
     private let providerTransport: any HTTPTransport
     private let videoPollIntervalNanoseconds: UInt64
     private let maximumVideoPollCount: Int
@@ -62,8 +63,10 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
         client: ChatOSAPIClient,
         providerTransport: any HTTPTransport = URLSessionHTTPTransport(),
         videoPollIntervalNanoseconds: UInt64 = 10_000_000_000,
-        maximumVideoPollCount: Int = 180
+        maximumVideoPollCount: Int = 180,
+        deviceModels: (any DeviceModelReading)? = nil
     ) {
+        self.deviceModels = deviceModels
         self.client = client
         self.providerTransport = providerTransport
         self.videoPollIntervalNanoseconds = videoPollIntervalNanoseconds
@@ -71,6 +74,14 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     public func fetchModels() async throws -> [MediaGenerationModel] {
+        if DeviceMemoryMode.enabled {
+            guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
+            let session = try await client.currentAuthenticationSessionID()
+            if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
+            let models = try await deviceModels.availableModels()
+            guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
+            return models
+        }
         let models: [MediaGenerationModel] = try await client.request(
             "/model-configs",
             service: .userService,
@@ -347,6 +358,11 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     private func loadRuntimeModel(id: String) async throws -> RuntimeModelConfig {
+        if DeviceMemoryMode.enabled {
+            // Discovery currently imports text models only. Don't bind a text
+            // credential to a media endpoint or fetch a cloud key as fallback.
+            throw MediaGenerationClientError.invalidModelConfiguration
+        }
         let encodedID = id.urlPathEncoded
         let runtime: RuntimeModelConfig = try await client.request(
             "/model-configs/\(encodedID)?include_secret=true",

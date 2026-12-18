@@ -53,6 +53,13 @@ struct RemoteHistory {
 }
 
 impl LocalMemoryProjectHistory {
+    pub(crate) fn device(&self) -> Option<chatos_memory_core::LocalMemory> {
+        match &self.0 {
+            HistoryBackend::Device(db) => Some(db.clone()),
+            HistoryBackend::Remote(_) => None,
+        }
+    }
+
     pub(crate) async fn search(
         &self,
         tenant_id: &str,
