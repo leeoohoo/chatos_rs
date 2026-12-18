@@ -1,4 +1,3 @@
-use crate::authentication::device;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -19,9 +18,6 @@ const MAX_TEXT_LENGTH: usize = 1_024;
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelSettingsSnapshot {
-    device_memory: bool,
-    device_memory_forced: bool,
-    device_memory_next: bool,
     models: Vec<AiModelConfig>,
     providers: Vec<AiModelProvider>,
     settings: AiModelDefaults,
@@ -317,10 +313,11 @@ async fn load_snapshot(
         .await?;
 
     Ok(AiModelSettingsSnapshot {
-        device_memory: device::enabled(),
-        device_memory_forced: device::forced(),
-        device_memory_next: device::next(),
-        models: models.into_iter().map(project_model).collect(),
+        models: models
+            .into_iter()
+            .filter(is_chat_model)
+            .map(project_model)
+            .collect(),
         providers: providers.into_iter().map(project_provider).collect(),
         settings: project_settings(
             settings,
@@ -434,7 +431,7 @@ fn validate_provider_input(
         });
     }
     input.provider = required_identifier("provider", input.provider)?;
-    if device::enabled() && input.name.trim().is_empty() {
+    if input.name.trim().is_empty() {
         input.name = reqwest::Url::parse(&input.base_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
@@ -449,11 +446,8 @@ fn validate_provider_input(
         return Err("Prompt 模板必须是 gpt、deepseek、kimi 或 glm。".into());
     }
     input.base_url = required_text("base_url", input.base_url)?;
-    if device::enabled() {
-        input.base_url =
-            chatos_ai_runtime::device_models::api_base(&input.provider, &input.base_url)
-                .map_err(|_| "请输入有效的 HTTPS 或本机回环地址。".to_owned())?;
-    }
+    input.base_url = chatos_ai_runtime::device_models::api_base(&input.provider, &input.base_url)
+        .map_err(|_| "请输入有效的 HTTPS 或本机回环地址。".to_owned())?;
     let url = reqwest::Url::parse(&input.base_url).map_err(|_| "Base URL 无效。".to_owned())?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("Base URL 必须是有效的 HTTP 或 HTTPS 地址。".into());
@@ -528,6 +522,11 @@ fn validate_configuration_models(
     )
 }
 
+fn is_chat_model(model: &GatewayManagedModelConfig) -> bool {
+    use chatos_service_runtime::model_workload::ModelWorkload;
+    ModelWorkload::for_model(&model.model) == ModelWorkload::Chat
+}
+
 fn validate_default_model(
     label: &str,
     model_id: Option<&str>,
@@ -542,7 +541,9 @@ fn validate_default_model(
     };
     let model = models
         .iter()
-        .find(|model| model.id == model_id && model.enabled && model.has_api_key)
+        .find(|model| {
+            model.id == model_id && model.enabled && model.has_api_key && is_chat_model(model)
+        })
         .ok_or_else(|| format!("{label}必须使用已启用且配置了密钥的模型。"))?;
     validate_thinking_level(
         thinking_level,
@@ -570,7 +571,7 @@ fn validate_thinking_level(
 fn model_options(models: &[GatewayManagedModelConfig]) -> Vec<ControlPlaneModelOption> {
     models
         .iter()
-        .filter(|model| model.enabled && model.has_api_key)
+        .filter(|model| model.enabled && model.has_api_key && is_chat_model(model))
         .map(|model| {
             let provider = model.prompt_vendor.as_deref().unwrap_or(&model.provider);
             let levels = thinking_levels(provider, model.supports_reasoning);
@@ -719,6 +720,12 @@ mod tests {
 
     #[test]
     fn defaults_only_accept_enabled_models_with_credentials() {
+        for name in ["gpt-image-2", "MiniMax-H3"] {
+            let mut media = model("media", true, true);
+            media.model = name.into();
+            assert!(model_options(std::slice::from_ref(&media)).is_empty());
+            assert!(validate_default_model("Memory", Some("media"), None, &[media]).is_err());
+        }
         let models = vec![model("model-1", true, true)];
         assert!(validate_default_model("Memory", Some("model-1"), Some("high"), &models).is_ok());
         assert!(validate_default_model("Memory", Some("missing"), None, &models).is_err());

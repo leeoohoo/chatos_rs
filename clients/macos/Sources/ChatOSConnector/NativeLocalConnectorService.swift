@@ -82,8 +82,6 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     var pluginSourceGeneration = 0
     var pluginIntegrityRepairTask: Task<Void, Never>?
     var customPluginRuntimeHealth: [String: NativeCustomPluginRuntimeHealth] = [:]
-    var modelCatalogCache: NativeModelCatalogCache?
-    var modelCatalogRefresh: NativeModelCatalogRefresh?
     var modelCatalogGeneration = 0
     var gatewayConnected = false
     var webSocket: URLSessionWebSocketTask?
@@ -170,7 +168,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         self.localAgentModelCredentialStore = NativeLocalAgentModelCredentialStore(
             rootURL: connectorRootURL
                 .appendingPathComponent("Secrets", isDirectory: true)
-                .appendingPathComponent(DeviceMemoryMode.enabled ? "DeviceAgentModels" : "LocalAgentModels", isDirectory: true)
+                .appendingPathComponent("DeviceAgentModels", isDirectory: true)
         )
         self.pluginApplicationRuntime = NativePluginApplicationRuntime(
             processStateURL: pluginRuntimeRootURL
@@ -230,8 +228,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     var currentApprovalModelID: String? {
-        if DeviceMemoryMode.enabled { return try? deviceModels().read().settings.commandApprovalModelConfigID }
-        return state.commandApprovalModelConfigID
+        try? deviceModels().read().settings.commandApprovalModelConfigID
     }
 
     public func configureLocalApprovalAgent(
@@ -268,9 +265,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
                 ownerUserID: ownerUserID,
                 model: .init(snapshot: snapshot, apiKey: credential),
                 systemPrompt: LocalAgentPromptCatalog.render(.approvalSystem),
-                thinkingLevel: DeviceMemoryMode.enabled
-                    ? (try? deviceModels().read().settings.commandApprovalThinkingLevel)
-                    : state.commandApprovalThinkingLevel?.trimmedNonEmpty
+                thinkingLevel: try? deviceModels().read().settings.commandApprovalThinkingLevel
             )
             localApprovalAgentUnavailableReason = ""
         } catch {

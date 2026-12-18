@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{device, AuthenticationManager, HostManager};
+use super::{AuthenticationManager, HostManager};
 use chatos_local_agent_protocol::{
     DeviceTransferAction as Action, DeviceTransferCommand, DeviceTransferResult, HostCommand,
     HostResult,
@@ -74,9 +74,6 @@ async fn run(
     owner: &str,
     op: Operation,
 ) -> Result<Value, String> {
-    if !device::enabled() {
-        return Err(FAILURE.into());
-    }
     let generation = auth.session_generation_for_owner(owner).await?;
     let _guard = EXCHANGE.lock().await;
     auth.require_session_generation(owner, generation).await?;
@@ -132,50 +129,16 @@ async fn run(
     Ok(json!({"enabled":saved.is_some(),"status":status}))
 }
 
-static MIGRATE: Mutex<()> = Mutex::const_new(());
-
 #[tauri::command]
 pub(crate) async fn device_history(
     authentication: State<'_, AuthenticationManager>,
     host: State<'_, HostManager>,
     owner_user_id: String,
-    migrate: bool,
     query: String,
     offset: u32,
 ) -> Result<Value, String> {
     let owner = &owner_user_id;
-    if !device::enabled() {
-        return Err("请先启用本机记忆。".into());
-    }
     let generation = authentication.session_generation_for_owner(owner).await?;
-    if migrate {
-        let _guard = MIGRATE.try_lock().map_err(|_| "正在导入旧历史。")?;
-        let mut cursor = Value::Null;
-        loop {
-            authentication
-                .require_session_generation(owner, generation)
-                .await?;
-            let token = authentication.access_token_for_owner(owner).await?;
-            let page = authentication
-                .client
-                .history_page(&token, owner, cursor)
-                .await?;
-            authentication
-                .require_session_generation(owner, generation)
-                .await?;
-            let result = command(&host, owner, Action::ImportHistory { page }).await?;
-            cursor = result
-                .status
-                .and_then(|s| s.get("cursor").cloned())
-                .ok_or("历史归档校验失败。")?;
-            if cursor.is_null() {
-                break;
-            }
-        }
-    }
-    authentication
-        .require_session_generation(owner, generation)
-        .await?;
     let page = command(&host, owner, Action::History { query, offset }).await?;
     authentication
         .require_session_generation(owner, generation)
@@ -194,9 +157,6 @@ pub(crate) async fn device_memory_sync(
 }
 
 pub(crate) fn start(app: AppHandle) {
-    if !device::enabled() {
-        return;
-    }
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;

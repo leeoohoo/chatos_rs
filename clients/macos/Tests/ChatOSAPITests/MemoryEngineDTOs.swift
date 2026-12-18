@@ -1,3 +1,4 @@
+@testable import ChatOSAPI
 import Foundation
 
 // Match the public Memory Engine data API, not the system-key /sdk/ DTOs.

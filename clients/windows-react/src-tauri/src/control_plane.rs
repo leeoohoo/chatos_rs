@@ -89,7 +89,7 @@ pub(crate) async fn synchronize(
     owner_user_id: &str,
 ) -> Result<PreparedControlPlane, String> {
     let persisted = restore_persisted(authentication, host, owner_user_id).await?;
-    match refresh_from_gateway(authentication, host, owner_user_id, &persisted).await {
+    match refresh_from_gateway(authentication, host, owner_user_id).await {
         Ok(refreshed) => Ok(PreparedControlPlane {
             credential_environment: refreshed.credential_environment,
             model_options: refreshed.model_options,
@@ -134,26 +134,18 @@ async fn restore_persisted(
     };
     let mut credential_environment = BTreeMap::new();
     let mut usable_snapshots = Vec::new();
-    let device_models = if crate::authentication::device::enabled() {
-        Some(
-            authentication
-                .model_catalog_for_owner(owner_user_id)
-                .await
-                .map_err(|err| err.message)?,
-        )
-    } else {
-        None
-    };
+    let device_models = authentication
+        .model_catalog_for_owner(owner_user_id)
+        .await
+        .map_err(|err| err.message)?;
     for snapshot in snapshots {
-        if device_models.as_ref().is_some_and(|models| {
-            !models.iter().any(|m| {
-                m.enabled
-                    && m.has_api_key
-                    && m.id == snapshot.model_config_ref
-                    && m.base_url.as_deref() == Some(snapshot.base_url.as_str())
-                    && m.provider == snapshot.provider
-                    && m.model == snapshot.model
-            })
+        if !device_models.iter().any(|m| {
+            m.enabled
+                && m.has_api_key
+                && m.id == snapshot.model_config_ref
+                && m.base_url.as_deref() == Some(snapshot.base_url.as_str())
+                && m.provider == snapshot.provider
+                && m.model == snapshot.model
         }) {
             continue;
         }
@@ -164,7 +156,7 @@ async fn restore_persisted(
         if snapshot.credential_ref != format!("env:{variable}") {
             continue;
         }
-        if device_models.is_some() && credential_environment.contains_key(&variable) {
+        if credential_environment.contains_key(&variable) {
             usable_snapshots.push(snapshot);
             continue;
         }
@@ -313,7 +305,6 @@ async fn refresh_from_gateway(
     authentication: &AuthenticationManager,
     host: &mut ManagedHost,
     owner_user_id: &str,
-    persisted: &PersistedControlPlane,
 ) -> Result<RefreshedControlPlane, String> {
     let catalog = authentication
         .model_catalog_for_owner(owner_user_id)
@@ -348,25 +339,14 @@ async fn refresh_from_gateway(
     let task_max_iterations = task_max_iterations(&managed_runtime)?;
     validate_capability(&capability, owner_user_id)?;
 
-    let device = crate::authentication::device::enabled();
-    let retries = if device {
-        Some(
-            authentication
-                .model_settings_for_owner(owner_user_id)
-                .await
-                .map_err(|e| e.message)?
-                .model_request_max_retries
-                .unwrap_or(5)
-                .clamp(0, 10) as u32,
-        )
-    } else {
-        None
-    };
-    let mut environment = if device {
-        BTreeMap::new()
-    } else {
-        persisted.credential_environment.clone()
-    };
+    let count = authentication
+        .model_settings_for_owner(owner_user_id)
+        .await
+        .map_err(|e| e.message)?
+        .model_request_max_retries
+        .unwrap_or(5)
+        .clamp(0, 10) as u32;
+    let mut environment = BTreeMap::new();
     let mut refreshed_variables = BTreeSet::new();
     let mut snapshots = Vec::new();
     let mut model_options = Vec::new();
@@ -386,25 +366,16 @@ async fn refresh_from_gateway(
                     continue;
                 }
             };
-        if let Some(count) = retries {
-            snapshot.max_transient_retries = Some(count);
-            snapshot
-                .model_config_revision
-                .push_str(&format!("-retry-{count}"));
-        }
+        snapshot.max_transient_retries = Some(count);
+        snapshot
+            .model_config_revision
+            .push_str(&format!("-retry-{count}"));
         let mut option = model_option_from_gateway(&resolved);
         option.model_config_revision = snapshot.model_config_revision.clone();
         if !(refreshed_variables.insert(variable.clone())
-            || device && environment.get(&variable) == Some(&credential))
+            || environment.get(&variable) == Some(&credential))
         {
             return Err("模型标识产生了重复的凭据环境变量。".into());
-        }
-        if !device {
-            authentication.save_model_credential(
-                owner_user_id,
-                &snapshot.model_config_ref,
-                &credential,
-            )?;
         }
         environment.insert(variable, credential);
         publish_model(host, snapshot.clone()).await?;

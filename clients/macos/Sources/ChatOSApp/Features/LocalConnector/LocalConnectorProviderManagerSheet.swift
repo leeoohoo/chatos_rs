@@ -6,7 +6,6 @@ struct LocalConnectorProviderManagerSheet: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var viewModel: LocalConnectorControlCenterViewModel
     @State private var editingProvider: LocalConnectorModelProvider?
-    @AppStorage("ChatOSDeviceMemory") private var nextDeviceMode = DeviceMemoryMode.next
     @State private var isCreating = false
     @State private var pendingDeletion: LocalConnectorModelProvider?
 
@@ -22,18 +21,6 @@ struct LocalConnectorProviderManagerSheet: View {
                     onSave: save
                 )
             } else {
-                if ProcessInfo.processInfo.environment["CHATOS_MEMORY_LOCAL"] != "1" {
-                    Toggle(appModel.localized(
-                        "下次启动使用本机记忆和本机密钥（独立会话库）",
-                        english: "Use device memory and local keys on next launch (separate history)"
-                    ), isOn: $nextDeviceMode).padding(.top, 12)
-                    if nextDeviceMode != DeviceMemoryMode.enabled {
-                        Text(appModel.localized(
-                            "请完全退出并重启后再配置模型。当前模式尚未改变。",
-                            english: "Quit and reopen before configuring models. The current mode is unchanged."
-                        )).foregroundStyle(.orange).padding(.top, 6)
-                    }
-                }
                 providerList
             }
         }
@@ -61,10 +48,6 @@ struct LocalConnectorProviderManagerSheet: View {
         }
     }
 
-    private var modeChangePending: Bool {
-        ProcessInfo.processInfo.environment["CHATOS_MEMORY_LOCAL"] != "1" && nextDeviceMode != DeviceMemoryMode.enabled
-    }
-
     private var header: some View {
         HStack(spacing: 12) {
             if isCreating || editingProvider != nil {
@@ -78,17 +61,10 @@ struct LocalConnectorProviderManagerSheet: View {
                         ? appModel.localized("模型供应商", english: "Model Providers")
                         : appModel.localized("修改供应商", english: "Edit Provider"))
                     .appFont(.title2.weight(.semibold))
-                Text(DeviceMemoryMode.enabled ? appModel.localized(
-                    "本机模式 · 只需地址和密钥。首次连接后自动总结，可能产生模型费用。", english: "Device mode. Enter the URL and key. Automatic summaries may incur model charges."
-                ) : isCreating || editingProvider != nil
-                     ? appModel.localized(
-                        "旧模式会将 API Key 保存到服务器。仅在本机使用请先切换到本机模式。",
-                        english: "Legacy mode saves API keys on the server. Switch to device mode for local storage."
-                     )
-                     : appModel.localized(
-                        "供应商负责凭据、Base URL 和模型目录同步。",
-                        english: "Providers manage credentials, Base URLs, and model catalog sync."
-                     ))
+                Text(appModel.localized(
+                    "只需地址和密钥。首次连接后自动总结，可能产生模型费用。",
+                    english: "Enter the URL and key. Automatic summaries may incur model charges."
+                ))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -98,7 +74,6 @@ struct LocalConnectorProviderManagerSheet: View {
                 Button(appModel.localized("添加供应商", english: "Add Provider"), systemImage: "plus") {
                     isCreating = true
                 }
-                    .disabled(modeChangePending)
                     .buttonStyle(.borderedProminent)
             }
             Button(appModel.localized("关闭", english: "Close"), systemImage: "xmark", action: dismiss.callAsFunction)
@@ -113,12 +88,9 @@ struct LocalConnectorProviderManagerSheet: View {
                 ContentUnavailableView(
                     appModel.localized("还没有模型供应商", english: "No model providers yet"),
                     systemImage: "server.rack",
-                    description: Text(DeviceMemoryMode.enabled ? appModel.localized(
+                    description: Text(appModel.localized(
                         "添加连接后会自动读取可用模型，密钥保存在本机钥匙串。",
                         english: "Add a connection to discover models. Keys stay in Keychain."
-                    ) : appModel.localized(
-                        "添加供应商后，刷新目录即可导入可用模型。",
-                        english: "Add a provider, then refresh its catalog to import available models."
                     ))
                 )
             } else {
@@ -194,7 +166,7 @@ struct LocalConnectorProviderManagerSheet: View {
                     pendingDeletion = provider
                 }
             }
-            .disabled(viewModel.isPerformingAction || modeChangePending)
+            .disabled(viewModel.isPerformingAction)
         }
         .padding(15)
         .background(.background, in: RoundedRectangle(cornerRadius: 13))
@@ -262,7 +234,7 @@ private struct LocalConnectorProviderEditor: View {
         self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: provider?.name ?? "")
-        _connection = State(initialValue: provider?.provider ?? (DeviceMemoryMode.enabled ? "auto" : "responses_compatible"))
+        _connection = State(initialValue: provider?.provider ?? "auto")
         _promptVendor = State(initialValue: provider?.promptVendor ?? "gpt")
         _baseURL = State(initialValue: provider?.baseURL ?? "")
         _enabled = State(initialValue: provider?.enabled ?? true)
@@ -296,22 +268,15 @@ private struct LocalConnectorProviderEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .padding(.top, 8)
                     if provider?.hasAPIKey == true {
-                        Toggle(DeviceMemoryMode.enabled
-                            ? appModel.localized("删除本机钥匙串中的 API Key", english: "Delete the key from Keychain")
-                            : appModel.localized(
-                            "删除服务器中已保存的 API Key",
-                            english: "Delete the API key saved on the server"
+                        Toggle(appModel.localized(
+                            "删除本机钥匙串中的 API Key", english: "Delete the key from Keychain"
                         ), isOn: $clearAPIKey)
                             .foregroundStyle(clearAPIKey ? .red : .secondary)
                             .padding(.top, 10)
                     }
                 }
 
-                if DeviceMemoryMode.enabled {
-                    DisclosureGroup(appModel.localized("高级设置", english: "Advanced settings")) {
-                        providerOptions
-                    }
-                } else {
+                DisclosureGroup(appModel.localized("高级设置", english: "Advanced settings")) {
                     providerOptions
                 }
 
@@ -334,16 +299,14 @@ private struct LocalConnectorProviderEditor: View {
 
     @ViewBuilder private var providerOptions: some View {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
-            editorRow(DeviceMemoryMode.enabled ? appModel.localized("名称（选填）", english: "Name (optional)") : appModel.localized("名称", english: "Name")) {
+            editorRow(appModel.localized("名称（选填）", english: "Name (optional)")) {
                 TextField(appModel.localized("例如：OpenAI Production", english: "For example: OpenAI Production"), text: $name)
             }
             editorRow(appModel.localized("协议与压缩", english: "Connection")) {
                 let local = appModel.localized("ChatOS 压缩", english: "ChatOS compaction")
                 let remote = appModel.localized("上游压缩", english: "Upstream compaction")
                 Picker("Protocol", selection: $connection) {
-                    if DeviceMemoryMode.enabled {
-                        Text(appModel.localized("自动", english: "Automatic")).tag("auto")
-                    }
+                    Text(appModel.localized("自动", english: "Automatic")).tag("auto")
                     Text("Responses · \(local)").tag("responses_compatible")
                     Text("Chat Completions · \(local)").tag("chat_compatible")
                     Text("Claude Messages · \(local)").tag("anthropic_messages")
@@ -402,11 +365,8 @@ private struct LocalConnectorProviderEditor: View {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard DeviceMemoryMode.enabled || !cleanName.isEmpty, URL(string: cleanBaseURL)?.scheme != nil else {
-            validationMessage = DeviceMemoryMode.enabled ? appModel.localized("请填写有效的 Base URL。", english: "Enter a valid Base URL.") : appModel.localized(
-                "请填写供应商名称和有效的 Base URL。",
-                english: "Enter a provider name and a valid Base URL."
-            )
+        guard URL(string: cleanBaseURL)?.scheme != nil else {
+            validationMessage = appModel.localized("请填写有效的 Base URL。", english: "Enter a valid Base URL.")
             return
         }
         if provider == nil && cleanAPIKey.isEmpty {

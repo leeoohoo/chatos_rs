@@ -31,7 +31,6 @@ export function selectedModel(
   snapshot: ConversationRuntimeSettingsSnapshot,
 ): ConversationModelOption | null {
   return snapshot.models.find((model) => model.id === snapshot.settings.selectedModelId)
-    ?? snapshot.models[0]
     ?? null;
 }
 

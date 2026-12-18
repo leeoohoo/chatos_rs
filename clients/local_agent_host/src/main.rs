@@ -5,7 +5,7 @@ use chatos_ai_runtime::AiRuntime;
 use chatos_local_agent_host::{
     application::LocalAgentRuntime, infrastructure::SqliteClientStorage, serve_reader_writer,
     ChildEnvironmentModelCredentialResolver, LocalAgentHostAssembly, LocalAgentHostCoordinator,
-    LocalControlPlaneSnapshot, LocalMemoryRuntimeConfig,
+    LocalControlPlaneSnapshot,
 };
 use std::{env, error::Error, future::Future, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -44,10 +44,8 @@ struct Options {
 }
 
 struct MemoryOptions {
-    base_url: Option<String>,
     summary_model: Option<String>,
     source_id: String,
-    timeout_ms: u64,
 }
 
 #[tokio::main]
@@ -98,28 +96,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .flatten();
     let (runner, memory_services) = match active_memory {
         Some(memory) => {
-            let services = if let Some(url) = &memory.base_url {
-                if storage.uses_device_memory(&options.owner_user_id).await? {
-                    return Err("Device memory data cannot be uploaded through the legacy Memory worker. Start with --memory-local.".into());
-                }
-                LocalMemoryRuntimeConfig::new(
-                    url.clone(),
-                    memory.source_id.clone(),
-                    Duration::from_millis(memory.timeout_ms),
-                )
-                .with_access_token(non_empty_env("CHATOS_MEMORY_ACCESS_TOKEN"))
-                .build_services(storage.clone(), options.owner_user_id.clone())?
-            } else {
-                let (services, worker) = device_memory::assemble(
-                    storage.clone(),
-                    &options.owner_user_id,
-                    &memory.source_id,
-                    memory.summary_model.as_deref(),
-                )
-                .await?;
-                summary_worker = worker;
-                services
-            };
+            let (services, worker) = device_memory::assemble(
+                storage.clone(),
+                &options.owner_user_id,
+                &memory.source_id,
+                memory.summary_model.as_deref(),
+            )
+            .await?;
+            summary_worker = worker;
             (
                 Arc::new(services.runner),
                 Some((
@@ -278,11 +262,9 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     let mut isolated_project_terminals = false;
     let mut read_only_tools = Vec::new();
     let mut approval_exempt_tools = Vec::new();
-    let mut memory_base_url = None;
     let mut local = false;
     let mut summary_model = None;
     let mut memory_source_id = None;
-    let mut memory_timeout_ms = 30_000;
     let mut maximum_concurrent_work_items = default_maximum_concurrent_work_items();
     let mut initial_concurrent_work_items = None;
     let mut index = 0;
@@ -312,25 +294,10 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                 summary_model =
                     Some(required_value(&arguments, index, "--memory-summary-model")?.to_owned());
             }
-            "--memory-base-url" => {
-                index += 1;
-                memory_base_url =
-                    Some(required_value(&arguments, index, "--memory-base-url")?.to_string());
-            }
             "--memory-source-id" => {
                 index += 1;
                 memory_source_id =
                     Some(required_value(&arguments, index, "--memory-source-id")?.to_string());
-            }
-            "--memory-timeout-ms" => {
-                index += 1;
-                let value = required_value(&arguments, index, "--memory-timeout-ms")?;
-                memory_timeout_ms = value
-                    .parse::<u64>()
-                    .map_err(|_| "--memory-timeout-ms must be an integer".to_string())?;
-                if !(1..=300_000).contains(&memory_timeout_ms) {
-                    return Err("--memory-timeout-ms must be between 1 and 300000".to_string());
-                }
             }
             "--max-concurrent-work-items" => {
                 index += 1;
@@ -373,26 +340,14 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     if !local && summary_model.is_some() {
         return Err("--memory-summary-model requires --memory-local".into());
     }
-    let memory =
-        match (local, memory_base_url, memory_source_id) {
-            (false, None, None) if !workers_enabled => None,
-            (true, None, Some(source_id)) => Some(MemoryOptions {
-                base_url: None,
-                summary_model,
-                source_id,
-                timeout_ms: memory_timeout_ms,
-            }),
-            (false, Some(url), Some(source_id)) => Some(MemoryOptions {
-                base_url: Some(url),
-                summary_model: None,
-                source_id,
-                timeout_ms: memory_timeout_ms,
-            }),
-            _ => return Err(
-                "specify --memory-source-id and exactly one of --memory-local or --memory-base-url"
-                    .into(),
-            ),
-        };
+    let memory = match (local, memory_source_id) {
+        (false, None) if !workers_enabled => None,
+        (true, Some(source_id)) => Some(MemoryOptions {
+            summary_model,
+            source_id,
+        }),
+        _ => return Err("specify --memory-local and --memory-source-id".into()),
+    };
     let initial_concurrent_work_items =
         initial_concurrent_work_items.unwrap_or(maximum_concurrent_work_items);
     if !(1..=maximum_concurrent_work_items).contains(&initial_concurrent_work_items) {
@@ -454,11 +409,9 @@ fn print_help() {
     eprintln!("  --owner-user-id <id>  Scope IPC and workers to the signed-in account");
     eprintln!("  --read-only-tool <name>  Mark a native tool as replay-safe; repeat as needed");
     eprintln!("  --approval-exempt-tool <name>  Keep a side-effecting tool claimable without first-execution approval; repeat as needed");
-    eprintln!("  --memory-base-url <url>  Enable retained Memory compose and record sync");
-    eprintln!("  --memory-local  Keep Host memory on device. Use a separate database for a trial.");
+    eprintln!("  --memory-local  Keep Host memory on device.");
     eprintln!("  --memory-summary-model <id>  Locally provisioned model for background summaries");
-    eprintln!("  --memory-source-id <id>  Memory source for local or remote mode");
-    eprintln!("  --memory-timeout-ms <ms>  Memory request timeout (default: 30000)");
+    eprintln!("  --memory-source-id <id>  Source for local memory");
     eprintln!("  --max-concurrent-work-items <count>  Shared model/tool concurrency (1..16; adaptive default)");
     eprintln!("  --initial-concurrent-work-items <count>  Initial scheduler target (1..maximum)");
     eprintln!(
@@ -676,8 +629,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_complete_optional_memory_configuration() {
-        let options = parse_options(
+    fn rejects_retired_memory_server_arguments() {
+        let retired = parse_options(
             [
                 "--database",
                 "/tmp/local-agent.sqlite",
@@ -686,34 +639,13 @@ mod tests {
                 "--memory-base-url",
                 "https://memory.example.test",
                 "--memory-source-id",
-                "local_agent",
-                "--memory-timeout-ms",
-                "12000",
-                "--stdio",
-            ]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        )
-        .expect("options");
-        let memory = options.memory.expect("memory");
-        assert_eq!(memory.source_id, "local_agent");
-        assert_eq!(memory.timeout_ms, 12_000);
-
-        let incomplete = parse_options(
-            [
-                "--database",
-                "/tmp/local-agent.sqlite",
-                "--owner-user-id",
-                "user-1",
-                "--memory-base-url",
-                "https://memory.example.test",
+                "chatos",
                 "--stdio",
             ]
             .into_iter()
             .map(str::to_string)
             .collect(),
         );
-        assert!(incomplete.is_err());
+        assert!(retired.is_err());
     }
 }

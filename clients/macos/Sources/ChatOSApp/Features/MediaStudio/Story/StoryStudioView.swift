@@ -322,15 +322,18 @@ struct StoryProjectForm: View {
             Image(systemName: icon).foregroundStyle(.indigo).frame(width: 22)
             Text(label).font(.callout.weight(.medium)).frame(width: 96, alignment: .leading)
             Picker("", selection: selection) {
-                Text(appModel.localized("请选择模型", english: "Choose a model")).tag("")
+                Text(models.isEmpty
+                    ? appModel.localized("暂无可用模型，请刷新供应商", english: "No available models. Refresh the provider.")
+                    : appModel.localized("请选择模型", english: "Choose a model")).tag("")
                 if !selection.wrappedValue.isEmpty && !models.contains(where: { $0.id == selection.wrappedValue }) {
                     Text(appModel.localized("原模型不可用，请重新选择", english: "Previous model unavailable — choose again")).tag(selection.wrappedValue)
                 }
                 ForEach(models) { model in
-                    Text("\(model.name) / \(model.modelName)").tag(model.id)
+                    Text(model.name).tag(model.id)
                 }
             }
             .labelsHidden().frame(maxWidth: .infinity)
+            .disabled(models.isEmpty || mediaStudio.isLoadingModels)
         }.padding(.vertical, 2)
     }
 }

@@ -19,8 +19,7 @@ use credentials::{CredentialStore, PlatformCredentialStore};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
-use tokio::sync::{Mutex, Semaphore};
-use tokio::task::JoinSet;
+use tokio::sync::Mutex;
 
 use crate::{
     agent_management::AgentProfileStore, host_lifecycle::HostManager,
@@ -221,73 +220,6 @@ impl AuthenticationManager {
         Ok(())
     }
 
-    pub(crate) async fn memory_review_context(
-        &self,
-        owner: &str,
-        generation: u64,
-        agent: &str,
-        project: Option<&str>,
-        operation: &str,
-    ) -> Result<memory_engine_sdk::MemoryReviewContext, String> {
-        self.require_session_generation(owner, generation).await?;
-        if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。".into());
-        }
-        let token = self.access_token_for_owner(owner).await?;
-        let context = self
-            .client
-            .issue_memory_review_context(&token, owner, agent, project, operation)
-            .await
-            .map_err(api_message)?;
-        self.require_session_generation(owner, generation).await?;
-        Ok(context)
-    }
-
-    pub(crate) async fn read_memory_review(
-        &self,
-        owner: &str,
-        generation: u64,
-        request: &memory_engine_sdk::MemoryReviewRequest,
-    ) -> Result<Vec<memory_engine_sdk::MemoryReviewFact>, String> {
-        self.require_session_generation(owner, generation).await?;
-        if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。".into());
-        }
-        let token = self.access_token_for_owner(owner).await?;
-        let observations = self
-            .client
-            .post_memory_review(&token, request, false)
-            .await
-            .map_err(api_message)?;
-        self.require_session_generation(owner, generation).await?;
-        Ok(observations)
-    }
-
-    pub(crate) async fn change_memory_review(
-        &self,
-        owner: &str,
-        generation: u64,
-        request: &memory_engine_sdk::MemoryReviewWriteRequest,
-    ) -> Result<(), String> {
-        self.require_session_generation(owner, generation).await?;
-        if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。".into());
-        }
-        let token = self.access_token_for_owner(owner).await?;
-        let receipt: memory_engine_sdk::MemoryReviewReceipt = self
-            .client
-            .post_memory_review(&token, request, true)
-            .await
-            .map_err(api_message)?;
-        self.require_session_generation(owner, generation).await?;
-        if receipt.operation_id != request.operation_id
-            || receipt.revision <= request.expected_revision
-        {
-            return Err("记忆操作回执不匹配。".into());
-        }
-        Ok(())
-    }
-
     pub(crate) async fn authenticated_user_service<R: DeserializeOwned>(
         &self,
         owner_user_id: &str,
@@ -305,67 +237,48 @@ impl AuthenticationManager {
         &self,
         owner_user_id: &str,
     ) -> Result<Vec<GatewayModelConfig>, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
-            .map_err(|message| ApiError {
-                message,
-                unauthorized: true,
-            })?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.models(None)
-            });
-        }
-        self.client.model_configs(&token).await
+            .map_err(authentication_api_error)?;
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.models(None)
+        })
     }
 
     pub(crate) async fn managed_model_catalog_for_owner(
         &self,
         owner_user_id: &str,
     ) -> Result<Vec<GatewayManagedModelConfig>, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                Ok(catalog.managed())
-            });
-        }
-        self.client.managed_model_configs(&token).await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            Ok(catalog.managed())
+        })
     }
 
     pub(crate) async fn model_settings_for_owner(
         &self,
         owner_user_id: &str,
     ) -> Result<GatewayModelSettings, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                Ok(catalog.settings())
-            });
-        }
-        self.client.model_settings(&token).await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            Ok(catalog.settings())
+        })
     }
 
     pub(crate) async fn model_providers_for_owner(
         &self,
         owner_user_id: &str,
     ) -> Result<Vec<GatewayModelProvider>, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                Ok(catalog.providers())
-            });
-        }
-        self.client.model_providers(&token).await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            Ok(catalog.providers())
+        })
     }
 
     pub(crate) async fn create_model_provider_for_owner(
@@ -373,17 +286,10 @@ impl AuthenticationManager {
         owner_user_id: &str,
         input: &GatewayModelProviderMutation<'_>,
     ) -> Result<GatewayModelProvider, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() != device::next() {
-            return Err(device::error("模型存储模式已改变，请重启后再配置。".into()));
-        }
-        if device::enabled() {
-            return device::discover(self, owner_user_id, None, input).await;
-        }
-        self.client.create_model_provider(&token, input).await
+        device::discover(self, owner_user_id, None, input).await
     }
 
     pub(crate) async fn update_model_provider_for_owner(
@@ -392,19 +298,10 @@ impl AuthenticationManager {
         provider_id: &str,
         input: &GatewayModelProviderMutation<'_>,
     ) -> Result<GatewayModelProvider, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() != device::next() {
-            return Err(device::error("模型存储模式已改变，请重启后再配置。".into()));
-        }
-        if device::enabled() {
-            return device::discover(self, owner_user_id, Some(provider_id), input).await;
-        }
-        self.client
-            .update_model_provider(&token, provider_id, input)
-            .await
+        device::discover(self, owner_user_id, Some(provider_id), input).await
     }
 
     pub(crate) async fn refresh_model_provider_for_owner(
@@ -412,36 +309,30 @@ impl AuthenticationManager {
         owner_user_id: &str,
         provider_id: &str,
     ) -> Result<GatewayModelProvider, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            let item = device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.provider(provider_id)
-            })?;
-            return device::discover(
-                self,
-                owner_user_id,
-                Some(provider_id),
-                &GatewayModelProviderMutation {
-                    name: &item.name,
-                    provider: &item.provider,
-                    prompt_vendor: item.prompt_vendor.as_deref().unwrap_or("gpt"),
-                    api_key: None,
-                    clear_api_key: false,
-                    base_url: item.base_url.as_deref().unwrap_or_default(),
-                    enabled: item.enabled.unwrap_or(true),
-                    supports_images: item.supports_images.unwrap_or(false),
-                    supports_reasoning: item.supports_reasoning.unwrap_or(false),
-                    supports_responses: item.supports_responses.unwrap_or(false),
-                },
-            )
-            .await;
-        }
-        self.client
-            .refresh_model_provider(&token, provider_id)
-            .await
+        let item = device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.provider(provider_id)
+        })?;
+        device::discover(
+            self,
+            owner_user_id,
+            Some(provider_id),
+            &GatewayModelProviderMutation {
+                name: &item.name,
+                provider: &item.provider,
+                prompt_vendor: item.prompt_vendor.as_deref().unwrap_or("gpt"),
+                api_key: None,
+                clear_api_key: false,
+                base_url: item.base_url.as_deref().unwrap_or_default(),
+                enabled: item.enabled.unwrap_or(true),
+                supports_images: item.supports_images.unwrap_or(false),
+                supports_reasoning: item.supports_reasoning.unwrap_or(false),
+                supports_responses: item.supports_responses.unwrap_or(false),
+            },
+        )
+        .await
     }
 
     pub(crate) async fn delete_model_provider_for_owner(
@@ -449,16 +340,12 @@ impl AuthenticationManager {
         owner_user_id: &str,
         provider_id: &str,
     ) -> Result<(), ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.delete(provider_id)
-            });
-        }
-        self.client.delete_model_provider(&token, provider_id).await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.delete(provider_id)
+        })
     }
 
     pub(crate) async fn update_model_config_for_owner(
@@ -467,18 +354,12 @@ impl AuthenticationManager {
         model_id: &str,
         input: &GatewayModelConfigMutation<'_>,
     ) -> Result<GatewayManagedModelConfig, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.update(model_id, input)
-            });
-        }
-        self.client
-            .update_model_config(&token, model_id, input)
-            .await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.update(model_id, input)
+        })
     }
 
     pub(crate) async fn update_model_settings_for_owner(
@@ -486,16 +367,12 @@ impl AuthenticationManager {
         owner_user_id: &str,
         input: &GatewayModelSettingsMutation<'_>,
     ) -> Result<GatewayModelSettings, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.configure(input)
-            });
-        }
-        self.client.update_model_settings(&token, input).await
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.configure(input)
+        })
     }
 
     pub(crate) async fn resolved_models_for_owner(
@@ -503,54 +380,12 @@ impl AuthenticationManager {
         owner_user_id: &str,
         model_config_refs: Vec<String>,
     ) -> Result<Vec<GatewayModelConfig>, ApiError> {
-        let token = self
-            .access_token_for_owner(owner_user_id)
+        self.session_generation_for_owner(owner_user_id)
             .await
-            .map_err(|message| ApiError {
-                message,
-                unauthorized: true,
-            })?;
-        if device::enabled() {
-            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
-                catalog.models(Some(&model_config_refs))
-            });
-        }
-        let concurrency = Arc::new(Semaphore::new(4));
-        let mut tasks = JoinSet::new();
-        for (index, model_config_ref) in model_config_refs.into_iter().enumerate() {
-            let client = self.client.clone();
-            let token = token.clone();
-            let concurrency = Arc::clone(&concurrency);
-            tasks.spawn(async move {
-                let _permit = concurrency.acquire_owned().await.map_err(|_| ApiError {
-                    message: "模型配置刷新已取消。".into(),
-                    unauthorized: false,
-                })?;
-                client
-                    .model_config(&token, &model_config_ref)
-                    .await
-                    .map(|model| (index, model))
-            });
-        }
-        let mut resolved = Vec::new();
-        while let Some(result) = tasks.join_next().await {
-            match result {
-                Ok(Ok(model)) => resolved.push(model),
-                Ok(Err(error)) => {
-                    tasks.abort_all();
-                    return Err(error);
-                }
-                Err(_) => {
-                    tasks.abort_all();
-                    return Err(ApiError {
-                        message: "模型配置刷新已取消。".into(),
-                        unauthorized: false,
-                    });
-                }
-            }
-        }
-        resolved.sort_by_key(|(index, _)| *index);
-        Ok(resolved.into_iter().map(|(_, model)| model).collect())
+            .map_err(authentication_api_error)?;
+        device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+            catalog.models(Some(&model_config_refs))
+        })
     }
 
     pub(crate) async fn local_agent_capability_for_owner(

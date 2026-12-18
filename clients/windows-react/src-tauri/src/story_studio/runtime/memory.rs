@@ -205,14 +205,6 @@ impl StoryPlanningRuntime<'_> {
             return Err("所选文字模型已不可用。".into());
         }
         let model = resolved_model(self.owner_user_id, &model_id, values.remove(0))?;
-        if !crate::authentication::device::enabled() {
-            self.authentication.save_model_credential(
-                self.owner_user_id,
-                &model_id,
-                &model.api_key,
-            )?;
-        }
-        self.require_current().await?;
         Ok(model)
     }
 

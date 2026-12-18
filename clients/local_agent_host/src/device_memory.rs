@@ -83,7 +83,7 @@ mod tests {
             .unwrap()
             .memory
             .unwrap()
-            .base_url
+            .summary_model
             .is_none());
         assert!(parse(&["--memory-local", "--memory-base-url", "http://localhost"]).is_err());
         assert!(parse(&["--memory-local", "--api-key", "credential"]).is_err());

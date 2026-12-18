@@ -9,16 +9,14 @@ export function HistoryArchive({ owner, port, english }: {
   const [page, setPage] = useState<DeviceHistory>();
   const [offsets, setOffsets] = useState([0]);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  async function load(migrate: boolean, term: string, pages = [0]) {
+  async function load(term: string, pages = [0]) {
     if (!port.deviceHistory || busy) return;
     setBusy(true);
-    setConfirm(false);
     setFailed(false);
     try {
-      const result = await port.deviceHistory(owner, migrate, term, pages[pages.length - 1]);
+      const result = await port.deviceHistory(owner, term, pages[pages.length - 1]);
       setQuery(term);
       setApplied(term);
       setOffsets(pages);
@@ -28,23 +26,18 @@ export function HistoryArchive({ owner, port, english }: {
   }
 
   return <fieldset className="memory-sync-controls" disabled={busy}>
-    {failed && <span role="alert">{english ? "Unable to read history. Check the legacy service and retry." : "读取失败，请检查旧服务后重试。原归档已保留。"}</span>}
-    {confirm ? <div className="ai-model-actions">
-      <span>{english ? "Replace the local archive after verification? The original server history will stay intact." : "校验通过后替换本机归档，旧服务上的历史会保留。确认导入？"}</span>
-      <button type="button" onClick={() => setConfirm(false)}>{english ? "Cancel" : "取消"}</button>
-      <button type="button" onClick={() => void load(true, "")}>{english ? "Import" : "确认导入"}</button>
-    </div> : <div className="ai-model-actions">
-      <button type="button" onClick={() => setConfirm(true)}>{english ? "Import legacy history" : "导入旧历史"}</button>
+    {failed && <span role="alert">{english ? "Unable to read the local archive." : "无法读取本机归档，请重试。"}</span>}
+    <div className="ai-model-actions">
       <input aria-label={english ? "Search archive" : "搜索归档"} value={query} maxLength={240}
         onChange={event => setQuery(event.target.value)} />
-      <button type="button" onClick={() => void load(false, query)}>{english ? "Search archive" : "搜索归档"}</button>
-    </div>}
+      <button type="button" onClick={() => void load(query)}>{english ? "Search archive" : "搜索归档"}</button>
+    </div>
     {busy && <span role="status">{english ? "Loading…" : "正在读取…"}</span>}
     {page && <>
       <div className="ai-model-actions">
         <span>{english ? "Archived messages" : "归档消息"} {page.total}</span>
-        {offsets.length > 1 && <button type="button" onClick={() => void load(false, applied, offsets.slice(0, -1))}>{english ? "Previous" : "上一页"}</button>}
-        {page.more && <button type="button" onClick={() => void load(false, applied, [...offsets, offsets[offsets.length - 1] + page.entries.length])}>{english ? "Next" : "下一页"}</button>}
+        {offsets.length > 1 && <button type="button" onClick={() => void load(applied, offsets.slice(0, -1))}>{english ? "Previous" : "上一页"}</button>}
+        {page.more && <button type="button" onClick={() => void load(applied, [...offsets, offsets[offsets.length - 1] + page.entries.length])}>{english ? "Next" : "下一页"}</button>}
         <button type="button" onClick={() => { setPage(undefined); setQuery(""); }}>{english ? "Close" : "收起"}</button>
       </div>
       {!page.entries.length && <span>{english ? "No results" : "暂无匹配记录"}</span>}

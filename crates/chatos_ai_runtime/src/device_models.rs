@@ -6,7 +6,6 @@
 use chatos_service_runtime::{
     http_body::read_response_bytes_limited,
     model_transport::{ModelTransport, WireProtocol},
-    model_workload::ModelWorkload,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -143,7 +142,6 @@ fn page(
             || name.len() > 256
             || name.chars().any(char::is_control)
             || name.contains(key)
-            || ModelWorkload::for_model(name) != ModelWorkload::Chat
             || matches!(lower.as_str(), "codex-auto-review" | "gpt-5.3-codex-spark")
             || [
                 "embedding",
@@ -225,7 +223,7 @@ pub async fn discover(provider: &str, base: &str, key: &str) -> Result<Vec<Devic
         let data: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_catalog")?;
         let Some((param, cursor)) = page(transport.protocol, &data, key, &mut out)? else {
             if out.is_empty() {
-                return Err("no_chat_models".into());
+                return Err("no_supported_models".into());
             }
             return Ok(out);
         };
@@ -242,6 +240,22 @@ pub async fn discover(provider: &str, base: &str, key: &str) -> Result<Vec<Devic
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn discovery_keeps_generation_models_for_the_studio() {
+        let mut models = vec![];
+        page(
+            WireProtocol::Responses,
+            &json!({"data":["gpt-image-2", "MiniMax-H3", "gpt-5", "embedding-1", "gpt-image-2"]}),
+            "dummy-key",
+            &mut models,
+        )
+        .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
+            ["gpt-image-2", "MiniMax-H3", "gpt-5"]
+        );
+    }
+
     #[test]
     fn declared_limits_and_id_only_catalogs() {
         let mut models = vec![];

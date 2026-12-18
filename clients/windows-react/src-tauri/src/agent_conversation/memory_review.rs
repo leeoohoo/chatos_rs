@@ -1,9 +1,5 @@
 use super::*;
-use memory_engine_sdk::{
-    MemoryReviewAction, MemoryReviewContext, MemoryReviewFact, MemoryReviewRequest,
-    MemoryReviewScope, MemoryReviewWriteRequest, MEMORY_REVIEW_READ_OPERATION,
-    MEMORY_REVIEW_WRITE_OPERATION,
-};
+use memory_engine_sdk::{MemoryReviewAction, MemoryReviewFact, MemoryReviewScope};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -95,115 +91,54 @@ pub(crate) async fn review_agent_memory(
     .await
     .map_err(|_| "记忆范围读取任务异常退出。".to_owned())??;
 
-    if crate::authentication::device::enabled() {
-        use chatos_local_agent_protocol::{
-            DeviceAgentMemoryCommand, DeviceAgentMemoryOperation as Operation,
-        };
-        let owner = &input.owner_user_id;
-        authentication
-            .require_session_generation(owner, generation)
-            .await?;
-        let layer = serde_json::to_value(scope).map_err(|_| "记忆范围无效。")?;
-        let scope = layer.as_str().ok_or("记忆范围无效。")?.to_owned();
-        let write = input.mutation.is_some();
-        let operation = if let Some(m) = input.mutation {
-            Operation::Change {
-                scope,
-                fact_id: m.fact_id,
-                expected_revision: m.revision.parse().map_err(|_| "记忆修订版本无效。")?,
-                operation_id: m.operation_id,
-                action: serde_json::to_value(m.action).map_err(|_| "无效的记忆操作。")?,
-            }
-        } else {
-            Operation::Review { scope }
-        };
-        let thread = format!("client-agent:agent:{agent}");
-        let response = host
-            .execute(HostCommand::DeviceAgentMemory(DeviceAgentMemoryCommand {
-                tenant_id: owner.clone(),
-                source_id: "chatos".into(),
-                thread_id: thread.clone(),
-                subject_id: format!("agent:{agent}"),
-                project_subject_id: project.map(|p| format!("project:{p}")),
-                operation,
-            }))
-            .await?;
-        authentication
-            .require_session_generation(owner, generation)
-            .await?;
-        if let HostResult::DeviceAgentMemory {
-            thread_id,
-            context: Some(items),
-        } = response
-        {
-            if thread_id == thread {
-                if write {
-                    return Ok(None);
-                }
-                let facts: Vec<MemoryReviewFact> =
-                    serde_json::from_value(items).map_err(|_| "本机记忆读取失败。")?;
-                return Ok(Some(facts.into_iter().map(Into::into).collect()));
-            }
-        }
-        return Err("本机记忆范围无效。".into());
-    }
-    let operation = if input.mutation.is_some() {
-        MEMORY_REVIEW_WRITE_OPERATION
-    } else {
-        MEMORY_REVIEW_READ_OPERATION
+    use chatos_local_agent_protocol::{
+        DeviceAgentMemoryCommand, DeviceAgentMemoryOperation as Operation,
     };
-    let context: MemoryReviewContext = authentication
-        .memory_review_context(
-            &input.owner_user_id,
-            generation,
-            &agent,
-            project.as_deref(),
-            operation,
-        )
+    let owner = &input.owner_user_id;
+    authentication
+        .require_session_generation(owner, generation)
         .await?;
-    if let Some(mutation) = input.mutation {
-        let revision = mutation
-            .revision
-            .parse::<i64>()
-            .ok()
-            .filter(|value| *value >= 0)
-            .ok_or_else(|| "记忆修订版本无效。".to_owned())?;
-        let operation_id = uuid::Uuid::parse_str(&mutation.operation_id)
-            .map_err(|_| "记忆操作标识无效。".to_owned())?;
-        authentication
-            .change_memory_review(
-                &input.owner_user_id,
-                generation,
-                &MemoryReviewWriteRequest {
-                    context,
-                    scope,
-                    fact_id: mutation.fact_id,
-                    operation_id: operation_id.to_string(),
-                    expected_revision: revision,
-                    action: mutation.action,
-                },
-            )
-            .await?;
-        Ok(None)
+    let layer = serde_json::to_value(scope).map_err(|_| "记忆范围无效。")?;
+    let scope = layer.as_str().ok_or("记忆范围无效。")?.to_owned();
+    let write = input.mutation.is_some();
+    let operation = if let Some(m) = input.mutation {
+        Operation::Change {
+            scope,
+            fact_id: m.fact_id,
+            expected_revision: m.revision.parse().map_err(|_| "记忆修订版本无效。")?,
+            operation_id: m.operation_id,
+            action: serde_json::to_value(m.action).map_err(|_| "无效的记忆操作。")?,
+        }
     } else {
-        let items = authentication
-            .read_memory_review(
-                &input.owner_user_id,
-                generation,
-                &MemoryReviewRequest {
-                    context,
-                    scope,
-                    limit: Some(80),
-                    fact_key: None,
-                    as_of: None,
-                },
-            )
-            .await?;
-        Ok(Some(
-            items
-                .into_iter()
-                .map(AgentMemoryReviewObservation::from)
-                .collect(),
-        ))
+        Operation::Review { scope }
+    };
+    let thread = format!("client-agent:agent:{agent}");
+    let response = host
+        .execute(HostCommand::DeviceAgentMemory(DeviceAgentMemoryCommand {
+            tenant_id: owner.clone(),
+            source_id: "chatos".into(),
+            thread_id: thread.clone(),
+            subject_id: format!("agent:{agent}"),
+            project_subject_id: project.map(|p| format!("project:{p}")),
+            operation,
+        }))
+        .await?;
+    authentication
+        .require_session_generation(owner, generation)
+        .await?;
+    if let HostResult::DeviceAgentMemory {
+        thread_id,
+        context: Some(items),
+    } = response
+    {
+        if thread_id == thread {
+            if write {
+                return Ok(None);
+            }
+            let facts: Vec<MemoryReviewFact> =
+                serde_json::from_value(items).map_err(|_| "本机记忆读取失败。")?;
+            return Ok(Some(facts.into_iter().map(Into::into).collect()));
+        }
     }
+    Err("本机记忆范围无效。".into())
 }

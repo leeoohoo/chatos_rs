@@ -182,44 +182,6 @@ struct NativeConnectorGatewayDTOTests {
     }
 
     @Test
-    func chatProviderIsIndependentOfPromptTemplate() throws {
-        let draft = LocalConnectorModelProviderDraft(
-            name: "Chat", promptVendor: "gpt", baseURL: "https://example.test/v1",
-            apiKey: "test", provider: "kimi_chat", enabled: true,
-            supportsImages: false, supportsReasoning: true
-        )
-        let request = GatewayModelProviderMutationRequest(draft: draft, includeEmptyAPIKey: true)
-        #expect(request.provider == "kimi_chat")
-        #expect(request.promptVendor == "gpt")
-        #expect(!request.supportsResponses)
-    }
-
-    @Test
-    func legacyProviderMutationKeepsResponsesProtocol() throws {
-        let draft = LocalConnectorModelProviderDraft(
-            name: "Gateway",
-            promptVendor: "deepseek",
-            baseURL: "https://gateway.example/v1",
-            apiKey: "secret",
-            enabled: true,
-            supportsImages: true,
-            supportsReasoning: true
-        )
-        let request = GatewayModelProviderMutationRequest(
-            draft: draft,
-            includeEmptyAPIKey: true
-        )
-        let data = try JSONEncoder().encode(request)
-        let payload = try #require(
-            JSONSerialization.jsonObject(with: data) as? [String: Any]
-        )
-
-        #expect(payload["provider"] as? String == "gpt")
-        #expect(payload["prompt_vendor"] as? String == "deepseek")
-        #expect(payload["supports_responses"] as? Bool == true)
-    }
-
-    @Test
     func managedAgentPromptBundleDecodesGatewayContract() throws {
         let data = Data(
             """

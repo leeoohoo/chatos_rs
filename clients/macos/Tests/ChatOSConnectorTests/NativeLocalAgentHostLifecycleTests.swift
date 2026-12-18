@@ -73,7 +73,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             configuration: .init(
                 executableURL: executable,
                 databaseURL: root.appendingPathComponent("agent.sqlite3"),
-                memoryBaseURL: URL(string: "http://127.0.0.1:9/api/memory")!,
                 memorySourceID: "test-local-agent",
                 maximumConcurrentWorkItems: 4
             ),
@@ -113,7 +112,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
                 ownerUserID: "user-1",
                 credentialEnvironment: [
                     "CHATOS_LOCAL_AGENT_MODEL_TEST": "test-only-secret",
-                    "CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token",
                 ]
             )
             let restartedPID = await lifecycle.processIdentifier
@@ -140,7 +138,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             executableURL: wrapper.executable,
             databaseURL: root.appendingPathComponent("agent.sqlite3"),
             startupTimeout: .seconds(10),
-            memoryBaseURL: URL(string: "http://127.0.0.1:9/api/memory")!,
             memorySourceID: "test-local-agent"
         ))
 
@@ -154,7 +151,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
                     ownerUserID: "user-1",
                     credentialEnvironment: [
                         "CHATOS_LOCAL_AGENT_MODEL_TEST": "test-only-secret",
-                        "CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token",
                     ]
                 )
             }
@@ -230,7 +226,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: executable,
             databaseURL: root.appendingPathComponent("agent.sqlite3"),
-            memoryBaseURL: URL(string: "http://127.0.0.1:9/api/memory")!,
             memorySourceID: "test-local-agent"
         ))
         do {
@@ -261,8 +256,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             for model in ["test", "historical"] {
                 try credentialStore.saveWithoutUserInteraction("test-only-value", ownerUserID: "user-1", modelConfigRef: model)
             }
-            var credentials = try NativeLocalAgentCredentialEnvironment.restoredModels(modelSnapshots, ownerUserID: "user-1", store: credentialStore)
-            credentials["CHATOS_MEMORY_ACCESS_TOKEN"] = "test-memory-value"
+            let credentials = try NativeLocalAgentCredentialEnvironment.restoredModels(modelSnapshots, ownerUserID: "user-1", store: credentialStore)
             try await lifecycle.refreshCredentials(ownerUserID: "user-1", credentialEnvironment: credentials)
             var workerPID = await lifecycle.processIdentifier
             XCTAssertNotNil(workerPID)
@@ -271,7 +265,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
                 var refreshed = try NativeLocalAgentCredentialEnvironment.restoredModels(modelSnapshots, ownerUserID: "user-1", store: credentialStore)
                 // Online catalog only selects test; historical stays for frozen Runs.
                 refreshed["CHATOS_LOCAL_AGENT_MODEL_TEST"] = "test-only-value"
-                refreshed["CHATOS_MEMORY_ACCESS_TOKEN"] = "test-memory-value"
                 XCTAssertEqual(refreshed, credentials)
                 try await lifecycle.refreshCredentials(ownerUserID: "user-1", credentialEnvironment: refreshed)
                 let reusedPID = await lifecycle.processIdentifier
@@ -285,13 +278,9 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             }
             var rotatedModel = credentials
             rotatedModel["CHATOS_LOCAL_AGENT_MODEL_TEST"] = "rotated-value"
-            var rotatedMemory = credentials
-            rotatedMemory["CHATOS_MEMORY_ACCESS_TOKEN"] = "rotated-memory-value"
-            var missingMemory = credentials
-            missingMemory.removeValue(forKey: "CHATOS_MEMORY_ACCESS_TOKEN")
             var addedModel = credentials
             addedModel["CHATOS_LOCAL_AGENT_MODEL_NEW"] = "new-test-value"
-            for changed in [rotatedModel, rotatedMemory, addedModel] {
+            for changed in [rotatedModel, addedModel] {
                 let previousPID = workerPID
                 try await lifecycle.refreshCredentials(
                     ownerUserID: "user-1",
@@ -309,12 +298,12 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             do {
                 try await lifecycle.refreshCredentials(
                     ownerUserID: "user-1",
-                    credentialEnvironment: missingMemory
+                    credentialEnvironment: ["CHATOS_MEMORY_ACCESS_TOKEN": "retired"]
                 )
-                XCTFail("A credentialled Memory worker must reject a missing access token")
+                XCTFail("The Host must reject retired Memory credentials")
             } catch let error as NativeLocalAgentHostError {
-                guard case .invalidConfiguration = error else {
-                    return XCTFail("Unexpected missing Memory credential error: \(error)")
+                guard case .invalidCredentialEnvironment = error else {
+                    return XCTFail("Unexpected retired Memory credential error: \(error)")
                 }
             }
             let processAfterRejectedRefresh = await lifecycle.processIdentifier
@@ -332,7 +321,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
                 ownerUserID: "user-1",
                 credentialEnvironment: [
                     "CHATOS_LOCAL_AGENT_MODEL_TEST": "rotated-value",
-                    "CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-value",
                 ]
             )
             let nextPID = await lifecycle.processIdentifier
@@ -393,13 +381,12 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             databaseURL: root.appendingPathComponent("local-agent.sqlite3"),
             startupTimeout: .seconds(10),
             requestTimeoutMilliseconds: 500,
-            memoryBaseURL: URL(string: "http://127.0.0.1:9/api/memory")!,
             memorySourceID: "test-local-agent"
         ))
 
         try await lifecycle.restart(
             ownerUserID: "user-1",
-            credentialEnvironment: ["CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token"]
+            credentialEnvironment: [:]
         )
         var owner = await lifecycle.activeOwnerUserID
         XCTAssertEqual(owner, "user-1")
@@ -469,7 +456,6 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             ownerUserID: "user-1",
             credentialEnvironment: [
                 "CHATOS_LOCAL_AGENT_MODEL_MODEL_1": "test-only-secret",
-                "CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token",
             ]
         )
         owner = await lifecycle.activeOwnerUserID
@@ -608,7 +594,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
 
         try await lifecycle.restart(
             ownerUserID: "user-2",
-            credentialEnvironment: ["CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token"]
+            credentialEnvironment: [:]
         )
         owner = await lifecycle.activeOwnerUserID
         XCTAssertEqual(owner, "user-2")
@@ -661,7 +647,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
 
         try await lifecycle.restart(
             ownerUserID: "user-3",
-            credentialEnvironment: ["CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token"]
+            credentialEnvironment: [:]
         )
         owner = await lifecycle.activeOwnerUserID
         XCTAssertEqual(owner, "user-3")
@@ -697,7 +683,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let host = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: try nativeHostExecutable(), databaseURL: root.appendingPathComponent("device.sqlite"),
-            deviceMemory: true, memorySourceID: "chatos"
+            memorySourceID: "chatos"
         ))
         let scope = try AgentMemoryScope(tenantID: "user-1", profile: "story", projectID: "p",
                                          runID: UUID(), runtimeScope: "story")

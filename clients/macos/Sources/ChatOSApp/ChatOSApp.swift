@@ -24,13 +24,6 @@ private enum ChatOSProcessEntryPoint {
         if GlobalUtilitiesCompanionApplication.shouldRun {
             GlobalUtilitiesCompanionApplication.run()
         } else {
-            // A clean install must never send the first provider key to the legacy service.
-            // Existing profiles keep their history until the owner explicitly switches.
-            let legacyStore = RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                .appendingPathComponent("LocalAgent/local-agent.sqlite3")
-            UserDefaults.standard.register(defaults: [
-                "ChatOSDeviceMemory": !FileManager.default.fileExists(atPath: legacyStore.path)
-            ])
             ChatOSApp.main()
         }
     }

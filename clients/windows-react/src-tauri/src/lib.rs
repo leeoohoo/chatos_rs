@@ -320,7 +320,6 @@ fn build_app() -> Result<tauri::App, String> {
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            authentication::device::initialize(&data_dir);
             authentication::replication::start(app.handle().clone());
             let journal = ApprovalDecisionJournal::open(
                 data_dir.join("local-agent").join("approval-decisions"),
@@ -590,7 +589,6 @@ fn build_app() -> Result<tauri::App, String> {
             load_general_settings,
             update_general_settings,
             host_lifecycle::reload_device_model_host,
-            authentication::device::set_device_memory_next_launch,
             authentication::replication::device_history,
             authentication::replication::device_memory_sync,
             load_ai_model_settings,

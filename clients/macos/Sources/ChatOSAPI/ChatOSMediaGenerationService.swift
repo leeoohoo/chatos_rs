@@ -1,4 +1,5 @@
 import ChatOSCore
+import ChatOSModelCapabilities
 import Darwin
 import Foundation
 import ImageIO
@@ -74,19 +75,11 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     public func fetchModels() async throws -> [MediaGenerationModel] {
-        if DeviceMemoryMode.enabled {
-            guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
-            let session = try await client.currentAuthenticationSessionID()
-            if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
-            let models = try await deviceModels.availableModels()
-            guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
-            return models
-        }
-        let models: [MediaGenerationModel] = try await client.request(
-            "/model-configs",
-            service: .userService,
-            expectedAuthenticationSessionID: authenticationSessionID
-        )
+        guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
+        let session = try await client.currentAuthenticationSessionID()
+        if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
+        let models = try await deviceModels.availableModels()
+        guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
         return models
             .filter { $0.enabled && $0.hasAPIKey }
             .sorted { left, right in
@@ -103,6 +96,9 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
         _ request: ImageGenerationRequest
     ) async throws -> ImageGenerationResult {
         let runtime = try await loadRuntimeModel(id: request.modelConfigID)
+        guard ModelWorkload.forModel(runtime.model) == .image else {
+            throw MediaGenerationClientError.unsupportedImageModel(runtime.model)
+        }
         let providerRequest = try Self.makeProviderRequest(runtime: runtime, request: request)
         let response = try await sendProviderRequest(providerRequest)
 
@@ -358,17 +354,13 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     private func loadRuntimeModel(id: String) async throws -> RuntimeModelConfig {
-        if DeviceMemoryMode.enabled {
-            // Discovery currently imports text models only. Don't bind a text
-            // credential to a media endpoint or fetch a cloud key as fallback.
-            throw MediaGenerationClientError.invalidModelConfiguration
-        }
-        let encodedID = id.urlPathEncoded
-        let runtime: RuntimeModelConfig = try await client.request(
-            "/model-configs/\(encodedID)?include_secret=true",
-            service: .userService,
-            expectedAuthenticationSessionID: authenticationSessionID
-        )
+        guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
+        let session = try await client.currentAuthenticationSessionID()
+        if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
+        let local = try await deviceModels.resolveModel(id: id)
+        guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
+        let runtime = RuntimeModelConfig(provider: local.provider, model: local.model, apiKey: local.apiKey,
+                                         baseURL: local.baseURL, enabled: true)
         guard runtime.enabled,
               let apiKey = runtime.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
               !apiKey.isEmpty,

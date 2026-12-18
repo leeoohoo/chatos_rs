@@ -84,16 +84,10 @@ enum RuntimeConfiguration {
         } else {
             return nil
         }
-        let device = DeviceMemoryMode.enabled
-        let database = nativeConnectorStateURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(device ? "DeviceAgent" : "LocalAgent", isDirectory: true)
-            .appendingPathComponent("local-agent.sqlite3", isDirectory: false)
+        let database = localAgentDatabase(in: nativeConnectorStateURL.deletingLastPathComponent())
         return .init(
             executableURL: executable,
             databaseURL: database,
-            deviceMemory: device,
-            memoryBaseURL: device ? nil : memoryBaseURL,
             memorySourceID: nonEmptyEnvironmentValue("CHATOS_MEMORY_SOURCE_ID") ?? "chatos",
             maximumConcurrentWorkItems: localAgentHostSchedulerMaximumConcurrentWorkItems,
             initialConcurrentWorkItems: localAgentMaximumConcurrentWorkItems,
@@ -101,23 +95,28 @@ enum RuntimeConfiguration {
         )
     }
 
-    private static var memoryBaseURL: URL {
-        if let configured = nonEmptyEnvironmentValue("CHATOS_MEMORY_BASE_URL"),
-           let url = validHTTPURL(configured) {
-            return url
+    /// Keep the database, WAL, attachments and HookData together. A disconnected
+    /// external volume must not silently create an empty profile on the system disk.
+    static func localAgentDatabase(in root: URL) -> URL {
+        func database(_ directory: String) -> URL {
+            root.appendingPathComponent(directory, isDirectory: true)
+                .appendingPathComponent("local-agent.sqlite3", isDirectory: false)
         }
-        var components = URLComponents(
-            url: apiBaseURL,
-            resolvingAgainstBaseURL: false
-        )!
-        components.path = apiBaseURL.path.trimmingCharacters(
-            in: CharacterSet(charactersIn: "/")
-        ).isEmpty
-            ? "/api/memory"
-            : "/\(apiBaseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/memory"
-        components.query = nil
-        components.fragment = nil
-        return components.url!
+        func hasStore(_ url: URL) -> Bool {
+            let files = FileManager.default
+            do {
+                _ = try files.attributesOfItem(atPath: url.path)
+                return true
+            } catch CocoaError.fileReadNoSuchFile {
+                return (try? files.destinationOfSymbolicLink(atPath: url.deletingLastPathComponent().path)) != nil
+            } catch {
+                // Let the Host report permission and other storage failures.
+                return true
+            }
+        }
+        let device = database("DeviceAgent")
+        let existing = database("LocalAgent")
+        return hasStore(device) || !hasStore(existing) ? device : existing
     }
 
     static var contactConversationID: String {

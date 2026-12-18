@@ -5,6 +5,25 @@ import XCTest
 @testable import ChatOSAPI
 
 final class ChatOSMediaGenerationServiceTests: XCTestCase {
+    func testMissingCatalogAndTextOnlyModelsNeverFetchMediaKeysFromServer() async throws {
+        let transport = MediaGenerationTransport()
+        let client = ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://example.com")!),
+                                     accessToken: "test", transport: transport)
+        for source in [nil, transport] as [MediaGenerationTransport?] {
+            let service = ChatOSMediaGenerationService(client: client, providerTransport: transport, deviceModels: source)
+            do {
+                _ = try await service.generateImage(.init(modelConfigID: "task-model", prompt: "test", size: nil, count: 1))
+                XCTFail("A missing or text-only catalog must not authorize image generation")
+            } catch MediaGenerationClientError.invalidModelConfiguration {
+                XCTAssertNil(source)
+            } catch MediaGenerationClientError.unsupportedImageModel {
+                XCTAssertNotNil(source)
+            }
+        }
+        let request = await transport.firstRequest()
+        XCTAssertNil(request)
+    }
+
     func testProviderBase64ValidationDoesNotRequireDecodedData() {
         XCTAssertEqual(
             ChatOSBase64PayloadValidator.decodedByteCount("aW1hZ2U=", maximumBytes: 5),
@@ -28,7 +47,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         do {
             _ = try await ChatOSMediaGenerationService(
                 client: client,
-                providerTransport: transport
+                providerTransport: transport, deviceModels: transport
             ).generateImage(.init(
                 modelConfigID: "image-model",
                 prompt: "test",
@@ -47,7 +66,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         let transport = NewAPIVideoTransport()
         let client = ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://example.com")!), accessToken: "token", transport: transport)
         let sessionID = try await client.currentAuthenticationSessionID().uuidString.lowercased()
-        let unboundService = ChatOSMediaGenerationService(client: client, providerTransport: transport, videoPollIntervalNanoseconds: 0)
+        let unboundService = ChatOSMediaGenerationService(client: client, providerTransport: transport, videoPollIntervalNanoseconds: 0, deviceModels: transport)
         let boundService = try await unboundService.boundToCurrentSession()
         let service = try XCTUnwrap(boundService as? ChatOSMediaGenerationService)
         let progress = VideoProgressRecorder()
@@ -56,13 +75,12 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         }
         let requests = await transport.allRequests()
         XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
-        XCTAssertEqual(requests.map(\.url.path), ["/api/user/model-configs/h3", "/v1/videos/video-h3", "/result.mp4"])
-        XCTAssertNil(requests[0].transferOwnerSessionID)
-        XCTAssertTrue(requests.dropFirst().allSatisfy {
+        XCTAssertEqual(requests.map(\.url.path), ["/v1/videos/video-h3", "/result.mp4"])
+        XCTAssertTrue(requests.allSatisfy {
             $0.transferOwnerSessionID == sessionID
         })
-        XCTAssertNil(requests[1].transferTaskID)
-        XCTAssertEqual(requests[2].transferTaskID, "video:video-h3:content")
+        XCTAssertNil(requests[0].transferTaskID)
+        XCTAssertEqual(requests[1].transferTaskID, "video:video-h3:content")
         XCTAssertEqual(result.id, "video-h3")
         let updates = await progress.values()
         XCTAssertEqual(updates.first?.jobID, "video-h3")
@@ -71,7 +89,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
     func testAllStoryReferencesAreAttachedToImageEdits() async throws {
         let transport = MediaGenerationTransport()
         let client = ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://example.com")!), accessToken: "token", transport: transport)
-        let service = ChatOSMediaGenerationService(client: client, providerTransport: transport)
+        let service = ChatOSMediaGenerationService(client: client, providerTransport: transport, deviceModels: transport)
         _ = try await service.generateImage(.init(modelConfigID: "image-model", prompt: "Compose the scene", size: nil, count: 1,
             referenceImages: [.init(name: "character.png", mimeType: "image/png", base64Data: Data("character-bytes".utf8).base64EncodedString()),
                               .init(name: "scene.png", mimeType: "image/png", base64Data: Data("scene-bytes".utf8).base64EncodedString())]))
@@ -97,17 +115,16 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
             transport: transport
         )
 
-        let models = try await ChatOSMediaGenerationService(client: client).fetchModels()
+        let models = try await ChatOSMediaGenerationService(client: client, deviceModels: transport).fetchModels()
 
         XCTAssertEqual(models.map(\.id), ["image-model", "task-model", "video-model"])
         XCTAssertEqual(models.first?.taskEnabled, false)
         XCTAssertEqual(models.filter(\.isLikelyVideoModel).map(\.id), ["video-model"])
         let request = await transport.firstRequest()
-        XCTAssertEqual(request?.url.path, "/api/user/model-configs")
-        XCTAssertNil(request?.url.query)
+        XCTAssertNil(request)
     }
 
-    func testGenerateImageFetchesSecretThenCallsConfiguredProviderDirectly() async throws {
+    func testGenerateImageUsesDeviceKeyAndCallsOnlyConfiguredProvider() async throws {
         let transport = MediaGenerationTransport()
         let client = ChatOSAPIClient(
             configuration: .init(baseURL: URL(string: "https://example.com")!),
@@ -117,7 +134,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
 
         let result = try await ChatOSMediaGenerationService(
             client: client,
-            providerTransport: transport
+            providerTransport: transport, deviceModels: transport
         ).generateImage(
             .init(modelConfigID: "image-model", prompt: "orange fox", size: "1024x1024", count: 1,
                   clientRequestID: "attempt-1", projectID: "project-1", resourceID: "character-1")
@@ -140,11 +157,9 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         XCTAssertEqual(result.projectID, "project-1")
         XCTAssertEqual(result.resourceID, "character-1")
         let requests = await transport.allRequests()
-        XCTAssertEqual(requests.count, 2)
-        XCTAssertEqual(requests[0].url.path, "/api/user/model-configs/image-model")
-        XCTAssertEqual(requests[0].url.query, "include_secret=true")
+        XCTAssertEqual(requests.count, 1)
 
-        let request = requests[1]
+        let request = requests[0]
         XCTAssertEqual(request.method, "POST")
         XCTAssertEqual(request.url.host, "provider.example")
         XCTAssertEqual(request.url.path, "/v1/images/generations")
@@ -169,7 +184,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         )
         var result: ImageGenerationResult? = try await ChatOSMediaGenerationService(
             client: client,
-            providerTransport: transport
+            providerTransport: transport, deviceModels: transport
         ).generateImage(.init(
             modelConfigID: "image-model",
             prompt: "temporary image",
@@ -195,7 +210,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
 
         _ = try await ChatOSMediaGenerationService(
             client: client,
-            providerTransport: transport
+            providerTransport: transport, deviceModels: transport
         ).generateImage(
             .init(
                 modelConfigID: "image-model",
@@ -211,8 +226,8 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
         )
 
         let requests = await transport.allRequests()
-        XCTAssertEqual(requests.count, 2)
-        let request = requests[1]
+        XCTAssertEqual(requests.count, 1)
+        let request = requests[0]
         XCTAssertEqual(request.url.host, "provider.example")
         XCTAssertEqual(request.url.path, "/v1/images/edits")
         XCTAssertEqual(request.headers["Authorization"], "Bearer secret")
@@ -248,7 +263,7 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
 
         _ = try await ChatOSMediaGenerationService(
             client: client,
-            providerTransport: transport
+            providerTransport: transport, deviceModels: transport
         ).generateImage(.init(
             modelConfigID: "image-model",
             prompt: "combine them",
@@ -280,8 +295,8 @@ final class ChatOSMediaGenerationServiceTests: XCTestCase {
 
     func unifiedVideoService(_ transport: NewAPIVideoTransport) -> ChatOSMediaGenerationService {
         ChatOSMediaGenerationService(
-            client: ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://example.com")!), transport: transport),
-            providerTransport: transport, videoPollIntervalNanoseconds: 0
+            client: ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://example.com")!), accessToken: "token", transport: transport),
+            providerTransport: transport, videoPollIntervalNanoseconds: 0, deviceModels: transport
         )
     }
 
@@ -342,11 +357,7 @@ actor NewAPIVideoTransport: HTTPTransport {
         requests.append(request)
         let root = base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/videos"
         let payload: [String: Any]
-        if request.url.path == "/api/user/model-configs/h3" {
-            var config: [String: Any] = ["model": model, "base_url": base, "api_key": "new-api-token", "enabled": true]
-            if !provider.isEmpty { config["provider"] = provider }
-            payload = config
-        } else if request.url.absoluteString == root && request.method == "POST" {
+        if request.url.absoluteString == root && request.method == "POST" {
             if failAt == "create" { return failure() }
             var created: [String: Any] = [
                 "id": "video-h3", "task_id": "video-h3",
@@ -422,16 +433,7 @@ actor MediaGenerationTransport: HTTPTransport {
         requests.append(request)
         let body: Data
         let headers: [String: String]
-        if request.url.path.hasSuffix("/model-configs") {
-            body = Data(#"[{"id":"task-model","name":"Chat","provider":"gpt","model":"gpt-5.6-sol","enabled":true,"task_enabled":true,"has_api_key":true},{"id":"image-model","name":"Image","provider":"gpt","model":"gpt-image-1","enabled":true,"task_enabled":false,"has_api_key":true},{"id":"video-model","name":"Sora Video","provider":"gpt","model":"sora-2","enabled":true,"task_enabled":false,"has_api_key":true},{"id":"disabled","name":"Disabled","provider":"gpt","model":"gpt-image-disabled","enabled":false,"task_enabled":false,"has_api_key":true},{"id":"no-key","name":"No Key","provider":"gpt","model":"gpt-image-no-key","enabled":true,"task_enabled":false,"has_api_key":false}]"#.utf8)
-            headers = [:]
-        } else if request.url.path.hasSuffix("/model-configs/image-model") {
-            body = Data(#"{"id":"image-model","name":"Image","provider":"gpt","model":"gpt-image-1","api_key":"secret","base_url":"https://provider.example/v1","enabled":true}"#.utf8)
-            headers = [:]
-        } else if request.url.path.hasSuffix("/model-configs/video-model") {
-            body = Data(#"{"id":"video-model","name":"MiniMax H3","provider":"gpt","model":"MiniMax-H3","api_key":"video-secret","base_url":"https://provider.example/v1","enabled":true}"#.utf8)
-            headers = [:]
-        } else if request.url.absoluteString == "https://cdn.example/video-1.mp4" {
+        if request.url.absoluteString == "https://cdn.example/video-1.mp4" {
             body = Data("mp4-data".utf8)
             headers = ["content-type": "video/mp4"]
         } else if request.url.path.hasSuffix("/videos/video-1") {
@@ -465,13 +467,6 @@ actor MediaGenerationTransport: HTTPTransport {
 
 private actor InvalidImageBase64Transport: HTTPTransport {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        if request.url.path.hasSuffix("/model-configs/image-model") {
-            return .init(
-                statusCode: 200,
-                headers: [:],
-                body: Data(#"{"id":"image-model","name":"Image","provider":"gpt","model":"gpt-image-1","api_key":"secret","base_url":"https://provider.example/v1","enabled":true}"#.utf8)
-            )
-        }
         return .init(
             statusCode: 200,
             headers: [:],
@@ -489,5 +484,46 @@ actor VideoProgressRecorder {
 
     func values() -> [VideoGenerationProgress] {
         recorded
+    }
+}
+
+extension NewAPIVideoTransport: DeviceModelReading {
+    func availableModels() async throws -> [MediaGenerationModel] { [] }
+    func resolveModel(id: String) async throws -> DeviceModelConnection {
+        guard id == "h3" else { throw ChatOSAPIError.invalidResponse }
+        return .init(model: model, provider: provider, baseURL: base,
+                     apiKey: "new-api-token", revision: "test-video",
+                     contextWindowTokens: 32768, outputReserveTokens: 4096, supportsImages: false)
+    }
+}
+
+extension MediaGenerationTransport: DeviceModelReading {
+    func availableModels() async throws -> [MediaGenerationModel] {
+        [
+            .init(id: "task-model", name: "Chat", provider: "gpt", modelName: "gpt-5.6-sol", enabled: true, taskEnabled: true, hasAPIKey: true),
+            .init(id: "image-model", name: "Image", provider: "gpt", modelName: "gpt-image-1", enabled: true, taskEnabled: false, hasAPIKey: true),
+            .init(id: "video-model", name: "Sora Video", provider: "gpt", modelName: "sora-2", enabled: true, taskEnabled: false, hasAPIKey: true),
+            .init(id: "disabled", name: "Disabled", provider: "gpt", modelName: "gpt-image-disabled", enabled: false, taskEnabled: false, hasAPIKey: true),
+            .init(id: "no-key", name: "No Key", provider: "gpt", modelName: "gpt-image-no-key", enabled: true, taskEnabled: false, hasAPIKey: false)
+        ]
+    }
+    func resolveModel(id: String) async throws -> DeviceModelConnection {
+        let model: String
+        switch id {
+        case "video-model": model = "MiniMax-H3"
+        case "image-model": model = "gpt-image-1"
+        case "task-model": model = "gpt-5.6-sol"
+        default: throw ChatOSAPIError.invalidResponse
+        }
+        return .init(model: model, provider: "gpt", baseURL: "https://provider.example/v1",
+                     apiKey: id == "video-model" ? "video-secret" : "secret", revision: "test-media",
+                     contextWindowTokens: 32768, outputReserveTokens: 4096, supportsImages: false)
+    }
+}
+
+extension InvalidImageBase64Transport: DeviceModelReading {
+    func availableModels() async throws -> [MediaGenerationModel] { [] }
+    func resolveModel(id: String) async throws -> DeviceModelConnection {
+        try await MediaGenerationTransport().resolveModel(id: id)
     }
 }

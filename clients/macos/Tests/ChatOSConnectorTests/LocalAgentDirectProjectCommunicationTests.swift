@@ -319,7 +319,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         if let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] {
             let realHost = NativeLocalAgentHostLifecycle(configuration: .init(
                 executableURL: URL(fileURLWithPath: executable), databaseURL: root.appendingPathComponent("host.db"),
-                memoryBaseURL: URL(string: "http://127.0.0.1:1/api/memory")!, memorySourceID: "private-task-fixture"
+                memorySourceID: "private-task-fixture"
             ))
             do {
                 try await realHost.startForBootstrap(ownerUserID: "alice")
@@ -378,9 +378,7 @@ extension LocalAgentDirectProjectCommunicationTests {
                     let taskGraph = try await client.graph(ownerUserID: "alice", graphID: graphID)
                     tasks.append((selected[index].name, try XCTUnwrap(taskGraph.tasks.first)))
                 }
-                try await realHost.restart(ownerUserID: "alice", credentialEnvironment: [
-                    "CHATOS_MEMORY_ACCESS_TOKEN": "test-memory-token",
-                ])
+                try await realHost.restart(ownerUserID: "alice", credentialEnvironment: [:])
                 let executor = NativeLocalAgentProjectToolExecutor(host: realHost, projects: projects, connector: connector)
                 for (projectName, graphTask) in tasks {
                     var run: LocalAgentRunRecord?

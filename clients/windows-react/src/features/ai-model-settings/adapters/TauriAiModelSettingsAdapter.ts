@@ -7,16 +7,12 @@ import {
 import type { AiModelSettingsPort, DeviceHistory, MemorySyncAction, MemorySyncState } from "../ports/AiModelSettingsPort";
 
 export class TauriAiModelSettingsAdapter implements AiModelSettingsPort {
-  async deviceHistory(ownerUserId: string, migrate: boolean, query: string, offset: number) {
-    return invoke<DeviceHistory>("device_history", { ownerUserId, migrate, query, offset });
+  async deviceHistory(ownerUserId: string, query: string, offset: number) {
+    return invoke<DeviceHistory>("device_history", { ownerUserId, query, offset });
   }
 
   async syncMemory(ownerUserId: string, operation: MemorySyncAction) {
     return invoke<MemorySyncState>("device_memory_sync", { ownerUserId, operation });
-  }
-
-  async setDeviceMemoryNextLaunch(active: boolean) {
-    await invoke("set_device_memory_next_launch", { active });
   }
 
   async reloadDeviceHost(ownerUserId: string) {

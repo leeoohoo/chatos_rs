@@ -9,7 +9,7 @@ describe("AiModelSettingsView", () => {
   beforeEach(() => useAiModelSettingsStore.getState().reset());
 
   it("creates a local connection using only the URL and key", async () => {
-    const snapshot = { ...aiModelSettingsSnapshot(), deviceMemory: true };
+    const snapshot = aiModelSettingsSnapshot();
     const port = aiModelSettingsPort({
       load: vi.fn(async () => snapshot),
       createProvider: vi.fn(async () => snapshot),
@@ -28,24 +28,22 @@ describe("AiModelSettingsView", () => {
     }));
   });
 
-  it("keeps local archive searches separate from confirmed legacy imports", async () => {
+  it("only searches the local archive and has no legacy mode or import", async () => {
     const port = aiModelSettingsPort({
-      load: async () => ({ ...aiModelSettingsSnapshot(), deviceMemory: true }),
+      load: async () => (aiModelSettingsSnapshot()),
       deviceHistory: vi.fn(async () => ({ total: 0, entries: [], more: false })),
     });
     render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);
     fireEvent.click(await screen.findByRole("button", { name: "搜索归档" }));
     await screen.findByText("暂无匹配记录");
-    expect(port.deviceHistory).toHaveBeenCalledWith("owner-1", false, "", 0);
-    fireEvent.click(screen.getByText("导入旧历史"));
-    expect(port.deviceHistory).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByText("确认导入"));
-    await waitFor(() => expect(port.deviceHistory).toHaveBeenLastCalledWith("owner-1", true, "", 0));
+    expect(port.deviceHistory).toHaveBeenCalledWith("owner-1", "", 0);
+    expect(screen.queryByText("导入旧历史")).toBeNull();
+    expect(screen.queryByText(/下次启动使用本机记忆/)).toBeNull();
   });
 
   it("requires explicit consent after generating a recovery code", async () => {
     const port = aiModelSettingsPort({
-      load: async () => ({ ...aiModelSettingsSnapshot(), deviceMemory: true }),
+      load: async () => (aiModelSettingsSnapshot()),
       syncMemory: vi.fn(async (_owner: string, action: { kind: string }) => ({
         enabled: action.kind === "enroll", code: action.kind === "generate" ? "test-code" : undefined,
       })),

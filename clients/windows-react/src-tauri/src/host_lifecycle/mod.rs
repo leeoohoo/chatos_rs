@@ -8,7 +8,7 @@ use crate::{
     },
     app_data_transaction::ensure_owned_directory,
     attachment_tool_worker::AttachmentToolWorker,
-    authentication::{runtime_api_base_url, AuthenticationManager},
+    authentication::AuthenticationManager,
     connector_state, control_plane,
     local_terminal::LocalTerminalRegistry,
     machine_resource_governor::MachineResourceGovernor,
@@ -384,16 +384,16 @@ pub async fn start_local_agent_host(
             .await;
         return Err(error);
     }
-    let access_token = match authentication.access_token_for_owner(&owner_user_id).await {
-        Ok(token) => token,
-        Err(error) => {
-            manager
-                .diagnostics
-                .record("host_authentication", classify_authentication_error(&error))
-                .await;
-            return Err(error);
-        }
-    };
+    if let Err(error) = authentication
+        .session_generation_for_owner(&owner_user_id)
+        .await
+    {
+        manager
+            .diagnostics
+            .record("host_authentication", classify_authentication_error(&error))
+            .await;
+        return Err(error);
+    }
     manager.diagnostics.record("host_start", "requested").await;
     let mut process = manager.process.lock().await;
     if let Some(host) = process.as_mut() {
@@ -454,14 +454,7 @@ pub async fn start_local_agent_host(
     })
     .await
     .map_err(|_| "本地工作区状态准备任务异常退出。".to_owned())??;
-    let device = crate::authentication::device::enabled();
-    let database = data_dir
-        .join(if device {
-            "device-agent"
-        } else {
-            "local-agent"
-        })
-        .join("agent.sqlite3");
+    let database = local_agent_database(&data_dir).map_err(|error| error.to_string())?;
     if let Some(parent) = database.parent() {
         ensure_owned_directory(parent).map_err(|error| error.to_string())?;
     }
@@ -534,35 +527,24 @@ pub async fn start_local_agent_host(
 
     let model_options = prepared.model_options;
     let mut credential_environment = prepared.credential_environment;
-    let url;
-    let settings;
-    let memory = if device {
-        settings = authentication
-            .model_settings_for_owner(&owner_user_id)
-            .await
-            .map_err(|err| err.message)?;
-        let summary = settings
-            .memory_summary_model_config_id
-            .as_ref()
-            .and_then(|id| {
-                let option = model_options.iter().find(|m| m.id == *id)?;
-                Some((
-                    option.id.as_str(),
-                    option.model_config_revision.as_str(),
-                    settings.memory_summary_thinking_level.as_deref(),
-                ))
-            });
-        MemoryLaunchConfig::Device {
-            source_id: MEMORY_SOURCE_ID,
-            summary,
-        }
-    } else {
-        url = memory_base_url()?;
-        MemoryLaunchConfig::Remote {
-            base_url: &url,
-            source_id: MEMORY_SOURCE_ID,
-            access_token: &access_token,
-        }
+    let settings = authentication
+        .model_settings_for_owner(&owner_user_id)
+        .await
+        .map_err(|err| err.message)?;
+    let summary = settings
+        .memory_summary_model_config_id
+        .as_ref()
+        .and_then(|id| {
+            let option = model_options.iter().find(|m| m.id == *id)?;
+            Some((
+                option.id.as_str(),
+                option.model_config_revision.as_str(),
+                settings.memory_summary_thinking_level.as_deref(),
+            ))
+        });
+    let memory = MemoryLaunchConfig {
+        source_id: MEMORY_SOURCE_ID,
+        summary,
     };
     let spawn_result = spawn_with_memory(
         &executable,
@@ -644,37 +626,6 @@ pub async fn start_local_agent_host(
 
 const MEMORY_SOURCE_ID: &str = "chatos";
 
-fn memory_base_url() -> Result<String, String> {
-    let configured = std::env::var("CHATOS_MEMORY_BASE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(runtime_api_base_url);
-    let mut url =
-        reqwest::Url::parse(&configured).map_err(|_| "剧情规划历史服务地址无效。".to_string())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("剧情规划历史服务地址无效。".to_string());
-    }
-    if std::env::var("CHATOS_MEMORY_BASE_URL")
-        .ok()
-        .is_none_or(|value| value.trim().is_empty())
-    {
-        let prefix = url.path().trim_matches('/').to_owned();
-        let path = if prefix.is_empty() {
-            "/api/memory".to_owned()
-        } else {
-            format!("/{prefix}/api/memory")
-        };
-        url.set_path(&path);
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
-
 async fn apply_scheduler_pressure(
     host: &mut ManagedHost,
     pressure_level: LocalAgentResourcePressureLevel,
@@ -723,9 +674,6 @@ async fn host_owner_for_recovery(manager: &HostManager) -> Option<String> {
 /// Release the process mutex between checks so active tools can post their results.
 #[tauri::command]
 pub async fn reload_device_model_host(app: AppHandle, owner_user_id: String) -> Result<(), String> {
-    if !crate::authentication::device::enabled() {
-        return Err("未启用本机记忆。".into());
-    }
     let auth = app.state::<AuthenticationManager>();
     let generation = auth.session_generation_for_owner(&owner_user_id).await?;
     let manager = app.state::<HostManager>();
@@ -815,6 +763,18 @@ pub async fn stop_local_agent_host(
     ))
 }
 
+// Reuse the existing conversation store in place, including its WAL and artifacts.
+// The location never changes the Host's device-only memory configuration.
+fn local_agent_database(data_dir: &std::path::Path) -> std::io::Result<PathBuf> {
+    let device = data_dir.join("device-agent").join("agent.sqlite3");
+    let existing = data_dir.join("local-agent").join("agent.sqlite3");
+    if device.try_exists()? || !existing.try_exists()? {
+        Ok(device)
+    } else {
+        Ok(existing)
+    }
+}
+
 pub(crate) fn validate_owner(owner: &str) -> Result<(), String> {
     let trimmed = owner.trim();
     if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
@@ -859,17 +819,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrades_keep_conversations_and_never_replace_a_device_store() {
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("device-agent").join("agent.sqlite3");
+        let existing = root.path().join("local-agent").join("agent.sqlite3");
+        assert_eq!(local_agent_database(root.path()).unwrap(), device);
+        std::fs::create_dir(device.parent().unwrap()).unwrap();
+        std::fs::create_dir(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, b"original").unwrap();
+        assert_eq!(local_agent_database(root.path()).unwrap(), existing);
+        std::fs::write(&device, b"device").unwrap();
+        assert_eq!(local_agent_database(root.path()).unwrap(), device);
+        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+    }
+
+    #[test]
     fn owner_validation_rejects_unscoped_or_control_values() {
         assert!(validate_owner("").is_err());
         assert!(validate_owner("user\nother").is_err());
         assert!(validate_owner("user-1").is_ok());
-    }
-
-    #[test]
-    fn memory_base_url_derives_from_runtime_api_without_credentials() {
-        let url = memory_base_url().expect("runtime memory URL");
-        assert!(url.ends_with("/api/memory"));
-        assert!(!url.contains('@'));
     }
 
     #[tokio::test]

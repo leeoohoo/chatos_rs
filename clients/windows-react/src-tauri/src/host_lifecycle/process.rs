@@ -77,16 +77,9 @@ pub(super) async fn spawn(
     .await
 }
 
-pub(super) enum MemoryLaunchConfig<'a> {
-    Remote {
-        base_url: &'a str,
-        source_id: &'a str,
-        access_token: &'a str,
-    },
-    Device {
-        source_id: &'a str,
-        summary: Option<(&'a str, &'a str, Option<&'a str>)>,
-    },
+pub(super) struct MemoryLaunchConfig<'a> {
+    pub(super) source_id: &'a str,
+    pub(super) summary: Option<(&'a str, &'a str, Option<&'a str>)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,33 +135,18 @@ fn configure_memory(
 ) {
     let mut environment = safe_environment(credentials);
     environment.remove("CHATOS_MEMORY_ACCESS_TOKEN");
-    match memory {
-        Some(MemoryLaunchConfig::Remote {
-            base_url,
-            source_id,
-            access_token,
-        }) => {
-            command
-                .arg("--memory-base-url")
-                .arg(base_url)
-                .arg("--memory-source-id")
-                .arg(source_id);
-            environment.insert("CHATOS_MEMORY_ACCESS_TOKEN".into(), access_token.to_owned());
-        }
-        Some(MemoryLaunchConfig::Device { source_id, summary }) => {
-            command
-                .arg("--memory-local")
-                .arg("--memory-source-id")
-                .arg(source_id);
-            if let Some((id, revision, level)) = summary {
-                command.arg("--memory-summary-model").arg(id);
-                environment.insert("CHATOS_DEVICE_SUMMARY_REVISION".into(), revision.into());
-                if let Some(level) = level {
-                    environment.insert("CHATOS_DEVICE_SUMMARY_THINKING".into(), level.into());
-                }
+    if let Some(MemoryLaunchConfig { source_id, summary }) = memory {
+        command
+            .arg("--memory-local")
+            .arg("--memory-source-id")
+            .arg(source_id);
+        if let Some((id, revision, level)) = summary {
+            command.arg("--memory-summary-model").arg(id);
+            environment.insert("CHATOS_DEVICE_SUMMARY_REVISION".into(), revision.into());
+            if let Some(level) = level {
+                environment.insert("CHATOS_DEVICE_SUMMARY_THINKING".into(), level.into());
             }
         }
-        None => {}
     }
     command.envs(environment);
 }
@@ -288,10 +266,9 @@ mod tests {
             &BTreeMap::new(),
             true,
             test_concurrency(),
-            Some(MemoryLaunchConfig::Remote {
-                base_url: "http://127.0.0.1:1/api/memory",
+            Some(MemoryLaunchConfig {
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -344,10 +321,9 @@ mod tests {
                 maximum: 9,
                 initial: 5,
             },
-            Some(MemoryLaunchConfig::Remote {
-                base_url: "http://127.0.0.1:1/api/memory",
+            Some(MemoryLaunchConfig {
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -407,10 +383,9 @@ mod tests {
             &BTreeMap::new(),
             true,
             test_concurrency(),
-            Some(MemoryLaunchConfig::Remote {
-                base_url: "http://127.0.0.1:1/api/memory",
+            Some(MemoryLaunchConfig {
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -464,25 +439,24 @@ mod tests {
                 local_turn_ids,
             })
         };
-        let offline = request(&mut host, history(owner, None))
-            .await
-            .expect_err("Memory is offline");
-        assert!(!offline.fatal);
-        let local = request(&mut host, history(owner, Some(vec![])))
-            .await
-            .map_err(|error| error.message)
-            .expect("preview without Memory");
-        let HostResult::ConversationHistory { page } = local else {
-            panic!("expected local preview")
-        };
-        assert_eq!(page.conversation.owner_user_id, owner);
-        assert_eq!(page.pending_turn_ids, Some(vec![]));
-        assert!(page.next_before_cursor.is_none());
-        assert!(page.turns.is_empty());
-        let foreign = request(&mut host, history("another-owner", Some(vec![])))
-            .await
-            .expect_err("preview requires the active owner");
-        assert!(!foreign.fatal);
+        // Both the full history and the preview must work without any Memory server.
+        for selection in [None, Some(vec![])] {
+            let local = request(&mut host, history(owner, selection.clone()))
+                .await
+                .map_err(|error| error.message)
+                .expect("read history offline");
+            let HostResult::ConversationHistory { page } = local else {
+                panic!("expected local history")
+            };
+            assert_eq!(page.conversation.owner_user_id, owner);
+            assert_eq!(page.pending_turn_ids, Some(vec![]));
+            assert!(page.next_before_cursor.is_none());
+            assert!(page.turns.is_empty());
+            let foreign = request(&mut host, history("another-owner", selection))
+                .await
+                .expect_err("history requires the active owner");
+            assert!(!foreign.fatal);
+        }
 
         let preview = request(
             &mut host,
@@ -537,7 +511,7 @@ mod tests {
         configure_memory(
             &mut command,
             &credentials,
-            Some(MemoryLaunchConfig::Device {
+            Some(MemoryLaunchConfig {
                 source_id: "chatos",
                 summary: Some(("model", "revision", Some("low"))),
             }),

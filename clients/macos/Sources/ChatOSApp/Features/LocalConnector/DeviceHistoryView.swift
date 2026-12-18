@@ -7,7 +7,6 @@ struct DeviceHistoryView: View {
     let owner: String
     @State private var busy = false
     @State private var failed = false
-    @State private var confirm = false
     @State private var query = ""
     @State private var applied = ""
     @State private var offsets = [0]
@@ -25,19 +24,18 @@ struct DeviceHistoryView: View {
     var body: some View {
         LocalConnectorCard(
             app.localized("本机历史归档", english: "Local history archive"),
-            subtitle: app.localized("只读保存旧服务中符合条件的对话正文，不参与总结和同步。",
+            subtitle: app.localized("只能查阅已保存在本机的归档，不参与总结和同步。",
                                     english: "Read-only copy of eligible legacy messages. Excluded from summaries and sync."),
             systemImage: "archivebox"
         ) {
             HStack {
-                Button(app.localized("导入旧历史", english: "Import legacy history")) { confirm = true }
                 TextField(app.localized("搜索归档", english: "Search archive"), text: $query)
                 Button(app.localized("搜索", english: "Search")) { Task { await load(query) } }
                 if busy { ProgressView().controlSize(.small) }
             }
             if failed {
-                Text(app.localized("读取失败，请检查旧服务后重试。原归档已保留。",
-                                   english: "Unable to read history. Check the legacy service and retry."))
+                Text(app.localized("无法读取本机归档，请重试。",
+                                   english: "Unable to read the local archive."))
                     .foregroundStyle(.orange)
             }
             if let page {
@@ -67,16 +65,9 @@ struct DeviceHistoryView: View {
             }
         }
         .disabled(busy)
-        .confirmationDialog(
-            app.localized("校验通过后替换本机归档，旧服务上的历史会保留。确认导入？",
-                          english: "Replace the local archive after verification? The original server history will stay intact."),
-            isPresented: $confirm
-        ) {
-            Button(app.localized("确认导入", english: "Import")) { Task { await load("", migrate: true) } }
-        }
     }
 
-    private func load(_ term: String, pages: [Int] = [0], migrate: Bool = false) async {
+    private func load(_ term: String, pages: [Int] = [0]) async {
         guard !busy, let host = app.localAgentHost, app.authenticatedUserID == owner else { return }
         busy = true
         failed = false
@@ -94,16 +85,6 @@ struct DeviceHistoryView: View {
                       let result = reply["result"] as? [String: Any],
                       let status = result["status"] as? [String: Any] else { throw ChatOSAPIError.invalidResponse }
                 return status
-            }
-            if migrate {
-                var cursor: Data?
-                repeat {
-                    try Task.checkCancellation()
-                    let data = try await app.apiClient.deviceHistory(owner: owner, cursor: cursor)
-                    let response = try await command(["kind": "import_history", "page": try JSONSerialization.jsonObject(with: data)])
-                    guard let next = response["cursor"] else { throw ChatOSAPIError.invalidResponse }
-                    cursor = next is NSNull ? nil : try JSONSerialization.data(withJSONObject: next)
-                } while cursor != nil
             }
             let status = try await command(["kind": "history", "query": term, "offset": pages.last ?? 0])
             page = try JSONDecoder().decode(Page.self, from: JSONSerialization.data(withJSONObject: status))

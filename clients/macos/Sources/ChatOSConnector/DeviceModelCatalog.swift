@@ -1,4 +1,5 @@
 import ChatOSCore
+import ChatOSModelCapabilities
 import CryptoKit
 import Foundation
 
@@ -120,6 +121,7 @@ struct DeviceModelCatalog: Codable {
         providers.contains {
             $0.enabled && $0.hasAPIKey && Self.modelID($0, snapshot.model) == snapshot.modelConfigRef
                 && $0.provider == snapshot.provider && $0.baseURL == snapshot.baseURL
+                && ModelWorkload.forModel(snapshot.model) == .chat
                 && models[$0.id]?.contains(where: { $0.model == snapshot.model }) == true
         }
     }
@@ -140,7 +142,8 @@ struct DeviceModelCatalog: Codable {
 
     mutating func dropInvalidDefaults() {
         let live = Set(providers.filter { $0.enabled && $0.hasAPIKey }.flatMap { p in
-            (models[p.id] ?? []).map { Self.modelID(p, $0.model) }
+            (models[p.id] ?? []).filter { ModelWorkload.forModel($0.model) == .chat }
+                .map { Self.modelID(p, $0.model) }
         })
         if !live.contains(settings.memorySummaryModelConfigID ?? "") {
             settings.memorySummaryModelConfigID = nil
@@ -200,7 +203,7 @@ struct DeviceModelStore {
         guard (old == ref || !key.isEmpty), !(draft.clearAPIKey && !key.isEmpty) else {
             throw DeviceModelCatalog.invalid("新增连接或更换协议、地址时请重新输入 API Key。")
         }
-        let first = catalog.providers.isEmpty
+        let firstChat = !catalog.models.values.joined().contains { ModelWorkload.forModel($0.model) == .chat }
         if let discovery {
             catalog.models[item.id] = discovery.models
         } else if !draft.clearAPIKey || ref != old {
@@ -211,7 +214,7 @@ struct DeviceModelStore {
         } else {
             catalog.providers.append(item)
         }
-        if first {
+        if firstChat {
             catalog.settings.memorySummaryModelConfigID = try catalog.payload().required.first(where: \.isSelectableForChat)?.id
         }
         catalog.dropInvalidDefaults()
@@ -300,18 +303,26 @@ public final class NativeDeviceModelReader: DeviceModelReading {
 
 extension NativeLocalConnectorService {
     fileprivate func resolveDeviceModel(id: String) throws -> DeviceModelConnection {
-        let store = try deviceModels()
-        guard DeviceMemoryMode.enabled,
-              let item = try store.read().payload().required.first(where: { $0.id == id && $0.isSelectableForChat }),
+        try deviceModels().resolve(id: id)
+    }
+}
+
+extension DeviceModelStore {
+    func resolve(id: String) throws -> DeviceModelConnection {
+        // Each consumer validates its workload before making a provider request.
+        guard let item = try read().payload().required.first(where: {
+            $0.id == id && $0.enabled == true && $0.hasAPIKey == true
+        }),
               let url = item.baseURL, let revision = item.modelCapabilityRevision,
               let window = item.contextWindowTokens, let reserve = item.outputReserveTokens,
-              let secret = try store.credentials.loadWithoutUserInteraction(
-                ownerUserID: store.owner, modelConfigRef: NativeLocalAgentModelCredentialStore.credentialID(id)
+              let secret = try credentials.loadWithoutUserInteraction(
+                ownerUserID: owner, modelConfigRef: NativeLocalAgentModelCredentialStore.credentialID(id)
               ), !secret.isEmpty else {
             throw DeviceModelCatalog.invalid("请选择已启用的本机模型。")
         }
         return DeviceModelConnection(model: item.model, provider: item.provider, baseURL: url, apiKey: secret,
             revision: revision, contextWindowTokens: window, outputReserveTokens: reserve,
-            supportsImages: item.supportsImages ?? false)
+            supportsImages: item.supportsImages ?? false, taskThinkingLevel: item.taskThinkingLevel,
+            maxOutputTokens: item.maxOutputTokens)
     }
 }

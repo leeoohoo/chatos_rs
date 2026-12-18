@@ -290,14 +290,19 @@ struct MediaStudioWorkflowWorkspace: View {
             .pickerStyle(.segmented)
 
             fieldLabel("模型")
+            let models = viewModel.workflowModels(for: node.kind)
             Picker("模型", selection: nodeModelID) {
-                let models = viewModel.workflowModels(for: node.kind)
                 if !models.contains(where: { $0.id == node.modelConfigID }) {
-                    Text(modelName(node.modelConfigID)).tag(node.modelConfigID)
+                    Text(models.isEmpty ? "暂无可用模型" : "请重新选择模型").tag(node.modelConfigID)
                 }
                 ForEach(models) { model in Text(model.name).tag(model.id) }
             }
             .labelsHidden()
+            .disabled(models.isEmpty || viewModel.isLoadingModels)
+            if models.isEmpty && !viewModel.isLoadingModels {
+                Text("请在 AI 模型配置中刷新供应商，确认已提供此类型的模型。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
 
             fieldLabel("节点提示词")
             TextEditor(text: nodePrompt)

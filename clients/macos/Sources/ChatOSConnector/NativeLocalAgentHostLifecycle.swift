@@ -371,13 +371,6 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
         credentialEnvironment: [String: String],
         workersEnabled: Bool
     ) async throws {
-        if workersEnabled, configuration.memoryBaseURL != nil,
-           credentialEnvironment["CHATOS_MEMORY_ACCESS_TOKEN"]?
-               .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-            throw NativeLocalAgentHostError.invalidConfiguration(
-                "Local Agent Host Memory access token is required before workers start."
-            )
-        }
         let intent = LaunchIntent(
             ownerUserID: ownerUserID,
             credentialFingerprint: Self.fingerprint(credentialEnvironment),
@@ -711,12 +704,11 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
             throw NativeLocalAgentHostError.invalidCredentialEnvironment
         }
         for (name, value) in credentialEnvironment {
-            let summarySetting = configuration.deviceMemory && [
+            let summarySetting = [
                 "CHATOS_DEVICE_SUMMARY_MODEL", "CHATOS_DEVICE_SUMMARY_REVISION",
                 "CHATOS_DEVICE_SUMMARY_THINKING",
             ].contains(name)
-            guard (summarySetting || name == "CHATOS_MEMORY_ACCESS_TOKEN"
-                    || name.hasPrefix("CHATOS_LOCAL_AGENT_MODEL_")),
+            guard (summarySetting || name.hasPrefix("CHATOS_LOCAL_AGENT_MODEL_")),
                   name.count <= 128,
                   name.unicodeScalars.allSatisfy({ scalar in
                       CharacterSet.uppercaseLetters.contains(scalar)

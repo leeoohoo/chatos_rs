@@ -156,9 +156,7 @@ pub(crate) fn model_credential_environment_variable(model_config_ref: &str) -> S
 
 fn model_credential_account(owner_user_id: &str, model_config_ref: &str) -> String {
     let mut digest = Sha256::new();
-    if super::device::enabled() {
-        digest.update(b"device-only-v1\0");
-    }
+    digest.update(b"device-only-v1\0");
     digest.update(owner_user_id.as_bytes());
     digest.update([0]);
     digest.update(super::device::credential_id(model_config_ref).as_bytes());

@@ -8,25 +8,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, OnceLock},
+    sync::Mutex,
 };
 
-static CLEAN_INSTALL: OnceLock<bool> = OnceLock::new();
-
-pub(crate) fn initialize(data_dir: &Path) {
-    let _ = CLEAN_INSTALL.set(!data_dir.join("local-agent").join("agent.sqlite3").is_file());
-    let _ = enabled();
-}
-
-static DEVICE: LazyLock<bool> = LazyLock::new(next);
 static CATALOG_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn enabled() -> bool {
-    *DEVICE
+// Existing profiles and clean installs always use device storage.
+pub(crate) const fn enabled() -> bool {
+    true
 }
-pub(crate) fn forced() -> bool {
-    std::env::var("CHATOS_MEMORY_LOCAL").as_deref() == Ok("1")
-}
+
 fn directory() -> Result<PathBuf, String> {
     let root = dirs::data_local_dir().ok_or("本机模型目录不可用。")?;
     Ok(root
@@ -34,36 +25,6 @@ fn directory() -> Result<PathBuf, String> {
         .join("DeviceModels")
         .join(digest(&runtime_api_base_url())))
 }
-pub(crate) fn next() -> bool {
-    forced()
-        || directory().map_or(true, |p| {
-            read_mode(
-                &p.join("enabled"),
-                CLEAN_INSTALL.get().copied().unwrap_or(false),
-            )
-        })
-}
-
-fn read_mode(path: &Path, clean_install: bool) -> bool {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<bool>(&bytes).unwrap_or(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => clean_install,
-        // A corrupt preference must not redirect a device key to a cloud provider store.
-        Err(_) => true,
-    }
-}
-
-#[tauri::command]
-pub(crate) fn set_device_memory_next_launch(active: bool) -> Result<(), String> {
-    // Freeze the current mode even if no Host was started yet.
-    let _ = enabled();
-    if forced() {
-        return Err("本次启动使用环境变量指定了本机模式。".into());
-    }
-    let path = directory()?.join("enabled");
-    atomic_write(&path, &active)
-}
-
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -81,6 +42,7 @@ fn atomic_write(path: &Path, data: &impl Serialize) -> Result<(), String> {
 
 use chatos_ai_runtime::device_models::{self, DeviceModel as Parameters};
 use chatos_service_runtime::model_transport::{ModelTransport, WireProtocol};
+use chatos_service_runtime::model_workload::ModelWorkload;
 
 pub(super) fn credential_id(id: &str) -> &str {
     if id.starts_with("device-") && id.len() == 136 && id.as_bytes()[71] == b'.' {
@@ -305,6 +267,7 @@ impl<'a> Catalog<'a> {
         if !self.data.entries.iter().any(|e| {
             e.model.enabled
                 && e.model.has_api_key
+                && ModelWorkload::for_model(&e.model.model) == ModelWorkload::Chat
                 && Some(&e.model.id) == self.data.settings.memory_summary_model_config_id.as_ref()
         }) {
             self.data.settings.memory_summary_model_config_id = None;
@@ -374,9 +337,13 @@ impl<'a> Catalog<'a> {
         models: Vec<Parameters>,
     ) -> Result<GatewayModelProvider, String> {
         if models.is_empty() {
-            return Err("供应商未返回会话模型。".into());
+            return Err("供应商未返回可用模型。".into());
         }
-        let first = self.data.entries.is_empty();
+        let first_chat = !self
+            .data
+            .entries
+            .iter()
+            .any(|entry| ModelWorkload::for_model(&entry.model.model) == ModelWorkload::Chat);
         let old = id.map(|id| self.provider(id)).transpose()?;
         let provider_id = id
             .map(str::to_owned)
@@ -430,8 +397,11 @@ impl<'a> Catalog<'a> {
             };
             refreshed.push(Entry { model, limits });
         }
-        if first {
-            self.data.settings.memory_summary_model_config_id = Some(refreshed[0].model.id.clone());
+        if first_chat {
+            self.data.settings.memory_summary_model_config_id = refreshed
+                .iter()
+                .find(|entry| ModelWorkload::for_model(&entry.model.model) == ModelWorkload::Chat)
+                .map(|entry| entry.model.id.clone());
         }
         let pos = self
             .data
@@ -557,17 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn new_install_defaults_local_and_explicit_choice_survives_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("enabled");
-        assert!(read_mode(&path, true));
-        assert!(!read_mode(&path, false));
-        atomic_write(&path, &false).unwrap();
-        assert!(!read_mode(&path, true));
-        atomic_write(&path, &true).unwrap();
-        assert!(read_mode(&path, false));
-        std::fs::write(&path, b"incomplete").unwrap();
-        assert!(read_mode(&path, false));
+    fn device_memory_is_unconditional() {
+        assert!(enabled());
     }
 
     #[test]
@@ -587,7 +548,7 @@ mod tests {
             supports_reasoning: false,
             supports_responses: false,
         };
-        let models = ["first", "second"]
+        let models = ["gpt-image-2", "MiniMax-H3", "first", "second"]
             .map(|name| Parameters {
                 model: name.into(),
                 context_window_tokens: 32768,
@@ -606,14 +567,14 @@ mod tests {
         let mut restored = Catalog::open(&vault, "owner", path.clone()).unwrap();
         let options = restored.models(None).unwrap();
         assert!(options.iter().all(|m| m.api_key.is_none()));
-        assert_eq!(options.len(), 2);
+        assert_eq!(options.len(), 4);
         assert_eq!(
             restored.settings().memory_summary_model_config_id.as_ref(),
-            Some(&options[0].id)
+            Some(&options[2].id)
         );
         assert_eq!(
             restored.provider(&id).unwrap().imported_model_count,
-            Some(2)
+            Some(4)
         );
         assert!(restored
             .models(Some(&[options[0].id.clone(), options[1].id.clone()]))

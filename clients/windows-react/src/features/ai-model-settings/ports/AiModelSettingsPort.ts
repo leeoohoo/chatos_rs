@@ -20,9 +20,8 @@ export interface DeviceHistory {
   more: boolean;
 }
 export interface AiModelSettingsPort {
-  deviceHistory?(owner: string, migrate: boolean, query: string, offset: number): Promise<DeviceHistory>;
+  deviceHistory?(owner: string, query: string, offset: number): Promise<DeviceHistory>;
   syncMemory?(owner: string, action: MemorySyncAction): Promise<MemorySyncState>;
-  setDeviceMemoryNextLaunch?(active: boolean): Promise<void>;
   reloadDeviceHost?(ownerUserId: string): Promise<void>;
   load(ownerUserId: string): Promise<AiModelSettingsSnapshot>;
   save(ownerUserId: string, draft: AiModelConfigurationDraft): Promise<AiModelSettingsSnapshot>;

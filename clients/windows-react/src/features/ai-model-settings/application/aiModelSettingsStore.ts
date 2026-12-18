@@ -147,7 +147,7 @@ async function runMutation(
     const snapshot = await operation(ownerUserId);
     if (!isCurrent(get(), ownerUserId, epoch)) return false;
     let error: string | null = null;
-    if (snapshot.deviceMemory && port.reloadDeviceHost) {
+    if (port.reloadDeviceHost) {
       try {
         await port.reloadDeviceHost(ownerUserId);
       } catch (failure) {

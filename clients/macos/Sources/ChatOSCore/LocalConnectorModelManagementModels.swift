@@ -1,14 +1,5 @@
 import Foundation
 
-/// The mode is fixed for this process. Changing it requires a full restart.
-public enum DeviceMemoryMode {
-    public static var next: Bool {
-        ProcessInfo.processInfo.environment["CHATOS_MEMORY_LOCAL"] == "1"
-            || UserDefaults.standard.bool(forKey: "ChatOSDeviceMemory")
-    }
-    public static let enabled = next
-}
-
 public struct LocalConnectorModelProvider: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String

@@ -154,7 +154,6 @@ extension ChatOSMediaGenerationServiceTests {
                 let requests = await transport.allRequests()
                 let bodyFiles = await transport.allFileBackedBodies()
                 XCTAssertEqual(requests.map(\.url.path), [
-                    "/api/user/model-configs/h3",
                 ])
                 XCTAssertTrue(bodyFiles.isEmpty)
             }
@@ -258,7 +257,7 @@ extension ChatOSMediaGenerationServiceTests {
                 modelConfigID: "h3", prompt: "dog", size: "768P", seconds: 5
             )) { _ in }
             let requests = await transport.allRequests()
-            XCTAssertEqual(requests[1].url.absoluteString, base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/videos")
+            XCTAssertEqual(requests[0].url.absoluteString, base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/videos")
         }
     }
 
@@ -272,7 +271,7 @@ extension ChatOSMediaGenerationServiceTests {
                 XCTFail("Invalid options must not be submitted")
             } catch {
                 let requests = await transport.allRequests()
-                XCTAssertEqual(requests.count, 1)
+                XCTAssertEqual(requests.count, 0)
             }
         }
     }

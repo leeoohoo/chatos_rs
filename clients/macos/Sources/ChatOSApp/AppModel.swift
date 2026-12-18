@@ -587,6 +587,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         localConnectorControl.setServicePreparationTask(connectorServicePreparationTask)
         localConnectorControl.setModelConfigurationChangedHandler { [weak self] in
             guard let self, let ownerUserID = authenticatedUserID else { return }
+            mediaStudio.reloadModels()
             refreshLocalAgentControlPlane(ownerUserID: ownerUserID, force: true)
         }
         localConnectorControl.setPluginConfigurationChangedHandler { [weak self] in
@@ -596,13 +597,11 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         machineResourcePressureMonitor.start()
         Task { await machineConcurrencyAllocator.start() }
         authentication.start()
-        if DeviceMemoryMode.enabled {
-            Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                    guard let self else { return }
-                    await memorySync.run(self, .automatic)
-                }
+        Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                await memorySync.run(self, .automatic)
             }
         }
     }

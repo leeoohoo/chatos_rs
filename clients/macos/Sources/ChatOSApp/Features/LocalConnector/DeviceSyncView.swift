@@ -33,7 +33,7 @@ final class DeviceSyncController: ObservableObject {
 
     @discardableResult
     func run(_ app: AppModel, _ action: Action) async -> String? {
-        guard DeviceMemoryMode.enabled, !busy, let user = app.authenticatedUserID else { return nil }
+        guard !busy, let user = app.authenticatedUserID else { return nil }
         if owner != user { owner = user; enabled = false; status = nil; error = nil }
         let namespace = RuntimeConfiguration.apiBaseURL.absoluteString + "\u{0}" + user
         let account = SHA256.hash(data: Data(namespace.utf8)).map { String(format: "%02x", $0) }.joined()

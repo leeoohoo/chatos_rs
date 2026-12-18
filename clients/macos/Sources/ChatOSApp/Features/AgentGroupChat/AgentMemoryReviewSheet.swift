@@ -191,8 +191,7 @@ struct AgentMemoryReviewSheet: View {
     }
 
     private func read(_ layer: MemoryReviewScope) async throws -> [MemoryReviewFact] {
-        if DeviceMemoryMode.enabled { return try await local(layer) }
-        return try await ChatOSMemoryEngineService(client: model.apiClient, scope: reviewScope()).reviewMemory(in: layer)
+        try await local(layer)
     }
 
     private func load() async {
@@ -220,14 +219,9 @@ struct AgentMemoryReviewSheet: View {
         retryableEdit = edit
         defer { loading = false }
         do {
-            if DeviceMemoryMode.enabled {
-                let receipt: Receipt = try await local(edit.scope, edit: edit)
-                guard receipt.operation_id == edit.operationID, receipt.revision > edit.fact.revision else {
-                    throw ChatOSAPIError.invalidResponse
-                }
-            } else {
-                let client = try await ChatOSMemoryEngineService(client: model.apiClient, scope: reviewScope())
-                try await client.changeMemory(edit.fact, in: edit.scope, action: edit.action, operationID: edit.operationID)
+            let receipt: Receipt = try await local(edit.scope, edit: edit)
+            guard receipt.operation_id == edit.operationID, receipt.revision > edit.fact.revision else {
+                throw ChatOSAPIError.invalidResponse
             }
             retryableEdit = nil
             facts = try await read(edit.scope)
