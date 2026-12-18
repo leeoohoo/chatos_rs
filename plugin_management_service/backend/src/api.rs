@@ -71,8 +71,7 @@ use capabilities::{resolve_agent_capabilities, resolve_agent_capabilities_intern
 use internal_auth::*;
 use mcps::{
     check_mcp, create_mcp, delete_mcp, get_mcp, get_mcp_descriptor, list_admin_ai_models,
-    list_mcps, optimize_mcp_provider_skill, optimize_mcp_provider_skill_stream, update_mcp,
-    update_mcp_provider_skill,
+    list_mcps, update_mcp, update_mcp_provider_skill,
 };
 use plugin_audit::list_plugin_audit;
 pub(crate) use plugin_catalog_sync::{
@@ -209,14 +208,6 @@ pub fn build_public_router(state: AppState) -> Router {
         .route("/api/mcps/{mcp_id}/check", post(check_mcp))
         .route("/api/mcps/{mcp_id}/descriptor", get(get_mcp_descriptor))
         .route("/api/admin/ai-models", get(list_admin_ai_models))
-        .route(
-            "/api/mcps/{mcp_id}/provider-skills/optimize",
-            post(optimize_mcp_provider_skill),
-        )
-        .route(
-            "/api/mcps/{mcp_id}/provider-skills/optimize/stream",
-            post(optimize_mcp_provider_skill_stream),
-        )
         .route(
             "/api/mcps/{mcp_id}/provider-skills/{skill_id}",
             axum::routing::put(update_mcp_provider_skill),

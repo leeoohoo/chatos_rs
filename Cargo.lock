@@ -776,7 +776,6 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
- "memory_engine_sdk",
  "reqwest",
  "serde",
  "serde_json",

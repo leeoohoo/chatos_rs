@@ -28,9 +28,6 @@ pub(super) fn resolve_target_user_id(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    if principal.is_super_admin() {
-        return Ok(requested_user_id);
-    }
     match (principal.user_id.as_deref(), requested_user_id.as_deref()) {
         (Some(current), Some(requested)) if current != requested => {
             Err(forbidden("cannot access another user's model config"))
@@ -44,9 +41,7 @@ pub(super) fn ensure_model_access(
     principal: &CurrentPrincipal,
     record: &UserModelConfigRecord,
 ) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
-    if principal.is_super_admin()
-        || principal.user_id.as_deref() == Some(record.owner_user_id.as_str())
-    {
+    if principal.user_id.as_deref() == Some(record.owner_user_id.as_str()) {
         Ok(())
     } else {
         Err(forbidden("cannot access another user's model config"))
@@ -57,9 +52,7 @@ pub(super) fn ensure_provider_access(
     principal: &CurrentPrincipal,
     record: &UserModelProviderRecord,
 ) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
-    if principal.is_super_admin()
-        || principal.user_id.as_deref() == Some(record.owner_user_id.as_str())
-    {
+    if principal.user_id.as_deref() == Some(record.owner_user_id.as_str()) {
         Ok(())
     } else {
         Err(forbidden("cannot access another user's model provider"))
@@ -143,6 +136,30 @@ mod tests {
             Some("user-1".to_string()),
         );
         assert!(ensure_provider_access(&current, &provider("user-1")).is_ok());
+    }
+
+    #[test]
+    fn super_admin_is_scoped_to_own_legacy_models_too() {
+        let mut current = principal("user-1");
+        current.role = Some("super_admin".into());
+        assert!(current.is_super_admin());
+        assert_eq!(
+            resolve_target_user_id(&current, None).unwrap().as_deref(),
+            Some("user-1")
+        );
+        assert_eq!(
+            resolve_target_user_id(&current, Some("user-2"))
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(ensure_provider_access(&current, &provider("user-1")).is_ok());
+        assert_eq!(
+            ensure_provider_access(&current, &provider("user-2"))
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[test]

@@ -30,7 +30,6 @@ import type {
 } from './types';
 
 const CONFIG_AREA_META: Record<string, { label: string; order: number }> = {
-  'memory-engine': { label: 'Memory Engine', order: 40 },
   'user-service': { label: '用户服务', order: 70 },
   'plugin-management-service': { label: '插件管理', order: 80 },
   'local-connector-service': { label: '本地连接器', order: 90 },
@@ -45,7 +44,6 @@ function configAreaKey(definition: ConfigDefinition) {
     return serviceName;
   }
   const categoryRoot = definition.category.split('/')[0]?.trim().toLowerCase();
-  if (categoryRoot === 'memory engine') return 'memory-engine';
   if (categoryRoot === 'user service') return 'user-service';
   if (categoryRoot === 'plugin management') return 'plugin-management-service';
   if (categoryRoot === 'local connector') return 'local-connector-service';
@@ -61,6 +59,10 @@ function configAreaLabel(key: string) {
 function configCategoryLabel(category: string) {
   const [, ...rest] = category.split('/').map((part) => part.trim());
   return rest.length > 0 ? rest.join(' / ') : category;
+}
+
+function retiredMemoryKey(key: string) {
+  return key.startsWith('memory_engine.') || key === 'configuration_center.downstream.memory_engine_base_url';
 }
 
 export function ConfigEditor({ environment }: { environment: string }) {
@@ -81,7 +83,7 @@ export function ConfigEditor({ environment }: { environment: string }) {
   const [customOpen, setCustomOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const activeArea = searchParams.get('area')
-    || localStorage.getItem('chatos.configuration-center.config-area') || 'memory-engine';
+    || localStorage.getItem('chatos.configuration-center.config-area') || 'user-service';
   const configSearch = searchParams.get('search') || '';
   const hasInvalidJson = Object.values(jsonDrafts).some((text) => Boolean(parseJsonConfigInput(text).error));
   const [customForm] = Form.useForm<{
@@ -95,7 +97,8 @@ export function ConfigEditor({ environment }: { environment: string }) {
   }>();
 
   useEffect(() => {
-    setChanges(draft.data?.draft?.changes || {});
+    setChanges(Object.fromEntries(Object.entries(draft.data?.draft?.changes || {})
+      .filter(([key]) => !retiredMemoryKey(key))));
     setJsonDrafts({});
   }, [environment, draft.data?.draft?.id, draft.data?.draft?.updated_at]);
 
@@ -163,7 +166,10 @@ export function ConfigEditor({ environment }: { environment: string }) {
     onError: (error: Error) => message.error(error.message),
   });
 
-  const definitions = catalog.data || [];
+  // Support rolling upgrades while an older server can still return the retired catalog.
+  const definitions = useMemo(() => (catalog.data || []).filter((definition) =>
+    definition.service_name !== 'memory-engine' && !retiredMemoryKey(definition.key)
+  ), [catalog.data]);
   const areas = useMemo(() => {
     const next = new Map<string, ConfigDefinition[]>();
     definitions.forEach((definition) => {
@@ -375,7 +381,7 @@ export function ConfigEditor({ environment }: { environment: string }) {
           form={customForm}
           layout="vertical"
           initialValues={{
-            service_name: 'memory-engine',
+            service_name: 'user-service',
             value_type: 'string',
             reload_mode: 'next_request',
           }}
@@ -393,7 +399,6 @@ export function ConfigEditor({ environment }: { environment: string }) {
                 'user-service',
                 'plugin-management-service',
                 'local-connector-service',
-                'memory-engine',
                 'official-website',
               ].map((value) => ({ value, label: value }))}
             />

@@ -65,7 +65,6 @@ impl AppState {
             if ![
                 "local-connector-service",
                 "plugin-management-service",
-                "memory-engine",
                 "user-service",
             ]
             .contains(&snapshot.service_name.as_str())
@@ -91,35 +90,6 @@ impl AppState {
                 }))?;
                 self.store.save_snapshot(&snapshot).await?;
             }
-        }
-
-        for mut draft in self.store.list_drafts().await? {
-            let Some(value) = draft
-                .changes
-                .get(CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY)
-            else {
-                continue;
-            };
-            if value
-                .as_str()
-                .is_some_and(|value| value.trim().starts_with("https://"))
-            {
-                continue;
-            }
-            let replacement = defaults
-                .get(CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY)
-                .cloned()
-                .ok_or_else(|| {
-                    "Configuration Center Memory Engine HTTPS default is missing".to_string()
-                })?;
-            draft.changes.insert(
-                CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY.to_string(),
-                replacement,
-            );
-            draft.validation_status = "pending".to_string();
-            draft.validation_errors.clear();
-            draft.updated_at = Utc::now().to_rfc3339();
-            self.store.save_draft(&draft).await?;
         }
 
         self.republish_active_releases_to_consul(

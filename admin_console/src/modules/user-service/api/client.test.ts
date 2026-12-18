@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('user list API', () => {
+  it('does not expose the retired provider, model or summary settings API', async () => {
+    const { api } = await import('./client');
+    expect(Object.keys(api).filter((name) => /Model/.test(name))).toEqual([]);
+  });
+
   it('encodes paged search and resolves exact IDs with POST', async () => {
     vi.resetModules();
     const fetchMock = vi

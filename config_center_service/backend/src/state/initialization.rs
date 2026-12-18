@@ -34,10 +34,8 @@ impl AppState {
         }
         let http = build_http_client(HttpClientTimeouts::new(config.user_service_request_timeout))
             .map_err(|err| format!("build configuration center HTTP client failed: {err}"))?;
-        let memory_engine_http = build_memory_engine_mtls_client(&config)?;
         let mut state = Self {
             http,
-            memory_engine_http,
             config,
             store,
         };
@@ -47,7 +45,6 @@ impl AppState {
         state.purge_user_preferences_from_config_center().await?;
         state.purge_retired_config_keys().await?;
         state.migrate_local_connector_runtime_config().await?;
-        state.migrate_memory_engine_runtime_config().await?;
         state.migrate_platform_pressure_config().await?;
         state.migrate_internal_request_security_config().await?;
         state.migrate_plugin_management_runtime_config().await?;
@@ -113,10 +110,6 @@ impl AppState {
         &self.http
     }
 
-    pub(crate) fn memory_engine_http_client(&self) -> &reqwest::Client {
-        &self.memory_engine_http
-    }
-
     pub async fn ensure_initial_release(&self, environment: &str) -> Result<(), String> {
         if self.store.get_active(environment).await?.is_some() {
             return Ok(());
@@ -158,6 +151,14 @@ impl AppState {
             return Err(
                 "Custom key must use a namespaced key such as developer.feature.name".to_string(),
             );
+        }
+        if is_retired_config_key(&key)
+            || input
+                .service_name
+                .as_deref()
+                .is_some_and(|name| RETIRED_CONFIG_SERVICES.contains(&name.trim()))
+        {
+            return Err("This configuration key or target service has been retired".to_string());
         }
         if USER_PREFERENCE_CONFIG_KEYS.contains(&key.as_str()) {
             return Err("This key is reserved for Chat OS user preferences".to_string());
@@ -252,13 +253,4 @@ impl AppState {
         .await?;
         Ok(definition)
     }
-}
-
-fn build_memory_engine_mtls_client(config: &AppConfig) -> Result<reqwest::Client, String> {
-    chatos_service_runtime::build_mtls_http_client(
-        HttpClientTimeouts::new(config.user_service_request_timeout),
-        config.memory_engine_mtls_ca_cert_path.as_path(),
-        config.memory_engine_mtls_client_identity_path.as_path(),
-    )
-    .map_err(|err| format!("build Memory Engine mTLS client failed: {err}"))
 }

@@ -7,27 +7,13 @@ use super::*;
 mod user_service_password_worker;
 
 #[test]
-fn structured_secret_uses_json_schema_and_retains_secret_sensitivity() {
-    let definitions = builtin_definitions();
-    let definition = definitions
-        .iter()
-        .find(|definition| {
-            definition.key == MEMORY_ENGINE_RUNTIME_CONTEXT_ASSERTION_KEYS_CONFIG_KEY
-        })
-        .unwrap();
-    assert_eq!(definition.value_type, "json");
-    assert_eq!(definition.sensitivity, "secret");
-    assert!(definition.default_value.is_object());
-}
-
-#[test]
 fn catalog_exposes_managed_postgres_pool_profiles() {
     let definitions = builtin_definitions();
     let max_connections = definitions
         .iter()
         .filter(|definition| definition.key.ends_with("postgres.pool.max_connections"))
         .collect::<Vec<_>>();
-    assert_eq!(max_connections.len(), 5);
+    assert_eq!(max_connections.len(), 4);
 }
 
 #[test]
@@ -156,22 +142,6 @@ fn catalog_exposes_authoritative_pressure_controls() {
         platform.enum_options,
         vec!["normal", "elevated", "critical"]
     );
-
-    for key in [
-        MEMORY_ENGINE_WORKER_PRESSURE_SUMMARY_CONCURRENCY_CONFIG_KEY,
-        MEMORY_ENGINE_WORKER_PRESSURE_REFRESH_INTERVAL_MS_CONFIG_KEY,
-        MEMORY_ENGINE_PRESSURE_QUEUE_ELEVATED_MESSAGES_CONFIG_KEY,
-        MEMORY_ENGINE_PRESSURE_QUEUE_CRITICAL_MESSAGES_CONFIG_KEY,
-    ] {
-        let definition = definitions
-            .iter()
-            .find(|definition| definition.key == key)
-            .unwrap_or_else(|| panic!("missing pressure definition for {key}"));
-        assert_eq!(definition.scope, "service");
-        assert_eq!(definition.service_name.as_deref(), Some("memory-engine"));
-        assert_eq!(definition.reload_mode, "hot_reload");
-        assert!(definition.env_aliases.is_empty());
-    }
 }
 
 #[test]
@@ -351,7 +321,8 @@ fn memory_generation_has_no_independent_numeric_policy_defaults() {
     assert!(builtin_definitions()
         .iter()
         .all(|definition| !definition.key.starts_with("memory_engine.policy.")));
-    assert!(RETIRED_CONFIG_KEY_PREFIXES.contains(&"memory_engine.policy."));
+    assert!(RETIRED_CONFIG_KEY_PREFIXES.contains(&"memory_engine."));
+    assert!(RETIRED_CONFIG_SERVICES.contains(&"memory-engine"));
 }
 
 #[test]

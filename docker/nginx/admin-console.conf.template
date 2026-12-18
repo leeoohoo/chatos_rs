@@ -56,6 +56,7 @@ server {
   }
 
   # Retired routes must never fall through to the general API proxy.
+  location ~ ^/(?:api/admin/user-service|user-service/api)/model-(?:configs|providers)(?:/|$) { return 404; }
   location ^~ /api/admin/memory-engine/ { return 404; }
   location ^~ /api/memory-engine/ { return 404; }
   location ^~ /api/memory/ { return 404; }

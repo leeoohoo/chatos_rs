@@ -13,17 +13,9 @@ import type {
   ResetAgentPasswordPayload,
   ResetUserPasswordPayload,
   SystemConfigResponse,
-  CreateUserModelConfigPayload,
-  CreateUserModelProviderPayload,
   ProvisionHarnessPayload,
-  UpdateUserModelConfigPayload,
-  UpdateUserModelProviderPayload,
-  UpdateUserModelSettingsPayload,
   UpdateAgentAccountPayload,
   UpdateUserPayload,
-  UserModelConfigRecord,
-  UserModelProviderRecord,
-  UserModelSettingsRecord,
   UserOptionRecord,
   UserOptionPageResponse,
   UserSummaryRecord,
@@ -140,58 +132,6 @@ export const api = {
   updateAgentAccount: (id: string, payload: UpdateAgentAccountPayload) =>
     request<AgentAccountListItem>(`/api/agent-accounts/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  listModelConfigs: (userId?: string) =>
-    request<UserModelConfigRecord[]>(
-      `/api/model-configs${userId ? `?user_id=${encodeURIComponent(userId)}` : ''}`,
-    ),
-  listModelProviders: (userId?: string) =>
-    request<UserModelProviderRecord[]>(
-      `/api/model-providers${userId ? `?user_id=${encodeURIComponent(userId)}` : ''}`,
-    ),
-  getModelProvider: (id: string, includeSecret?: boolean) =>
-    request<UserModelProviderRecord>(
-      `/api/model-providers/${id}${includeSecret ? '?include_secret=true' : ''}`,
-    ),
-  createModelProvider: (payload: CreateUserModelProviderPayload) =>
-    request<UserModelProviderRecord>('/api/model-providers', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateModelProvider: (id: string, payload: UpdateUserModelProviderPayload) =>
-    request<UserModelProviderRecord>(`/api/model-providers/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  refreshModelProvider: (id: string, payload: UpdateUserModelProviderPayload) =>
-    request<UserModelProviderRecord>(`/api/model-providers/${id}/refresh`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  deleteModelProvider: (id: string) =>
-    request<void>(`/api/model-providers/${id}`, {
-      method: 'DELETE',
-    }),
-  createModelConfig: (payload: CreateUserModelConfigPayload) =>
-    request<UserModelConfigRecord>('/api/model-configs', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateModelConfig: (id: string, payload: UpdateUserModelConfigPayload) =>
-    request<UserModelConfigRecord>(`/api/model-configs/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  deleteModelConfig: (id: string) =>
-    request<void>(`/api/model-configs/${id}`, {
-      method: 'DELETE',
-    }),
-  getModelSettings: (userId: string) =>
-    request<UserModelSettingsRecord>(`/api/model-configs/settings?user_id=${encodeURIComponent(userId)}`),
-  updateModelSettings: (payload: UpdateUserModelSettingsPayload) =>
-    request<UserModelSettingsRecord>('/api/model-configs/settings', {
-      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   resetAgentPassword: (id: string, payload: ResetAgentPasswordPayload) =>

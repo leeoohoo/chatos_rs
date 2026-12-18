@@ -28,10 +28,6 @@ x-config-center-mtls-server-secrets: &config-center-mtls-server-secrets
     target: config_center_mtls_server_cert
   - source: config_center_mtls_server_key
     target: config_center_mtls_server_key
-  - source: memory_engine_mtls_ca
-    target: memory_engine_mtls_ca
-  - source: memory_engine_mtls_configuration_center_identity
-    target: memory_engine_mtls_client_identity
 
 x-config-center-mtls-local-connector-secrets: &config-center-mtls-local-connector-secrets
   - source: config_center_mtls_ca
@@ -323,8 +319,6 @@ services:
       CONFIG_CENTER_MTLS_SERVER_CERT_PATH: /run/secrets/config_center_mtls_server_cert
       CONFIG_CENTER_MTLS_SERVER_KEY_PATH: /run/secrets/config_center_mtls_server_key
       CONFIG_CENTER_MTLS_CLIENT_CA_CERT_PATH: /run/secrets/config_center_mtls_ca
-      MEMORY_ENGINE_MTLS_CA_CERT_PATH: /run/secrets/memory_engine_mtls_ca
-      MEMORY_ENGINE_MTLS_CLIENT_IDENTITY_PATH: /run/secrets/memory_engine_mtls_client_identity
       CONFIG_CENTER_DATABASE_URL: postgresql://config_center_app:${CONFIG_CENTER_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}@postgres:5432/configuration_center
       CONFIG_CENTER_POSTGRES_POOL_MAX_CONNECTIONS: ${CONFIG_CENTER_POSTGRES_POOL_MAX_CONNECTIONS:-10}
       CONFIG_CENTER_POSTGRES_POOL_MIN_CONNECTIONS: ${CONFIG_CENTER_POSTGRES_POOL_MIN_CONNECTIONS:-1}
@@ -334,9 +328,7 @@ services:
       CONFIG_CENTER_POSTGRES_STATEMENT_TIMEOUT_MS: ${CONFIG_CENTER_POSTGRES_STATEMENT_TIMEOUT_MS:-30000}
       CONFIG_CENTER_POSTGRES_LOCK_TIMEOUT_MS: ${CONFIG_CENTER_POSTGRES_LOCK_TIMEOUT_MS:-5000}
       CONFIG_CENTER_USER_SERVICE_BASE_URL: http://user-service-backend:39190
-      CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL: https://memory-engine-backend:7083/api/memory-engine/v1
       CONFIG_CENTER_LOCAL_CONNECTOR_SERVICE_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_LOCAL_CONNECTOR_SERVICE_CALLER_SIGNING_SECRET:-change_me_config_center_local_connector_signing_secret}
-      CONFIG_CENTER_MEMORY_ENGINE_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_MEMORY_ENGINE_CALLER_SIGNING_SECRET:-change_me_config_center_memory_engine_signing_secret}
       CONFIG_CENTER_OFFICIAL_WEBSITE_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_OFFICIAL_WEBSITE_CALLER_SIGNING_SECRET:-change_me_config_center_official_website_signing_secret}
       CONFIG_CENTER_PLUGIN_MANAGEMENT_SERVICE_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_PLUGIN_MANAGEMENT_SERVICE_CALLER_SIGNING_SECRET:-change_me_config_center_plugin_management_signing_secret}
       CONFIG_CENTER_USER_SERVICE_CALLER_SIGNING_SECRET: ${CONFIG_CENTER_USER_SERVICE_CALLER_SIGNING_SECRET:-change_me_config_center_user_service_signing_secret}
@@ -700,10 +692,6 @@ secrets:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/plugin-management-service.identity.pem
   config_center_mtls_user_service_identity:
     file: ${CONFIG_CENTER_MTLS_DIR:-./secrets/config-center-mtls}/user-service.identity.pem
-  memory_engine_mtls_ca:
-    file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/ca.crt
-  memory_engine_mtls_configuration_center_identity:
-    file: ${MEMORY_ENGINE_MTLS_DIR:-./secrets/memory-engine-mtls}/configuration-center.identity.pem
   user_service_mtls_ca:
     file: ${USER_SERVICE_MTLS_DIR:-./secrets/user-service-mtls}/ca.crt
   user_service_mtls_server_cert:

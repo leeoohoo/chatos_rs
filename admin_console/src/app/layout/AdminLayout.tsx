@@ -95,7 +95,6 @@ function buildMenuItems(superAdmin: boolean, t: ReturnType<typeof useAdminI18n>[
   const items: MenuItem[] = [];
   if (superAdmin) {
     items.push({ key: '/users', icon: <TeamOutlined />, label: t('nav.users'), children: [
-      { key: '/users/models', label: t('nav.userModels') },
       { key: '/users/accounts', label: t('nav.userAccounts') },
       { key: '/users/agents', label: t('nav.agentAccounts') },
       { key: '/users/settings', label: t('nav.userSettings') },
