@@ -134,7 +134,7 @@ routes:
     plugins:
       request-id: *request_id
       redirect:
-        uri: https://admin.jgoool.com/memory
+        uri: https://admin.jgoool.com/
         ret_code: 302
 
   # Plugin artifacts remain public download resources even though the legacy

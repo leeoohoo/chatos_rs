@@ -102,6 +102,14 @@ class UnifiedAdminTopologyTests(unittest.TestCase):
         self.assertIn("admin.jgoool.com", config)
         self.assertIn('"admin-console-frontend:80"', config)
 
+    def test_admin_does_not_forward_retired_memory_operations(self) -> None:
+        template = (ROOT / "docker/nginx/admin-console.conf.template").read_text()
+        self.assertNotIn("memory_engine_proxy_pass", template)
+        self.assertIn("location ^~ /api/admin/memory-engine/ { return 404; }", template)
+        routes = (ROOT / "admin_console/src/app/routing/AppRoutes.tsx").read_text()
+        self.assertNotIn("MemoryEngineModule", routes)
+        self.assertIn("wait_for_http_probe retired-admin-memory not_found", deployment_source())
+
     def test_sandbox_manager_public_host_is_gone(self) -> None:
         for relative_path in (
             "docker/apisix/apisix.yaml",

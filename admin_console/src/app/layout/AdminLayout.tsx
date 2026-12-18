@@ -1,7 +1,6 @@
 import {
   ApartmentOutlined,
   CloudServerOutlined,
-  DatabaseOutlined,
   GlobalOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -117,14 +116,6 @@ function buildMenuItems(superAdmin: boolean, t: ReturnType<typeof useAdminI18n>[
       ] : []),
       { key: '/plugins/diagnostics', label: t('nav.diagnostics') },
       ...(superAdmin ? [{ key: '/plugins/audit', label: t('nav.audit') }] : []),
-    ] },
-    { key: '/memory', icon: <DatabaseOutlined />, label: t('nav.memory'), children: [
-      ...(superAdmin ? [{ key: '/memory/dashboard', label: t('nav.overview') }] : []),
-      { key: '/memory/data', label: t('nav.memoryData') },
-      ...(superAdmin ? [{ key: '/memory/sources', label: t('nav.sources') }] : []),
-      ...(superAdmin ? [{ key: '/memory/policies', label: t('nav.policies') }] : []),
-      { key: '/memory/runs', label: t('nav.runs') },
-      ...(superAdmin ? [{ key: '/memory/reliability', label: t('nav.memoryReliability') }] : []),
     ] },
   );
   if (superAdmin) {

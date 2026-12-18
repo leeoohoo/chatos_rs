@@ -171,7 +171,7 @@ wait_for_http_probe() {
         echo "[OK] deployment probe $label returned HTTP $status"
         return 0
         ;;
-      unauthorized:401)
+      unauthorized:401|not_found:404)
         echo "[OK] deployment probe $label returned expected HTTP $status"
         return 0
         ;;

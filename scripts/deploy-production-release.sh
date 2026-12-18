@@ -438,6 +438,11 @@ do
   wait_for_http_probe "public-$url" success "$url"
 done
 
+if (( deploy_all == 1 )) || service_is_selected admin-console-frontend; then
+  wait_for_http_probe retired-admin-memory not_found \
+    https://admin.jgoool.com/api/admin/memory-engine/health
+fi
+
 # Session restore is a POST even when it only reads browser session state. A
 # maintenance write guard or other ingress drift must therefore fail the
 # release instead of being hidden by GET-only frontend and health probes.

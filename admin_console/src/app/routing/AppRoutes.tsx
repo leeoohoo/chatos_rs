@@ -10,7 +10,6 @@ import { ModuleErrorBoundary } from '../../shared/components/ModuleErrorBoundary
 
 const UserServiceModule = lazy(() => import('../../modules/user-service/ModuleRoutes'));
 const PluginManagementModule = lazy(() => import('../../modules/plugin-management/ModuleRoutes'));
-const MemoryEngineModule = lazy(() => import('../../modules/memory-engine/ModuleRoutes'));
 const ConfigCenterModule = lazy(() => import('../../modules/config-center/ModuleRoutes'));
 const UserModelsPage = lazy(() => import('../../modules/user-service/pages/ModelsPage').then((module) => ({ default: module.ModelsPage })));
 
@@ -47,7 +46,6 @@ export function AppRoutes() {
           ? <ModuleBoundary className="user-service-module"><UserServiceModule /></ModuleBoundary>
           : <AccessDenied defaultPath={defaultPath} />} />
         <Route path="plugins/*" element={<ModuleBoundary className="plugin-management-module"><PluginManagementModule /></ModuleBoundary>} />
-        <Route path="memory/*" element={<ModuleBoundary className="memory-engine-module"><MemoryEngineModule /></ModuleBoundary>} />
         <Route path="config/*" element={isSuperAdmin(user.role)
           ? <ModuleBoundary className="config-center-module"><ConfigCenterModule /></ModuleBoundary>
           : <AccessDenied defaultPath={defaultPath} />} />

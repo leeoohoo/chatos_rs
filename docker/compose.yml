@@ -666,8 +666,6 @@ services:
         condition: service_healthy
       user-service-backend:
         condition: service_healthy
-      memory-engine-backend:
-        condition: service_healthy
       plugin-management-backend:
         condition: service_healthy
 
