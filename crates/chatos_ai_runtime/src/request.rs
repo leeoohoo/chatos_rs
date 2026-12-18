@@ -22,7 +22,11 @@ const MAX_CONFIGURED_TIMEOUT_SECS: u64 = 7_200;
 const AI_CONNECT_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_CONNECT_TIMEOUT_SECS";
 const AI_READ_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_READ_TIMEOUT_SECS";
 
+use chatos_service_runtime::model_transport::{Compaction, ModelTransport, WireProtocol};
+mod chat;
+mod chat_stream;
 mod http;
+mod providers;
 mod streaming;
 #[cfg(test)]
 mod tests;
@@ -49,6 +53,7 @@ impl AiRequestHandler {
         let connect_timeout =
             configured_timeout(AI_CONNECT_TIMEOUT_SECS_ENV, DEFAULT_CONNECT_TIMEOUT_SECS);
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect_timeout)
             .read_timeout(read_timeout)
             .build()
@@ -122,27 +127,37 @@ impl AiRequestHandler {
     ) -> Result<AiResponse, String> {
         let provider = effective_provider_for_request(base_url, provider);
         options.previous_response_id = None;
-        let first_payload = build_request_payload(
-            input.clone(),
-            model.clone(),
-            instructions.clone(),
-            tools.clone(),
+        if options.json_object && options.output_format.is_some() {
+            return Err("select JSON object or JSON schema, not both".into());
+        }
+        let transport = ModelTransport::resolve(provider.as_deref().unwrap_or_default());
+        let effort = thinking_level.clone();
+        let mut payload = build_request_payload(
+            input,
+            model,
+            instructions,
+            tools,
             temperature,
             max_output_tokens,
-            provider.clone(),
-            thinking_level.clone(),
+            provider,
+            thinking_level,
             &options,
         );
-        self.send_payload(base_url, api_key, first_payload.clone(), options)
+        if options.json_object {
+            payload["text"] = json!({"format":{"type":"json_object"}});
+        }
+        let (url, payload) = providers::prepare(base_url, payload, transport, effort.as_deref())?;
+        self.send_payload(url, api_key, payload, options, transport)
             .await
     }
 
     async fn send_payload(
         &self,
-        base_url: &str,
+        url: String,
         api_key: &str,
         payload: Value,
         options: AiRequestOptions,
+        transport: ModelTransport,
     ) -> Result<AiResponse, String> {
         let preparation_started_at = Instant::now();
         let callbacks = options.callbacks.clone();
@@ -152,9 +167,9 @@ impl AiRequestHandler {
         if let Some(cb) = options.on_before_send_model_request {
             cb(payload.clone());
         }
-        let url = format!("{}/responses", base_url.trim_end_matches('/'));
+        let endpoint = transport.endpoint();
         info!(
-            transport = "responses",
+            transport = endpoint,
             url = url.as_str(),
             payload_bytes,
             stream = options.stream,
@@ -201,6 +216,7 @@ impl AiRequestHandler {
             &self.client,
             url.as_str(),
             api_key,
+            transport,
             payload_body,
             options.abort_token.clone(),
             options.force_identity_encoding,
@@ -226,25 +242,50 @@ impl AiRequestHandler {
         phase("response_headers", None);
         let response_headers_ms = request_started_at.elapsed().as_millis();
         info!(
-            transport = "responses",
+            transport = endpoint,
             url = url.as_str(),
             response_headers_ms,
             "ai provider response headers received"
         );
         if !response.status().is_success() {
-            let error = provider_response_error(response, url.as_str()).await;
+            let error = provider_response_error(response, url.as_str(), endpoint).await;
             phase("request_failed", None);
             return Err(error);
         }
 
-        let parsed = parse_stream_response(
-            response,
-            callbacks,
-            options.abort_token,
-            self.read_timeout,
-            &phase,
-        )
-        .await;
+        let parsed = match transport.protocol {
+            WireProtocol::AnthropicMessages | WireProtocol::GeminiGenerateContent => {
+                providers::parse(
+                    transport.protocol,
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
+            }
+            WireProtocol::ChatCompletions => {
+                chat_stream::parse(
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
+            }
+            WireProtocol::Responses => {
+                parse_stream_response(
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
+            }
+        };
         transport_phase(
             if parsed.is_ok() {
                 "request_finished"
@@ -258,7 +299,13 @@ impl AiRequestHandler {
                 .and_then(|response| response.usage.as_ref()),
             None,
         );
-        log_parsed_response(&parsed, url.as_str(), options.stream, request_started_at);
+        log_parsed_response(
+            &parsed,
+            url.as_str(),
+            options.stream,
+            request_started_at,
+            endpoint,
+        );
         parsed
     }
 }
@@ -269,7 +316,7 @@ impl Default for AiRequestHandler {
     }
 }
 
-async fn provider_response_error(response: reqwest::Response, url: &str) -> String {
+async fn provider_response_error(response: reqwest::Response, url: &str, endpoint: &str) -> String {
     let status = response.status();
     let retry_after_ms = retry_after_delay_ms(response.headers());
     let provider_request_id = response
@@ -282,7 +329,7 @@ async fn provider_response_error(response: reqwest::Response, url: &str) -> Stri
     let body = read_error_response_text_limited(response).await;
     let body_preview = log_preview(body.as_str());
     warn!(
-        transport = "responses",
+        transport = endpoint,
         url,
         status = status.as_u16(),
         retry_after_ms,
@@ -301,10 +348,11 @@ fn log_parsed_response(
     url: &str,
     stream: bool,
     request_started_at: Instant,
+    endpoint: &str,
 ) {
     match parsed {
         Ok(response) => info!(
-            transport = "responses",
+            transport = endpoint,
             url,
             response_id = response.response_id.as_deref().unwrap_or(""),
             provider_request_id = response.provider_request_id.as_deref().unwrap_or(""),
@@ -324,7 +372,7 @@ fn log_parsed_response(
             "received ai provider response"
         ),
         Err(error) => warn!(
-            transport = "responses",
+            transport = endpoint,
             url,
             error = error.as_str(),
             stream,
@@ -344,6 +392,7 @@ fn build_request_payload(
     thinking_level: Option<String>,
     options: &AiRequestOptions,
 ) -> Value {
+    let transport = ModelTransport::resolve(provider.as_deref().unwrap_or_default());
     let mut payload = build_responses_request_payload(
         input,
         model,
@@ -355,7 +404,10 @@ fn build_request_payload(
         thinking_level,
         options,
     );
-    if let Some(threshold) = options.responses_compaction_threshold {
+    if let Some(threshold) = options
+        .responses_compaction_threshold
+        .filter(|_| transport.compaction == Compaction::Upstream)
+    {
         payload["context_management"] = serde_json::json!([{
             "type": "compaction",
             "compact_threshold": threshold,
@@ -402,4 +454,15 @@ fn ai_response_tool_call_count(response: &AiResponse) -> usize {
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or_default()
+}
+
+/// For application tools whose arguments are always checked by the caller.
+/// A provider may lack strict generation, but the local contract still applies.
+pub fn locally_validated_tool(provider: &str, mut tool: Value) -> Value {
+    if !ModelTransport::resolve(provider).supports_strict_tools() {
+        if let Some(fields) = tool.as_object_mut() {
+            fields.remove("strict");
+        }
+    }
+    tool
 }

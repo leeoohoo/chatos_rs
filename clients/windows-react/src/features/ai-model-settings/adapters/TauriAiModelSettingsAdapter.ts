@@ -51,6 +51,7 @@ function providerInput(ownerUserId: string, draft: AiModelProviderDraft) {
   return {
     ownerUserId,
     providerId: draft.providerId,
+    provider: draft.provider,
     name: draft.name.trim(),
     promptVendor: draft.promptVendor,
     baseUrl: draft.baseUrl.trim(),

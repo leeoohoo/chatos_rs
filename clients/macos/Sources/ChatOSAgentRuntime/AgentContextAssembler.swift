@@ -134,21 +134,14 @@ enum AgentContextAssembler {
         case (nil, nil):
             return true
         case let (.some(left), .some(right)):
-            guard let canonicalLeft = canonicalJSON(left),
-                  let canonicalRight = canonicalJSON(right) else {
+            guard let canonicalLeft = try? AgentMessage.memoryResponseOutput(left),
+                  let canonicalRight = try? AgentMessage.memoryResponseOutput(right) else {
                 return false
             }
             return canonicalLeft == canonicalRight
         case (.some, nil), (nil, .some):
             return false
         }
-    }
-
-    private static func canonicalJSON(_ data: Data) -> Data? {
-        guard let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-            return nil
-        }
-        return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .fragmentsAllowed])
     }
 
     /// Chat-completions equivalent of `compose_response_to_input_items_with_budget`.

@@ -216,6 +216,7 @@ private struct LocalConnectorProviderEditor: View {
     var onSave: (LocalConnectorModelProviderDraft) -> Void
 
     @State private var name: String
+    @State private var connection: String
     @State private var promptVendor: String
     @State private var baseURL: String
     @State private var apiKey = ""
@@ -238,6 +239,7 @@ private struct LocalConnectorProviderEditor: View {
         self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: provider?.name ?? "")
+        _connection = State(initialValue: provider?.provider ?? "responses_compatible")
         _promptVendor = State(initialValue: provider?.promptVendor ?? "gpt")
         _baseURL = State(initialValue: provider?.baseURL ?? "")
         _enabled = State(initialValue: provider?.enabled ?? true)
@@ -257,6 +259,26 @@ private struct LocalConnectorProviderEditor: View {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
                         editorRow(appModel.localized("名称", english: "Name")) {
                             TextField(appModel.localized("例如：OpenAI Production", english: "For example: OpenAI Production"), text: $name)
+                        }
+                        editorRow(appModel.localized("协议与压缩", english: "Connection")) {
+                            let local = appModel.localized("ChatOS 压缩", english: "ChatOS compaction")
+                            let remote = appModel.localized("上游压缩", english: "Upstream compaction")
+                            Picker("Protocol", selection: $connection) {
+                                Text("Responses · \(local)").tag("responses_compatible")
+                                Text("Chat Completions · \(local)").tag("chat_compatible")
+                                Text("Claude Messages · \(local)").tag("anthropic_messages")
+                                Text("Gemini GenerateContent · \(local)").tag("gemini_generate_content")
+                                Text("DeepSeek Responses · \(local)").tag("deepseek_responses")
+                                Text("DeepSeek Chat · \(local)").tag("deepseek_chat")
+                                Text("Kimi Chat · \(local)").tag("kimi_chat")
+                                Text("GLM Chat · \(local)").tag("glm_chat")
+                                Text("OpenAI Responses · \(remote)").tag("openai_responses")
+                                Text("New API · \(remote)").tag("gpt")
+                                if let key = provider?.provider, ["deepseek", "kimi", "glm", "openai_compatible"].contains(key) {
+                                    Text(key).tag(key)
+                                }
+                            }
+                            .labelsHidden()
                         }
                         editorRow(appModel.localized("Prompt 模板", english: "Prompt template")) {
                             Picker(appModel.localized("Prompt 模板", english: "Prompt template"), selection: $promptVendor) {
@@ -278,6 +300,14 @@ private struct LocalConnectorProviderEditor: View {
                         }
                     }
                     .textFieldStyle(.roundedBorder)
+                    .padding(.top, 8)
+                    Text(appModel.localized(
+                        "仅在端点支持 context_management 时选上游压缩。ChatOS 压缩会调用当前模型总结较早的消息，可能产生额外费用。",
+                        english: "Only use upstream compaction if the endpoint supports context_management. ChatOS compaction calls the selected model to summarize older messages and may cost extra."
+                    ))
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8)
                     if provider?.hasAPIKey == true {
                         Toggle(appModel.localized(
@@ -350,6 +380,7 @@ private struct LocalConnectorProviderEditor: View {
             promptVendor: promptVendor,
             baseURL: cleanBaseURL,
             apiKey: cleanAPIKey,
+            provider: connection,
             clearAPIKey: clearAPIKey,
             enabled: enabled,
             supportsImages: supportsImages,

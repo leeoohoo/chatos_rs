@@ -585,7 +585,7 @@ struct GatewayModelProviderMutationRequest: Encodable {
 
     init(draft: LocalConnectorModelProviderDraft, includeEmptyAPIKey: Bool) {
         name = draft.name
-        provider = "gpt"
+        provider = draft.provider ?? "gpt"
         promptVendor = draft.promptVendor
         apiKey = includeEmptyAPIKey || !draft.apiKey.isEmpty ? draft.apiKey : nil
         clearAPIKey = draft.clearAPIKey
@@ -593,7 +593,7 @@ struct GatewayModelProviderMutationRequest: Encodable {
         enabled = draft.enabled
         supportsImages = draft.supportsImages
         supportsReasoning = draft.supportsReasoning
-        supportsResponses = true
+        supportsResponses = !["anthropic_messages", "gemini_generate_content", "chat_compatible", "deepseek_chat", "kimi_chat", "glm_chat"].contains(provider)
     }
 
     enum CodingKeys: String, CodingKey {

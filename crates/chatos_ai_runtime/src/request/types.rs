@@ -70,11 +70,14 @@ pub struct AiRequestOptions {
     /// streaming for OpenAI-compatible gateways that truncate SSE bodies.
     pub stream: bool,
     pub output_format: Option<JsonSchemaOutputFormat>,
+    /// For callers (e.g. Memory) that validate their own JSON contract.
+    /// Never infer this weaker mode from a rejected strict schema.
+    pub json_object: bool,
     pub on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     /// Bounded transport milestones containing timings and correlation IDs.
     pub on_transport_phase: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     /// Enables Responses server-side compaction at this rendered-token
-    /// threshold. This is only sent to the official OpenAI API.
+    /// threshold, only for profiles explicitly supporting upstream compaction.
     pub responses_compaction_threshold: Option<usize>,
 }
 
@@ -91,6 +94,7 @@ impl Default for AiRequestOptions {
             force_identity_encoding: false,
             stream: true,
             output_format: None,
+            json_object: false,
             on_before_send_model_request: None,
             on_transport_phase: None,
             responses_compaction_threshold: None,

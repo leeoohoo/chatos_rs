@@ -21,6 +21,7 @@ struct NativeApprovalAgentRequest: Sendable {
 }
 
 struct NativeApprovalAgentModelConfiguration: Sendable, Equatable {
+    let provider: String
     let configID: String
     let baseURL: URL
     let model: String
@@ -36,6 +37,7 @@ struct NativeApprovalAgentModelConfiguration: Sendable, Equatable {
               apiKey.trimmedNonEmpty != nil else {
             throw NativeApprovalAgentError.invalidModelConfiguration
         }
+        provider = snapshot.provider
         configID = snapshot.modelConfigRef
         self.baseURL = baseURL
         model = snapshot.model
@@ -107,7 +109,7 @@ struct NativeApprovalAgent: Sendable {
             temperature: model.temperature ?? 0,
             promptCacheKey: "approval-agent:\(model.configID)",
             compactionThreshold: model.capability.contextWindowTokens - model.capability.outputReserveTokens,
-            capabilitySnapshot: model.capability
+            capabilitySnapshot: model.capability, provider: model.provider
         )
     }
 

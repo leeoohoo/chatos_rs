@@ -310,6 +310,7 @@ fn retry_does_not_advance_the_model_step() {
         "start-event-1",
         "cloud_agent.task_runner.retries",
         AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "timeout".to_string(),
             retry_kind: "network".to_string(),
             next_model_attempt: 2,

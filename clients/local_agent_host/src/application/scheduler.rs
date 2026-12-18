@@ -293,6 +293,7 @@ impl LocalAgentScheduler {
         );
         Ok(if attempt < limit {
             LocalAgentStepOutcome::Retry {
+                retry_input_items: None,
                 resume_at_unix_ms: chrono::Utc::now().timestamp_millis() + 1_000,
                 next_model_attempt: attempt + 1,
                 reason: "model_step_timeout".to_string(),

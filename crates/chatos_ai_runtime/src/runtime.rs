@@ -14,6 +14,7 @@ use crate::traits::SaveToolRecordInput;
 use crate::traits::{MemoryRecordWriter, ModelRequest, SaveAssistantRecordInput, SaveRecordInput};
 use crate::{RuntimeBeforeModelRequest, RuntimeIterationContext};
 
+mod compaction;
 mod final_response;
 mod input_items;
 mod model_request;
@@ -127,7 +128,7 @@ impl AiRuntime {
             metadata,
             (!response.response_output_items.is_empty()).then(|| {
                 serde_json::json!({
-                    "responses_output": Value::Array(response.response_output_items.clone()),
+                    "responses_output": Value::Array(crate::stateless_history::memory_response_output(&response.response_output_items)),
                 })
             }),
         );

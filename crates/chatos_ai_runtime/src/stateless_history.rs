@@ -37,6 +37,27 @@ pub fn append_responses_history_items(
     Value::Array(prune_items_before_latest_compaction(items))
 }
 
+/// A transcript can be recalled with a different model. Keep native signatures
+/// and retry/compaction state in the owning run checkpoint only.
+pub fn memory_response_output(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .filter_map(|item| {
+            if item["type"] == "chatos_compacted_input"
+                || (item["type"] == "reasoning" && item.get("chatos_native").is_some())
+            {
+                return None;
+            }
+            let mut value = item.clone();
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("chatos_native");
+                fields.remove("_meta");
+            }
+            Some(value)
+        })
+        .collect()
+}
+
 pub fn prune_items_before_latest_compaction(mut items: Vec<Value>) -> Vec<Value> {
     if let Some(index) = items
         .iter()

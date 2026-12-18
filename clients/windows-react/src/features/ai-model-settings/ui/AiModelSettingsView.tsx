@@ -164,6 +164,20 @@ function ProviderManager({ english, port, providers, disabled, onClose }: { engl
 }
 
 function ProviderEditor({ english, draft, disabled, onBack, onSave }: { english: boolean; draft: AiModelProviderDraft; disabled: boolean; onBack(): void; onSave(draft: AiModelProviderDraft): Promise<void> }) {
+  const local = english ? "ChatOS compaction" : "ChatOS 压缩";
+  const upstream = english ? "Upstream compaction" : "上游压缩";
+  const connections = [
+    ["responses_compatible", "Responses", local],
+    ["chat_compatible", "Chat Completions", local],
+    ["anthropic_messages", "Claude Messages", local],
+    ["gemini_generate_content", "Gemini GenerateContent", local],
+    ["deepseek_responses", "DeepSeek Responses", local],
+    ["deepseek_chat", "DeepSeek Chat", local],
+    ["kimi_chat", "Kimi Chat", local],
+    ["glm_chat", "GLM Chat", local],
+    ["openai_responses", "OpenAI Responses", upstream],
+    ["gpt", "New API", upstream],
+  ] as const;
   const [value, setValue] = useState(draft);
   const [error, setError] = useState<string | null>(null);
   const patch = (next: Partial<AiModelProviderDraft>) => setValue((current) => ({ ...current, ...next }));
@@ -172,7 +186,18 @@ function ProviderEditor({ english, draft, disabled, onBack, onSave }: { english:
     if (!value.providerId && !value.apiKey.trim()) return setError(english ? "An API key is required when adding a provider." : "新增供应商时必须填写 API Key。");
     setError(null); void onSave(value);
   };
-  return <div className="ai-model-editor">{error && <div className="ai-model-editor-error">! {error}</div>}<fieldset><legend>{english ? "Connection" : "连接信息"}</legend><label><span>{english ? "Name" : "名称"}</span><input autoFocus onChange={(event) => patch({ name: event.target.value })} placeholder={english ? "OpenAI Production" : "例如：OpenAI Production"} value={value.name} /></label><label><span>{english ? "Prompt template" : "Prompt 模板"}</span><select onChange={(event) => patch({ promptVendor: event.target.value as AiModelProviderDraft["promptVendor"] })} value={value.promptVendor}><option value="gpt">gpt</option><option value="deepseek">deepseek</option><option value="kimi">kimi</option><option value="glm">glm</option></select></label><label><span>Base URL</span><input onChange={(event) => patch({ baseUrl: event.target.value })} value={value.baseUrl} /></label><label><span>API Key</span><input disabled={value.clearApiKey} onChange={(event) => patch({ apiKey: event.target.value })} placeholder={value.providerId ? (english ? "Leave blank to keep existing" : "留空则保留现有密钥") : (english ? "Required" : "必填")} type="password" value={value.apiKey} /></label>{value.providerId && <label className="ai-model-check"><input checked={value.clearApiKey} onChange={(event) => patch({ clearApiKey: event.target.checked, apiKey: "" })} type="checkbox" /><span>{english ? "Delete the API key saved on the server" : "删除服务器中已保存的 API Key"}</span></label>}</fieldset><fieldset><legend>{english ? "Capabilities & Status" : "能力与状态"}</legend><Toggle label={english ? "Enable this provider" : "启用这个供应商"} checked={value.enabled} onChange={(enabled) => patch({ enabled })} /><Toggle label={english ? "Supports image input" : "支持图片输入"} checked={value.supportsImages} onChange={(supportsImages) => patch({ supportsImages })} /><Toggle label={english ? "Supports reasoning models" : "支持推理模型"} checked={value.supportsReasoning} onChange={(supportsReasoning) => patch({ supportsReasoning })} /></fieldset><footer><button onClick={onBack} type="button">{english ? "Back" : "返回"}</button><button className="is-primary" disabled={disabled} onClick={submit} type="button">{value.providerId ? (english ? "Save Changes" : "保存修改") : (english ? "Add Provider" : "添加供应商")}</button></footer></div>;
+  return <div className="ai-model-editor">{error && <div className="ai-model-editor-error">! {error}</div>}<fieldset><legend>{english ? "Connection" : "连接信息"}</legend><label><span>{english ? "Name" : "名称"}</span><input autoFocus onChange={(event) => patch({ name: event.target.value })} placeholder={english ? "OpenAI Production" : "例如：OpenAI Production"} value={value.name} /></label>
+    <label>
+      <span>{english ? "Protocol and compaction" : "协议与压缩"}</span>
+      <select value={value.provider} onChange={(event) => patch({ provider: event.target.value })}>
+        {connections.map(([key, label, mode]) => <option key={key} value={key}>{label} · {mode}</option>)}
+        {!connections.some(([key]) => key === value.provider) && <option value={value.provider}>{value.provider}</option>}
+      </select>
+    </label>
+    <small>{english
+      ? "Only use upstream compaction if the endpoint supports context_management. ChatOS compaction calls the selected model to summarize older messages and may cost extra."
+      : "仅在端点支持 context_management 时选上游压缩。ChatOS 压缩会调用当前模型总结较早的消息，可能产生额外费用。"}</small>
+    <label><span>{english ? "Prompt template" : "Prompt 模板"}</span><select onChange={(event) => patch({ promptVendor: event.target.value as AiModelProviderDraft["promptVendor"] })} value={value.promptVendor}><option value="gpt">gpt</option><option value="deepseek">deepseek</option><option value="kimi">kimi</option><option value="glm">glm</option></select></label><label><span>Base URL</span><input onChange={(event) => patch({ baseUrl: event.target.value })} value={value.baseUrl} /></label><label><span>API Key</span><input disabled={value.clearApiKey} onChange={(event) => patch({ apiKey: event.target.value })} placeholder={value.providerId ? (english ? "Leave blank to keep existing" : "留空则保留现有密钥") : (english ? "Required" : "必填")} type="password" value={value.apiKey} /></label>{value.providerId && <label className="ai-model-check"><input checked={value.clearApiKey} onChange={(event) => patch({ clearApiKey: event.target.checked, apiKey: "" })} type="checkbox" /><span>{english ? "Delete the API key saved on the server" : "删除服务器中已保存的 API Key"}</span></label>}</fieldset><fieldset><legend>{english ? "Capabilities & Status" : "能力与状态"}</legend><Toggle label={english ? "Enable this provider" : "启用这个供应商"} checked={value.enabled} onChange={(enabled) => patch({ enabled })} /><Toggle label={english ? "Supports image input" : "支持图片输入"} checked={value.supportsImages} onChange={(supportsImages) => patch({ supportsImages })} /><Toggle label={english ? "Supports reasoning models" : "支持推理模型"} checked={value.supportsReasoning} onChange={(supportsReasoning) => patch({ supportsReasoning })} /></fieldset><footer><button onClick={onBack} type="button">{english ? "Back" : "返回"}</button><button className="is-primary" disabled={disabled} onClick={submit} type="button">{value.providerId ? (english ? "Save Changes" : "保存修改") : (english ? "Add Provider" : "添加供应商")}</button></footer></div>;
 }
 
 function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange(value: boolean): void }) { return <label className="ai-model-toggle"><span>{label}</span><input checked={checked} onChange={(event) => onChange(event.target.checked)} type="checkbox" /><i /></label>; }

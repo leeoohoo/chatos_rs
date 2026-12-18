@@ -67,7 +67,11 @@ pub(in crate::api) async fn create_model_config(
     let prompt_vendor = normalize_prompt_vendor_input(input.prompt_vendor, provider.as_str())?;
     let api_key = normalize_api_key_input(input.api_key)?;
     let api_key_present = api_key.is_some();
-    let base_url = normalize_optional_string(input.base_url);
+    let (base_url, supports_responses) = super::normalization::connection_options(
+        &provider,
+        normalize_optional_string(input.base_url),
+        input.supports_responses,
+    )?;
     let task_thinking_level =
         normalize_thinking_level_input(provider.as_str(), input.task_thinking_level.as_deref())?;
     let task_usage_scenario = normalize_optional_string(input.task_usage_scenario);
@@ -141,7 +145,7 @@ pub(in crate::api) async fn create_model_config(
             .or(Some(true)),
         supports_images: input.supports_images.unwrap_or(false),
         supports_reasoning: input.supports_reasoning.unwrap_or(false),
-        supports_responses: input.supports_responses.unwrap_or(false),
+        supports_responses,
         created_at: existing
             .as_ref()
             .map(|item| item.created_at.clone())
@@ -266,9 +270,11 @@ pub(in crate::api) async fn update_model_config(
     if let Some(supports_reasoning) = input.supports_reasoning {
         record.supports_reasoning = supports_reasoning;
     }
-    if let Some(supports_responses) = input.supports_responses {
-        record.supports_responses = supports_responses;
-    }
+    (record.base_url, record.supports_responses) = super::normalization::connection_options(
+        &record.provider,
+        record.base_url.take(),
+        input.supports_responses.or(Some(record.supports_responses)),
+    )?;
     if input.thinking_level.is_some() {
         record.thinking_level = normalize_thinking_level_input(
             record.provider.as_str(),
@@ -346,7 +352,10 @@ fn validate_model_output_budget(
     if ModelWorkload::for_model(&record.model) != ModelWorkload::Chat {
         return Ok(());
     }
-    let Some((_, capability)) = model_capability::active_from_env().map_err(internal_error)? else {
+    let Some((_, capability)) =
+        model_capability::for_model_from_env(&record.id, &record.provider, &record.model)
+            .map_err(internal_error)?
+    else {
         return Err(bad_request(
             "model budget has not been published in Configuration Center",
         ));

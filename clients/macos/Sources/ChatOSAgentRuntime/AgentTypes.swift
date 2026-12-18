@@ -28,6 +28,25 @@ public struct AgentMessageAttachment: Codable, Equatable, Sendable {
 }
 
 public struct AgentMessage: Codable, Equatable, Sendable {
+    /// Mirror Rust memory_response_output. Opaque native state and compacted
+    /// input are local to the task, never a second copy of the transcript.
+    public static func memoryResponseOutput(_ data: Data) throws -> Data {
+        guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw AgentRuntimeError.invalidResponse
+        }
+        let visible = items.compactMap { item -> [String: Any]? in
+            let kind = item["type"] as? String
+            if kind == "chatos_compacted_input" || (kind == "reasoning" && item["chatos_native"] != nil) {
+                return nil
+            }
+            var copy = item
+            copy.removeValue(forKey: "chatos_native")
+            copy.removeValue(forKey: "_meta")
+            return copy
+        }
+        return try JSONSerialization.data(withJSONObject: visible, options: [.sortedKeys])
+    }
+
     public enum Role: String, Codable, Sendable { case system, user, assistant, tool }
     public var role: Role
     public var content: String
@@ -330,6 +349,7 @@ public enum AgentModelStreamEvent: Codable, Equatable, Sendable {
 
 public protocol AgentModelClient: Sendable {
     var usesServerSideCompaction: Bool { get }
+    var usesRuntimeCompaction: Bool { get }
     var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { get }
     var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { get }
     func validateWorkerTransportAuthorization() async throws
@@ -340,6 +360,7 @@ public protocol AgentModelClient: Sendable {
 
 public extension AgentModelClient {
     var usesServerSideCompaction: Bool { false }
+    var usesRuntimeCompaction: Bool { false }
     var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { nil }
     var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { nil }
     func validateWorkerTransportAuthorization() async throws {}

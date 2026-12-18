@@ -7,6 +7,7 @@ import type { FormInstance } from 'antd';
 import type { UserModelProviderRecord, UserOptionRecord } from '../../types';
 import { UserOptionSelect } from '../UserOptionSelect';
 import {
+  CONNECTION_OPTIONS,
   PROMPT_VENDOR_OPTIONS,
   type ProviderFormValues,
 } from './modelPageUtils';
@@ -53,6 +54,7 @@ export function ModelProviderDrawer({
         layout="vertical"
         requiredMark={false}
         initialValues={{
+          provider: 'responses_compatible',
           prompt_vendor: 'gpt',
           enabled: true,
           supports_images: false,
@@ -78,6 +80,16 @@ export function ModelProviderDrawer({
           <Input />
         </Form.Item>
         <Form.Item
+          name="provider"
+          label="Connection and compaction"
+          rules={[{ required: true }]}
+          extra="Only use upstream compaction if the endpoint supports context_management. ChatOS compaction calls the selected model to summarize older messages and may cost extra."
+        >
+          <Select options={editingProvider && !CONNECTION_OPTIONS.some(item => item.value === editingProvider.provider)
+            ? [...CONNECTION_OPTIONS, { value: editingProvider.provider, label: editingProvider.provider }]
+            : CONNECTION_OPTIONS} />
+        </Form.Item>
+        <Form.Item
           name="prompt_vendor"
           label="Prompt Type"
           tooltip="Selects the optimized system prompt used by cloud agents. Known providers are filled automatically."
@@ -85,7 +97,7 @@ export function ModelProviderDrawer({
         >
           <Select options={PROMPT_VENDOR_OPTIONS} />
         </Form.Item>
-        <Form.Item name="base_url" label="Base URL">
+        <Form.Item name="base_url" label="Base URL" rules={[{ required: true }]}>
           <Input placeholder="https://api.openai.com/v1" />
         </Form.Item>
         <Form.Item

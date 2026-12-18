@@ -158,6 +158,9 @@ async fn evaluate_model(
             "staticRiskReason": approval.reason,
         })).unwrap_or_default()
     }]);
+    // ApprovalDecisionArguments rejects unknown fields and invalid decisions.
+    let tool =
+        chatos_ai_runtime::request::locally_validated_tool(&model.provider, approval_tool_schema());
     let request = ModelRequest::openai_compatible(
         model.base_url,
         model.api_key,
@@ -167,7 +170,7 @@ async fn evaluate_model(
     )
     .with_responses_support(model.supports_responses)
     .with_instructions(Some(SYSTEM_PROMPT.into()))
-    .with_tools(vec![approval_tool_schema()])
+    .with_tools(vec![tool])
     .with_temperature(Some(model.temperature.unwrap_or(0.0)))
     .with_max_output_tokens(Some(
         model.max_output_tokens.unwrap_or(1_200).clamp(1, 1_200),

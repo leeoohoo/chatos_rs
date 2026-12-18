@@ -83,11 +83,19 @@ pub fn reduce_single_step(
             reason,
         } => continuation_transition(&context, response, input_items, reason),
         AiSingleStepOutcome::Retry {
+            retry_input_items,
             error,
             retry_kind,
             next_model_attempt,
             backoff_ms,
-        } => retry_transition(&context, error, retry_kind, next_model_attempt, backoff_ms),
+        } => retry_transition(
+            &context,
+            error,
+            retry_kind,
+            next_model_attempt,
+            backoff_ms,
+            retry_input_items,
+        ),
         AiSingleStepOutcome::Final(result) => final_transition(&context, result),
         AiSingleStepOutcome::Failed { error } => terminal_transition(
             claim.clone(),
@@ -223,6 +231,7 @@ fn retry_transition(
     retry_kind: String,
     next_model_attempt: usize,
     backoff_ms: u64,
+    retry_input_items: Option<Vec<Value>>,
 ) -> CloudAgentAtomicTransition {
     CloudAgentAtomicTransition {
         claim: context.claim.clone(),
@@ -239,7 +248,8 @@ fn retry_transition(
         pending_batch_id: context.run.pending_batch_id.clone(),
         pending_tool_calls: context.run.pending_tool_calls.clone(),
         pending_tool_results: context.run.pending_tool_results.clone(),
-        response_input_items: context.run.response_input_items.clone(),
+        response_input_items: retry_input_items
+            .unwrap_or_else(|| context.run.response_input_items.clone()),
         usage_accumulator: context.run.usage_accumulator.clone(),
         terminal_outcome: None,
         outbox: vec![retry_outbox_intent(

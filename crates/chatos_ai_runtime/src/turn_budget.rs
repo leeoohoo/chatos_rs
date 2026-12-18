@@ -43,7 +43,13 @@ impl Serialize for TextBudgetInput<'_> {
     }
 }
 
-fn estimated_input_tokens(request: &ModelRequest) -> Result<usize, String> {
+pub(crate) fn runtime_compaction(request: &ModelRequest) -> bool {
+    use chatos_service_runtime::model_transport::{Compaction, ModelTransport};
+    request.responses_compaction_threshold.is_some()
+        && ModelTransport::resolve(&request.provider).compaction == Compaction::Runtime
+}
+
+pub(crate) fn estimated_input_tokens(request: &ModelRequest) -> Result<usize, String> {
     if request.model_capability_revision.trim().is_empty()
         || request.protocol_overhead_estimator_id.trim().is_empty()
         || request.context_window_tokens == 0
@@ -58,6 +64,13 @@ fn estimated_input_tokens(request: &ModelRequest) -> Result<usize, String> {
     let tool_bytes = serde_json::to_vec(&request.tools)
         .map_err(|error| format!("serialize model tools for budget precheck failed: {error}"))?
         .len();
+    let schema_bytes = request
+        .output_format
+        .as_ref()
+        .map(|format| serde_json::to_vec(format).map(|b| b.len()))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let instruction_bytes = request.instructions.as_deref().map_or(0, str::len);
     let protocol_overhead_tokens = 256usize
         .saturating_add(request.tools.len().saturating_mul(64))
@@ -71,7 +84,8 @@ fn estimated_input_tokens(request: &ModelRequest) -> Result<usize, String> {
     Ok(memory_engine_sdk::estimate_utf8_bytes_tokens(
         input_bytes
             .saturating_add(tool_bytes)
-            .saturating_add(instruction_bytes),
+            .saturating_add(instruction_bytes)
+            .saturating_add(schema_bytes),
     )
     .saturating_add(protocol_overhead_tokens))
 }
@@ -90,14 +104,13 @@ pub(super) fn restrict_memory_scope(
         .and_then(|input| input.checked_sub(fixed_input))
         .filter(|remaining| *remaining > 0);
     let Some(remaining) = remaining else {
-        // Once the durable Responses history reaches the published soft input
-        // limit, adding Memory would prevent the provider-owned compaction request
-        // from being sent at all. Omit Memory for this one request and let Responses
-        // compact the fixed history. Requests above the hard model window, and
-        // transports without compaction, must still fail closed.
-        if baseline.supports_responses
-            && baseline.responses_compaction_threshold.is_some()
-            && fixed_input <= baseline.context_window_tokens
+        // Omit optional Memory at the soft limit. Local compaction may split
+        // the prefix into bounded chunks. Upstream compaction still has to
+        // receive the entire history within its hard window.
+        if runtime_compaction(baseline)
+            || baseline.supports_responses
+                && baseline.responses_compaction_threshold.is_some()
+                && fixed_input <= baseline.context_window_tokens
         {
             return Ok(false);
         }
@@ -122,7 +135,7 @@ pub(super) fn restrict_memory_scope(
     Ok(true)
 }
 
-pub(super) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
+pub(crate) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
     let estimated_input_tokens = estimated_input_tokens(request)?;
     if request
         .max_output_tokens
@@ -134,14 +147,16 @@ pub(super) fn validate_complete_request_budget(request: &ModelRequest) -> Result
     // room for the reserved output before inference. The client must still
     // reject a raw request that already exceeds the real model window, but it
     // must not prevent the provider from receiving a compactable request.
-    let input_limit =
-        if request.supports_responses && request.responses_compaction_threshold.is_some() {
-            request.context_window_tokens
-        } else {
-            request
-                .context_window_tokens
-                .saturating_sub(request.output_reserve_tokens)
-        };
+    let input_limit = if request.supports_responses
+        && request.responses_compaction_threshold.is_some()
+        && !runtime_compaction(request)
+    {
+        request.context_window_tokens
+    } else {
+        request
+            .context_window_tokens
+            .saturating_sub(request.output_reserve_tokens)
+    };
     if estimated_input_tokens > input_limit {
         return Err(format!(
             "complete model request exceeds frozen context budget: estimated_input_tokens={estimated_input_tokens}, output_reserve_tokens={}, context_window_tokens={}",
@@ -167,7 +182,7 @@ mod tests {
                 "http://127.0.0.1",
                 "test",
                 "test",
-                "test",
+                "gpt",
                 Value::Null,
             )
         }

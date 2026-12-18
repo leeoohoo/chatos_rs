@@ -3,6 +3,42 @@ import XCTest
 @testable import ChatOSAgentRuntime
 
 final class AgentChatModelClientTests: XCTestCase {
+    // scripts/verify_model_providers.py --swift supplies the loopback fixtures.
+    func testNativeWorkerResumesSignedToolCallsThroughRust() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"],
+              let portNumber = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
+        let budget = try AgentModelCapabilitySnapshot(revision: "fixture", contextWindowTokens: 8192,
+            outputReserveTokens: 1024, protocolOverheadEstimatorID: "json", tokenizerID: nil)
+        for profile in ["anthropic_messages", "gemini_generate_content", "deepseek_chat"] {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(portNumber)/\(profile)"))
+            let config = try AgentWorkerModelTransportConfiguration.responses(.init(
+                baseURL: url, model: "demo", apiKey: "mock-secret-\(profile)", thinking: nil,
+                maximumOutputTokens: 1024, temperature: nil, promptCacheKey: "demo", compactionThreshold: 2200,
+                provider: profile, capability: budget))
+            XCTAssertFalse(config.usesServerSideCompaction)
+            let client = try config.makeModelClient()
+            XCTAssertTrue(client.usesRuntimeCompaction)
+            var history: [AgentMessage] = [.init(role: .user, content: "older"),
+                .init(role: .assistant, content: String(repeating: "a", count: 9000)),
+                .init(role: .user, content: "inspect")]
+            let tools = [AgentToolDefinition(name: "read", description: "test", schema: Data(#"{"type":"object"}"#.utf8))]
+            let first = try await client.complete(messages: history, tools: tools, timeout: 20)
+            let transcript = try AgentMessage.memoryResponseOutput(XCTUnwrap(first.responseOutputJSON))
+            let text = String(decoding: transcript, as: UTF8.self)
+            XCTAssertFalse(text.contains("chatos_native"))
+            XCTAssertFalse(text.contains("chatos_compacted_input"))
+            XCTAssertTrue(text.contains("function_call"))
+            let call = try XCTUnwrap(first.toolCalls.first)
+            XCTAssertEqual(call.name, "read")
+            history.append(first)
+            history.append(.init(role: .tool, content: "file-result", toolCallID: call.id))
+            let restored = try JSONDecoder().decode([AgentMessage].self, from: JSONEncoder().encode(history))
+            let next = try config.makeModelClient()
+            let last = try await next.stream(messages: restored, tools: tools, timeout: 20) { _ in }
+            XCTAssertEqual(last.content, "ok")
+        }
+    }
+
     func testToolFreeRequestsDoNotAdvertiseToolCalling() async throws {
         let responses = try AgentResponsesModelClient(
             baseURL: URL(string: "https://api.openai.com/v1")!,

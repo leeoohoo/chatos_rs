@@ -165,7 +165,12 @@ pub(super) fn memory_record(
     if let Some(output) = &message.response_output_json {
         metadata.insert(
             "responses_output".into(),
-            serde_json::from_slice(output).map_err(|_| memory_contract_error())?,
+            Value::Array(
+                chatos_ai_runtime::stateless_history::memory_response_output(
+                    &serde_json::from_slice::<Vec<Value>>(output)
+                        .map_err(|_| memory_contract_error())?,
+                ),
+            ),
         );
     }
     if let Some(usage) = &message.usage {

@@ -77,6 +77,17 @@ where
             )
             .await
         {
+            Ok(response)
+                if matches!(
+                    response.response_status.as_deref(),
+                    Some("incomplete" | "failed")
+                ) =>
+            {
+                return Err(format!(
+                    "model did not finish the prompt: {}",
+                    response.finish_reason.as_deref().unwrap_or("incomplete")
+                ));
+            }
             Ok(response) => return Ok(response),
             Err(err) => {
                 if !input_as_list && is_input_must_be_list_error(err.as_str()) {

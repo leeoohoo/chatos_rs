@@ -570,6 +570,7 @@ pub fn reduce_ai_step_outcome(
             ),
         }),
         AiSingleStepOutcome::Retry {
+            retry_input_items,
             error,
             retry_kind,
             next_model_attempt,
@@ -581,6 +582,7 @@ pub fn reduce_ai_step_outcome(
                 .checked_add(backoff)
                 .ok_or_else(|| "model retry timestamp overflow".to_string())?;
             Ok(LocalAgentStepOutcome::Retry {
+                retry_input_items,
                 resume_at_unix_ms,
                 next_model_attempt: u32::try_from(next_model_attempt)
                     .map_err(|_| "model attempt exceeds u32".to_string())?,

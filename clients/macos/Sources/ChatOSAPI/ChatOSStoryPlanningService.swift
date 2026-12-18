@@ -72,6 +72,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             promptCacheKey: promptCacheKey,
             compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
             capabilitySnapshot: capability,
+            provider: config.provider,
             transport: send, streamTransport: stream
         )
         let workerTransportConfiguration: AgentWorkerModelTransportConfiguration? = if workerModelTransportEnabled {
@@ -83,7 +84,8 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
                 maximumOutputTokens: maximumOutputTokens,
                 temperature: nil,
                 promptCacheKey: promptCacheKey,
-                compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens
+                compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
+                provider: config.provider, capability: capability
             ))
         } else {
             nil
@@ -116,7 +118,8 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
         }
         let model = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
-            promptCacheKey: "story-plan:\(request.modelConfigID)", transport: send
+            promptCacheKey: "story-plan:\(request.modelConfigID)",
+            capabilitySnapshot: try config.capabilityIfPublished(), provider: config.provider, transport: send
         )
         let response = try await model.complete(
             messages: [
@@ -190,7 +193,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             thinking: config.taskThinkingLevel,
             maximumOutputTokens: config.maxOutputTokens ?? capability.outputReserveTokens,
             promptCacheKey: "media-workflow:\(request.modelConfigID):\(config.taskThinkingLevel ?? "default")",
-            transport: send
+            capabilitySnapshot: capability, provider: config.provider, transport: send
         )
         let response = try await model.complete(
             messages: [
@@ -239,6 +242,7 @@ private struct StorySessionBoundModel: AgentModelClient {
     let memoryCapabilitySnapshot: AgentModelCapabilitySnapshot?
     let workerTransportConfiguration: AgentWorkerModelTransportConfiguration?
     var usesServerSideCompaction: Bool { model.usesServerSideCompaction }
+    var usesRuntimeCompaction: Bool { model.usesRuntimeCompaction }
 
     func validateWorkerTransportAuthorization() async throws {
         guard try await client.currentAuthenticationSessionID() == session else {
@@ -264,6 +268,12 @@ private struct StorySessionBoundModel: AgentModelClient {
 }
 
 private struct Config: Decodable {
+    func capabilityIfPublished() throws -> AgentModelCapabilitySnapshot? {
+        guard let revision = modelCapabilityRevision, let window = contextWindowTokens,
+              let reserve = outputReserveTokens, let estimator = protocolOverheadEstimatorID else { return nil }
+        return try AgentModelCapabilitySnapshot(revision: revision, contextWindowTokens: window,
+            outputReserveTokens: reserve, protocolOverheadEstimatorID: estimator, tokenizerID: tokenizerID)
+    }
     var enabled: Bool
     var model: String
     var provider: String?

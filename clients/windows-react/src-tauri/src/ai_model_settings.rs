@@ -75,6 +75,7 @@ struct AiModelDefaults {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AiModelProviderInput {
+    provider: String,
     owner_user_id: String,
     provider_id: Option<String>,
     name: String,
@@ -390,7 +391,7 @@ fn provider_request<'a>(
 ) -> GatewayModelProviderMutation<'a> {
     GatewayModelProviderMutation {
         name: &input.name,
-        provider: "gpt",
+        provider: &input.provider,
         prompt_vendor: &input.prompt_vendor,
         api_key: input
             .api_key
@@ -401,7 +402,11 @@ fn provider_request<'a>(
         enabled: input.enabled,
         supports_images: input.supports_images,
         supports_reasoning: input.supports_reasoning,
-        supports_responses: true,
+        supports_responses: chatos_service_runtime::model_transport::ModelTransport::resolve(
+            &input.provider,
+        )
+        .protocol
+            == chatos_service_runtime::model_transport::WireProtocol::Responses,
     }
 }
 
@@ -421,6 +426,7 @@ fn validate_provider_input(
             "新增供应商时不能指定 provider_id。".into()
         });
     }
+    input.provider = required_identifier("provider", input.provider)?;
     input.name = required_text("name", input.name)?;
     input.prompt_vendor = input.prompt_vendor.trim().to_ascii_lowercase();
     if !matches!(
@@ -663,6 +669,7 @@ mod tests {
     #[test]
     fn provider_validation_requires_secret_only_for_creation() {
         let mut input = AiModelProviderInput {
+            provider: "deepseek_chat".into(),
             owner_user_id: "owner-1".into(),
             provider_id: None,
             name: "OpenAI".into(),
@@ -677,6 +684,7 @@ mod tests {
         assert!(validate_provider_input(input, false).is_err());
 
         input = AiModelProviderInput {
+            provider: "deepseek_chat".into(),
             owner_user_id: "owner-1".into(),
             provider_id: Some("provider-1".into()),
             name: "OpenAI".into(),

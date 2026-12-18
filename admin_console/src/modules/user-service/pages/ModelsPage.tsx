@@ -246,6 +246,7 @@ export function ModelsPage() {
     form.resetFields();
     form.setFieldsValue({
       owner_user_id: selectedUserId,
+      provider: 'responses_compatible',
       prompt_vendor: 'gpt',
       enabled: true,
       supports_images: false,
@@ -260,6 +261,7 @@ export function ModelsPage() {
     form.setFieldsValue({
       owner_user_id: record.owner_user_id,
       name: record.name,
+      provider: record.provider,
       prompt_vendor: record.prompt_vendor || 'gpt',
       api_key: '',
       clear_api_key: false,

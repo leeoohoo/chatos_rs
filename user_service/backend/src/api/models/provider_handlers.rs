@@ -70,7 +70,11 @@ pub(in crate::api) async fn create_model_provider(
     if api_key.is_none() {
         return Err(bad_request("api_key is required"));
     }
-    let base_url = normalize_optional_string(input.base_url);
+    let (base_url, supports_responses) = super::normalization::connection_options(
+        &provider,
+        normalize_optional_string(input.base_url),
+        input.supports_responses,
+    )?;
     let now = now_rfc3339();
     let id = input.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let existing = state
@@ -94,7 +98,7 @@ pub(in crate::api) async fn create_model_provider(
         enabled: input.enabled.unwrap_or(true),
         supports_images: input.supports_images.unwrap_or(false),
         supports_reasoning: input.supports_reasoning.unwrap_or(false),
-        supports_responses: input.supports_responses.unwrap_or(false),
+        supports_responses,
         last_sync_status: existing
             .as_ref()
             .and_then(|item| item.last_sync_status.clone()),

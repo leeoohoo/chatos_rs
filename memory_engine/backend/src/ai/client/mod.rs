@@ -34,7 +34,6 @@ pub struct AiClient {
     model: String,
     temperature: f64,
     timeout_secs: u64,
-    supports_responses: bool,
     disable_thinking: bool,
     max_transient_retries: usize,
 }
@@ -68,7 +67,6 @@ impl AiClient {
             model: "test-model".to_string(),
             temperature: 0.0,
             timeout_secs: 5,
-            supports_responses: true,
             disable_thinking: false,
             max_transient_retries,
         }
@@ -165,7 +163,7 @@ impl AiClient {
             self.model.as_str(),
             self.temperature,
         );
-        let request_kind = request_kind(self.supports_responses);
+        let request_kind = request_kind(&self.budget.provider);
         info!(
             "[MEMORY-ENGINE-AI] request-start model={} base_url={} request_kind={} timeout_secs={} max_tokens={} input_chars={} title_present=true requested_temperature={} effective_temperature={} disable_thinking={}",
             self.model,

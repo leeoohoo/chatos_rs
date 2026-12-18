@@ -83,6 +83,7 @@ fn tool_outcome_maps_calls_and_uses_conservative_safety() {
 fn retry_is_scheduled_without_sleeping() {
     let outcome = reduce_ai_step_outcome(
         AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "busy".to_string(),
             retry_kind: "provider_busy".to_string(),
             next_model_attempt: 2,

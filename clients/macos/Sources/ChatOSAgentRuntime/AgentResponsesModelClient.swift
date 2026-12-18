@@ -9,7 +9,11 @@ import Foundation
 public actor AgentResponsesModelClient: AgentModelClient {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
     public typealias StreamTransport = @Sendable (URLRequest) async throws -> AgentHTTPStreamResponse
-    public nonisolated var usesServerSideCompaction: Bool { compactionThreshold != nil }
+    private nonisolated let rust: AgentRustModelPipe?
+    public nonisolated var usesServerSideCompaction: Bool {
+        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses")
+    }
+    public nonisolated var usesRuntimeCompaction: Bool { rust != nil && !usesServerSideCompaction }
     public nonisolated var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { capabilitySnapshot }
 
     private let endpoint: URL
@@ -33,6 +37,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         promptCacheKey: String? = nil,
         compactionThreshold: Int? = nil,
         capabilitySnapshot: AgentModelCapabilitySnapshot? = nil,
+        provider: String? = nil,
         transport: Transport? = nil,
         streamTransport: StreamTransport? = nil
     ) throws {
@@ -41,6 +46,13 @@ public actor AgentResponsesModelClient: AgentModelClient {
               !apiKey.isEmpty, !model.isEmpty,
               compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
             throw AgentRuntimeError.invalidResponse
+        }
+        if AgentRustModelPipe.enabled(provider), let provider {
+            guard let capabilitySnapshot else { throw AgentRuntimeError.modelConfigurationUnavailable }
+            self.rust = AgentRustModelPipe(provider: provider, baseURL: baseURL, apiKey: apiKey,
+                thinking: thinking, threshold: compactionThreshold, capability: capabilitySnapshot)
+        } else {
+            self.rust = nil
         }
         var endpoint = baseURL
         if endpoint.path.hasSuffix("/chat/completions") {
@@ -81,6 +93,10 @@ public actor AgentResponsesModelClient: AgentModelClient {
             stream: false
         )
         defer { prepared.bodyFile?.removeIfNeeded() }
+        if let rust {
+            let data = try await rust.send(prepared, timeout: timeout) { _ in }
+            return try Self.decodeResponse(data).message
+        }
         let (data, status) = try await httpTransport.send(
             prepared.request,
             bodyFile: prepared.bodyFile
@@ -100,6 +116,15 @@ public actor AgentResponsesModelClient: AgentModelClient {
             stream: true
         )
         defer { prepared.bodyFile?.removeIfNeeded() }
+        if let rust {
+            let data = try await rust.send(prepared, timeout: timeout, onEvent: onEvent)
+            let message = try Self.decodeResponse(data).message
+            for (index, call) in message.toolCalls.enumerated() {
+                await onEvent(.toolCallDelta(index: index, id: call.id, name: call.name, argumentsDelta: call.arguments))
+            }
+            await onEvent(.completed)
+            return message
+        }
         let response = try await httpTransport.openStream(
             prepared.request,
             bodyFile: prepared.bodyFile
@@ -144,7 +169,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
             "store": false,
             "prompt_cache_key": promptCacheKey,
         ]
-        if let compactionThreshold {
+        if let compactionThreshold, usesServerSideCompaction {
             payload["context_management"] = [[
                 "type": "compaction",
                 "compact_threshold": compactionThreshold,
@@ -203,6 +228,13 @@ public actor AgentResponsesModelClient: AgentModelClient {
                         throw AgentRuntimeError.invalidResponse
                     }
                     for item in output.reversed() {
+                        if item["type"] as? String == "chatos_compacted_input" {
+                            guard let effective = item["items"] as? [[String: Any]], !effective.isEmpty else {
+                                throw AgentRuntimeError.invalidResponse
+                            }
+                            items.append(contentsOf: effective.reversed())
+                            break history
+                        }
                         items.append(item)
                         if item["type"] as? String == "compaction" { break history }
                     }

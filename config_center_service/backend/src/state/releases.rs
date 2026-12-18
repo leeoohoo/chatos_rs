@@ -422,7 +422,8 @@ fn validate_mtls_url(
 
 fn validate_model_capability_config(values: &BTreeMap<String, Value>, errors: &mut Vec<String>) {
     use chatos_service_runtime::model_capability::{
-        parse_catalog, ACTIVE_MODEL_CAPABILITY_CONFIG_KEY, MODEL_CAPABILITIES_CONFIG_KEY,
+        parse_bindings, parse_catalog, ACTIVE_MODEL_CAPABILITY_CONFIG_KEY,
+        MODEL_CAPABILITIES_CONFIG_KEY, MODEL_CAPABILITY_BINDINGS_CONFIG_KEY,
     };
     let Some(raw) = values.get(MODEL_CAPABILITIES_CONFIG_KEY) else {
         return;
@@ -434,6 +435,18 @@ fn validate_model_capability_config(values: &BTreeMap<String, Value>, errors: &m
             return;
         }
     };
+    if let Some(raw) = values.get(MODEL_CAPABILITY_BINDINGS_CONFIG_KEY) {
+        match parse_bindings(&raw.to_string()) {
+            Err(error) => errors.push(error),
+            Ok(bindings) => {
+                for (key, rev) in bindings {
+                    if !catalog.contains_key(&rev) {
+                        errors.push(format!("{MODEL_CAPABILITY_BINDINGS_CONFIG_KEY}: {key} references unpublished revision {rev}"));
+                    }
+                }
+            }
+        }
+    }
     if let Some(active) = values
         .get(ACTIVE_MODEL_CAPABILITY_CONFIG_KEY)
         .and_then(Value::as_str)
@@ -638,6 +651,25 @@ mod model_capability_tests {
         errors.clear();
         validate_model_capability_config(&values, &mut errors);
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn publication_rejects_missing_bound_model_revision() {
+        use chatos_service_runtime::model_capability::{
+            MODEL_CAPABILITIES_CONFIG_KEY, MODEL_CAPABILITY_BINDINGS_CONFIG_KEY,
+        };
+        let values = BTreeMap::from([
+            (MODEL_CAPABILITIES_CONFIG_KEY.into(), json!({})),
+            (
+                MODEL_CAPABILITY_BINDINGS_CONFIG_KEY.into(),
+                json!({"kimi_chat/kimi-k3":"missing"}),
+            ),
+        ]);
+        let mut errors = Vec::new();
+        validate_model_capability_config(&values, &mut errors);
+        assert!(errors
+            .iter()
+            .any(|e| e.contains("unpublished revision missing")));
     }
 
     #[test]

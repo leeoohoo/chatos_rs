@@ -181,6 +181,7 @@ fn responses_payload_supports_prompt_cache_and_cwd() {
         on_transport_phase: None,
         stream: true,
         output_format: None,
+        json_object: false,
         responses_compaction_threshold: None,
     };
     let payload = build_responses_request_payload(
@@ -416,3 +417,5 @@ fn finalized_stream_callbacks_do_not_duplicate_streamed_thinking() {
 
     assert!(thinkings.lock().expect("lock poisoned").is_empty());
 }
+
+mod direct;

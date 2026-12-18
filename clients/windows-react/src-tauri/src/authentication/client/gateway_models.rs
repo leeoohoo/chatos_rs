@@ -84,7 +84,7 @@ pub(crate) struct GatewayModelProvider {
 #[derive(Debug, Serialize)]
 pub(crate) struct GatewayModelProviderMutation<'a> {
     pub name: &'a str,
-    pub provider: &'static str,
+    pub provider: &'a str,
     pub prompt_vendor: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<&'a str>,

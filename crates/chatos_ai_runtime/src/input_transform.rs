@@ -184,7 +184,11 @@ pub fn normalize_responses_request_input(input: &Value) -> Value {
                     // request boundary.
                     map.remove("_meta");
 
-                    if let Some(content) = item.get("content").filter(|content| content.is_array())
+                    // Reasoning is an opaque continuation item, not a message.
+                    // Keep reasoning_text parts intact when echoing DeepSeek output.
+                    if let Some(content) = item
+                        .get("content")
+                        .filter(|content| item["type"] != "reasoning" && content.is_array())
                     {
                         let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
                         map.insert(

@@ -19,6 +19,7 @@ pub(super) fn build_client_config(
         "User Service runtime model is required for Memory Engine AI execution".to_string()
     })?;
     let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|err| err.to_string())?;
@@ -43,7 +44,6 @@ pub(super) fn build_client_config(
         model,
         temperature,
         timeout_secs: config.ai_request_timeout_secs,
-        supports_responses: true,
         disable_thinking,
         max_transient_retries: profile.model_request_max_retries,
     })

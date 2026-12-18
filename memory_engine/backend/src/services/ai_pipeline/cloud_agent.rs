@@ -193,6 +193,7 @@ impl CloudSummaryPipelineState {
                     Err(error) if model_attempt <= ai.max_transient_retries() => {
                         return Ok((
                             AiSingleStepOutcome::Retry {
+                                retry_input_items: None,
                                 error,
                                 retry_kind: "memory_payload_validation".to_string(),
                                 next_model_attempt: model_attempt.saturating_add(1),
@@ -226,6 +227,7 @@ impl CloudSummaryPipelineState {
                 backoff_ms,
             }) if model_attempt <= ai.transient_retry_limit(message.as_str()) => Ok((
                 AiSingleStepOutcome::Retry {
+                    retry_input_items: None,
                     error: message,
                     retry_kind,
                     next_model_attempt: model_attempt.saturating_add(1),

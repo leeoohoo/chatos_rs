@@ -471,7 +471,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
             metadata["tool_result_count"] = .number(Double(exchange.resultCount))
         }
         if let output = entry.message.responseOutputJSON {
-            metadata["responses_output"] = try JSONDecoder().decode(JSONValue.self, from: output)
+            metadata["responses_output"] = try JSONDecoder().decode(JSONValue.self, from: AgentMessage.memoryResponseOutput(output))
         }
         if let usage = entry.message.usage {
             metadata["provider_usage"] = .object([

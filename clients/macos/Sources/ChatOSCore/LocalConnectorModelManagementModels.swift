@@ -47,6 +47,7 @@ public struct LocalConnectorModelProvider: Codable, Identifiable, Sendable, Equa
 }
 
 public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
+    public var provider: String?
     public var name: String
     public var promptVendor: String
     public var baseURL: String
@@ -61,6 +62,7 @@ public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
         promptVendor: String,
         baseURL: String,
         apiKey: String,
+        provider: String? = nil,
         clearAPIKey: Bool = false,
         enabled: Bool,
         supportsImages: Bool,
@@ -69,6 +71,7 @@ public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
         self.name = name
         self.promptVendor = promptVendor
         self.baseURL = baseURL
+        self.provider = provider
         self.apiKey = apiKey
         self.clearAPIKey = clearAPIKey
         self.enabled = enabled

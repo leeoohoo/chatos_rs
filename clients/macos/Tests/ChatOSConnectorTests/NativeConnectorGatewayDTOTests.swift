@@ -182,7 +182,20 @@ struct NativeConnectorGatewayDTOTests {
     }
 
     @Test
-    func providerMutationAlwaysUsesOpenAIResponsesProtocol() throws {
+    func chatProviderIsIndependentOfPromptTemplate() throws {
+        let draft = LocalConnectorModelProviderDraft(
+            name: "Chat", promptVendor: "gpt", baseURL: "https://example.test/v1",
+            apiKey: "test", provider: "kimi_chat", enabled: true,
+            supportsImages: false, supportsReasoning: true
+        )
+        let request = GatewayModelProviderMutationRequest(draft: draft, includeEmptyAPIKey: true)
+        #expect(request.provider == "kimi_chat")
+        #expect(request.promptVendor == "gpt")
+        #expect(!request.supportsResponses)
+    }
+
+    @Test
+    func legacyProviderMutationKeepsResponsesProtocol() throws {
         let draft = LocalConnectorModelProviderDraft(
             name: "Gateway",
             promptVendor: "deepseek",

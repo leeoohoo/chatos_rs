@@ -205,6 +205,7 @@ fn build_ai_request_options(
         on_transport_phase: options.callbacks.on_model_transport_phase.clone(),
         stream: provider_stream,
         output_format: request.output_format.clone(),
+        json_object: false,
         responses_compaction_threshold: request
             .supports_responses
             .then_some(request.responses_compaction_threshold)

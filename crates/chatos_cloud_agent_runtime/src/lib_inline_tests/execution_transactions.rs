@@ -66,6 +66,7 @@ async fn retry_keeps_exact_input_items_in_the_durable_event() {
     let store = inserted_ready_run().await;
     let executor = TestSingleStepExecutor {
         outcome: AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "timeout".to_string(),
             retry_kind: "network".to_string(),
             next_model_attempt: 2,
@@ -95,6 +96,7 @@ async fn tool_result_transport_retry_keeps_outputs_and_never_republishes_the_too
     let seen_triggers = Arc::new(Mutex::new(Vec::new()));
     let retry = TestSingleStepExecutor {
         outcome: AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "stream response body failed: unexpected eof".to_string(),
             retry_kind: "network".to_string(),
             next_model_attempt: 2,
@@ -282,6 +284,7 @@ async fn consecutive_retries_publish_distinct_events_and_can_finish_terminally()
     let seen_triggers = Arc::new(Mutex::new(Vec::new()));
     let first_retry = TestSingleStepExecutor {
         outcome: AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "connect failed".to_string(),
             retry_kind: "network".to_string(),
             next_model_attempt: 2,
@@ -302,6 +305,7 @@ async fn consecutive_retries_publish_distinct_events_and_can_finish_terminally()
 
     let second_retry = TestSingleStepExecutor {
         outcome: AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: "dns failed".to_string(),
             retry_kind: "network".to_string(),
             next_model_attempt: 3,

@@ -232,11 +232,11 @@ extension NativeLocalConnectorService {
         if let capability = ModelReasoningCapabilities.forModel(model) { return capability.levels }
         return switch provider.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased().replacingOccurrences(of: "-", with: "_") {
-        case "gpt", "openai":
+        case "gpt", "openai", "openai_responses":
             ["none", "minimal", "low", "medium", "high", "xhigh"]
-        case "deepseek":
+        case "deepseek", "deepseek_chat", "deepseek_responses":
             ["none", "low", "medium", "high", "max"]
-        case "kimi", "kimik2", "moonshot":
+        case "kimi", "kimik2", "moonshot", "kimi_chat":
             ["none", "auto", "low", "medium", "high", "xhigh"]
         default:
             ["none", "low", "medium", "high", "xhigh"]

@@ -272,7 +272,10 @@ where
         return stats;
     }
 
-    if buffer.contains("data:") {
+    if buffer
+        .lines()
+        .any(|line| line.trim_start().starts_with("data:"))
+    {
         if !buffer.ends_with("\n\n") {
             buffer.push_str("\n\n");
         }
@@ -437,6 +440,20 @@ mod tests {
         assert_eq!(stats.parsed_event_count, 1);
         assert_eq!(stats.malformed_event_count, 0);
         assert_eq!(events, vec![json!({"type":"delta","text":"hello"})]);
+    }
+
+    #[tokio::test]
+    async fn json_content_containing_data_urls_is_not_an_sse_frame() {
+        let value = json!({"content":"data:image/png;base64,YQ=="});
+        let mut events = Vec::new();
+        consume_sse_stream(
+            stream::iter([Ok::<Bytes, String>(Bytes::from(value.to_string()))]),
+            None,
+            |event| events.push(event),
+        )
+        .await
+        .unwrap();
+        assert_eq!(events, vec![value]);
     }
 
     #[tokio::test]

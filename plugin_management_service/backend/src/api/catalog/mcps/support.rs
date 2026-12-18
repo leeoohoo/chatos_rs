@@ -142,6 +142,7 @@ pub(super) async fn execute_provider_skill_optimization(
             .with_connect_timeout(Duration::from_secs(15))
             .with_read_timeout(Duration::from_secs(600)),
     )
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|err| ApiError::internal(format!("build streaming AI client failed: {err}")))?;
     let handler = AiRequestHandler::from_client(client);
@@ -354,6 +355,11 @@ pub(super) fn default_ai_base_url(provider: &str, configured: Option<&str>) -> S
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.trim_end_matches('/').to_string())
+        .or_else(|| {
+            chatos_service_runtime::model_transport::ModelTransport::preset(provider)?
+                .default_url
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| match provider.trim() {
             "deepseek" => "https://api.deepseek.com".to_string(),
             "kimi" => "https://api.moonshot.ai/v1".to_string(),

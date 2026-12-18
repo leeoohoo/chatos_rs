@@ -12,13 +12,13 @@ pub(super) async fn send_json_request(
     client: &reqwest::Client,
     url: &str,
     api_key: &str,
+    transport: chatos_service_runtime::model_transport::ModelTransport,
     payload_body: Vec<u8>,
     abort_token: Option<CancellationToken>,
     force_identity_encoding: bool,
 ) -> Result<reqwest::Response, String> {
-    let mut request = client
-        .post(url)
-        .bearer_auth(api_key)
+    let mut request = transport
+        .authenticate(client.post(url), api_key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(payload_body);
     if force_identity_encoding {

@@ -263,6 +263,16 @@ pub(super) fn durable_step_input(
     initial_text_field: &str,
 ) -> Result<(Vec<Value>, String), String> {
     let checkpoint = claim.run.checkpoint.as_object();
+    // The compacted input already includes this step's tool results. Replaying
+    // the previous continuation would duplicate the tool batch.
+    if claim.run.model_attempt > 1 {
+        if let Some(items) = checkpoint
+            .and_then(|v| v.get("retry_input_items"))
+            .and_then(Value::as_array)
+        {
+            return Ok((items.clone(), "compacted_model_retry".into()));
+        }
+    }
     let Some(response) = checkpoint.and_then(|value| value.get("response")) else {
         let (mut items, mut reason) = initial_step_input(
             &claim.run.input,

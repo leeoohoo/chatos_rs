@@ -277,7 +277,7 @@ public struct AgentRuntime: Sendable {
                     // history. Before pausing, ask Memory Engine for a smaller projection. Its
                     // compose path owns any required summary/compaction and preserves the exact
                     // live turn from the durable checkpoint.
-                    if inputTokens > softLimit, reusedActiveContext, let contextProvider {
+                    if inputTokens > softLimit, !model.usesRuntimeCompaction, reusedActiveContext, let contextProvider {
                         try await emit(
                             "memory_recomposing",
                             "当前运行上下文接近窗口预算，正在重新组合 Memory Engine 上下文"
@@ -297,7 +297,7 @@ public struct AgentRuntime: Sendable {
                             tools: modelTools
                         )
                     }
-                    if inputTokens > softLimit {
+                    if inputTokens > softLimit && !model.usesRuntimeCompaction {
                         guard model.usesServerSideCompaction, inputTokens <= hardLimit else {
                             throw AgentContextError.budgetExceeded
                         }

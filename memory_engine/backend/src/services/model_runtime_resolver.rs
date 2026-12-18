@@ -206,6 +206,9 @@ fn normalize_retries(value: i64) -> usize {
 }
 
 fn memory_engine_provider(provider: &str) -> String {
+    if chatos_service_runtime::model_transport::ModelTransport::preset(provider).is_some() {
+        return provider.to_owned();
+    }
     match provider.trim() {
         "deepseek" => "deepseek".to_string(),
         _ => "openai".to_string(),

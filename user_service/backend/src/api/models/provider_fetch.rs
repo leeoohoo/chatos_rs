@@ -4,6 +4,7 @@
 use chatos_service_runtime::http_body::{
     read_response_text_limited, DEFAULT_RESPONSE_BODY_LIMIT_BYTES,
 };
+use chatos_service_runtime::model_transport::{ModelTransport, WireProtocol};
 use chatos_service_runtime::{http_client_builder, is_public_ip, HttpClientTimeouts};
 use reqwest::{redirect::Policy, Method, Url};
 use serde_json::Value;
@@ -44,52 +45,72 @@ pub(super) async fn fetch_provider_model_names(
             );
             err.to_string()
         })?;
-    let mut request = client.request(Method::GET, endpoint);
-    let api_key = api_key.trim();
-    if !api_key.is_empty() {
-        request = request.bearer_auth(api_key);
+    let transport = ModelTransport::resolve(provider);
+    let mut model_names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut page = endpoint.clone();
+    loop {
+        let mut request = client.request(Method::GET, page);
+        let api_key = api_key.trim();
+        if !api_key.is_empty() {
+            request = transport.authenticate(request, api_key);
+        }
+        let response = request.send().await.map_err(|err| {
+            warn!(
+                provider = %provider,
+                base_url = %base_url,
+                elapsed_ms = started_at.elapsed().as_millis(),
+                error = %err,
+                "provider_models.fetch.request_failed"
+            );
+            err.to_string()
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            warn!(
+                provider = %provider,
+                base_url = %base_url,
+                status = status.as_u16(),
+                elapsed_ms = started_at.elapsed().as_millis(),
+                "provider_models.fetch.http_error"
+            );
+            return Err(format!(
+                "provider models request failed: {}",
+                status.as_u16()
+            ));
+        }
+        let body = read_response_text_limited(response, DEFAULT_RESPONSE_BODY_LIMIT_BYTES).await?;
+        let payload: Value = serde_json::from_str(body.as_str()).map_err(|err| {
+            warn!(
+                provider = %provider,
+                base_url = %base_url,
+                status = status.as_u16(),
+                elapsed_ms = started_at.elapsed().as_millis(),
+                error = %err,
+                "provider_models.fetch.parse_failed"
+            );
+            err.to_string()
+        })?;
+        let (names, next) = model_page(transport.protocol, &payload)?;
+        for name in names {
+            if !model_names.contains(&name) {
+                model_names.push(name);
+            }
+        }
+        let Some((param, cursor)) = next else {
+            break;
+        };
+        if seen.len() >= 100 || !seen.insert(cursor.clone()) {
+            return Err("invalid provider model pagination".into());
+        }
+        // Page cursors are data. Never follow a provider-supplied URL with credentials.
+        page = endpoint.clone();
+        page.query_pairs_mut().append_pair(param, &cursor);
     }
-    let response = request.send().await.map_err(|err| {
-        warn!(
-            provider = %provider,
-            base_url = %base_url,
-            elapsed_ms = started_at.elapsed().as_millis(),
-            error = %err,
-            "provider_models.fetch.request_failed"
-        );
-        err.to_string()
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        warn!(
-            provider = %provider,
-            base_url = %base_url,
-            status = status.as_u16(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "provider_models.fetch.http_error"
-        );
-        return Err(format!(
-            "provider models request failed: {}",
-            status.as_u16()
-        ));
-    }
-    let body = read_response_text_limited(response, DEFAULT_RESPONSE_BODY_LIMIT_BYTES).await?;
-    let payload: Value = serde_json::from_str(body.as_str()).map_err(|err| {
-        warn!(
-            provider = %provider,
-            base_url = %base_url,
-            status = status.as_u16(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            error = %err,
-            "provider_models.fetch.parse_failed"
-        );
-        err.to_string()
-    })?;
-    let model_names = extract_model_names(&payload);
+
     info!(
         provider = %provider,
         base_url = %base_url,
-        status = status.as_u16(),
         elapsed_ms = started_at.elapsed().as_millis(),
         model_count = model_names.len(),
         "provider_models.fetch.success"
@@ -97,7 +118,7 @@ pub(super) async fn fetch_provider_model_names(
     Ok(model_names)
 }
 
-fn provider_models_url(base_url: &str) -> Result<Url, String> {
+pub(super) fn provider_models_url(base_url: &str) -> Result<Url, String> {
     let url = Url::parse(format!("{}/models", base_url.trim_end_matches('/')).as_str())
         .map_err(|_| "provider base_url is invalid".to_string())?;
     if url.scheme() != "https"
@@ -142,6 +163,54 @@ async fn build_provider_client(
         .map_err(|err| format!("build provider HTTP client failed: {err}"))
 }
 
+type ModelPage = (Vec<String>, Option<(&'static str, String)>);
+fn model_page(protocol: WireProtocol, payload: &Value) -> Result<ModelPage, String> {
+    match protocol {
+        WireProtocol::GeminiGenerateContent => {
+            let models = payload["models"]
+                .as_array()
+                .ok_or("invalid Gemini model list")?;
+            let names = models
+                .iter()
+                .filter(|m| {
+                    m["supportedGenerationMethods"]
+                        .as_array()
+                        .is_some_and(|methods| methods.iter().any(|v| v == "generateContent"))
+                })
+                .map(|m| {
+                    m["name"]
+                        .as_str()
+                        .and_then(|v| v.strip_prefix("models/"))
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                        .ok_or("invalid Gemini model name")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let next = payload["nextPageToken"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| ("pageToken", s.to_owned()));
+            Ok((names, next))
+        }
+        WireProtocol::AnthropicMessages => {
+            if !payload["data"].is_array() {
+                return Err("invalid Claude model list".into());
+            }
+            let next = if payload["has_more"] == true {
+                let cursor = payload["last_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("missing Claude pagination cursor")?;
+                Some(("after_id", cursor.to_owned()))
+            } else {
+                None
+            };
+            Ok((extract_model_names(payload), next))
+        }
+        _ => Ok((extract_model_names(payload), None)),
+    }
+}
+
 fn extract_model_names(payload: &Value) -> Vec<String> {
     let items = payload
         .get("data")
@@ -168,6 +237,11 @@ fn extract_model_names(payload: &Value) -> Vec<String> {
 }
 
 fn default_base_url_for_provider(provider: &str) -> &'static str {
+    if let Some(url) = chatos_service_runtime::model_transport::ModelTransport::preset(provider)
+        .and_then(|p| p.default_url)
+    {
+        return url;
+    }
     match provider {
         "deepseek" => "https://api.deepseek.com",
         "kimi" => "https://api.moonshot.ai/v1",
@@ -180,6 +254,28 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_discovery_filters_embedding_models_and_uses_safe_page_tokens() {
+        let (names, next)=model_page(WireProtocol::GeminiGenerateContent,&json!({"models":[
+            {"name":"models/gemini-test","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/other","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"abc"})).unwrap();
+        assert_eq!(names, ["gemini-test"]);
+        assert_eq!(next, Some(("pageToken", "abc".into())));
+        let page = json!({"data":[{"id":"claude-test"}],"has_more":true,"last_id":"last"});
+        assert_eq!(
+            model_page(WireProtocol::AnthropicMessages, &page).unwrap(),
+            (
+                vec!["claude-test".into()],
+                Some(("after_id", "last".into()))
+            )
+        );
+        assert!(model_page(
+            WireProtocol::AnthropicMessages,
+            &json!({"data":[],"has_more":true})
+        )
+        .is_err());
+    }
 
     #[test]
     fn extracts_openai_style_model_names_without_duplicates() {

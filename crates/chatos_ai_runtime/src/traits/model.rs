@@ -60,9 +60,8 @@ pub struct ModelRuntimeConfig {
     pub include_prompt_cache_retention: bool,
     pub request_body_limit_bytes: Option<usize>,
     pub max_transient_retries: Option<usize>,
-    /// Optional provider-side Responses compaction threshold supplied by the
-    /// managed runtime policy. When omitted, Responses uses the input limit
-    /// derived from the published context window and output reserve.
+    /// Compaction trigger, independent of which side performs compaction.
+    /// Runtime-managed connections reserve additional space before the limit.
     pub responses_compaction_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<JsonSchemaOutputFormat>,

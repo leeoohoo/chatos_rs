@@ -58,9 +58,11 @@ pub(super) fn apply_model_provider_update(
     if let Some(supports_reasoning) = input.supports_reasoning {
         record.supports_reasoning = supports_reasoning;
     }
-    if let Some(supports_responses) = input.supports_responses {
-        record.supports_responses = supports_responses;
-    }
+    (record.base_url, record.supports_responses) = super::normalization::connection_options(
+        &record.provider,
+        record.base_url.take(),
+        input.supports_responses.or(Some(record.supports_responses)),
+    )?;
     Ok(())
 }
 

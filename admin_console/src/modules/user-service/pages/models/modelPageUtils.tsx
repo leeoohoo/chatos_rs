@@ -18,6 +18,7 @@ import type {
 export type ProviderFormValues = {
   owner_user_id?: string;
   name: string;
+  provider: string;
   prompt_vendor: AgentPromptVendor;
   api_key?: string;
   clear_api_key?: boolean;
@@ -26,6 +27,19 @@ export type ProviderFormValues = {
   supports_images: boolean;
   supports_reasoning: boolean;
 };
+
+export const CONNECTION_OPTIONS = [
+  { label: 'Responses compatible · ChatOS compaction', value: 'responses_compatible' },
+  { label: 'Chat Completions · ChatOS compaction', value: 'chat_compatible' },
+  { label: 'Claude Messages · ChatOS compaction', value: 'anthropic_messages' },
+  { label: 'Gemini GenerateContent · ChatOS compaction', value: 'gemini_generate_content' },
+  { label: 'DeepSeek Responses · ChatOS compaction', value: 'deepseek_responses' },
+  { label: 'DeepSeek Chat · ChatOS compaction', value: 'deepseek_chat' },
+  { label: 'Kimi Chat · ChatOS compaction', value: 'kimi_chat' },
+  { label: 'GLM Chat · ChatOS compaction', value: 'glm_chat' },
+  { label: 'OpenAI Responses · upstream compaction', value: 'openai_responses' },
+  { label: 'New API / legacy gateway · upstream compaction', value: 'gpt' },
+];
 
 export const PROMPT_VENDOR_OPTIONS = [
   { label: 'GLM', value: 'glm' },
@@ -85,14 +99,14 @@ export function buildUpdateProviderPayload(
 function normalizeProviderValues(values: ProviderFormValues) {
   return {
     name: values.name.trim(),
-    provider: 'gpt',
+    provider: values.provider,
     prompt_vendor: values.prompt_vendor,
     api_key: values.api_key?.trim() || undefined,
     base_url: values.base_url?.trim() || undefined,
     enabled: values.enabled,
     supports_images: values.supports_images,
     supports_reasoning: values.supports_reasoning,
-    supports_responses: true,
+    supports_responses: !['anthropic_messages', 'gemini_generate_content', 'chat_compatible', 'deepseek_chat', 'kimi_chat', 'glm_chat'].includes(values.provider),
   };
 }
 

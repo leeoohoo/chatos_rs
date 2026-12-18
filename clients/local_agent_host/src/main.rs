@@ -11,6 +11,7 @@ use std::{env, error::Error, future::Future, io, path::PathBuf, sync::Arc, time:
 use tokio::sync::watch;
 
 mod database_owner;
+mod model_stdio;
 
 // A process-lifetime owner, rather than a stack guard in the async main future.
 // Keep the lock while Tokio and SQLite background workers are shutting down;
@@ -49,6 +50,11 @@ struct MemoryOptions {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    // One-shot native Agent requests use inherited pipes and no database.
+    if env::args().skip(1).eq(["--model-request-stdio"]) {
+        model_stdio::serve().await;
+        return Ok(());
+    }
     let options = match parse_options(env::args().skip(1).collect()) {
         Ok(options) => options,
         Err(message) if message == "help" => {

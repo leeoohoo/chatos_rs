@@ -10,7 +10,7 @@ use crate::runtime::{AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleS
 use crate::traits::{ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput};
 
 #[path = "turn_budget.rs"]
-mod budget;
+pub(crate) mod budget;
 use budget::validate_complete_request_budget;
 
 pub struct ContextualTurnRunner {
@@ -160,7 +160,11 @@ impl ContextualTurnRunner {
             self.runtime.save_record(user_record).await?;
         }
         model_request.input = contextual_input;
-        validate_complete_request_budget(&model_request)?;
+        // Runtime compaction needs the final input including lifecycle items.
+        // Validate it after compaction and before the main inference instead.
+        if !budget::runtime_compaction(&model_request) {
+            validate_complete_request_budget(&model_request)?;
+        }
         let single_step = AiSingleStepRequest {
             model_request,
             runtime_options,
@@ -196,9 +200,7 @@ impl ContextualTurnRunner {
 }
 
 fn enable_openai_responses_protocol(request: &mut ModelRequest) {
-    // Agent turns use one stable provider-owned Responses history for their
-    // entire lifetime. Memory Engine is composed only at the turn boundary;
-    // in-turn context management belongs to OpenAI Responses compaction.
+    // Agent history always uses Responses items, including Chat adapters.
     request.supports_responses = true;
 }
 
@@ -409,7 +411,8 @@ fn is_responses_output_or_result_item(item: &Value) -> bool {
 }
 
 fn is_durable_history_item(item: &Value) -> bool {
-    is_responses_output_or_result_item(item)
+    item.pointer("/_meta/chatos_compaction") == Some(&Value::Bool(true))
+        || is_responses_output_or_result_item(item)
         || matches!(
             item.get("role").and_then(Value::as_str),
             Some("assistant" | "tool")

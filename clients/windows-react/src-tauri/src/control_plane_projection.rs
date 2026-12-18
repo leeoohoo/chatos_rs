@@ -170,6 +170,10 @@ fn provider_thinking_levels(provider: &str) -> Vec<String> {
 }
 
 fn normalized_provider(provider: &str) -> String {
+    if let Some(profile) = chatos_service_runtime::model_transport::ModelTransport::preset(provider)
+    {
+        return profile.vendor.to_owned();
+    }
     match provider
         .trim()
         .to_ascii_lowercase()
@@ -337,6 +341,7 @@ pub(super) fn model_revision(
     tokenizer_id: Option<&str>,
     supports_images: bool,
     supports_responses: bool,
+    compaction_threshold: Option<i64>,
 ) -> String {
     let fields = [
         id.to_owned(),
@@ -357,6 +362,9 @@ pub(super) fn model_revision(
         tokenizer_id.unwrap_or_default().to_owned(),
         supports_images.to_string(),
         supports_responses.to_string(),
+        compaction_threshold
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
     ];
     let mut digest = Sha256::new();
     digest.update(fields.join("\0").as_bytes());

@@ -36,6 +36,17 @@ pub(super) fn transition_for_outcome(
         _ => None,
     };
     let checkpoint = match &outcome {
+        LocalAgentStepOutcome::Retry {
+            retry_input_items: Some(items),
+            ..
+        } => {
+            let mut checkpoint = run.checkpoint.clone();
+            if !checkpoint.is_object() {
+                checkpoint = json!({});
+            }
+            checkpoint["retry_input_items"] = json!(items);
+            Some(checkpoint)
+        }
         LocalAgentStepOutcome::Continue { checkpoint }
         | LocalAgentStepOutcome::WaitForTool { checkpoint, .. }
         | LocalAgentStepOutcome::WaitForUser { checkpoint, .. } => Some(checkpoint.clone()),
@@ -108,6 +119,7 @@ pub(super) fn transition_for_outcome(
                 json!({"prompt": prompt}),
             ),
             LocalAgentStepOutcome::Retry {
+                retry_input_items: _,
                 resume_at_unix_ms,
                 next_model_attempt,
                 reason,
@@ -404,6 +416,7 @@ mod tests {
             "claim-1".into(),
             run.version,
             LocalAgentStepOutcome::Retry {
+                retry_input_items: None,
                 resume_at_unix_ms: 4_000,
                 next_model_attempt: 2,
                 reason: "provider busy".into(),

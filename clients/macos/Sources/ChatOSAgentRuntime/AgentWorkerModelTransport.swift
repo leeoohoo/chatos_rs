@@ -7,6 +7,8 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
     case responses(Responses)
 
     public struct Responses: Codable, Equatable, Sendable {
+        public let provider: String?
+        public let capability: AgentModelCapabilitySnapshot?
         public let baseURL: URL
         public let model: String
         public let apiKey: String
@@ -24,7 +26,9 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
             maximumOutputTokens: Int?,
             temperature: Double?,
             promptCacheKey: String,
-            compactionThreshold: Int? = nil
+            compactionThreshold: Int? = nil,
+            provider: String? = nil,
+            capability: AgentModelCapabilitySnapshot? = nil
         ) throws {
             guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""),
                   baseURL.host != nil,
@@ -36,6 +40,8 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
                   compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
                 throw AgentRuntimeError.invalidResponse
             }
+            self.provider = provider
+            self.capability = capability
             self.baseURL = baseURL
             self.model = model
             self.apiKey = apiKey
@@ -49,7 +55,9 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
 
     public var usesServerSideCompaction: Bool {
         switch self {
-        case .responses: return true
+        case let .responses(config):
+            return config.compactionThreshold != nil &&
+                (!AgentRustModelPipe.enabled(config.provider) || config.provider == "openai_responses")
         }
     }
 
@@ -64,7 +72,9 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
                 maximumOutputTokens: configuration.maximumOutputTokens,
                 temperature: configuration.temperature,
                 promptCacheKey: configuration.promptCacheKey,
-                compactionThreshold: configuration.compactionThreshold
+                compactionThreshold: configuration.compactionThreshold,
+                capabilitySnapshot: configuration.capability,
+                provider: configuration.provider
             )
         }
     }

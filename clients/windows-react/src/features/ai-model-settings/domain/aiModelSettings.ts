@@ -57,6 +57,7 @@ export type AiModelDefaults = z.infer<typeof aiModelDefaultsSchema>;
 export type AiModelSettingsSnapshot = z.infer<typeof aiModelSettingsSnapshotSchema>;
 
 export interface AiModelProviderDraft {
+  provider: string;
   providerId: string | null;
   name: string;
   promptVendor: "gpt" | "deepseek" | "kimi" | "glm";
@@ -135,9 +136,10 @@ export function validateConfigurationDraft(
 export function blankProviderDraft(): AiModelProviderDraft {
   return {
     providerId: null,
+    provider: "responses_compatible",
     name: "",
     promptVendor: "gpt",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl: "",
     apiKey: "",
     clearApiKey: false,
     enabled: true,
@@ -149,6 +151,7 @@ export function blankProviderDraft(): AiModelProviderDraft {
 export function providerDraft(provider: AiModelProvider): AiModelProviderDraft {
   return {
     providerId: provider.id,
+    provider: provider.provider,
     name: provider.name,
     promptVendor: normalizePromptVendor(provider.promptVendor),
     baseUrl: provider.baseUrl,

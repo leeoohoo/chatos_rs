@@ -73,10 +73,17 @@ pub fn normalize_agent_prompt_vendor(
         return AgentPromptVendor::from_str(explicit).ok();
     }
     match model_provider.trim().to_ascii_lowercase().as_str() {
-        "glm" | "zhipu" | "zai" | "chatglm" => Some(AgentPromptVendor::Glm),
-        "deepseek" => Some(AgentPromptVendor::Deepseek),
-        "gpt" | "openai" => Some(AgentPromptVendor::Gpt),
-        "kimi" | "kimik2" | "moonshot" => Some(AgentPromptVendor::Kimi),
+        "glm" | "glm_chat" | "zhipu" | "zai" | "chatglm" => Some(AgentPromptVendor::Glm),
+        "deepseek" | "deepseek_chat" | "deepseek_responses" => Some(AgentPromptVendor::Deepseek),
+        "gpt"
+        | "openai"
+        | "anthropic_messages"
+        | "gemini_generate_content"
+        | "openai_responses"
+        | "chat_compatible"
+        | "openai_compatible"
+        | "responses_compatible" => Some(AgentPromptVendor::Gpt),
+        "kimi" | "kimi_chat" | "kimik2" | "moonshot" => Some(AgentPromptVendor::Kimi),
         _ => None,
     }
 }

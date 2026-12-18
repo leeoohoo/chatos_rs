@@ -123,6 +123,7 @@ async fn retry_preserves_the_next_model_attempt_across_claims() {
                 claim_token: claim.claim_token,
                 expected_version: claim.run.version,
                 outcome: LocalAgentStepOutcome::Retry {
+                    retry_input_items: None,
                     resume_at_unix_ms: 11_000,
                     next_model_attempt: 2,
                     reason: "provider busy".to_string(),
@@ -258,6 +259,7 @@ async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_avail
         7,
         next,
         LocalAgentStepOutcome::Retry {
+            retry_input_items: None,
             resume_at_unix_ms: resume_at,
             next_model_attempt: 2,
             reason: "provider busy".into(),

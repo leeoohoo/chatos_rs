@@ -154,6 +154,7 @@ private struct WorkerDirectModel: AgentModelClient {
     let capabilitySnapshot: AgentModelCapabilitySnapshot?
 
     var usesServerSideCompaction: Bool { model.usesServerSideCompaction }
+    var usesRuntimeCompaction: Bool { model.usesRuntimeCompaction }
     var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { capabilitySnapshot }
 
     func complete(

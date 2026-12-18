@@ -141,3 +141,47 @@ fn completed_event_preserves_reported_usage_and_missing_usage_stays_unknown() {
         })
     );
 }
+
+#[tokio::test]
+async fn memory_uses_the_configured_chat_endpoint_without_agent_compaction() {
+    use axum::{routing::post, Json, Router};
+    async fn chat(Json(body): Json<Value>) -> Json<Value> {
+        assert_eq!(body["response_format"]["type"], "json_object");
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("required"));
+        assert!(body.get("context_management").is_none());
+        assert!(body.get("tools").is_none());
+        Json(
+            json!({"choices":[{"message":{"content":"{\"answer\":true}"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":8,"completion_tokens":2}}),
+        )
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = AiClient::for_test(format!("http://{}", listener.local_addr().unwrap()), 0);
+    client.budget.provider = "deepseek_chat".into();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route("/chat/completions", post(chat)),
+        )
+        .await
+        .unwrap()
+    });
+    let format = json!({"type":"json_schema","name":"memory","strict":true,"schema":{"type":"object","required":["answer"]}});
+    let output = send_text_request(
+        &client,
+        "test",
+        "user",
+        "input",
+        Some(512),
+        0.3,
+        Some(&format),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.text, "{\"answer\":true}");
+    assert_eq!(output.usage.unwrap().input_tokens, 8);
+    server.abort();
+}

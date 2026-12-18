@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const MODEL_CAPABILITIES_CONFIG_KEY: &str = "shared.ai.model_capabilities";
+pub const MODEL_CAPABILITY_BINDINGS_CONFIG_KEY: &str = "shared.ai.model_capability_bindings";
 pub const ACTIVE_MODEL_CAPABILITY_CONFIG_KEY: &str = "shared.ai.active_model_capability_revision";
 
 /// An explicitly published request budget. There is no product or model-name fallback.
@@ -52,6 +53,56 @@ pub fn catalog_from_env() -> Result<HashMap<String, PublishedModelCapability>, S
     parse_catalog(&raw)
 }
 
+/// Select a frozen budget per model. Configuration IDs override the
+/// provider/model binding. Unbound models keep the published common budget.
+pub fn for_model_from_env(
+    id: &str,
+    provider: &str,
+    model: &str,
+) -> Result<Option<(String, PublishedModelCapability)>, String> {
+    let Ok(raw) = std::env::var("CHATOS_MODEL_CAPABILITY_BINDINGS_JSON") else {
+        return active_from_env();
+    };
+    let bindings = parse_bindings(&raw)?;
+    let Some(revision) = bound_revision(&bindings, id, provider, model) else {
+        return active_from_env();
+    };
+    let capability = catalog_from_env()?.remove(revision).ok_or_else(|| {
+        format!("model capability revision {revision} is not published in Configuration Center")
+    })?;
+    Ok(Some((revision.to_owned(), capability)))
+}
+
+fn bound_revision<'a>(
+    bindings: &'a HashMap<String, String>,
+    id: &str,
+    provider: &str,
+    model: &str,
+) -> Option<&'a str> {
+    bindings
+        .get(&format!("id:{id}"))
+        .or_else(|| bindings.get(&format!("{provider}/{model}")))
+        .map(String::as_str)
+}
+
+pub fn parse_bindings(raw: &str) -> Result<HashMap<String, String>, String> {
+    let bindings: HashMap<String, String> = serde_json::from_str(raw)
+        .map_err(|err| format!("invalid {MODEL_CAPABILITY_BINDINGS_CONFIG_KEY}: {err}"))?;
+    for (key, revision) in &bindings {
+        if revision.trim().is_empty()
+            || !(key
+                .strip_prefix("id:")
+                .is_some_and(|v| !v.trim().is_empty())
+                || key
+                    .split_once('/')
+                    .is_some_and(|(k, m)| !k.trim().is_empty() && !m.trim().is_empty()))
+        {
+            return Err(format!("invalid model capability binding {key}, expected id:<config> or <provider>/<model> and a revision"));
+        }
+    }
+    Ok(bindings)
+}
+
 pub fn active_from_env() -> Result<Option<(String, PublishedModelCapability)>, String> {
     let Ok(revision) = std::env::var("CHATOS_ACTIVE_MODEL_CAPABILITY_REVISION") else {
         return Ok(None);
@@ -71,6 +122,25 @@ pub fn active_from_env() -> Result<Option<(String, PublishedModelCapability)>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_bindings_isolate_accounts_and_provider_budgets() {
+        let bindings =
+            parse_bindings(r#"{"id:m1":"small","deepseek_chat/example":"large"}"#).unwrap();
+        assert_eq!(
+            bound_revision(&bindings, "m1", "deepseek_chat", "example"),
+            Some("small")
+        );
+        assert_eq!(
+            bound_revision(&bindings, "m2", "deepseek_chat", "example"),
+            Some("large")
+        );
+        assert_eq!(
+            bound_revision(&bindings, "m2", "kimi_chat", "example"),
+            None
+        );
+        assert!(parse_bindings(r#"{"bad":"x"}"#).is_err());
+    }
+
     #[test]
     fn catalog_requires_explicit_budgets_without_catalog_rules_or_documentation() {
         assert!(parse_catalog("{}").unwrap().is_empty());

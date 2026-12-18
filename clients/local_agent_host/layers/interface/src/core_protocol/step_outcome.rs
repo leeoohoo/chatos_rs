@@ -19,6 +19,8 @@ pub enum LocalAgentStepOutcome {
         checkpoint: Value,
     },
     Retry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_input_items: Option<Vec<Value>>,
         resume_at_unix_ms: i64,
         next_model_attempt: u32,
         reason: String,
@@ -77,6 +79,7 @@ impl LocalAgentStepOutcome {
                 Ok(())
             }
             Self::Retry {
+                retry_input_items: _,
                 resume_at_unix_ms,
                 next_model_attempt,
                 reason,

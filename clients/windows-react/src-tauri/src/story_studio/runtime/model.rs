@@ -7,7 +7,7 @@ impl StoryPlanningRuntime<'_> {
         lease: &StoryPlanningExecutionLease,
         model: &ResolvedStoryModel,
         runtime: &AiRuntime,
-        active_model_input: &[Value],
+        active_model_input: &mut Vec<Value>,
     ) -> Result<(), String> {
         let mut attempt = 1usize;
         loop {
@@ -25,7 +25,7 @@ impl StoryPlanningRuntime<'_> {
                 ),
             )
             .await?;
-            let input = Value::Array(active_model_input.to_vec());
+            let input = Value::Array(active_model_input.clone());
             let request_body_limit = usize::try_from(
                 model
                     .capability
@@ -35,16 +35,19 @@ impl StoryPlanningRuntime<'_> {
             .unwrap_or(usize::MAX / 4)
             .saturating_mul(4)
             .saturating_add(2 * 1_024 * 1_024);
-            if serde_json::to_vec(&input)
-                .map_err(|_| "剧情规划模型历史无效。".to_owned())?
-                .len()
-                > request_body_limit
+            let transport =
+                chatos_service_runtime::model_transport::ModelTransport::resolve(&model.provider);
+            if transport.compaction == chatos_service_runtime::model_transport::Compaction::Upstream
+                && serde_json::to_vec(&input)
+                    .map_err(|_| "剧情规划模型历史无效。".to_owned())?
+                    .len()
+                    > request_body_limit
             {
                 return Err(
                     "剧情规划上下文超过安全窗口，需要从已保存的业务检查点启动新运行。".into(),
                 );
             }
-            let request = ModelRequest::openai_compatible(
+            let mut request = ModelRequest::openai_compatible(
                 model.base_url.clone(),
                 model.api_key.clone(),
                 model.model.clone(),
@@ -62,7 +65,12 @@ impl StoryPlanningRuntime<'_> {
             .with_tools(
                 tools::definitions(run.stage)
                     .iter()
-                    .map(|value| value.provider_value())
+                    .map(|value| {
+                        chatos_ai_runtime::request::locally_validated_tool(
+                            &model.provider,
+                            value.provider_value(),
+                        )
+                    })
                     .collect(),
             )
             .with_temperature(model.temperature)
@@ -70,6 +78,17 @@ impl StoryPlanningRuntime<'_> {
             .with_thinking_level(model.thinking_level.clone())
             .with_request_body_limit_bytes(Some(request_body_limit))
             .with_max_transient_retries(Some(run.policy.maximum_request_retries as usize));
+            request.model_capability_revision = model.capability.revision.clone();
+            request.context_window_tokens = model.capability.context_window_tokens as usize;
+            request.output_reserve_tokens = model.capability.output_reserve_tokens as usize;
+            request.protocol_overhead_estimator_id =
+                model.capability.protocol_overhead_estimator_id.clone();
+            request.tokenizer_id = model.capability.tokenizer_id.clone();
+            request.responses_compaction_threshold =
+                Some(request.context_window_tokens - request.output_reserve_tokens);
+            request.max_output_tokens = request
+                .max_output_tokens
+                .or(Some(request.output_reserve_tokens as i64));
             let options = AiRuntimeOptions::for_conversation(run.checkpoint.scope.clone())
                 .with_conversation_turn_id(run.id().to_owned())
                 .with_abort_token(Some(lease.cancellation.clone()));
@@ -89,6 +108,18 @@ impl StoryPlanningRuntime<'_> {
                 })
                 .await?;
             self.require_active(lease).await?;
+            match &outcome {
+                AiSingleStepOutcome::Retry {
+                    retry_input_items: Some(items),
+                    ..
+                } => *active_model_input = items.clone(),
+                AiSingleStepOutcome::ToolCommand { response, .. }
+                | AiSingleStepOutcome::Continue { response, .. }
+                | AiSingleStepOutcome::Final(response) => {
+                    *active_model_input = response.request_input_items.clone()
+                }
+                _ => {}
+            }
             match outcome {
                 AiSingleStepOutcome::ToolCommand {
                     response,

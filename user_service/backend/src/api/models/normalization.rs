@@ -3,6 +3,7 @@
 
 use axum::Json;
 use chatos_plugin_management_sdk::{normalize_agent_prompt_vendor, AgentPromptVendor};
+use chatos_service_runtime::model_transport::{ModelTransport, WireProtocol};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
 
@@ -132,36 +133,57 @@ pub(super) fn normalize_provider_input(
         .trim()
         .to_ascii_lowercase()
         .replace('-', "_");
+    if ModelTransport::preset(&provider).is_some() {
+        return Ok(provider);
+    }
     match provider.as_str() {
         "openai" | "gpt" => Ok("gpt".to_string()),
         "deepseek" => Ok("deepseek".to_string()),
         "kimi" | "kimik2" | "moonshot" => Ok("kimi".to_string()),
         "glm" | "zhipu" | "zhipuai" | "zai" | "chatglm" => Ok("glm".to_string()),
-        _ => Err(bad_request(
-            "provider only supports gpt / deepseek / kimi / glm",
-        )),
+        _ => Err(bad_request("unsupported model provider connection preset")),
     }
 }
 
+pub(super) fn connection_options(
+    provider: &str,
+    base_url: Option<String>,
+    configured: Option<bool>,
+) -> Result<(Option<String>, bool), (axum::http::StatusCode, Json<serde_json::Value>)> {
+    let Some(profile) = ModelTransport::preset(provider) else {
+        return Ok((base_url, configured.unwrap_or(false)));
+    };
+    let url = base_url
+        .or_else(|| profile.default_url.map(str::to_owned))
+        .ok_or_else(|| bad_request("base_url is required for a compatible connection"))?;
+    let url = url.trim_end_matches('/');
+    super::provider_fetch::provider_models_url(url).map_err(bad_request)?;
+    Ok((
+        Some(url.to_owned()),
+        profile.protocol == WireProtocol::Responses,
+    ))
+}
+
 pub(in crate::api) fn is_supported_provider(provider: &str) -> bool {
-    matches!(
-        provider
-            .trim()
-            .to_ascii_lowercase()
-            .replace('-', "_")
-            .as_str(),
-        "openai"
-            | "gpt"
-            | "deepseek"
-            | "kimi"
-            | "kimik2"
-            | "moonshot"
-            | "glm"
-            | "zhipu"
-            | "zhipuai"
-            | "zai"
-            | "chatglm"
-    )
+    ModelTransport::preset(provider).is_some()
+        || matches!(
+            provider
+                .trim()
+                .to_ascii_lowercase()
+                .replace('-', "_")
+                .as_str(),
+            "openai"
+                | "gpt"
+                | "deepseek"
+                | "kimi"
+                | "kimik2"
+                | "moonshot"
+                | "glm"
+                | "zhipu"
+                | "zhipuai"
+                | "zai"
+                | "chatglm"
+        )
 }
 
 pub(super) fn normalize_prompt_vendor_input(
@@ -180,6 +202,9 @@ pub(super) fn normalize_thinking_level_input(
     provider: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    let provider = ModelTransport::preset(provider)
+        .map(|profile| profile.vendor)
+        .unwrap_or(provider);
     let provider = match provider
         .trim()
         .to_ascii_lowercase()
@@ -302,8 +327,37 @@ mod tests {
     }
 
     #[test]
+    fn profile_controls_the_wire_format_separately_from_the_prompt() {
+        for name in [
+            "anthropic_messages",
+            "gemini_generate_content",
+            "chat_compatible",
+            "glm_chat",
+            "kimi_chat",
+            "deepseek_chat",
+            "deepseek_responses",
+            "responses_compatible",
+            "openai_responses",
+        ] {
+            let key = normalize_provider_input(Some(name.into())).unwrap();
+            assert!(is_supported_provider(&key));
+            let (_, responses) =
+                connection_options(&key, Some("https://example.test/v1".into()), None).unwrap();
+            assert_eq!(responses, name.contains("responses"));
+            assert!(normalize_prompt_vendor_input(None, &key).unwrap().is_some());
+        }
+        assert!(connection_options("chat_compatible", None, None).is_err());
+        assert!(connection_options(
+            "responses_compatible",
+            Some("https://server/v1?key=bad".into()),
+            None
+        )
+        .is_err());
+    }
+
+    #[test]
     fn rejects_removed_provider_values() {
-        assert!(normalize_provider_input(Some("openai_compatible".to_string())).is_err());
+        assert!(normalize_provider_input(Some("invalid_protocol".to_string())).is_err());
         assert!(normalize_provider_input(Some("minimax".to_string())).is_err());
     }
 

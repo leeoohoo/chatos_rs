@@ -347,7 +347,7 @@ impl StoryPlanningRuntime<'_> {
                     &model,
                     &runtime,
                     active_model_input
-                        .as_ref()
+                        .as_mut()
                         .ok_or_else(|| "剧情规划历史上下文无效。".to_owned())?,
                 )
                 .await

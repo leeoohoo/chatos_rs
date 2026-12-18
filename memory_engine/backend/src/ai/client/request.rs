@@ -70,7 +70,73 @@ async fn request_responses(
     {
         return Err("requested output exceeds the model's frozen output reserve".into());
     }
+    if chatos_service_runtime::model_transport::ModelTransport::preset(&client.budget.provider)
+        .is_some()
+    {
+        return send_direct(client, api_key, &body).await;
+    }
     send_stream_request(client, api_key, endpoint.as_str(), &body).await
+}
+
+// Memory already splits requests and validates the returned payload against
+// its own schema. Never run interactive history compaction for this workload.
+async fn send_direct(
+    client: &AiClient,
+    api_key: &str,
+    body: &Value,
+) -> Result<GeneratedMemoryPayload, String> {
+    use chatos_ai_runtime::{AiRequestHandler, AiRequestOptions};
+    let mut instructions = body["instructions"].as_str().unwrap_or("").to_owned();
+    let mut options = AiRequestOptions::default();
+    if let Some(format) = body.pointer("/text/format") {
+        if chatos_service_runtime::model_transport::ModelTransport::resolve(&client.budget.provider)
+            .memory_json_object()
+        {
+            options.json_object = true;
+            instructions.push_str("\nReturn a JSON object matching this schema:\n");
+            instructions.push_str(&format["schema"].to_string());
+        } else {
+            options.output_format = Some(
+                serde_json::from_value(format.clone())
+                    .map_err(|err| format!("invalid Memory JSON schema: {err}"))?,
+            );
+        }
+    }
+    let handler = AiRequestHandler::from_client(client.http.clone());
+    let response = time::timeout(
+        Duration::from_secs(client.timeout_secs),
+        handler.handle_request_with_options(
+            &client.base_url,
+            api_key,
+            body["input"].clone(),
+            client.model.clone(),
+            Some(instructions),
+            None,
+            body["temperature"].as_f64(),
+            body["max_output_tokens"].as_i64(),
+            Some(client.budget.provider.clone()),
+            None,
+            options,
+        ),
+    )
+    .await
+    .map_err(|_| format!("ai request timed out after {}s", client.timeout_secs))??;
+    if response.response_status.as_deref() != Some("completed")
+        || response.provider_error.is_some()
+        || response.tool_calls.is_some()
+    {
+        return Err(format!(
+            "Memory model failed to complete: {:?}",
+            response.finish_reason
+        ));
+    }
+    Ok(GeneratedMemoryPayload {
+        text: response.content,
+        usage: response
+            .usage
+            .as_ref()
+            .map(chatos_ai_runtime::extract_usage_snapshot),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

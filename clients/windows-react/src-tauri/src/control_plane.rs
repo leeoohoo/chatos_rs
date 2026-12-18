@@ -460,6 +460,7 @@ fn resolved_snapshot(
         tokenizer_id.as_deref(),
         model.supports_images,
         model.supports_responses,
+        model.responses_compaction_threshold,
     );
     Ok((
         LocalModelConfigSnapshot {

@@ -294,7 +294,11 @@ fn apply_published_capability(model: &mut UserModelConfigRecord) -> Result<(), S
         return Ok(());
     }
     if let Some((revision, capability)) =
-        chatos_service_runtime::model_capability::active_from_env()?
+        chatos_service_runtime::model_capability::for_model_from_env(
+            &model.id,
+            &model.provider,
+            &model.model,
+        )?
     {
         let compaction_threshold = capability.input_limit()?;
         model.model_capability_revision = Some(revision);

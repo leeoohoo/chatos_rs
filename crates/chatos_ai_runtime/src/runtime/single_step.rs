@@ -64,6 +64,9 @@ pub enum AiSingleStepOutcome {
         reason: String,
     },
     Retry {
+        /// Compacted input only. Persist with the same run and step, never in diagnostics.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_input_items: Option<Vec<Value>>,
         error: String,
         retry_kind: String,
         next_model_attempt: usize,
@@ -108,8 +111,20 @@ where
         prepare_iteration_request(&model_request, &runtime_options, iteration, reason.as_str())
             .await?;
     iteration_request.previous_response_id = None;
-    let request_input_items = crate::turn::input_value_to_items(iteration_request.input.clone());
     before_dispatch().await?;
+    let compaction_usage = match super::compaction::prepare(
+        &runtime.request_handler,
+        &mut iteration_request,
+        &runtime_options,
+    )
+    .await
+    {
+        _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+        Ok(usage) => usage,
+        Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+    };
+    // Checkpoint the effective history, never the discarded prefix.
+    let request_input_items = crate::turn::input_value_to_items(iteration_request.input.clone());
     let response = dispatch_model_request(
         &runtime.request_handler,
         &iteration_request,
@@ -126,8 +141,32 @@ where
     )
     .await;
     let response = match response {
-        Ok(response) => response,
-        Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+        Ok(mut response) => {
+            if let Some(usage) = compaction_usage {
+                super::compaction::include_usage(&mut response, usage);
+            }
+            response
+        }
+        Err(error) => {
+            let mut outcome = retry_or_fail(error, &iteration_request, model_attempt);
+            if let (
+                AiSingleStepOutcome::Retry {
+                    retry_input_items, ..
+                },
+                Some(usage),
+            ) = (&mut outcome, compaction_usage)
+            {
+                let mut input = request_input_items;
+                if let Some(summary) = input
+                    .iter_mut()
+                    .find(|v| v.pointer("/_meta/chatos_compaction") == Some(&Value::Bool(true)))
+                {
+                    summary["_meta"]["pending_usage"] = usage;
+                    *retry_input_items = Some(input);
+                }
+            }
+            return Ok(outcome);
+        }
     };
     if runtime_options.is_aborted() {
         return Ok(AiSingleStepOutcome::Cancelled);
@@ -266,6 +305,11 @@ fn retry_or_fail(
     request: &ModelRequest,
     model_attempt: usize,
 ) -> AiSingleStepOutcome {
+    if error.starts_with("Chat output interrupted after streaming began:")
+        || error.starts_with("Native output interrupted after streaming began:")
+    {
+        return AiSingleStepOutcome::Failed { error };
+    }
     let completed_retries = model_attempt.saturating_sub(1);
     let max_retries = request
         .max_transient_retries
@@ -276,6 +320,7 @@ fn retry_or_fail(
             next_retry_count,
             backoff_ms,
         }) => AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: error.clone(),
             retry_kind: retry_kind.to_string(),
             next_model_attempt: next_retry_count.saturating_add(1),
