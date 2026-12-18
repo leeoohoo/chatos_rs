@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use chatos_queue_observability::RabbitMqQueueRuntimeStats;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -54,6 +53,13 @@ pub struct MemoryEngineWorkerRuntimeStats {
     pub max_tick_duration_ms: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MemoryEngineComposeBaselineStats {
+    pub requests_total: u64,
+    pub estimated_tokens_total: u64,
+    pub estimated_tokens_max: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MemoryEnginePressureStats {
     pub level: &'static str,
@@ -70,8 +76,9 @@ pub struct MemoryEngineSystemStatsResponse {
     pub roles: MemoryEngineRoleStats,
     pub worker_config: MemoryEngineWorkerConfigStats,
     pub worker_runtime: MemoryEngineWorkerRuntimeStats,
+    pub compose_baseline: MemoryEngineComposeBaselineStats,
     pub pressure: MemoryEnginePressureStats,
-    pub rabbitmq_queues: RabbitMqQueueRuntimeStats,
+    pub dispatch_backend: &'static str,
     pub backlog: MemoryEngineBacklogStats,
     pub job_runs_last_24h: serde_json::Value,
 }

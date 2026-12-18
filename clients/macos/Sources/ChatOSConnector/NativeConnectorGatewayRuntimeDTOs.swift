@@ -2,11 +2,21 @@ import Foundation
 
 struct GatewayManagedRuntimeConfigDTO: Decodable, Sendable {
     var nativeAgentRuntimeSettings: GatewayNativeAgentRuntimeSettingsDTO?
+    var localTaskExecutionSettings: GatewayLocalTaskExecutionSettingsDTO?
     var remoteControlTrust: GatewayRemoteControlTrustDTO
 
     enum CodingKeys: String, CodingKey {
         case nativeAgentRuntimeSettings = "native_agent_runtime_settings"
+        case localTaskExecutionSettings = "local_task_execution_settings"
         case remoteControlTrust = "remote_control_trust"
+    }
+}
+
+struct GatewayLocalTaskExecutionSettingsDTO: Decodable, Sendable {
+    var maxIterations: Int
+
+    enum CodingKeys: String, CodingKey {
+        case maxIterations = "max_iterations"
     }
 }
 
@@ -16,8 +26,6 @@ struct GatewayNativeAgentRuntimeSettingsDTO: Decodable, Sendable {
     var requestTimeoutSeconds: Int
     var runTimeoutSeconds: Int
     var maximumNoProgressRounds: Int
-    var contextWindowTokens: Int
-    var outputReserveTokens: Int
 
     enum CodingKeys: String, CodingKey {
         case maximumModelCalls = "maximum_model_calls"
@@ -25,8 +33,6 @@ struct GatewayNativeAgentRuntimeSettingsDTO: Decodable, Sendable {
         case requestTimeoutSeconds = "request_timeout_seconds"
         case runTimeoutSeconds = "run_timeout_seconds"
         case maximumNoProgressRounds = "maximum_no_progress_rounds"
-        case contextWindowTokens = "context_window_tokens"
-        case outputReserveTokens = "output_reserve_tokens"
     }
 }
 

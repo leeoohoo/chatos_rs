@@ -6,19 +6,17 @@ name = "chatos_ai_runtime"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-default = []
-local-agent-loop = []
-
 [dependencies]
 async-trait = "0.1"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 chatos_service_runtime = { path = "../chatos_service_runtime" }
 futures = "0.3"
+hex = "0.4"
 reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tokio-util = "0.7"
 tracing = "0.1"
@@ -28,4 +26,4 @@ memory_engine_sdk = { path = "../memory_engine_sdk" }
 
 [dev-dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "test-util"] }

@@ -44,8 +44,7 @@ pub struct AiResponse {
     ///
     /// Cloud event-driven callers persist these items verbatim and append
     /// tool outputs before the next request, as required by the official
-    /// stateless Responses function-calling protocol. Chat Completions leaves
-    /// this empty.
+    /// stateless Responses function-calling protocol.
     #[serde(default)]
     pub response_output_items: Vec<Value>,
 }
@@ -56,14 +55,9 @@ pub struct StreamCallbacks {
     pub on_thinking: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AiTransport {
-    Responses,
-    ChatCompletions,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AiRequestOptions {
+    pub callbacks: StreamCallbacks,
     pub prompt_cache_key: Option<String>,
     pub previous_response_id: Option<String>,
     pub request_cwd: Option<String>,
@@ -76,14 +70,21 @@ pub struct AiRequestOptions {
     /// streaming for OpenAI-compatible gateways that truncate SSE bodies.
     pub stream: bool,
     pub output_format: Option<JsonSchemaOutputFormat>,
+    /// For callers (e.g. Memory) that validate their own JSON contract.
+    /// Never infer this weaker mode from a rejected strict schema.
+    pub json_object: bool,
+    pub on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
+    /// Bounded transport milestones containing timings and correlation IDs.
+    pub on_transport_phase: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     /// Enables Responses server-side compaction at this rendered-token
-    /// threshold. This is only sent to the official OpenAI API.
+    /// threshold, only for profiles explicitly supporting upstream compaction.
     pub responses_compaction_threshold: Option<usize>,
 }
 
 impl Default for AiRequestOptions {
     fn default() -> Self {
         Self {
+            callbacks: StreamCallbacks::default(),
             prompt_cache_key: None,
             previous_response_id: None,
             request_cwd: None,
@@ -93,6 +94,9 @@ impl Default for AiRequestOptions {
             force_identity_encoding: false,
             stream: true,
             output_format: None,
+            json_object: false,
+            on_before_send_model_request: None,
+            on_transport_phase: None,
             responses_compaction_threshold: None,
         }
     }

@@ -11,6 +11,24 @@ public struct AgentGroupChatIdempotentPostResult: Sendable {
 }
 
 extension SQLiteAgentGroupChatStore {
+    func replayAgentSend(
+        ownerUserID: String, identity: ProjectAgentMessageSendIdentity
+    ) throws -> AgentGroupChatPostResult? {
+        let receipt = try query("""
+            SELECT signature, message_id, deliveries_json, routing_stop_reason
+            FROM local_agent_message_send_receipts WHERE owner_user_id = ? AND send_key = ?
+            """, [.text(ownerUserID), .text(identity.key)]) { statement in
+            (Self.string(statement, 0), Self.string(statement, 1), Self.string(statement, 2), Self.optionalString(statement, 3))
+        }.first
+        guard let (signature, messageID, deliveriesJSON, stopReason) = receipt else { return nil }
+        guard signature == identity.signature else { throw AgentGroupChatError.conflict }
+        guard let message = try readMessage(ownerUserID: ownerUserID, messageID: messageID) else {
+            throw AgentGroupChatError.storage("missing message for send receipt")
+        }
+        let deliveries = try JSONDecoder().decode([ProjectAgentDelivery].self, from: Data(deliveriesJSON.utf8))
+        return .init(message: message, deliveries: deliveries, routingStopReason: stopReason)
+    }
+
     public func postMessageIdempotently(
         ownerUserID: String,
         roomID: String,
@@ -57,55 +75,84 @@ extension SQLiteAgentGroupChatStore {
         var attachmentDirectoryToRemove: URL?
         do {
             return try transaction {
+            if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
+                return replay
+            }
             guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID),
                   room.status == .active else {
                 throw AgentGroupChatError.notFound
             }
-            try validateSender(ownerUserID: ownerUserID, roomID: roomID, draft: draft)
+            if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect {
+                throw AgentGroupChatError.invalidField("selectedProjects")
+            }
+            // A single membership snapshot validates every explicit mention and is also reused
+            // for direct-conversation routing. Previously each mentioned Agent performed its own
+            // SELECT, so message-send latency grew linearly before any message was persisted.
+            let activeMemberIDs: [String]? = if room.conversationKind.isDirect
+                || !draft.mentionedAgentIDs.isEmpty {
+                try AgentConversationRepository.activeMemberIDs(
+                    database,
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    preparedStatement: recordPreparedStatement
+                )
+            } else {
+                nil
+            }
+            let activeMemberIDSet = activeMemberIDs.map(Set.init)
+            try validateSender(
+                ownerUserID: ownerUserID,
+                roomID: roomID,
+                draft: draft,
+                activeMemberIDs: activeMemberIDSet
+            )
             if let replyToMessageID = draft.replyToMessageID {
                 try requireMessage(ownerUserID: ownerUserID, roomID: roomID, messageID: replyToMessageID)
             }
             if let rootMessageID = draft.rootMessageID {
                 try requireMessage(ownerUserID: ownerUserID, roomID: roomID, messageID: rootMessageID)
             }
-            for agentID in draft.mentionedAgentIDs {
-                guard try readMember(ownerUserID: ownerUserID, roomID: roomID, agentID: agentID)?.status == .active else {
-                    throw AgentGroupChatError.notMember
-                }
+            if !draft.mentionedAgentIDs.isEmpty,
+               !draft.mentionedAgentIDs.allSatisfy({ activeMemberIDSet?.contains($0) == true }) {
+                throw AgentGroupChatError.notMember
             }
 
             let messageID = UUID().uuidString.lowercased()
             let rootMessageID = draft.rootMessageID ?? messageID
-            let now = Self.now()
+            var now = Self.now()
+            if draft.senderKind == .human, draft.selectedProjects != nil {
+                let previous = try scalarInt64("""
+                    SELECT COALESCE(MAX(created_at_unix_ms), 0)
+                    FROM project_agent_messages WHERE owner_user_id = ? AND room_id = ?
+                    """, [.text(ownerUserID), .text(roomID)])
+                if previous < Int64.max { now = max(now, previous + 1) }
+            }
+            let selectionJSON = try draft.selectedProjects.map {
+                String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+            }
             try execute(
                 """
                 INSERT INTO project_agent_messages (
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
-                    hop_count, created_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hop_count, created_at_unix_ms, project_selection_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(messageID), .text(roomID),
                     .text(draft.senderKind.rawValue), .text(draft.senderID), .text(draft.content),
                     .optionalText(draft.replyToMessageID), .optionalText(draft.sourceRunID),
                     .optionalText(draft.causationID), .text(rootMessageID),
-                    .integer(Int64(draft.hopCount)), .integer(now),
+                    .integer(Int64(draft.hopCount)), .integer(now), .optionalText(selectionJSON),
                 ]
             )
-            for (position, agentID) in draft.mentionedAgentIDs.enumerated() {
-                try execute(
-                    """
-                    INSERT INTO project_agent_message_mentions (
-                        owner_user_id, message_id, agent_id, position
-                    ) VALUES (?, ?, ?, ?)
-                    """,
-                    [
-                        .text(ownerUserID), .text(messageID), .text(agentID),
-                        .integer(Int64(position)),
-                    ]
-                )
-            }
+            try AgentMessageRepository.insertMentions(
+                database,
+                ownerUserID: ownerUserID,
+                messageID: messageID,
+                agentIDs: draft.mentionedAgentIDs,
+                preparedStatement: recordPreparedStatement
+            )
 
             if !draft.attachmentItems.isEmpty {
                 attachmentDirectoryToRemove = attachmentDirectoryURL(messageID: messageID)
@@ -128,16 +175,11 @@ extension SQLiteAgentGroupChatStore {
             )
             let candidates: [String]
             if room.conversationKind.isDirect {
-                candidates = try AgentConversationRepository.activeMemberIDs(
-                    database,
-                    ownerUserID: ownerUserID,
-                    roomID: roomID,
-                    preparedStatement: recordPreparedStatement
-                )
+                candidates = activeMemberIDs ?? []
             } else if !draft.mentionedAgentIDs.isEmpty {
                 candidates = draft.mentionedAgentIDs
-            } else if draft.senderKind == .human, let defaultAgentID = room.defaultAgentID {
-                candidates = [defaultAgentID]
+            } else if draft.senderKind == .human, let managerID = room.projectManagerAgentID {
+                candidates = [managerID]
             } else {
                 candidates = []
             }
@@ -161,37 +203,45 @@ extension SQLiteAgentGroupChatStore {
 
             var deliveries: [ProjectAgentDelivery] = []
             if stopReason == nil {
-                for targetAgentID in targets {
-                    let triggerKind: ProjectAgentDeliveryTriggerKind = if draft.mentionedAgentIDs.isEmpty {
-                        .defaultAgent
-                    } else if draft.senderKind == .agent {
-                        .agentMention
-                    } else {
-                        .mention
-                    }
+                let triggerKind: ProjectAgentDeliveryTriggerKind = if draft.mentionedAgentIDs.isEmpty {
+                    .defaultAgent
+                } else if draft.senderKind == .agent {
+                    .agentMention
+                } else {
+                    .mention
+                }
+                deliveries = targets.map { targetAgentID in
                     let deliveryID = UUID().uuidString.lowercased()
                     let deduplicationKey = "\(messageID):\(targetAgentID)"
-                    try execute(
-                        """
-                        INSERT INTO project_agent_deliveries (
-                            owner_user_id, id, room_id, message_id, root_message_id,
-                            target_agent_id, trigger_kind, status, attempt, hop_count,
-                            deduplication_key, response_message_id, last_error,
-                            claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL, NULL, NULL, NULL, ?)
-                        """,
-                        [
-                            .text(ownerUserID), .text(deliveryID), .text(roomID), .text(messageID),
-                            .text(rootMessageID), .text(targetAgentID), .text(triggerKind.rawValue),
-                            .integer(Int64(draft.hopCount)), .text(deduplicationKey), .integer(now),
-                        ]
-                    )
-                    guard let delivery = try readDelivery(
+                    return ProjectAgentDelivery(
+                        id: deliveryID,
                         ownerUserID: ownerUserID,
-                        deliveryID: deliveryID
-                    ) else { throw AgentGroupChatError.storage("delivery insert was not readable") }
-                    deliveries.append(delivery)
+                        roomID: roomID,
+                        messageID: messageID,
+                        rootMessageID: rootMessageID,
+                        targetAgentID: targetAgentID,
+                        triggerKind: triggerKind,
+                        status: .pending,
+                        attempt: 0,
+                        hopCount: draft.hopCount,
+                        deduplicationKey: deduplicationKey,
+                        createdAtUnixMs: now
+                    )
                 }
+                try AgentDeliveryRepository.insert(
+                    database,
+                    deliveries: deliveries,
+                    preparedStatement: recordPreparedStatement
+                )
+            }
+            if let identity = draft.sendIdentity {
+                let deliveriesJSON = String(decoding: try JSONEncoder().encode(deliveries), as: UTF8.self)
+                try execute("""
+                    INSERT INTO local_agent_message_send_receipts
+                        (owner_user_id, send_key, signature, message_id, deliveries_json, routing_stop_reason)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, [.text(ownerUserID), .text(identity.key), .text(identity.signature),
+                           .text(messageID), .text(deliveriesJSON), .optionalText(stopReason)])
             }
             return AgentGroupChatPostResult(
                 message: message,
@@ -230,24 +280,49 @@ extension SQLiteAgentGroupChatStore {
             guard stored.attachment.syncStatus == .synced,
                   let artifactID = stored.attachment.artifactID,
                   let expectedSHA256 = stored.attachment.sha256,
-                  let agentArtifactService else {
+                  let agentArtifactStore else {
                 throw AgentGroupChatError.storage("message attachment file is missing")
             }
-            let data = try await agentArtifactService.download(artifactID: artifactID)
-            guard data.count == stored.attachment.size,
-                  Self.sha256(data) == expectedSHA256 else {
-                throw AgentGroupChatError.storage("restored message attachment failed integrity check")
+            do {
+                if let fileStore = agentArtifactStore as? any AgentArtifactFileServing {
+                    let reference = try await fileStore.fileReference(
+                        ownerUserID: ownerUserID,
+                        artifactID: artifactID
+                    )
+                    try await AgentArtifactFileRestorer.restore(
+                        reference,
+                        to: fileURL,
+                        expectedBytes: stored.attachment.size,
+                        expectedSHA256: expectedSHA256,
+                        codeReadWorker: codeReadWorker
+                    )
+                } else {
+                    let data = try await agentArtifactStore.read(
+                        ownerUserID: ownerUserID,
+                        artifactID: artifactID
+                    )
+                    guard data.count == stored.attachment.size,
+                          Self.sha256(data) == expectedSHA256 else {
+                        throw AgentArtifactFileRestoreError.invalidSource
+                    }
+                    try FileManager.default.createDirectory(
+                        at: fileURL.deletingLastPathComponent(),
+                        withIntermediateDirectories: true,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                    try data.write(to: fileURL, options: .atomic)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600],
+                        ofItemAtPath: fileURL.path
+                    )
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw AgentGroupChatError.storage(
+                    "restored message attachment failed integrity check"
+                )
             }
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try data.write(to: fileURL, options: .atomic)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: fileURL.path
-            )
         }
         return ProjectAgentMessageAttachmentPayload(
             attachment: stored.attachment,
@@ -255,13 +330,14 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
-    public func claimNextAgentArtifactUpload(
+    public func claimNextAgentArtifactStorage(
         ownerUserID: String,
         nowUnixMs: Int64
-    ) throws -> ProjectAgentArtifactUploadJob? {
+    ) async throws -> ProjectAgentArtifactWriteJob? {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         guard nowUnixMs >= 0 else { throw AgentGroupChatError.invalidField("nowUnixMs") }
-        guard let candidate: AgentArtifactUploadCandidate = try transaction({
+        try Task.checkCancellation()
+        guard let candidate: AgentArtifactWriteCandidate = try transaction({
             guard let candidate = try AgentAttachmentRepository.nextUploadCandidate(
                 database,
                 ownerUserID: ownerUserID,
@@ -286,36 +362,26 @@ extension SQLiteAgentGroupChatStore {
         }) else { return nil }
 
         let fileURL = try attachmentFileURL(relativePath: candidate.relativePath)
-        guard let data = try? Data(contentsOf: fileURL, options: [.mappedIfSafe]),
-              data.count == candidate.size,
-              Self.sha256(data) == candidate.sha256 else {
-            try markAgentArtifactUploadFailed(
-                ownerUserID: ownerUserID,
-                attachmentID: candidate.id,
-                attempt: candidate.attempt,
-                error: "本地文档缺失或完整性校验失败。",
-                nowUnixMs: nowUnixMs
-            )
-            return nil
-        }
-        return ProjectAgentArtifactUploadJob(
+        try Task.checkCancellation()
+        return ProjectAgentArtifactWriteJob(
             attachmentID: candidate.id,
             roomID: candidate.roomID,
             attempt: candidate.attempt,
             request: .init(
                 name: candidate.name,
                 mimeType: candidate.mimeType,
-                data: data,
+                fileURL: fileURL,
+                size: candidate.size,
                 sha256: candidate.sha256,
                 idempotencyKey: "agent-attachment:\(candidate.id)"
             )
         )
     }
 
-    public func markAgentArtifactUploadSynced(
+    public func markAgentArtifactStored(
         ownerUserID: String,
         attachmentID: String,
-        metadata: AgentArtifactRemoteMetadata,
+        metadata: AgentArtifactMetadata,
         nowUnixMs: Int64
     ) throws {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
@@ -331,9 +397,8 @@ extension SQLiteAgentGroupChatStore {
               AND sha256 = ? AND size_bytes = ?
             """,
             [
-                .text(metadata.artifactID), .optionalText(metadata.storageProvider),
-                .optionalText(metadata.bucket), .optionalText(metadata.objectKey),
-                .optionalText(metadata.remoteViewPath), .integer(nowUnixMs),
+                .text(metadata.artifactID), .text("local_agent_host"),
+                .null, .null, .null, .integer(nowUnixMs),
                 .text(ownerUserID), .text(attachmentID), .text(metadata.sha256),
                 .integer(Int64(metadata.size)),
             ]
@@ -341,7 +406,7 @@ extension SQLiteAgentGroupChatStore {
         guard sqlite3_changes(database) == 1 else { throw AgentGroupChatError.conflict }
     }
 
-    public func markAgentArtifactUploadFailed(
+    public func markAgentArtifactStorageFailed(
         ownerUserID: String,
         attachmentID: String,
         attempt: Int,
@@ -369,7 +434,7 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
-    public func retryAgentArtifactUpload(
+    public func retryAgentArtifactStorage(
         ownerUserID: String,
         attachmentID: String
     ) throws {
@@ -385,7 +450,7 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
-    public func nextAgentArtifactSyncDue(ownerUserID: String) throws -> Int64? {
+    public func nextAgentArtifactStorageDue(ownerUserID: String) throws -> Int64? {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         return try AgentAttachmentRepository.nextSyncDue(
             database,
@@ -439,15 +504,15 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
-    public func recordAgentArtifactUpload(
+    public func recordAgentArtifactStorage(
         ownerUserID: String,
-        outcome: AgentArtifactUploadMetricOutcome,
+        outcome: AgentArtifactStorageMetricOutcome,
         bytes: Int,
         nowUnixMs: Int64
     ) throws {
         try recordAgentCommunicationMetric(
             ownerUserID: ownerUserID,
-            name: "artifact_upload",
+            name: "artifact_storage",
             dimension: outcome.rawValue,
             value: Int64(max(bytes, 0)),
             nowUnixMs: nowUnixMs

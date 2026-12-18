@@ -3,10 +3,6 @@ import AppKit
 import ImageIO
 import SwiftUI
 
-private let markdownImageSourceURLKey = NSAttributedString.Key(
-    "ChatOSMarkdownImageSourceURL"
-)
-
 struct MarkdownDocumentView: View {
     enum WidthBehavior: Equatable {
         case fill
@@ -106,11 +102,17 @@ struct MarkdownDocumentView: View {
                     return
                 }
             }
-            let parsed = await Task.detached(priority: .userInitiated) {
-                let blocks = MarkdownRenderCache.shared.blocks(for: source)
-                MarkdownRenderCache.shared.prepareInlineAttributes(for: blocks)
-                return blocks
-            }.value
+            let parsed: [MarkdownBlock]
+            do {
+                parsed = try await AppCancellableDetachedWork.run {
+                    let blocks = MarkdownRenderCache.shared.blocks(for: source)
+                    guard !Task.isCancelled else { return [] }
+                    MarkdownRenderCache.shared.prepareInlineAttributes(for: blocks)
+                    return blocks
+                }
+            } catch {
+                return
+            }
             guard !Task.isCancelled, source == markdown else { return }
             loadedDocument = LoadedDocument(source: source, blocks: parsed)
         }
@@ -189,6 +191,7 @@ struct MarkdownReaderView: View {
 /// fragments (especially a fenced SVG block) can enter an AttributeGraph invalidation loop.
 /// NSTextView owns selection and wrapping without involving those overlays.
 private struct MarkdownNativeTextView: NSViewRepresentable {
+    @Environment(\.openURL) private var openURL
     let source: String
     let blocks: [MarkdownBlock]
     let allowsTextSelection: Bool
@@ -199,6 +202,7 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ textView: MarkdownLayoutTextView, context: Context) {
+        textView.linkHandler = { openURL($0) }
         textView.setDocument(
             source: source,
             blocks: blocks,
@@ -211,18 +215,21 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
         nsView textView: MarkdownLayoutTextView,
         context: Context
     ) -> CGSize? {
-        guard let proposedWidth = MarkdownLayoutGeometry.finitePositiveWidth(proposal.width) else {
-            return nil
+        ChatOSPerformanceSignpost.measure(.markdownLayout) {
+            guard let proposedWidth = MarkdownLayoutGeometry.finitePositiveWidth(proposal.width) else {
+                return nil
+            }
+            let width = switch widthBehavior {
+            case .fill: proposedWidth
+            case .fitContent: textView.width(fittingMaxWidth: proposedWidth)
+            }
+            return CGSize(width: width, height: textView.height(fittingWidth: width))
         }
-        let width = switch widthBehavior {
-        case .fill: proposedWidth
-        case .fitContent: textView.width(fittingMaxWidth: proposedWidth)
-        }
-        return CGSize(width: width, height: textView.height(fittingWidth: width))
     }
 }
 
 private struct MarkdownNativeScrollView: NSViewRepresentable {
+    @Environment(\.openURL) private var openURL
     let source: String
     let blocks: [MarkdownBlock]
     let allowsTextSelection: Bool
@@ -234,6 +241,7 @@ private struct MarkdownNativeScrollView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: MarkdownScrollContainerView, context: Context) {
+        scrollView.linkHandler = { openURL($0) }
         scrollView.setDocument(
             source: source,
             blocks: blocks,
@@ -246,20 +254,22 @@ private struct MarkdownNativeScrollView: NSViewRepresentable {
         nsView scrollView: MarkdownScrollContainerView,
         context: Context
     ) -> CGSize? {
-        guard let proposedWidth = MarkdownLayoutGeometry.finitePositiveWidth(proposal.width) else {
-            return nil
+        ChatOSPerformanceSignpost.measure(.markdownLayout) {
+            guard let proposedWidth = MarkdownLayoutGeometry.finitePositiveWidth(proposal.width) else {
+                return nil
+            }
+            let width = switch widthBehavior {
+            case .fill: proposedWidth
+            case .fitContent: scrollView.textWidth(fittingMaxWidth: proposedWidth)
+            }
+            let contentHeight = scrollView.textHeight(fittingWidth: width)
+            let height = MarkdownLayoutGeometry.resolvedHeight(
+                contentHeight: contentHeight,
+                proposedHeight: proposal.height,
+                viewport: viewport
+            )
+            return CGSize(width: width, height: height)
         }
-        let width = switch widthBehavior {
-        case .fill: proposedWidth
-        case .fitContent: scrollView.textWidth(fittingMaxWidth: proposedWidth)
-        }
-        let contentHeight = scrollView.textHeight(fittingWidth: width)
-        let height = MarkdownLayoutGeometry.resolvedHeight(
-            contentHeight: contentHeight,
-            proposedHeight: proposal.height,
-            viewport: viewport
-        )
-        return CGSize(width: width, height: height)
     }
 }
 
@@ -295,6 +305,10 @@ enum MarkdownLayoutGeometry {
 @MainActor
 private final class MarkdownScrollContainerView: NSScrollView {
     private let markdownTextView = MarkdownLayoutTextView()
+    var linkHandler: ((URL) -> Void)? {
+        get { markdownTextView.linkHandler }
+        set { markdownTextView.linkHandler = newValue }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -359,7 +373,8 @@ private final class MarkdownScrollContainerView: NSScrollView {
 }
 
 @MainActor
-private final class MarkdownLayoutTextView: NSTextView {
+final class MarkdownLayoutTextView: NSTextView {
+    var linkHandler: ((URL) -> Void)?
     private static let imageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 32
@@ -380,6 +395,7 @@ private final class MarkdownLayoutTextView: NSTextView {
         storage.addLayoutManager(layoutManager)
         layoutManager.addTextContainer(container)
         super.init(frame: .zero, textContainer: container)
+        delegate = self
 
         drawsBackground = false
         isEditable = false
@@ -415,15 +431,9 @@ private final class MarkdownLayoutTextView: NSTextView {
         imageLoadTask?.cancel()
         source = nextSource
         textStorage?.setAttributedString(MarkdownAttributedRenderer.render(blocks))
-        invalidateMeasurements()
+        invalidateMeasurements(notifyContainer: false)
 
-        var seenImageURLs: Set<String> = []
-        let imageBlocks = blocks.compactMap { block -> (String, URL)? in
-            guard case let .image(_, rawURL) = block,
-                  seenImageURLs.insert(rawURL).inserted,
-                  let url = MarkdownRemoteImageLoader.allowedURL(from: rawURL) else { return nil }
-            return (rawURL, url)
-        }
+        let imageBlocks = MarkdownRemoteImageLoader.requests(from: blocks)
         guard !imageBlocks.isEmpty else { return }
         imageLoadTask = Task { [weak self] in
             guard let self else { return }
@@ -435,9 +445,7 @@ private final class MarkdownLayoutTextView: NSTextView {
                 }
                 guard let data = await MarkdownRemoteImageLoader.load(url),
                       !Task.isCancelled else { continue }
-                let decoded = await Task.detached(priority: .utility) {
-                    MarkdownRemoteImageLoader.decode(data)
-                }.value
+                let decoded = await MarkdownRemoteImageLoader.decodeOffMain(data)
                 guard !Task.isCancelled,
                       let decoded,
                       source == nextSource else { continue }
@@ -500,7 +508,7 @@ private final class MarkdownLayoutTextView: NSTextView {
         var matchingRanges: [NSRange] = []
         let fullRange = NSRange(location: 0, length: textStorage.length)
         textStorage.enumerateAttribute(
-            markdownImageSourceURLKey,
+            MarkdownAttributedRenderer.imageSourceURLKey,
             in: fullRange
         ) { value, range, _ in
             guard value as? String == sourceURL else { return }
@@ -513,265 +521,25 @@ private final class MarkdownLayoutTextView: NSTextView {
             textStorage.replaceCharacters(in: range, with: replacement)
         }
         textStorage.endEditing()
-        invalidateMeasurements()
+        invalidateMeasurements(notifyContainer: true)
         enclosingScrollView?.needsLayout = true
     }
 
-    private func invalidateMeasurements() {
+    private func invalidateMeasurements(notifyContainer: Bool) {
         measuredHeights.removeAll(keepingCapacity: true)
         measuredWidths.removeAll(keepingCapacity: true)
-        invalidateIntrinsicContentSize()
         needsDisplay = true
+        guard notifyContainer else { return }
+        // `updateNSView` runs inside SwiftUI's constraint pass. Invalidating intrinsic size from
+        // there recursively asks the top-level NSHostingView to update constraints and AppKit
+        // eventually aborts the process. Only asynchronous image replacement needs a new size
+        // pass, and that notification belongs on the next run-loop turn.
+        DispatchQueue.main.async { [weak self] in
+            self?.invalidateIntrinsicContentSize()
+        }
     }
 }
 
-@MainActor
-enum MarkdownAttributedRenderer {
-    private static let inlineIntentKey = NSAttributedString.Key("NSInlinePresentationIntent")
-
-    static func render(
-        _ blocks: [MarkdownBlock],
-        loadedImages: [String: NSImage] = [:]
-    ) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        for (index, block) in blocks.enumerated() {
-            if index > 0 { result.append(NSAttributedString(string: "\n\n")) }
-            append(block, loadedImages: loadedImages, to: result)
-        }
-        return result
-    }
-
-    private static func append(
-        _ block: MarkdownBlock,
-        loadedImages: [String: NSImage],
-        to result: NSMutableAttributedString
-    ) {
-        switch block {
-        case let .heading(level, text):
-            let size: CGFloat = switch level {
-            case 1: 20
-            case 2: 17
-            case 3: 15
-            default: 13
-            }
-            result.append(inline(text, font: .systemFont(ofSize: size, weight: .bold)))
-
-        case let .paragraph(text):
-            result.append(inline(text, font: .systemFont(ofSize: 13)))
-
-        case let .list(items):
-            for (index, item) in items.enumerated() {
-                if index > 0 { result.append(NSAttributedString(string: "\n")) }
-                let indent = String(repeating: "    ", count: item.depth)
-                result.append(NSAttributedString(
-                    string: "\(indent)\(item.marker) ",
-                    attributes: baseAttributes(font: .systemFont(ofSize: 13, weight: .semibold))
-                ))
-                result.append(inline(item.text, font: .systemFont(ofSize: 13)))
-            }
-
-        case let .quote(text):
-            result.append(NSAttributedString(
-                string: "▎ ",
-                attributes: baseAttributes(
-                    font: .systemFont(ofSize: 13, weight: .semibold),
-                    color: .secondaryLabelColor
-                )
-            ))
-            result.append(inline(
-                text,
-                font: .systemFont(ofSize: 13),
-                color: .secondaryLabelColor
-            ))
-
-        case let .image(altText, url):
-            if let image = loadedImages[url] {
-                result.append(imageAttachment(image))
-            } else {
-                let label = altText.isEmpty ? "图片" : altText
-                let placeholder = NSMutableAttributedString(
-                    string: "🖼 \(label)",
-                    attributes: baseAttributes(
-                        font: .systemFont(ofSize: 13, weight: .medium),
-                        color: .secondaryLabelColor
-                    )
-                )
-                if let link = URL(string: url) {
-                    placeholder.addAttribute(
-                        .link,
-                        value: link,
-                        range: NSRange(location: 0, length: placeholder.length)
-                    )
-                }
-                placeholder.addAttribute(
-                    markdownImageSourceURLKey,
-                    value: url,
-                    range: NSRange(location: 0, length: placeholder.length)
-                )
-                result.append(placeholder)
-            }
-
-        case let .code(language, content):
-            if let language, !language.isEmpty {
-                result.append(NSAttributedString(
-                    string: language.uppercased() + "\n",
-                    attributes: baseAttributes(
-                        font: .systemFont(ofSize: 10, weight: .semibold),
-                        color: .secondaryLabelColor
-                    )
-                ))
-            }
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 3
-            paragraph.paragraphSpacingBefore = 6
-            paragraph.paragraphSpacing = 6
-            result.append(NSAttributedString(
-                string: content,
-                attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-                    .foregroundColor: NSColor.labelColor,
-                    .backgroundColor: NSColor.textBackgroundColor.withAlphaComponent(0.65),
-                    .paragraphStyle: paragraph,
-                ]
-            ))
-
-        case .divider:
-            result.append(NSAttributedString(
-                string: "────────────────────────",
-                attributes: baseAttributes(font: .systemFont(ofSize: 10), color: .separatorColor)
-            ))
-
-        case let .table(headers, rows):
-            appendTable(headers: headers, rows: rows, to: result)
-        }
-    }
-
-    static func imageAttachment(_ image: NSImage) -> NSAttributedString {
-        let attachment = NSTextAttachment()
-        attachment.image = image
-        attachment.bounds = NSRect(origin: .zero, size: image.size)
-        return NSAttributedString(attachment: attachment)
-    }
-
-    private static func appendTable(
-        headers: [String],
-        rows: [[String]],
-        to result: NSMutableAttributedString
-    ) {
-        let columnCount = max(1, headers.count)
-        let table = NSTextTable()
-        table.numberOfColumns = columnCount
-        table.layoutAlgorithm = .fixedLayoutAlgorithm
-        table.collapsesBorders = true
-        table.hidesEmptyCells = false
-        table.setContentWidth(100, type: .percentageValueType)
-
-        let values = [headers] + rows
-        for (rowIndex, rawRow) in values.enumerated() {
-            let row = normalizedTableRow(rawRow, columnCount: columnCount)
-            for columnIndex in 0..<columnCount {
-                let block = NSTextTableBlock(
-                    table: table,
-                    startingRow: rowIndex,
-                    rowSpan: 1,
-                    startingColumn: columnIndex,
-                    columnSpan: 1
-                )
-                block.verticalAlignment = .topAlignment
-                block.setWidth(6, type: .absoluteValueType, for: .padding)
-                block.setWidth(0.5, type: .absoluteValueType, for: .border)
-                block.setBorderColor(NSColor.separatorColor.withAlphaComponent(0.7))
-                if rowIndex == 0 {
-                    block.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.82)
-                } else if rowIndex.isMultiple(of: 2) {
-                    block.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.28)
-                }
-
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.textBlocks = [block]
-                paragraph.lineSpacing = 2
-                paragraph.paragraphSpacing = 0
-                let font = NSFont.systemFont(
-                    ofSize: 12,
-                    weight: rowIndex == 0 ? .semibold : .regular
-                )
-                let cell = NSMutableAttributedString(
-                    attributedString: inline(row[columnIndex], font: font)
-                )
-                if cell.length == 0 {
-                    cell.append(NSAttributedString(string: " "))
-                }
-                cell.append(NSAttributedString(string: "\n"))
-                cell.addAttribute(
-                    .paragraphStyle,
-                    value: paragraph,
-                    range: NSRange(location: 0, length: cell.length)
-                )
-                result.append(cell)
-            }
-        }
-    }
-
-    private static func normalizedTableRow(
-        _ row: [String],
-        columnCount: Int
-    ) -> [String] {
-        if row.count == columnCount { return row }
-        if row.count < columnCount {
-            return row + Array(repeating: "", count: columnCount - row.count)
-        }
-        return Array(row.prefix(columnCount - 1))
-            + [row.dropFirst(columnCount - 1).joined(separator: " | ")]
-    }
-
-    private static func inline(
-        _ source: String,
-        font: NSFont,
-        color: NSColor = .labelColor
-    ) -> NSAttributedString {
-        let rendered = NSAttributedString(MarkdownRenderCache.shared.attributedInline(for: source))
-        let result = NSMutableAttributedString(attributedString: rendered)
-        let fullRange = NSRange(location: 0, length: result.length)
-        result.addAttributes(baseAttributes(font: font, color: color), range: fullRange)
-        rendered.enumerateAttribute(inlineIntentKey, in: fullRange) { value, range, _ in
-            guard let rawValue = (value as? NSNumber)?.intValue else { return }
-            var resolvedFont = font
-            if rawValue & 4 != 0 {
-                resolvedFont = .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
-                result.addAttribute(
-                    .backgroundColor,
-                    value: NSColor.textBackgroundColor.withAlphaComponent(0.65),
-                    range: range
-                )
-            } else {
-                if rawValue & 2 != 0 {
-                    resolvedFont = NSFontManager.shared.convert(resolvedFont, toHaveTrait: .boldFontMask)
-                }
-                if rawValue & 1 != 0 {
-                    resolvedFont = NSFontManager.shared.convert(resolvedFont, toHaveTrait: .italicFontMask)
-                }
-            }
-            result.addAttribute(.font, value: resolvedFont, range: range)
-            if rawValue & 8 != 0 {
-                result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-            }
-        }
-        return result
-    }
-
-    private static func baseAttributes(
-        font: NSFont,
-        color: NSColor = .labelColor
-    ) -> [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
-        return [
-            .font: font,
-            .foregroundColor: color,
-            .paragraphStyle: paragraph,
-        ]
-    }
-}
 extension View {
     @ViewBuilder
     func appTextSelection(_ isEnabled: Bool) -> some View {

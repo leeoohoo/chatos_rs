@@ -13,7 +13,7 @@ enum VisualSessionPollingPolicy {
         hasSelectedConversation: Bool,
         isSelectedSessionExpanded: Bool
     ) -> Duration {
-        if !hasSessions { return .seconds(5) }
+        if !hasSessions { return .seconds(1_800) }
         if !hasSelectedConversation || !isSelectedSessionExpanded {
             return .seconds(15)
         }
@@ -31,77 +31,17 @@ enum VisualSessionPollingPolicy {
 @MainActor
 extension AppModel {
     func startVisualSessionMonitoring() {
-        guard visualSessionMonitorTask == nil,
-              NSApplication.shared.isActive else { return }
-        let service = localConnectorService
-        visualSessionMonitorTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let hasSelectedConversation = self?.currentConversationID != nil
-                let selectedPresentation = hasSelectedConversation
-                    ? self?.visualSessionStore.selectedPresentation
-                    : nil
-                let isSelectedSessionExpanded = selectedPresentation?.isExpanded == true
-                let selectedAdapterSessionID = VisualSessionPollingPolicy.shouldLoadFrameData(
-                    hasSelectedConversation: hasSelectedConversation,
-                    isSelectedSessionExpanded: isSelectedSessionExpanded
-                ) ? selectedPresentation?.session.adapterSessionID : nil
-                let preferredAdapterSessionIDs = selectedAdapterSessionID.map { Set([$0]) } ?? []
-                let existingFrames = Dictionary(uniqueKeysWithValues:
-                    (self?.visualSessionStore.presentations ?? []).compactMap { presentation in
-                        presentation.frameImage.map {
-                            (VisualSessionFrameIdentity(
-                                adapterSessionID: presentation.session.adapterSessionID,
-                                frameSequence: presentation.session.frameSequence
-                            ), $0)
-                        }
-                    }
-                )
-                let knownFrameSequences = Dictionary(uniqueKeysWithValues:
-                    existingFrames.keys.map { ($0.adapterSessionID, $0.frameSequence) }
-                )
-                let sessions = await service.fetchPluginVisualSessions(
-                    loadFrameDataForAdapterSessionIDs: preferredAdapterSessionIDs,
-                    knownFrameSequencesByAdapterSessionID: knownFrameSequences
-                )
-                guard !Task.isCancelled else { return }
-                let preparedSessions = await VisualSessionFrameDecoder.prepare(
-                    sessions,
-                    reusing: existingFrames
-                )
-                guard !Task.isCancelled else { return }
-                self?.applyPluginVisualSessions(preparedSessions)
-                let nextHasSelectedConversation = self?.currentConversationID != nil
-                let nextIsSelectedSessionExpanded = nextHasSelectedConversation
-                    && self?.visualSessionStore.selectedPresentation?.isExpanded == true
-                let interval = VisualSessionPollingPolicy.interval(
-                    hasSessions: !sessions.isEmpty,
-                    hasSelectedConversation: nextHasSelectedConversation,
-                    isSelectedSessionExpanded: nextIsSelectedSessionExpanded
-                )
-                do {
-                    try await Task.sleep(for: interval)
-                } catch {
-                    return
-                }
-            }
-        }
+        guard NSApplication.shared.isActive else { return }
+        visualSessionMonitor.start(
+            service: localConnectorService,
+            store: visualSessionStore,
+            hasSelection: { [weak self] in self?.currentConversationID != nil },
+            publish: { [weak self] in self?.applyPluginVisualSessions($0) }
+        )
     }
 
     func stopVisualSessionMonitoring() {
-        visualSessionMonitorTask?.cancel()
-        visualSessionMonitorTask = nil
-    }
-
-    var interfaceDynamicTypeSize: DynamicTypeSize {
-        switch Int(interfaceFontSize.rounded()) {
-        case ...12: .small
-        case 13: .medium
-        case 14: .large
-        case 15: .xLarge
-        case 16: .xxLarge
-        case 17: .xxxLarge
-        default: .accessibility1
-        }
+        visualSessionMonitor.stop()
     }
 
     func toggleVisualSession() {

@@ -1,18 +1,34 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+use memory_engine_sdk::ComposeContextError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::memory_context::{MemoryContextComposer, MemoryScope};
 use crate::runtime::{AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleStepRequest};
-#[cfg(feature = "local-agent-loop")]
-use crate::runtime::{AiRuntimeResult, AiTurnReport};
 use crate::traits::{ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveRecordInput};
+
+#[path = "turn_budget.rs"]
+pub(crate) mod budget;
+use budget::validate_complete_request_budget;
 
 pub struct ContextualTurnRunner {
     runtime: AiRuntime,
     memory_composer: Option<MemoryContextComposer>,
+}
+
+#[derive(Debug)]
+pub enum ContextualTurnError {
+    MemoryRecallChanged,
+    ModelAttemptsExhausted,
+    Other(String),
+}
+
+impl From<String> for ContextualTurnError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
 }
 
 #[derive(Clone)]
@@ -30,7 +46,6 @@ pub struct RuntimeTurnSpec {
     pub model_config: ModelRuntimeConfig,
     pub conversation_id: String,
     pub conversation_turn_id: Option<String>,
-    pub caller_model: Option<String>,
     pub record_options: RuntimeRecordOptions,
     pub memory_scope: Option<MemoryScope>,
     pub prefixed_input_items: Vec<Value>,
@@ -61,36 +76,17 @@ impl ContextualTurnRunner {
             .await
     }
 
-    #[cfg(feature = "local-agent-loop")]
-    pub async fn run_turn(
+    /// Requests an incremental Thread Summary without waiting for the downstream
+    /// Agent/Project rollups. A missing Memory adapter is a valid no-op.
+    pub async fn run_active_summary(
         &self,
-        request: ContextualTurnRequest,
-    ) -> Result<AiRuntimeResult, String> {
-        let ContextualTurnRequest {
-            model_request,
-            runtime_options,
-            memory_scope,
-            prefixed_input_items,
-            current_input_items,
-            mut user_record,
-        } = request;
-        let contextual_input = build_contextual_input(
-            self.memory_composer.as_ref(),
-            memory_scope.as_ref(),
-            prefixed_input_items.as_slice(),
-            current_input_items.as_slice(),
-            model_request.input.clone(),
-            runtime_options.conversation_turn_id.as_deref(),
-        )
-        .await?;
-        if let Some(user_record) = user_record.take() {
-            self.runtime.save_record(user_record).await?;
+        scope: &MemoryScope,
+        trigger_reason: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(composer) = self.memory_composer.as_ref() {
+            composer.run_active_summary(scope, trigger_reason).await?;
         }
-
-        let mut model_request = model_request;
-        enable_openai_responses_protocol(&mut model_request);
-        model_request.input = contextual_input;
-        self.runtime.run_turn(model_request, runtime_options).await
+        Ok(())
     }
 
     pub async fn execute_once(
@@ -99,16 +95,52 @@ impl ContextualTurnRunner {
         iteration: usize,
         reason: impl Into<String>,
         model_attempt: usize,
-    ) -> Result<AiSingleStepOutcome, String> {
+    ) -> Result<AiSingleStepOutcome, ContextualTurnError> {
+        self.execute_once_before_dispatch(request, iteration, reason, model_attempt, || async {
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn execute_once_before_dispatch<F>(
+        &self,
+        request: ContextualTurnRequest,
+        iteration: usize,
+        reason: impl Into<String>,
+        model_attempt: usize,
+        before_dispatch: impl FnOnce() -> F,
+    ) -> Result<AiSingleStepOutcome, ContextualTurnError>
+    where
+        F: std::future::Future<Output = Result<(), ContextualTurnError>>,
+    {
         let ContextualTurnRequest {
             mut model_request,
             runtime_options,
-            memory_scope,
+            mut memory_scope,
             prefixed_input_items,
             current_input_items,
             user_record,
         } = request;
-        let contextual_input = build_contextual_input(
+        enable_openai_responses_protocol(&mut model_request);
+        if let (Some(composer), Some(scope), Some(record)) = (
+            self.memory_composer.as_ref(),
+            memory_scope.as_ref(),
+            user_record.as_ref(),
+        ) {
+            composer.ensure_thread_for_record(scope, record).await?;
+        }
+        let include_memory = self
+            .restrict_memory_budget(
+                &model_request,
+                memory_scope.as_mut(),
+                &prefixed_input_items,
+                &current_input_items,
+            )
+            .await?;
+        if !include_memory {
+            memory_scope = None;
+        }
+        let contextual_input = match build_contextual_input_checked(
             self.memory_composer.as_ref(),
             memory_scope.as_ref(),
             prefixed_input_items.as_slice(),
@@ -116,12 +148,23 @@ impl ContextualTurnRunner {
             model_request.input.clone(),
             runtime_options.conversation_turn_id.as_deref(),
         )
-        .await?;
+        .await
+        {
+            Ok(input) => input,
+            Err(ComposeContextError::RecallChanged) => {
+                return Err(ContextualTurnError::MemoryRecallChanged);
+            }
+            Err(ComposeContextError::Other(error)) => return Err(error.into()),
+        };
         if let Some(user_record) = user_record {
             self.runtime.save_record(user_record).await?;
         }
-        enable_openai_responses_protocol(&mut model_request);
         model_request.input = contextual_input;
+        // Runtime compaction needs the final input including lifecycle items.
+        // Validate it after compaction and before the main inference instead.
+        if !budget::runtime_compaction(&model_request) {
+            validate_complete_request_budget(&model_request)?;
+        }
         let single_step = AiSingleStepRequest {
             model_request,
             runtime_options,
@@ -130,22 +173,34 @@ impl ContextualTurnRunner {
             model_attempt,
             force_identity_encoding: false,
         };
-        self.runtime.execute_once(single_step).await
+        self.runtime
+            .execute_once_before_dispatch(single_step, before_dispatch)
+            .await
     }
 
-    #[cfg(feature = "local-agent-loop")]
-    pub async fn run_turn_report(&self, request: ContextualTurnRequest) -> AiTurnReport {
-        match self.run_turn(request).await {
-            Ok(result) => result.into_report(),
-            Err(err) => AiTurnReport::failed(err),
+    async fn restrict_memory_budget(
+        &self,
+        request: &ModelRequest,
+        scope: Option<&mut MemoryScope>,
+        prefixed: &[Value],
+        current: &[Value],
+    ) -> Result<bool, String> {
+        if self.memory_composer.is_none() {
+            return Ok(true);
         }
+        let Some(scope) = scope else {
+            return Ok(true);
+        };
+        let mut baseline = request.clone();
+        baseline.input =
+            build_contextual_input(None, None, prefixed, current, request.input.clone(), None)
+                .await?;
+        budget::restrict_memory_scope(scope, &baseline)
     }
 }
 
 fn enable_openai_responses_protocol(request: &mut ModelRequest) {
-    // Agent turns use one stable provider-owned Responses history for their
-    // entire lifetime. Memory Engine is composed only at the turn boundary;
-    // in-turn context management belongs to OpenAI Responses compaction.
+    // Agent history always uses Responses items, including Chat adapters.
     request.supports_responses = true;
 }
 
@@ -155,7 +210,6 @@ impl RuntimeTurnSpec {
             model_config,
             conversation_id: conversation_id.into(),
             conversation_turn_id: None,
-            caller_model: None,
             record_options: RuntimeRecordOptions::default(),
             memory_scope: None,
             prefixed_input_items: Vec::new(),
@@ -176,11 +230,6 @@ impl RuntimeTurnSpec {
 
     pub fn with_conversation_turn_id(mut self, conversation_turn_id: impl Into<String>) -> Self {
         self.conversation_turn_id = Some(conversation_turn_id.into());
-        self
-    }
-
-    pub fn with_caller_model(mut self, caller_model: impl Into<String>) -> Self {
-        self.caller_model = Some(caller_model.into());
         self
     }
 
@@ -219,8 +268,6 @@ impl RuntimeTurnSpec {
             Some(self.conversation_id.clone()),
             self.conversation_turn_id.clone(),
         )
-        .with_caller_model(self.caller_model.clone())
-        .with_caller_model_runtime(Some(self.model_config.to_tool_caller_model_runtime()))
         .with_record_options(self.record_options.clone())
     }
 
@@ -304,6 +351,26 @@ pub async fn build_contextual_input(
     fallback_input: Value,
     excluded_memory_turn_id: Option<&str>,
 ) -> Result<Value, String> {
+    build_contextual_input_checked(
+        memory_composer,
+        memory_scope,
+        prefixed_input_items,
+        current_input_items,
+        fallback_input,
+        excluded_memory_turn_id,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+async fn build_contextual_input_checked(
+    memory_composer: Option<&MemoryContextComposer>,
+    memory_scope: Option<&MemoryScope>,
+    prefixed_input_items: &[Value],
+    current_input_items: &[Value],
+    fallback_input: Value,
+    excluded_memory_turn_id: Option<&str>,
+) -> Result<Value, ComposeContextError> {
     let current_items = if current_input_items.is_empty() {
         input_value_to_items(fallback_input)
     } else {
@@ -315,7 +382,7 @@ pub async fn build_contextual_input(
     }
     let memory_items = if let (Some(composer), Some(scope)) = (memory_composer, memory_scope) {
         composer
-            .compose_input_items_excluding_turn(scope, excluded_memory_turn_id, None)
+            .compose_input_items_checked(scope, excluded_memory_turn_id, None)
             .await?
     } else {
         Vec::new()
@@ -331,7 +398,8 @@ pub async fn build_contextual_input(
 fn is_responses_output_or_result_item(item: &Value) -> bool {
     matches!(
         item.get("type").and_then(Value::as_str),
-        Some("reasoning")
+        Some("compaction")
+            | Some("reasoning")
             | Some("reasoning_summary")
             | Some("function_call")
             | Some("function_call_output")
@@ -343,7 +411,8 @@ fn is_responses_output_or_result_item(item: &Value) -> bool {
 }
 
 fn is_durable_history_item(item: &Value) -> bool {
-    is_responses_output_or_result_item(item)
+    item.pointer("/_meta/chatos_compaction") == Some(&Value::Bool(true))
+        || is_responses_output_or_result_item(item)
         || matches!(
             item.get("role").and_then(Value::as_str),
             Some("assistant" | "tool")
@@ -370,4 +439,6 @@ pub fn message_item(role: &str, content: Value) -> Value {
     })
 }
 
-include!("turn_part01.rs");
+#[cfg(test)]
+#[path = "turn_part01.rs"]
+mod tests;

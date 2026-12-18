@@ -92,6 +92,22 @@ struct MarkdownRenderCacheTests {
     }
 
     @Test
+    func remoteMarkdownImageRequestsAreDeduplicatedAndCapped() {
+        let values = (0..<40).map { index in
+            "https://example.test/api/attachments/object?token=signed-\(index)"
+        }
+        let blocks = values.map { MarkdownBlock.image(altText: "image", url: $0) }
+            + [.image(altText: "duplicate", url: values[0])]
+
+        let requests = MarkdownRemoteImageLoader.requests(from: blocks)
+
+        #expect(requests.count == MarkdownRemoteImageLoader.maximumImagesPerDocument)
+        #expect(Set(requests.map(\.rawValue)).count == requests.count)
+        #expect(requests.first?.rawValue == values[0])
+        #expect(requests.last?.rawValue == values[31])
+    }
+
+    @Test
     func repeatedDocumentParsingUsesBoundedCache() {
         let cache = MarkdownRenderCache(totalCostLimit: 1_024 * 1_024, countLimit: 16)
         let source = """
@@ -111,6 +127,50 @@ struct MarkdownRenderCacheTests {
         #expect(first == second)
         #expect(cache.metrics().blockMisses == 1)
         #expect(cache.metrics().blockHits == 1)
+    }
+
+    @Test
+    func fencedSVGIsParsedAsRenderableContentInsteadOfCode() {
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"><rect width="1000" height="500"/></svg>"#
+
+        #expect(MarkdownBlockParser.parse("```SVG\n\(svg)\n```") == [.svg(svg)])
+        #expect(MarkdownBlockParser.parse("```swift\nlet value = 1\n```") == [
+            .code(language: "swift", content: "let value = 1"),
+        ])
+    }
+
+    @Test @MainActor
+    func passiveFencedSVGUsesABoundedNativeImageAttachment() {
+        let svg = ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"><rect width="1000" height="500" fill="#fff"/></svg>"##
+
+        let image = MarkdownInlineSVGRenderer.image(from: svg)
+        let rendered = MarkdownAttributedRenderer.render([.svg(svg)])
+        var hasAttachment = false
+        rendered.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: rendered.length)
+        ) { value, _, _ in
+            hasAttachment = hasAttachment || value is NSTextAttachment
+        }
+
+        #expect(image?.size == NSSize(width: 720, height: 360))
+        #expect(hasAttachment)
+        #expect(!rendered.string.contains("<svg"))
+    }
+
+    @Test @MainActor
+    func activeOrOversizedSVGRemainsVisibleAsCode() {
+        let active = #"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#
+        let oversized = "<svg>" + String(
+            repeating: " ",
+            count: MarkdownInlineSVGRenderer.maximumSourceBytes
+        ) + "</svg>"
+
+        #expect(MarkdownInlineSVGRenderer.image(from: active) == nil)
+        #expect(MarkdownInlineSVGRenderer.image(from: oversized) == nil)
+        let rendered = MarkdownAttributedRenderer.render([.svg(active)])
+        #expect(rendered.string.contains("SVG\n"))
+        #expect(rendered.string.contains("<script>"))
     }
 
     @Test
@@ -144,6 +204,16 @@ struct MarkdownRenderCacheTests {
         #expect(first == second)
         #expect(cache.metrics().blockMisses == 1)
         #expect(cache.metrics().blockHits == 1)
+    }
+
+    @Test
+    func markdownOccurrenceCountingIsCaseInsensitiveAndNonAllocatingByMatch() {
+        #expect(MarkdownOccurrenceCounter.count(
+            in: "Agent result agent RESULT Agent",
+            query: "agent"
+        ) == 3)
+        #expect(MarkdownOccurrenceCounter.count(in: "aaaa", query: "aa") == 2)
+        #expect(MarkdownOccurrenceCounter.count(in: "content", query: "") == 0)
     }
 
     @Test
@@ -194,6 +264,21 @@ struct MarkdownRenderCacheTests {
     }
 
     @Test
+    func splitsSequentialInlineOrderedListsWithoutTouchingOrdinaryNumbers() {
+        #expect(MarkdownBlockParser.parse("步骤：1）准备 2) 执行 3）验收") == [
+            .paragraph("步骤："),
+            .list([
+                .init(marker: "1.", text: "准备", depth: 0),
+                .init(marker: "2.", text: "执行", depth: 0),
+                .init(marker: "3.", text: "验收", depth: 0),
+            ]),
+        ])
+        #expect(MarkdownBlockParser.parse("版本 2026.10 与 3.0.9.4 保持不变") == [
+            .paragraph("版本 2026.10 与 3.0.9.4 保持不变"),
+        ])
+    }
+
+    @Test
     func parsesPlainAndAngleWrappedMarkdownImagesAsImageBlocks() {
         let blocks = MarkdownBlockParser.parse("""
         Before
@@ -236,5 +321,26 @@ struct MarkdownRenderCacheTests {
         #expect(tableBlocks.count == 4)
         #expect(Set(tableBlocks.map(\.startingColumn)) == Set([0, 1]))
         #expect(!rendered.string.contains("│"))
+    }
+
+    @Test @MainActor
+    func fencedCodeUsesPaddedNativeBlockInsteadOfGlyphBackground() {
+        let rendered = MarkdownAttributedRenderer.render([
+            .code(language: "bash", content: "./ci/verify.sh"),
+        ])
+        var blocks: [NSTextBlock] = []
+        var hasGlyphBackground = false
+        let range = NSRange(location: 0, length: rendered.length)
+        rendered.enumerateAttribute(.paragraphStyle, in: range) { value, _, _ in
+            guard let style = value as? NSParagraphStyle else { return }
+            blocks.append(contentsOf: style.textBlocks)
+        }
+        rendered.enumerateAttribute(.backgroundColor, in: range) { value, _, _ in
+            hasGlyphBackground = hasGlyphBackground || value != nil
+        }
+
+        #expect(rendered.string == "BASH\n./ci/verify.sh\n")
+        #expect(!blocks.isEmpty)
+        #expect(!hasGlyphBackground)
     }
 }

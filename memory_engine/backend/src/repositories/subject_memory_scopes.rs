@@ -1,25 +1,276 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use serde::Deserialize;
+#[path = "subject_memory_scope_dispatch.rs"]
+mod dispatch;
+
+pub use dispatch::*;
 use sqlx::types::Json;
 use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::db::Db;
-use crate::models::{now_rfc3339, EngineSubjectMemoryScope, UpsertSubjectMemoryScopeRequest};
+use crate::models::{
+    now_rfc3339, EngineSubjectMemoryScope, EngineThread, UpsertSubjectMemoryScopeRequest,
+};
 use crate::repositories::postgres::{decode, json, timestamp};
 
-#[derive(Debug, Clone, Deserialize, sqlx::FromRow, PartialEq, Eq)]
-pub struct SubjectMemoryScopeDispatchOutbox {
-    pub id: String,
-    pub tenant_id: String,
-    pub source_id: String,
-    pub scope_key: String,
-    pub subject_memory_dispatch_version: i64,
-    pub subject_memory_dispatch_published_version: i64,
-    pub subject_memory_dispatch_consumed_version: i64,
-    pub subject_memory_dispatch_pending: bool,
+const MEMORY_SCHEMA_V2_LABEL: &str = "memory-schema:v2";
+pub(crate) const AGENT_STABLE_MEMORY_PROFILE: &str = "agent_stable_cross_project_v1";
+
+pub(crate) fn is_canonical_agent_subject_id(value: &str) -> bool {
+    let value = value.trim();
+    let Some(agent_id) = value.strip_prefix("agent:") else {
+        return false;
+    };
+    !agent_id.is_empty()
+        && !agent_id.chars().any(char::is_control)
+        && !matches!(
+            agent_id,
+            "main-chat" | "main_chat" | "task-execution" | "task_execution"
+        )
+}
+
+pub async fn ensure_thread_identity_scopes(db: &Db, thread: &EngineThread) -> Result<(), String> {
+    for (scope_key, request) in thread_identity_scope_requests(thread)? {
+        if request.memory_type == "project_summary" {
+            ensure_project_identity_scope(
+                db,
+                request.tenant_id.as_str(),
+                request.source_id.as_str(),
+                request.subject_id.as_str(),
+            )
+            .await?;
+            continue;
+        }
+        if get_subject_memory_scope(db, &request.tenant_id, &request.source_id, &scope_key)
+            .await?
+            .as_ref()
+            .is_some_and(|existing| identity_scope_is_current(existing, &request))
+        {
+            continue;
+        }
+        upsert_subject_memory_scope(db, scope_key.as_str(), request).await?;
+    }
+    Ok(())
+}
+
+pub async fn ensure_project_identity_scope(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    project_subject_id: &str,
+) -> Result<(), String> {
+    let project_subject_id = project_subject_id.trim();
+    if !project_subject_id.starts_with("project:")
+        || project_subject_id.len() == "project:".len()
+        || project_subject_id.chars().any(char::is_control)
+    {
+        return Err("project identity subject is invalid".to_string());
+    }
+    let scope_key = format!("identity:{project_subject_id}");
+    let request = identity_scope_request(
+        tenant_id,
+        source_id,
+        project_subject_id,
+        "project_summary",
+        "Project shared summary",
+    );
+    let current = get_subject_memory_scope(db, tenant_id, source_id, scope_key.as_str())
+        .await?
+        .as_ref()
+        .is_some_and(|existing| identity_scope_is_current(existing, &request));
+    if !current {
+        upsert_subject_memory_scope(db, scope_key.as_str(), request).await?;
+    }
+    deactivate_legacy_project_scope(db, tenant_id, source_id, project_subject_id).await
+}
+
+async fn deactivate_legacy_project_scope(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    project_subject_id: &str,
+) -> Result<(), String> {
+    let now = now_rfc3339();
+    sqlx::query(
+        "UPDATE engine_subject_memory_scopes SET status='inactive',subject_memory_status='idle', \
+         subject_memory_dispatch_pending=false,subject_memory_dispatch_consumed_version= \
+         GREATEST(subject_memory_dispatch_consumed_version,subject_memory_dispatch_version), \
+         subject_memory_dispatch_consumed_at=$5,lock_owner=NULL,lock_expires_at=NULL,updated_at=$5, \
+         data=jsonb_set(jsonb_set(data,'{status}',to_jsonb('inactive'::text),true), \
+           '{updated_at}',to_jsonb($6::text),true) \
+         WHERE tenant_id=$1 AND source_id=$2 AND subject_id=$3 AND scope_key=$4 AND status='active'",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(project_subject_id)
+    .bind(format!("project_memory:{project_subject_id}"))
+    .bind(timestamp(&now)?)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+pub async fn ensure_agent_identity_scope(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    agent_subject_id: &str,
+) -> Result<(), String> {
+    let agent_subject_id = agent_subject_id.trim();
+    if !is_canonical_agent_subject_id(agent_subject_id) {
+        return Err("agent identity subject is invalid".to_string());
+    }
+    let scope_key = format!("identity:{agent_subject_id}");
+    let request = identity_scope_request(
+        tenant_id,
+        source_id,
+        agent_subject_id,
+        "agent_memory",
+        "Agent durable memory",
+    );
+    if get_subject_memory_scope(db, tenant_id, source_id, scope_key.as_str())
+        .await?
+        .as_ref()
+        .is_some_and(|existing| identity_scope_is_current(existing, &request))
+    {
+        return Ok(());
+    }
+    upsert_subject_memory_scope(db, scope_key.as_str(), request).await?;
+    Ok(())
+}
+
+fn identity_scope_is_current(
+    existing: &EngineSubjectMemoryScope,
+    request: &UpsertSubjectMemoryScopeRequest,
+) -> bool {
+    existing.subject_id == request.subject_id
+        && existing.memory_type == request.memory_type
+        && existing.source_thread_label == request.source_thread_label
+        && existing.relation_subject_id == request.relation_subject_id
+        && existing.source_summary_type == request.source_summary_type
+        && existing.memory_metadata == request.memory_metadata
+        && existing.status == "active"
+}
+
+pub(crate) fn thread_identity_scope_requests(
+    thread: &EngineThread,
+) -> Result<Vec<(String, UpsertSubjectMemoryScopeRequest)>, String> {
+    let labels = thread.labels.as_deref().unwrap_or_default();
+    if !labels
+        .iter()
+        .any(|label| label.trim() == MEMORY_SCHEMA_V2_LABEL)
+    {
+        return Ok(Vec::new());
+    }
+
+    let agents = identity_labels(labels, "agent:");
+    if agents.len() != 1 {
+        return Err("memory-schema:v2 thread requires exactly one agent:<agent_id> label".into());
+    }
+    let agent_subject = agents[0].clone();
+    if !is_canonical_agent_subject_id(agent_subject.as_str()) {
+        return Err("memory-schema:v2 agent identity must not use a runtime profile key".into());
+    }
+    if thread.subject_id.trim() != agent_subject {
+        return Err("memory-schema:v2 thread subject_id must equal its agent label".into());
+    }
+
+    let projects = identity_labels(labels, "project:");
+    if projects.len() > 1 {
+        return Err("memory-schema:v2 thread allows at most one project:<project_id> label".into());
+    }
+
+    let mut scopes = vec![(
+        format!("identity:{agent_subject}"),
+        identity_scope_request(
+            thread.tenant_id.as_str(),
+            thread.source_id.as_str(),
+            agent_subject.as_str(),
+            "agent_memory",
+            "Agent durable memory",
+        ),
+    )];
+    if let Some(project_subject) = projects.first() {
+        scopes.push((
+            format!("identity:{project_subject}"),
+            identity_scope_request(
+                thread.tenant_id.as_str(),
+                thread.source_id.as_str(),
+                project_subject.as_str(),
+                "project_summary",
+                "Project shared summary",
+            ),
+        ));
+    }
+    Ok(scopes)
+}
+
+pub(crate) fn validate_thread_project_partition(
+    thread: &EngineThread,
+    project_partition_key: &str,
+) -> Result<(), String> {
+    let project_subject = thread_identity_scope_requests(thread)?
+        .into_iter()
+        .find(|(_, request)| request.memory_type == "project_summary")
+        .map(|(_, request)| request.subject_id);
+    if project_subject
+        .as_deref()
+        .is_some_and(|project| project != project_partition_key)
+    {
+        return Err(
+            "memory-schema:v2 thread project identity does not match verified partition".into(),
+        );
+    }
+    Ok(())
+}
+
+fn identity_labels(labels: &[String], prefix: &str) -> Vec<String> {
+    let mut values = labels
+        .iter()
+        .map(|label| label.trim())
+        .filter(|label| label.starts_with(prefix) && label.len() > prefix.len())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    values.sort();
+    values.dedup();
+    values
+}
+
+fn identity_scope_request(
+    tenant_id: &str,
+    source_id: &str,
+    subject_id: &str,
+    memory_type: &str,
+    prompt_title: &str,
+) -> UpsertSubjectMemoryScopeRequest {
+    let memory_metadata = if memory_type == "agent_memory" {
+        serde_json::json!({
+            "managed_by": "thread_identity_v2",
+            "identity_subject_id": subject_id,
+            "generation_profile": AGENT_STABLE_MEMORY_PROFILE,
+        })
+    } else {
+        serde_json::json!({
+            "managed_by": "thread_identity_v2",
+            "identity_subject_id": subject_id,
+        })
+    };
+    UpsertSubjectMemoryScopeRequest {
+        tenant_id: tenant_id.to_string(),
+        source_id: source_id.to_string(),
+        subject_id: subject_id.to_string(),
+        memory_type: memory_type.to_string(),
+        source_thread_label: subject_id.to_string(),
+        relation_subject_id: Some(subject_id.to_string()),
+        source_summary_type: Some("thread_incremental".to_string()),
+        prompt_title: Some(format!("{prompt_title} for {subject_id}")),
+        memory_metadata: Some(memory_metadata),
+        status: Some("active".to_string()),
+    }
 }
 
 pub async fn upsert_subject_memory_scope(
@@ -226,9 +477,11 @@ pub async fn try_acquire_subject_memory_scope_slot(
     let now = chrono::Utc::now();
     let expires_at = now + chrono::Duration::seconds(lock_timeout_secs.max(30));
     sqlx::query(
-        "UPDATE engine_subject_memory_scopes SET subject_memory_status='running',lock_owner=$4, \
+        "UPDATE engine_subject_memory_scopes scope SET subject_memory_status='running',lock_owner=$4, \
          lock_expires_at=$5,updated_at=$6 WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
-         AND status='active' AND (subject_memory_status<>'running' OR lock_expires_at<=$6 OR lock_owner=$4)",
+         AND status='active' AND (subject_memory_status<>'running' OR lock_owner=$4 OR ( \
+           lock_expires_at<=$6 AND NOT EXISTS (SELECT 1 FROM engine_job_runs job \
+             WHERE job.id=scope.lock_owner AND job.status='running')))",
     )
     .bind(tenant_id).bind(source_id).bind(scope_key).bind(lock_owner).bind(expires_at).bind(now)
     .execute(db).await.map(|result| result.rows_affected() > 0).map_err(|error| error.to_string())
@@ -266,9 +519,10 @@ pub async fn refresh_subject_memory_scope_slot(
 ) -> Result<bool, String> {
     let expires_at = chrono::Utc::now() + chrono::Duration::seconds(lock_timeout_secs.max(30));
     sqlx::query(
-        "UPDATE engine_subject_memory_scopes SET lock_expires_at=$5,updated_at=now() \
-         WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
-         AND subject_memory_status='running' AND lock_owner=$4",
+        "UPDATE engine_subject_memory_scopes SET subject_memory_status='running',lock_owner=$4, \
+         lock_expires_at=$5,updated_at=now() WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
+         AND status='active' AND ((subject_memory_status='running' AND lock_owner=$4) OR \
+           (subject_memory_status<>'running' AND (lock_owner IS NULL OR lock_owner=$4)))",
     )
     .bind(tenant_id)
     .bind(source_id)
@@ -279,180 +533,6 @@ pub async fn refresh_subject_memory_scope_slot(
     .await
     .map(|result| result.rows_affected() > 0)
     .map_err(|error| error.to_string())
-}
-
-pub async fn get_pending_subject_memory_dispatch(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    scope_key: &str,
-) -> Result<Option<SubjectMemoryScopeDispatchOutbox>, String> {
-    load_dispatch(db, tenant_id, source_id, scope_key, true).await
-}
-
-pub async fn get_subject_memory_dispatch_state(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    scope_key: &str,
-) -> Result<Option<SubjectMemoryScopeDispatchOutbox>, String> {
-    load_dispatch(db, tenant_id, source_id, scope_key, false).await
-}
-
-pub async fn list_pending_subject_memory_dispatches(
-    db: &Db,
-    limit: i64,
-) -> Result<Vec<SubjectMemoryScopeDispatchOutbox>, String> {
-    sqlx::query_as::<_, SubjectMemoryScopeDispatchOutbox>(
-        "SELECT id,tenant_id,source_id,scope_key,subject_memory_dispatch_version, \
-         subject_memory_dispatch_published_version,subject_memory_dispatch_consumed_version, \
-         subject_memory_dispatch_pending FROM engine_subject_memory_scopes \
-         WHERE subject_memory_dispatch_pending ORDER BY subject_memory_dispatch_requested_at,updated_at \
-         LIMIT $1",
-    ).bind(limit.clamp(1, 10_000)).fetch_all(db).await.map_err(|error| error.to_string())
-}
-
-pub async fn mark_subject_memory_dispatch_published(
-    db: &Db,
-    event: &SubjectMemoryScopeDispatchOutbox,
-) -> Result<bool, String> {
-    sqlx::query(
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_published_version= \
-         GREATEST(subject_memory_dispatch_published_version,$4),subject_memory_dispatch_published_at=now(), \
-         subject_memory_dispatch_last_error=NULL,subject_memory_dispatch_pending=subject_memory_dispatch_version>$4 \
-         WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 AND subject_memory_dispatch_version>=$4",
-    ).bind(&event.tenant_id).bind(&event.source_id).bind(&event.scope_key)
-      .bind(event.subject_memory_dispatch_version).execute(db).await
-      .map(|result| result.rows_affected() > 0).map_err(|error| error.to_string())
-}
-
-pub async fn mark_subject_memory_dispatch_consumed(
-    db: &Db,
-    event: &SubjectMemoryScopeDispatchOutbox,
-) -> Result<bool, String> {
-    sqlx::query(
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_consumed_version= \
-         GREATEST(subject_memory_dispatch_consumed_version,$4),subject_memory_dispatch_consumed_at=now(), \
-         subject_memory_dispatch_last_error=NULL WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
-         AND subject_memory_dispatch_version>=$4",
-    ).bind(&event.tenant_id).bind(&event.source_id).bind(&event.scope_key)
-      .bind(event.subject_memory_dispatch_version).execute(db).await
-      .map(|result| result.rows_affected() > 0).map_err(|error| error.to_string())
-}
-
-pub async fn mark_subject_memory_dispatch_failed(
-    db: &Db,
-    event: &SubjectMemoryScopeDispatchOutbox,
-    error: &str,
-) -> Result<bool, String> {
-    update_dispatch_error(db, event, error, false).await
-}
-
-pub async fn mark_subject_memory_dispatch_dead_lettered(
-    db: &Db,
-    event: &SubjectMemoryScopeDispatchOutbox,
-    error: &str,
-) -> Result<bool, String> {
-    update_dispatch_error(db, event, error, true).await
-}
-
-pub async fn rearm_subject_memory_dispatch(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    scope_key: &str,
-) -> Result<Option<SubjectMemoryScopeDispatchOutbox>, String> {
-    let existing = get_subject_memory_dispatch_state(db, tenant_id, source_id, scope_key).await?;
-    let Some(existing) = existing else {
-        return Ok(None);
-    };
-    if existing.subject_memory_dispatch_consumed_version < existing.subject_memory_dispatch_version
-    {
-        return Ok(Some(existing));
-    }
-    sqlx::query_as::<_, SubjectMemoryScopeDispatchOutbox>(
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_version=subject_memory_dispatch_version+1, \
-         subject_memory_dispatch_requested_at=now(),subject_memory_dispatch_last_error=NULL, \
-         subject_memory_dispatch_pending=true WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
-         AND status='active' AND subject_memory_dispatch_consumed_version>=subject_memory_dispatch_version \
-         AND COALESCE(subject_memory_dispatch_dead_letter_version,-1)<subject_memory_dispatch_version \
-         RETURNING id,tenant_id,source_id,scope_key,subject_memory_dispatch_version, \
-         subject_memory_dispatch_published_version,subject_memory_dispatch_consumed_version, \
-         subject_memory_dispatch_pending",
-    ).bind(tenant_id).bind(source_id).bind(scope_key).fetch_optional(db).await.map_err(|error| error.to_string())
-}
-
-pub async fn replay_dead_lettered_subject_memory_dispatch(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    scope_key: &str,
-    dead_letter_version: i64,
-) -> Result<Option<SubjectMemoryScopeDispatchOutbox>, String> {
-    sqlx::query_as::<_, SubjectMemoryScopeDispatchOutbox>(
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_version=subject_memory_dispatch_version+1, \
-         subject_memory_dispatch_requested_at=now(),subject_memory_dispatch_last_error=NULL, \
-         subject_memory_dispatch_pending=true,subject_memory_dispatch_dead_letter_version=NULL, \
-         subject_memory_dispatch_dead_lettered_at=NULL,subject_memory_dispatch_last_failed_at=NULL \
-         WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 AND status='active' \
-         AND subject_memory_dispatch_version=$4 AND subject_memory_dispatch_dead_letter_version=$4 \
-         AND subject_memory_dispatch_consumed_version>=$4 AND NOT subject_memory_dispatch_pending \
-         RETURNING id,tenant_id,source_id,scope_key,subject_memory_dispatch_version, \
-         subject_memory_dispatch_published_version,subject_memory_dispatch_consumed_version, \
-         subject_memory_dispatch_pending",
-    ).bind(tenant_id).bind(source_id).bind(scope_key).bind(dead_letter_version)
-      .fetch_optional(db).await.map_err(|error| error.to_string())
-}
-
-async fn load_dispatch(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    scope_key: &str,
-    pending_only: bool,
-) -> Result<Option<SubjectMemoryScopeDispatchOutbox>, String> {
-    sqlx::query_as::<_, SubjectMemoryScopeDispatchOutbox>(
-        "SELECT id,tenant_id,source_id,scope_key,subject_memory_dispatch_version, \
-         subject_memory_dispatch_published_version,subject_memory_dispatch_consumed_version, \
-         subject_memory_dispatch_pending FROM engine_subject_memory_scopes \
-         WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 \
-         AND (NOT $4 OR subject_memory_dispatch_pending)",
-    )
-    .bind(tenant_id)
-    .bind(source_id)
-    .bind(scope_key)
-    .bind(pending_only)
-    .fetch_optional(db)
-    .await
-    .map_err(|error| error.to_string())
-}
-
-async fn update_dispatch_error(
-    db: &Db,
-    event: &SubjectMemoryScopeDispatchOutbox,
-    error: &str,
-    dead_letter: bool,
-) -> Result<bool, String> {
-    let query = if dead_letter {
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_consumed_version= \
-         GREATEST(subject_memory_dispatch_consumed_version,$4),subject_memory_dispatch_dead_letter_version=$4, \
-         subject_memory_dispatch_dead_lettered_at=now(),subject_memory_dispatch_last_error=$5 \
-         WHERE tenant_id=$1 AND source_id=$2 AND scope_key=$3 AND subject_memory_dispatch_version>=$4"
-    } else {
-        "UPDATE engine_subject_memory_scopes SET subject_memory_dispatch_last_error=$5, \
-         subject_memory_dispatch_last_failed_at=now() WHERE tenant_id=$1 AND source_id=$2 \
-         AND scope_key=$3 AND subject_memory_dispatch_version>=$4"
-    };
-    sqlx::query(query)
-        .bind(&event.tenant_id)
-        .bind(&event.source_id)
-        .bind(&event.scope_key)
-        .bind(event.subject_memory_dispatch_version)
-        .bind(error)
-        .execute(db)
-        .await
-        .map(|result| result.rows_affected() > 0)
-        .map_err(|error| error.to_string())
 }
 
 fn decode_many(
@@ -466,4 +546,111 @@ fn normalized(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::{
+        is_canonical_agent_subject_id, thread_identity_scope_requests,
+        validate_thread_project_partition, AGENT_STABLE_MEMORY_PROFILE,
+    };
+    use crate::models::EngineThread;
+
+    fn thread(subject_id: &str, labels: Vec<&str>) -> EngineThread {
+        EngineThread {
+            id: "thread-1".into(),
+            tenant_id: "tenant-1".into(),
+            source_id: "chatos".into(),
+            subject_id: subject_id.into(),
+            thread_type: "agent_task".into(),
+            external_thread_id: None,
+            title: None,
+            labels: Some(labels.into_iter().map(ToOwned::to_owned).collect()),
+            metadata: None,
+            status: "active".into(),
+            created_at: "2026-11-04T00:00:00Z".into(),
+            updated_at: "2026-11-04T00:00:00Z".into(),
+            archived_at: None,
+        }
+    }
+
+    #[test]
+    fn v2_thread_registers_agent_and_project_scopes() {
+        let requests = thread_identity_scope_requests(&thread(
+            "agent:a-1",
+            vec!["memory-schema:v2", "agent:a-1", "project:p-1", "room:r-1"],
+        ))
+        .expect("identity scopes");
+
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].1.memory_type, "agent_memory");
+        assert_eq!(requests[0].1.subject_id, "agent:a-1");
+        assert_eq!(
+            requests[0]
+                .1
+                .memory_metadata
+                .as_ref()
+                .and_then(|value| value.get("generation_profile"))
+                .and_then(serde_json::Value::as_str),
+            Some(AGENT_STABLE_MEMORY_PROFILE)
+        );
+        assert_eq!(requests[1].1.memory_type, "project_summary");
+        assert_eq!(requests[1].1.subject_id, "project:p-1");
+        assert!(requests[1]
+            .1
+            .memory_metadata
+            .as_ref()
+            .and_then(|value| value.get("generation_profile"))
+            .is_none());
+        assert!(requests
+            .iter()
+            .all(|(_, request)| !request.subject_id.starts_with("room:")));
+    }
+
+    #[test]
+    fn v2_thread_rejects_missing_or_conflicting_agent_identity() {
+        assert!(thread_identity_scope_requests(&thread(
+            "agent:a-1",
+            vec!["memory-schema:v2", "project:p-1"],
+        ))
+        .is_err());
+        assert!(thread_identity_scope_requests(&thread(
+            "agent:a-2",
+            vec!["memory-schema:v2", "agent:a-1"],
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn v2_thread_project_identity_must_match_the_verified_partition() {
+        let project_thread = thread(
+            "agent:a-1",
+            vec!["memory-schema:v2", "agent:a-1", "project:p-1"],
+        );
+        assert!(validate_thread_project_partition(&project_thread, "project:p-1").is_ok());
+        assert!(validate_thread_project_partition(&project_thread, "project:p-2").is_err());
+        assert!(validate_thread_project_partition(&project_thread, "__none__").is_err());
+
+        let stable_agent_thread = thread("agent:a-1", vec!["memory-schema:v2", "agent:a-1"]);
+        assert!(validate_thread_project_partition(&stable_agent_thread, "project:p-1").is_ok());
+    }
+
+    #[test]
+    fn runtime_profile_keys_are_not_agent_identities() {
+        for subject in [
+            "agent:main-chat",
+            "agent:main_chat",
+            "agent:task-execution",
+            "agent:task_execution",
+        ] {
+            assert!(!is_canonical_agent_subject_id(subject));
+            assert!(thread_identity_scope_requests(&thread(
+                subject,
+                vec!["memory-schema:v2", subject],
+            ))
+            .is_err());
+        }
+        assert!(is_canonical_agent_subject_id("agent:jiguli"));
+        assert!(is_canonical_agent_subject_id("agent:agent-123"));
+    }
 }

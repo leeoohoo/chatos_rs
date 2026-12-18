@@ -2,6 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use chatos_service_runtime::{
@@ -19,15 +20,13 @@ pub struct AppConfig {
     pub jwt_secret: String,
     pub jwt_issuer: String,
     pub user_service_audience: String,
-    pub task_runner_audience: String,
     pub user_access_ttl_seconds: i64,
-    pub task_runner_access_ttl_seconds: i64,
+    pub password_worker_concurrency: Option<NonZeroUsize>,
     pub super_admin_username: String,
     pub super_admin_password: String,
     pub super_admin_display_name: String,
     pub allow_empty_database_admin_creation: bool,
     pub memory_engine_internal_api_secret: Option<String>,
-    pub task_runner_internal_api_secret: Option<String>,
     pub downstream_request_timeout_ms: i64,
     pub harness_provisioning_enabled: bool,
     pub harness_base_url: Option<String>,
@@ -35,7 +34,6 @@ pub struct AppConfig {
     pub harness_space_prefix: String,
     pub harness_request_timeout_ms: i64,
     pub harness_project_pat_prefix: String,
-    pub chatos_internal_api_secret: Option<String>,
     pub smtp_host: Option<String>,
     pub smtp_port: u16,
     pub smtp_username: Option<String>,
@@ -97,13 +95,18 @@ impl AppConfig {
             jwt_secret: require_config_center_secret("USER_SERVICE_JWT_SECRET")?,
             jwt_issuer: require_config_center_text("USER_SERVICE_JWT_ISSUER")?,
             user_service_audience: require_config_center_text("USER_SERVICE_USER_AUDIENCE")?,
-            task_runner_audience: require_config_center_text("USER_SERVICE_TASK_RUNNER_AUDIENCE")?,
             user_access_ttl_seconds: require_config_center_i64(
                 "USER_SERVICE_USER_ACCESS_TTL_SECONDS",
             )?,
-            task_runner_access_ttl_seconds: require_config_center_i64(
-                "USER_SERVICE_TASK_RUNNER_ACCESS_TTL_SECONDS",
-            )?,
+            password_worker_concurrency: optional_config_center_usize(
+                "USER_SERVICE_PASSWORD_WORKER_CONCURRENCY",
+            )?
+            .map(|value| {
+                NonZeroUsize::new(value).ok_or_else(|| {
+                    "USER_SERVICE_PASSWORD_WORKER_CONCURRENCY must be greater than zero".to_string()
+                })
+            })
+            .transpose()?,
             super_admin_username: require_config_center_text("USER_SERVICE_SUPER_ADMIN_USERNAME")?,
             super_admin_password: require_config_center_secret(
                 "USER_SERVICE_SUPER_ADMIN_PASSWORD",
@@ -117,9 +120,6 @@ impl AppConfig {
             memory_engine_internal_api_secret: Some(require_config_center_secret(
                 "USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET",
             )?),
-            task_runner_internal_api_secret: optional_config_center_text(
-                "USER_SERVICE_TASK_RUNNER_INTERNAL_API_SECRET",
-            ),
             downstream_request_timeout_ms: require_config_center_i64(
                 "USER_SERVICE_DOWNSTREAM_REQUEST_TIMEOUT_MS",
             )?
@@ -139,9 +139,6 @@ impl AppConfig {
             harness_project_pat_prefix: require_config_center_text(
                 "USER_SERVICE_HARNESS_PROJECT_PAT_PREFIX",
             )?,
-            chatos_internal_api_secret: Some(require_config_center_secret(
-                "CHATOS_USER_SERVICE_INTERNAL_API_SECRET",
-            )?),
             smtp_host: optional_config_center_text("USER_SERVICE_SMTP_HOST"),
             smtp_port: require_config_center_u16("USER_SERVICE_SMTP_PORT")?,
             smtp_username: optional_config_center_text("USER_SERVICE_SMTP_USERNAME"),
@@ -225,7 +222,7 @@ impl AppConfig {
         validate_production_secret(
             "USER_SERVICE_SUPER_ADMIN_PASSWORD",
             Some(config.super_admin_password.as_str()),
-            &["admin123456"],
+            &["admin123456", "ChatOS-Local-Admin-2026!"],
         )?;
         validate_production_secret(
             "USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET",
@@ -234,16 +231,6 @@ impl AppConfig {
                 DEFAULT_MEMORY_ENGINE_OPERATOR_TOKEN,
                 "change_me_user_service_memory_engine_secret",
             ],
-        )?;
-        validate_production_secret(
-            "CHATOS_USER_SERVICE_INTERNAL_API_SECRET",
-            config.chatos_internal_api_secret.as_deref(),
-            &["change_me_chatos_user_service_secret"],
-        )?;
-        validate_production_secret(
-            "USER_SERVICE_TASK_RUNNER_INTERNAL_API_SECRET",
-            config.task_runner_internal_api_secret.as_deref(),
-            &["change_me_user_service_task_runner_secret"],
         )?;
         if config.harness_provisioning_enabled
             && config
@@ -360,6 +347,12 @@ fn require_config_center_u64(key: &str) -> Result<u64, String> {
     require_config_center_text(key)?
         .parse()
         .map_err(|err| format!("invalid {key}: {err}"))
+}
+
+fn optional_config_center_usize(key: &str) -> Result<Option<usize>, String> {
+    optional_config_center_text(key)
+        .map(|value| value.parse().map_err(|err| format!("invalid {key}: {err}")))
+        .transpose()
 }
 
 fn require_config_center_f64(key: &str) -> Result<f64, String> {

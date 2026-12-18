@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use axum::extract::FromRequestParts;
 use axum::http::{request::Parts, HeaderMap, StatusCode};
 use axum::Json;
@@ -17,10 +20,21 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 
 use crate::config::AppConfig;
-use crate::models::{
-    AgentAccountRecord, AuthUser, UserRecord, PRINCIPAL_TYPE_AGENT_ACCOUNT,
-    PRINCIPAL_TYPE_HUMAN_USER, USER_ROLE_SUPER_ADMIN,
-};
+use crate::models::{AuthUser, UserRecord, PRINCIPAL_TYPE_HUMAN_USER, USER_ROLE_SUPER_ADMIN};
+
+pub const MIN_PASSWORD_CHARACTERS: usize = 12;
+pub const MAX_PASSWORD_CHARACTERS: usize = 128;
+
+const COMMON_PASSWORDS: &[&str] = &[
+    "123456789012",
+    "adminadminadmin",
+    "administrator",
+    "letmeinplease",
+    "password1234",
+    "password12345",
+    "password123456",
+    "qwertyuiop12",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthClaims {
@@ -35,6 +49,8 @@ pub struct AuthClaims {
     pub username: Option<String>,
     pub display_name: Option<String>,
     pub role: Option<String>,
+    #[serde(default)]
+    pub credential_version: Option<i64>,
     pub agent_account_id: Option<String>,
     pub owner_user_id: Option<String>,
     pub owner_username: Option<String>,
@@ -61,6 +77,7 @@ pub struct CurrentPrincipal {
     pub username: Option<String>,
     pub display_name: Option<String>,
     pub role: Option<String>,
+    pub credential_version: Option<i64>,
     pub agent_account_id: Option<String>,
     pub owner_user_id: Option<String>,
     pub owner_username: Option<String>,
@@ -102,6 +119,7 @@ impl From<AuthClaims> for CurrentPrincipal {
             username: value.username,
             display_name: value.display_name,
             role: value.role,
+            credential_version: value.credential_version,
             agent_account_id: value.agent_account_id,
             owner_user_id: value.owner_user_id,
             owner_username: value.owner_username,
@@ -146,9 +164,7 @@ pub fn normalize_display_name(value: Option<&str>, fallback: &str) -> String {
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
-    if password.trim().is_empty() {
-        return Err("password is required".to_string());
-    }
+    validate_new_password(password)?;
     let mut salt_bytes = [0_u8; 16];
     rand::fill(&mut salt_bytes);
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|err| err.to_string())?;
@@ -158,6 +174,71 @@ pub fn hash_password(password: &str) -> Result<String, String> {
         .map_err(|err| err.to_string())
 }
 
+#[derive(Clone)]
+pub(crate) struct PasswordWorker {
+    limit: Arc<tokio::sync::Semaphore>,
+}
+
+impl PasswordWorker {
+    pub(crate) fn new(configured_concurrency: Option<NonZeroUsize>) -> Result<Self, String> {
+        let concurrency = match configured_concurrency {
+            Some(value) => value,
+            None => std::thread::available_parallelism()
+                .map_err(|error| format!("detect password worker parallelism failed: {error}"))?,
+        };
+        Ok(Self {
+            limit: Arc::new(tokio::sync::Semaphore::new(concurrency.get())),
+        })
+    }
+
+    async fn run<T, F>(&self, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let permit = Arc::clone(&self.limit)
+            .acquire_owned()
+            .await
+            .map_err(|_| "password worker is unavailable".to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(|error| format!("password worker failed: {error}"))
+    }
+}
+
+pub(crate) async fn hash_password_async(
+    worker: &PasswordWorker,
+    password: &str,
+) -> Result<String, String> {
+    let password = password.to_owned();
+    worker.run(move || hash_password(password.as_str())).await?
+}
+
+pub fn validate_new_password(password: &str) -> Result<(), String> {
+    if password.trim().is_empty() {
+        return Err("password is required".to_string());
+    }
+    let character_count = password.chars().take(MAX_PASSWORD_CHARACTERS + 1).count();
+    if character_count < MIN_PASSWORD_CHARACTERS {
+        return Err(format!(
+            "password must contain at least {MIN_PASSWORD_CHARACTERS} characters"
+        ));
+    }
+    if character_count > MAX_PASSWORD_CHARACTERS {
+        return Err(format!(
+            "password must contain at most {MAX_PASSWORD_CHARACTERS} characters"
+        ));
+    }
+    let normalized = password.trim().to_ascii_lowercase();
+    if COMMON_PASSWORDS.contains(&normalized.as_str()) {
+        return Err("password is too common".to_string());
+    }
+    Ok(())
+}
+
 pub fn verify_password(password: &str, password_hash: &str) -> bool {
     let Ok(parsed_hash) = PasswordHash::new(password_hash) else {
         return false;
@@ -165,6 +246,22 @@ pub fn verify_password(password: &str, password_hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed_hash)
         .is_ok()
+}
+
+pub(crate) async fn verify_password_async(
+    worker: &PasswordWorker,
+    password: &str,
+    password_hash: &str,
+) -> Result<bool, String> {
+    let password = password.to_owned();
+    let password_hash = password_hash.to_owned();
+    worker
+        .run(move || verify_password(password.as_str(), password_hash.as_str()))
+        .await
+}
+
+pub fn credential_version_matches(token_version: Option<i64>, current_version: i64) -> bool {
+    token_version.unwrap_or_default() == current_version
 }
 
 pub fn encode_user_token(config: &AppConfig, user: &UserRecord) -> Result<String, String> {
@@ -202,6 +299,7 @@ pub fn issue_user_token_with_scopes(
             username: Some(user.username.clone()),
             display_name: Some(user.display_name.clone()),
             role: Some(user.role.clone()),
+            credential_version: Some(user.credential_version),
             agent_account_id: None,
             owner_user_id: None,
             owner_username: None,
@@ -216,43 +314,63 @@ pub fn issue_user_token_with_scopes(
     })
 }
 
-pub fn encode_agent_token(
+pub fn decode_user_service_token(token: &str, config: &AppConfig) -> Result<AuthClaims, String> {
+    decode_token(token, config, config.user_service_audience.as_str())
+}
+
+/// Decodes a signed User Service token without enforcing `exp`.
+///
+/// This is intentionally only exposed to the refresh endpoint. The endpoint still verifies the
+/// issuer, audience, signature, revocation state, credential version, and a bounded refresh grace
+/// period before issuing a replacement access token.
+pub fn decode_user_service_token_for_refresh(
+    token: &str,
     config: &AppConfig,
-    agent: &AgentAccountRecord,
-    owner: &UserRecord,
+) -> Result<AuthClaims, String> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_audience(&[config.user_service_audience.as_str()]);
+    validation.set_issuer(&[config.jwt_issuer.as_str()]);
+    validation.validate_exp = false;
+    decode::<AuthClaims>(
+        token,
+        &DecodingKey::from_secret(config.jwt_secret.as_bytes()),
+        &validation,
+    )
+    .map(|data| data.claims)
+    .map_err(|err| err.to_string())
+}
+
+/// Renews the access token without changing its login-session identity (`jti`). Keeping the same
+/// identity means logout and server-side revocation continue to invalidate every renewed token in
+/// the session.
+pub fn renew_user_service_token(
+    config: &AppConfig,
+    principal: &CurrentPrincipal,
 ) -> Result<String, String> {
+    let issued_at = now_timestamp();
+    let expires_at = (issued_at as i64 + config.user_access_ttl_seconds.max(60)).max(0);
     encode_token(
         config,
         AuthClaims {
             iss: config.jwt_issuer.clone(),
-            aud: config.task_runner_audience.clone(),
-            sub: format!("agent:{}", agent.id),
-            exp: expiry_timestamp(config.task_runner_access_ttl_seconds),
-            iat: now_timestamp(),
-            jti: Uuid::new_v4().to_string(),
-            principal_type: PRINCIPAL_TYPE_AGENT_ACCOUNT.to_string(),
-            user_id: None,
-            username: Some(agent.username.clone()),
-            display_name: Some(agent.display_name.clone()),
-            role: None,
-            agent_account_id: Some(agent.id.clone()),
-            owner_user_id: Some(owner.id.clone()),
-            owner_username: Some(owner.username.clone()),
-            owner_display_name: Some(owner.display_name.clone()),
-            scopes: vec!["task_runner".to_string()],
+            aud: config.user_service_audience.clone(),
+            sub: principal.sub.clone(),
+            exp: expires_at as usize,
+            iat: issued_at,
+            jti: principal.jti.clone(),
+            principal_type: principal.principal_type.clone(),
+            user_id: principal.user_id.clone(),
+            username: principal.username.clone(),
+            display_name: principal.display_name.clone(),
+            role: principal.role.clone(),
+            credential_version: principal.credential_version,
+            agent_account_id: principal.agent_account_id.clone(),
+            owner_user_id: principal.owner_user_id.clone(),
+            owner_username: principal.owner_username.clone(),
+            owner_display_name: principal.owner_display_name.clone(),
+            scopes: principal.scopes.clone(),
         },
     )
-}
-
-pub fn decode_any_user_service_token(
-    token: &str,
-    config: &AppConfig,
-) -> Result<AuthClaims, String> {
-    match decode_token(token, config, config.user_service_audience.as_str()) {
-        Ok(claims) => Ok(claims),
-        Err(user_err) => decode_token(token, config, config.task_runner_audience.as_str())
-            .map_err(|task_err| format!("{user_err}; {task_err}")),
-    }
 }
 
 pub fn bearer_token_from_headers(headers: &HeaderMap) -> Result<String, String> {
@@ -293,10 +411,123 @@ fn now_timestamp() -> usize {
     Utc::now().timestamp().max(0) as usize
 }
 
-fn expiry_timestamp(ttl_seconds: i64) -> usize {
-    (Utc::now().timestamp() + ttl_seconds.max(60)).max(0) as usize
-}
-
 pub fn unauthorized(message: &str) -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::UNAUTHORIZED, Json(json!({ "error": message })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Condvar, Mutex};
+
+    #[test]
+    fn new_password_policy_rejects_short_long_blank_and_common_values() {
+        assert_eq!(
+            validate_new_password("short").unwrap_err(),
+            "password must contain at least 12 characters"
+        );
+        assert_eq!(
+            validate_new_password(&"x".repeat(MAX_PASSWORD_CHARACTERS + 1)).unwrap_err(),
+            "password must contain at most 128 characters"
+        );
+        assert_eq!(
+            validate_new_password("            ").unwrap_err(),
+            "password is required"
+        );
+        assert_eq!(
+            validate_new_password("Password1234").unwrap_err(),
+            "password is too common"
+        );
+    }
+
+    #[test]
+    fn compliant_password_is_hashed_and_verified() {
+        let password = "correct horse battery staple";
+        let hash = hash_password(password).expect("hash compliant password");
+        assert!(verify_password(password, &hash));
+        assert!(!verify_password("different password value", &hash));
+    }
+
+    #[tokio::test]
+    async fn async_password_verification_uses_the_same_hash_format() {
+        let password = "correct horse battery staple";
+        let worker = PasswordWorker::new(None).expect("password worker");
+        let hash = hash_password_async(&worker, password)
+            .await
+            .expect("hash compliant password off the async runtime");
+        assert!(verify_password_async(&worker, password, &hash)
+            .await
+            .expect("verify password off the async runtime"));
+    }
+
+    #[test]
+    fn password_worker_uses_effective_parallelism_unless_configured() {
+        let detected = std::thread::available_parallelism().expect("effective parallelism");
+        let automatic = PasswordWorker::new(None).expect("automatic password worker");
+        assert_eq!(automatic.limit.available_permits(), detected.get());
+
+        let configured = NonZeroUsize::new(3).expect("non-zero test concurrency");
+        let overridden = PasswordWorker::new(Some(configured)).expect("configured password worker");
+        assert_eq!(overridden.limit.available_permits(), configured.get());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_request_keeps_its_password_worker_permit_until_work_finishes() {
+        let concurrency = NonZeroUsize::new(1).expect("test concurrency");
+        let worker = PasswordWorker::new(Some(concurrency)).expect("password worker");
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let first_release = Arc::clone(&release);
+        let (first_started_tx, first_started_rx) = tokio::sync::oneshot::channel();
+        let first_worker = worker.clone();
+        let first = tokio::spawn(async move {
+            first_worker
+                .run(move || {
+                    let _ = first_started_tx.send(());
+                    let (lock, changed) = &*first_release;
+                    let mut released = lock.lock().expect("release gate");
+                    while !*released {
+                        released = changed.wait(released).expect("release password work");
+                    }
+                })
+                .await
+        });
+        first_started_rx.await.expect("first password work started");
+        first.abort();
+        let _ = first.await;
+
+        let (second_started_tx, mut second_started_rx) = tokio::sync::oneshot::channel();
+        let second_worker = worker.clone();
+        let second = tokio::spawn(async move {
+            second_worker
+                .run(move || {
+                    let _ = second_started_tx.send(());
+                })
+                .await
+        });
+        let stayed_queued =
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut second_started_rx)
+                .await
+                .is_err();
+
+        let (lock, changed) = &*release;
+        *lock.lock().expect("release gate") = true;
+        changed.notify_one();
+        assert!(stayed_queued);
+        tokio::time::timeout(std::time::Duration::from_secs(1), second_started_rx)
+            .await
+            .expect("second password work unblocked")
+            .expect("second password work started");
+        second
+            .await
+            .expect("second password task")
+            .expect("second password work");
+    }
+
+    #[test]
+    fn credential_version_invalidates_tokens_after_password_change() {
+        assert!(credential_version_matches(Some(3), 3));
+        assert!(!credential_version_matches(Some(2), 3));
+        assert!(credential_version_matches(None, 0));
+        assert!(!credential_version_matches(None, 1));
+    }
 }

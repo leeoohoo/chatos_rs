@@ -9,10 +9,14 @@ struct TeamTodoBoardView: View {
     let profilesByID: [String: LocalAgentProfile]
     let runsByTodoID: [String: TeamTodoRunPresentation]
     let focusedTodoID: String?
+    let wakeupStates: [String: LocalAgentTodoWakeupState]
+    let onRetryWakeup: (String) async -> Void
+    let onOpenRequirement: (LocalAgentTodo) async -> Void
     let onInspectRun: (UUID) -> Void
 
     @State private var expandedTodoID: String?
     @State private var resultTodo: LocalAgentTodo?
+    @State private var retryingWakeupIDs: Set<String> = []
     @State private var page = 0
     @State private var pageSize = 10
 
@@ -82,7 +86,7 @@ struct TeamTodoBoardView: View {
                             .appFont(.headline)
                             .lineLimit(2)
                         Spacer(minLength: 12)
-                        statusBadge(todo.status, run: run)
+                        statusBadge(todo.status, run: run, wakeup: wakeupStates[todo.id])
                     }
 
                     Label("负责人 · \(agentName)", systemImage: "person.crop.circle.fill")
@@ -118,6 +122,39 @@ struct TeamTodoBoardView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if todo.status == .pending, let wakeup = wakeupStates[todo.id],
+               wakeup == .retrying || wakeup == .failed || retryingWakeupIDs.contains(todo.id) {
+                HStack(spacing: 10) {
+                    if wakeup == .retrying || retryingWakeupIDs.contains(todo.id) {
+                        Label("正在重试调度", systemImage: "clock")
+                    } else {
+                        Label("负责人调度未完成", systemImage: "exclamationmark.triangle")
+                        Button("重试唤醒") {
+                            guard retryingWakeupIDs.insert(todo.id).inserted else { return }
+                            Task {
+                                defer { retryingWakeupIDs.remove(todo.id) }
+                                await onRetryWakeup(todo.id)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .appFont(.caption)
+                .foregroundStyle(.orange)
+            }
+
+            if todo.status == .inProgress, run?.waitingForUser == true {
+                Button("打开需求调研") {
+                    Task { await onOpenRequirement(todo) }
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if todo.status == .inProgress || isExpanded {
+                acceptancePanel(todo.acceptanceChecks)
             }
 
             HStack(spacing: 8) {
@@ -159,7 +196,11 @@ struct TeamTodoBoardView: View {
                         color: .green
                     )
                 } else if run?.status == .needsReview {
-                    metadataBadge("写入中断，未落盘", systemImage: "exclamationmark.triangle.fill", color: .orange)
+                    metadataBadge(
+                        run?.receiptCount == 0 ? "启动中断，未执行工具" : "执行中断，需检查结果",
+                        systemImage: "exclamationmark.triangle.fill",
+                        color: .orange
+                    )
                 } else if !todo.result.isEmpty {
                     metadataBadge(
                         todo.executionPlan.builtinCapabilities.contains(.projectWrite)
@@ -197,11 +238,6 @@ struct TeamTodoBoardView: View {
                         "交付物",
                         systemImage: "shippingbox.fill",
                         values: todo.executionContract.expectedOutputs
-                    )
-                    contractList(
-                        "验收条件",
-                        systemImage: "checkmark.seal.fill",
-                        values: todo.executionContract.acceptanceCriteria
                     )
                     contractList(
                         "约束",
@@ -384,6 +420,84 @@ struct TeamTodoBoardView: View {
         .contractPanel(tint: AppPalette.ai.opacity(0.045))
     }
 
+    private func acceptancePanel(
+        _ checks: [LocalAgentTodoAcceptanceCheck]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionLabel("验收项目", systemImage: "checkmark.seal.fill")
+            ForEach(checks) { check in
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: acceptanceIcon(check.status))
+                        .foregroundStyle(acceptanceColor(check.status))
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("#\(check.position)")
+                                .appFont(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(check.criterion)
+                                .appFont(.caption)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 6)
+                            Text(acceptanceLabel(check.status))
+                                .appFont(.caption2.weight(.semibold))
+                                .foregroundStyle(acceptanceColor(check.status))
+                        }
+                        if !check.evidence.isEmpty {
+                            Text("证据：\(check.evidence)")
+                                .appFont(.caption2)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        if !check.blockedReason.isEmpty {
+                            Text("阻塞：\(check.blockedReason)\(check.requiresHuman ? "（需要 Human）" : "")")
+                                .appFont(.caption2)
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        }
+        .contractPanel(tint: AppPalette.ai.opacity(0.035))
+    }
+
+    private func acceptanceLabel(_ status: LocalAgentTodoAcceptanceStatus) -> String {
+        switch status {
+        case .pending: "待核验"
+        case .inProgress: "核验中"
+        case .passed: "已通过"
+        case .failed: "未通过"
+        case .notVerified: "未核验"
+        case .notApplicable: "不适用"
+        case .blocked: "阻塞"
+        }
+    }
+
+    private func acceptanceIcon(_ status: LocalAgentTodoAcceptanceStatus) -> String {
+        switch status {
+        case .pending: "circle.dotted"
+        case .inProgress: "ellipsis.circle.fill"
+        case .passed: "checkmark.circle.fill"
+        case .failed: "xmark.circle.fill"
+        case .notVerified: "questionmark.circle.fill"
+        case .notApplicable: "minus.circle"
+        case .blocked: "exclamationmark.octagon.fill"
+        }
+    }
+
+    private func acceptanceColor(_ status: LocalAgentTodoAcceptanceStatus) -> Color {
+        switch status {
+        case .pending: .secondary
+        case .inProgress: AppPalette.ai
+        case .passed: .green
+        case .failed: .red
+        case .notVerified: .orange
+        case .notApplicable: .secondary
+        case .blocked: .orange
+        }
+    }
+
     private func authorizationCapability(
         _ descriptor: LocalAgentTodoBuiltinAuthorizationDescriptor
     ) -> some View {
@@ -424,14 +538,26 @@ struct TeamTodoBoardView: View {
 
     private func statusBadge(
         _ status: LocalAgentTodoStatus,
-        run: TeamTodoRunPresentation?
+        run: TeamTodoRunPresentation?,
+        wakeup: LocalAgentTodoWakeupState?
     ) -> some View {
-        let needsReview = run?.status == .needsReview
+        let title: String
+        let icon: String
         let color = effectiveStatusColor(status, run: run)
-        return Label(
-            needsReview ? "需检查" : todoStatusLabel(status),
-            systemImage: needsReview ? "exclamationmark.triangle.fill" : todoStatusIcon(status)
-        )
+        if run?.status == .needsReview {
+            (title, icon) = ("需检查", "exclamationmark.triangle.fill")
+        } else if status == .pending, wakeup == .dispatching {
+            (title, icon) = ("正在调度", "clock")
+        } else if status == .inProgress, run == nil {
+            (title, icon) = ("已派发", "clock")
+        } else if status == .inProgress, run?.waitingForUser == true {
+            (title, icon) = ("等你决定", "person.crop.circle.badge.questionmark")
+        } else if status == .inProgress, run?.status == .paused {
+            (title, icon) = ("已暂停", "pause.circle")
+        } else {
+            (title, icon) = (todoStatusLabel(status), todoStatusIcon(status))
+        }
+        return Label(LocalizedStringKey(title), systemImage: icon)
             .appFont(.caption2.weight(.semibold))
             .padding(.horizontal, 9)
             .padding(.vertical, 5)

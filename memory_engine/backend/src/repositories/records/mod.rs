@@ -5,6 +5,7 @@ mod common;
 pub(crate) mod compact_turns;
 mod queries;
 mod status;
+mod transcript;
 mod writes;
 
 use chrono::{DateTime, Utc};
@@ -14,6 +15,10 @@ pub struct ListRecordsQuery<'a> {
     pub thread_id: &'a str,
     pub tenant_id: Option<&'a str>,
     pub source_id: Option<&'a str>,
+    pub project_id: Option<&'a str>,
+    pub project_id_missing: bool,
+    pub conversation_id: Option<&'a str>,
+    pub conversation_id_missing: bool,
     pub role: Option<&'a str>,
     pub record_type: Option<&'a str>,
     pub summary_status: Option<&'a str>,
@@ -50,19 +55,36 @@ impl<'a> ListRecordsQuery<'a> {
 }
 
 pub(crate) use common::estimate_pending_record_tokens;
+#[cfg(test)]
+pub(crate) use queries::list_context_records_for_project;
 pub(crate) use queries::list_records_by_ids;
 #[allow(unused_imports)]
+pub(crate) use queries::read_context_records;
+#[allow(unused_imports)]
 pub use queries::{
-    count_records, get_record_by_id, list_compact_turn_slices, list_context_records,
-    list_pending_records, list_records_page, list_turn_process_records,
+    count_records, get_record_by_id, list_compact_turn_slices, list_pending_records,
+    list_pending_records_for_partition, list_records_page, list_turn_process_records,
+};
+pub(crate) use queries::{
+    find_first_pending_terminal_record,
+    list_pending_records_for_partition_conversation_through_record,
 };
 #[allow(unused_imports)]
 pub use status::{
-    claim_records_for_summary, mark_claimed_records_summarized, mark_records_summarized,
-    release_records_from_summary, reset_records_summary_by_summary_id,
+    claim_records_for_summary, release_records_from_summary,
+    release_records_from_terminal_summary_jobs, restore_record_pending_in_tx, RestorePendingResult,
 };
+#[cfg(test)]
+pub use status::{
+    mark_claimed_records_summarized, mark_records_summarized, restore_record_pending,
+};
+#[cfg(test)]
+pub use writes::batch_sync_records;
+pub(crate) use writes::reconcile_server_summary_policy;
+#[cfg(test)]
+pub(crate) use writes::upsert_record_row;
 #[allow(unused_imports)]
-pub use writes::{batch_sync_records, delete_record_by_id, delete_records_by_thread};
+pub use writes::{batch_sync_records_with_thread, delete_record_by_id, delete_records_by_thread};
 
 #[cfg(test)]
 mod tests {

@@ -21,6 +21,8 @@ export interface EngineSummary {
   subject_memory_summarized: number;
   subject_memory_summarized_at?: string | null;
   metadata?: Record<string, unknown> | null;
+  payload_schema?: string | null;
+  structured_payload?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -38,6 +40,8 @@ export interface EngineSubjectMemory {
   confidence?: number | null;
   last_seen_at?: string | null;
   metadata?: Record<string, unknown> | null;
+  payload_schema?: string | null;
+  structured_payload?: Record<string, unknown> | null;
   status: string;
   rollup_status: string;
   rollup_memory_key?: string | null;
@@ -49,6 +53,8 @@ export interface EngineSubjectMemory {
 export interface ThreadSummariesQuery {
   tenant_id?: string;
   source_id?: string;
+  project_id?: string;
+  project_id_missing?: boolean;
   summary_type?: string;
   status?: string;
   level?: number;

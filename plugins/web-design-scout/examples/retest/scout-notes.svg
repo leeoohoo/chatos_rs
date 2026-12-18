@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1120" viewBox="0 0 1440 1120" role="img" aria-labelledby="title desc">
+  <title id="title">Scout Notes — design intelligence workspace landing page concept</title>
+  <desc id="desc">A dark editorial landing page with a warm coral accent, restrained product cards, and an annotated design research workspace.</desc>
+  <defs>
+    <linearGradient id="heroGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FF8066" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#C697FF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#121316" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="panelWash" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#24262B"/>
+      <stop offset="1" stop-color="#18191D"/>
+    </linearGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="24" stdDeviation="30" flood-color="#000000" flood-opacity="0.36"/>
+    </filter>
+    <clipPath id="appClip">
+      <rect x="716" y="230" width="608" height="510" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1440" height="1120" fill="#101114"/>
+  <circle cx="1070" cy="180" r="400" fill="url(#heroGlow)"/>
+
+  <g id="navigation" font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <rect x="56" y="32" width="1328" height="72" rx="18" fill="#17181C" stroke="#2B2D33"/>
+    <g transform="translate(84 53)">
+      <rect width="30" height="30" rx="9" fill="#FF8066"/>
+      <path d="M8 9h14M8 15h10M8 21h14" stroke="#101114" stroke-width="2.4" stroke-linecap="round"/>
+      <text x="44" y="22" fill="#F7F3ED" font-size="18" font-weight="700" letter-spacing="-0.4">Scout Notes</text>
+    </g>
+    <g fill="#A9A7A3" font-size="14" font-weight="540">
+      <text x="586" y="76">Product</text>
+      <text x="678" y="76">Method</text>
+      <text x="770" y="76">Journal</text>
+    </g>
+    <rect x="1199" y="49" width="158" height="38" rx="12" fill="#F7F3ED"/>
+    <text x="1278" y="73" text-anchor="middle" fill="#15161A" font-size="13" font-weight="700">Start a collection ↗</text>
+  </g>
+
+  <g id="hero" font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <g transform="translate(76 192)">
+      <rect width="190" height="32" rx="16" fill="#231D1B" stroke="#58372F"/>
+      <circle cx="17" cy="16" r="4" fill="#FF8066"/>
+      <text x="31" y="21" fill="#F2B8A8" font-size="12" font-weight="650" letter-spacing="0.7">DESIGN INTELLIGENCE</text>
+    </g>
+    <text x="76" y="308" fill="#F7F3ED" font-size="76" font-weight="650" letter-spacing="-4.4">
+      <tspan x="76" dy="0">Good taste is</tspan>
+      <tspan x="76" dy="80">a research habit.</tspan>
+    </text>
+    <text x="80" y="502" fill="#AAA8A4" font-size="20" font-weight="430" letter-spacing="-0.2">
+      <tspan x="80" dy="0">Collect what matters. Annotate why it works.</tspan>
+      <tspan x="80" dy="32">Turn observed patterns into an original direction.</tspan>
+    </text>
+    <rect x="76" y="594" width="186" height="52" rx="14" fill="#FF8066"/>
+    <text x="169" y="627" text-anchor="middle" fill="#17120F" font-size="15" font-weight="760">Build a moodboard</text>
+    <rect x="276" y="594" width="160" height="52" rx="14" fill="none" stroke="#35373D"/>
+    <text x="356" y="627" text-anchor="middle" fill="#D1CFCA" font-size="15" font-weight="620">See the method</text>
+    <g transform="translate(80 694)">
+      <circle cx="10" cy="10" r="10" fill="#86D6AE"/>
+      <path d="m5.5 10 3 3 6-6" fill="none" stroke="#123323" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="30" y="15" fill="#8E8C88" font-size="13">No generic templates · Sources stay traceable</text>
+    </g>
+  </g>
+
+  <g id="product-preview" filter="url(#softShadow)" font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <rect x="716" y="230" width="608" height="510" rx="22" fill="url(#panelWash)" stroke="#3B3D44"/>
+    <g clip-path="url(#appClip)">
+      <rect x="716" y="230" width="608" height="56" fill="#222328"/>
+      <circle cx="746" cy="258" r="5" fill="#FF8066"/>
+      <circle cx="764" cy="258" r="5" fill="#5C5E66"/>
+      <circle cx="782" cy="258" r="5" fill="#5C5E66"/>
+      <text x="820" y="263" fill="#AAA8A4" font-size="12" letter-spacing="0.3">RESEARCH / FINTECH ONBOARDING</text>
+      <rect x="716" y="286" width="152" height="454" fill="#191A1E"/>
+      <text x="742" y="330" fill="#6F7179" font-size="10" font-weight="750" letter-spacing="1.4">COLLECTIONS</text>
+      <g font-size="12" font-weight="590">
+        <rect x="730" y="348" width="124" height="34" rx="9" fill="#2A2524"/>
+        <circle cx="746" cy="365" r="4" fill="#FF8066"/><text x="760" y="369" fill="#F3E4DE">Onboarding</text>
+        <circle cx="746" cy="408" r="4" fill="#676A73"/><text x="760" y="412" fill="#8F9199">Dashboards</text>
+        <circle cx="746" cy="451" r="4" fill="#676A73"/><text x="760" y="455" fill="#8F9199">Typography</text>
+      </g>
+      <line x1="742" y1="492" x2="842" y2="492" stroke="#2F3036"/>
+      <text x="742" y="526" fill="#6F7179" font-size="10" font-weight="750" letter-spacing="1.4">SIGNALS</text>
+      <g fill="#A09EA0" font-size="11">
+        <text x="742" y="558">↗ Clear first action</text>
+        <text x="742" y="584">↗ Calm confidence</text>
+        <text x="742" y="610">↗ Progressive detail</text>
+      </g>
+
+      <text x="898" y="328" fill="#F2EFEA" font-size="22" font-weight="690" letter-spacing="-0.5">Patterns worth keeping</text>
+      <text x="898" y="351" fill="#777A82" font-size="11">Four references · twelve observed signals</text>
+
+      <g transform="translate(898 382)">
+        <rect width="190" height="138" rx="16" fill="#EFE9DF"/>
+        <rect x="16" y="16" width="68" height="8" rx="4" fill="#27272A"/>
+        <rect x="16" y="34" width="116" height="5" rx="2.5" fill="#A6A19A"/>
+        <rect x="16" y="48" width="96" height="5" rx="2.5" fill="#C3BDB4"/>
+        <rect x="16" y="76" width="158" height="46" rx="9" fill="#D7FF65"/>
+        <circle cx="42" cy="99" r="12" fill="#27272A"/>
+        <path d="m38 99 3 3 6-7" fill="none" stroke="#D7FF65" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <g transform="translate(1104 382)">
+        <rect width="190" height="138" rx="16" fill="#292B31" stroke="#3A3D45"/>
+        <rect x="16" y="18" width="74" height="7" rx="3.5" fill="#F1EEE8"/>
+        <rect x="16" y="40" width="158" height="72" rx="10" fill="#191A1E"/>
+        <path d="M30 91c20-35 42-20 57-42 18-25 37 26 72-4" fill="none" stroke="#FF8066" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="87" cy="49" r="5" fill="#FF8066"/>
+      </g>
+
+      <g transform="translate(898 542)">
+        <rect width="396" height="150" rx="16" fill="#1C1D21" stroke="#35373D"/>
+        <text x="20" y="30" fill="#777A82" font-size="10" font-weight="720" letter-spacing="1.1">SYNTHESIS NOTE</text>
+        <text x="20" y="62" fill="#F4F1EC" font-size="16" font-weight="640">Lead with a calm promise.</text>
+        <text x="20" y="88" fill="#9A9895" font-size="12">Use editorial type scale for confidence,</text>
+        <text x="20" y="106" fill="#9A9895" font-size="12">then reveal product proof in small layers.</text>
+        <rect x="20" y="121" width="70" height="18" rx="9" fill="#302522"/>
+        <text x="55" y="134" text-anchor="middle" fill="#EFAF9E" font-size="9" font-weight="700">ADOPTED</text>
+        <text x="104" y="134" fill="#686A71" font-size="9">From 3 complementary references</text>
+      </g>
+    </g>
+  </g>
+
+  <g id="proof-strip" font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <line x1="76" y1="824" x2="1364" y2="824" stroke="#2B2D32"/>
+    <text x="76" y="872" fill="#6F7178" font-size="11" font-weight="760" letter-spacing="1.5">A SMALLER, SHARPER PROCESS</text>
+    <text x="76" y="934" fill="#F1EEE8" font-size="34" font-weight="620" letter-spacing="-1.2">Observe → explain → design.</text>
+
+    <g transform="translate(640 866)">
+      <circle cx="18" cy="18" r="18" fill="#211D1C" stroke="#51352E"/>
+      <text x="18" y="23" text-anchor="middle" fill="#FF9B84" font-size="12" font-weight="760">01</text>
+      <text x="52" y="13" fill="#EFEBE4" font-size="14" font-weight="680">Collect real references</text>
+      <text x="52" y="35" fill="#7E8087" font-size="12">Keep the source and visible scope.</text>
+    </g>
+    <g transform="translate(640 940)">
+      <circle cx="18" cy="18" r="18" fill="#211D1C" stroke="#51352E"/>
+      <text x="18" y="23" text-anchor="middle" fill="#FF9B84" font-size="12" font-weight="760">02</text>
+      <text x="52" y="13" fill="#EFEBE4" font-size="14" font-weight="680">Name the useful pattern</text>
+      <text x="52" y="35" fill="#7E8087" font-size="12">Describe hierarchy, rhythm, and roles.</text>
+    </g>
+    <g transform="translate(1010 866)">
+      <circle cx="18" cy="18" r="18" fill="#211D1C" stroke="#51352E"/>
+      <text x="18" y="23" text-anchor="middle" fill="#FF9B84" font-size="12" font-weight="760">03</text>
+      <text x="52" y="13" fill="#EFEBE4" font-size="14" font-weight="680">Synthesize one direction</text>
+      <text x="52" y="35" fill="#7E8087" font-size="12">No single source drives the result.</text>
+    </g>
+    <g transform="translate(1010 940)">
+      <circle cx="18" cy="18" r="18" fill="#211D1C" stroke="#51352E"/>
+      <text x="18" y="23" text-anchor="middle" fill="#FF9B84" font-size="12" font-weight="760">04</text>
+      <text x="52" y="13" fill="#EFEBE4" font-size="14" font-weight="680">Ship and visually verify</text>
+      <text x="52" y="35" fill="#7E8087" font-size="12">Check the artifact, not only the code.</text>
+    </g>
+  </g>
+
+  <g id="footer" font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <line x1="76" y1="1058" x2="1364" y2="1058" stroke="#2B2D32"/>
+    <text x="76" y="1092" fill="#6D6F76" font-size="11">Scout Notes / Original concept</text>
+    <text x="1364" y="1092" text-anchor="end" fill="#6D6F76" font-size="11">1440 × 1120 / SVG</text>
+  </g>
+</svg>

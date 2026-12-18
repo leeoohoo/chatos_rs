@@ -10,10 +10,6 @@ fn default_enabled() -> bool {
     true
 }
 
-fn default_prompt_language() -> String {
-    "zh".to_string()
-}
-
 fn default_model_request_max_retries() -> usize {
     5
 }
@@ -34,6 +30,11 @@ pub struct EngineModelProfile {
     pub supports_reasoning: bool,
     #[serde(default)]
     pub supports_responses: bool,
+    pub model_capability_revision: String,
+    pub context_window_tokens: i64,
+    pub output_reserve_tokens: i64,
+    pub protocol_overhead_estimator_id: String,
+    pub tokenizer_id: Option<String>,
     pub temperature: Option<f64>,
     pub thinking_level: Option<String>,
     #[serde(default = "default_model_request_max_retries")]
@@ -49,62 +50,10 @@ pub struct EngineModelProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineJobPolicy {
     pub job_type: String,
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
-    pub summary_prompt: Option<String>,
-    #[serde(default)]
-    pub summary_prompt_zh: Option<String>,
-    #[serde(default)]
-    pub summary_prompt_en: Option<String>,
-    #[serde(default = "default_prompt_language")]
-    pub summary_prompt_language: String,
-    pub rollup_summary_prompt: Option<String>,
-    #[serde(default)]
-    pub rollup_summary_prompt_zh: Option<String>,
-    #[serde(default)]
-    pub rollup_summary_prompt_en: Option<String>,
-    #[serde(default = "default_prompt_language")]
-    pub rollup_summary_prompt_language: String,
-    pub token_limit: Option<i64>,
-    pub target_summary_tokens: Option<i64>,
-    pub interval_seconds: Option<i64>,
-    pub max_threads_per_tick: Option<i64>,
-    pub count_limit: Option<i64>,
-    pub keep_level0_count: Option<i64>,
-    pub max_level: Option<i64>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpsertEngineJobPolicyRequest {
-    pub enabled: Option<bool>,
-    pub summary_prompt: Option<Option<String>>,
-    pub summary_prompt_zh: Option<Option<String>>,
-    pub summary_prompt_en: Option<Option<String>>,
-    pub summary_prompt_language: Option<String>,
-    pub rollup_summary_prompt: Option<Option<String>>,
-    pub rollup_summary_prompt_zh: Option<Option<String>>,
-    pub rollup_summary_prompt_en: Option<Option<String>>,
-    pub rollup_summary_prompt_language: Option<String>,
-    pub token_limit: Option<Option<i64>>,
-    pub target_summary_tokens: Option<Option<i64>>,
-    pub interval_seconds: Option<Option<i64>>,
-    pub max_threads_per_tick: Option<Option<i64>>,
-    pub count_limit: Option<Option<i64>>,
-    pub keep_level0_count: Option<Option<i64>>,
-    pub max_level: Option<Option<i64>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GenerateJobPolicyPromptRequest {
-    pub prompt_field: String,
-    pub user_input: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GenerateJobPolicyPromptResponse {
-    pub prompt_zh: String,
-    pub prompt_en: String,
+    pub model_capability_revision: String,
+    pub context_window_tokens: i64,
+    pub output_reserve_tokens: i64,
+    pub max_model_input_tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +175,7 @@ mod tests {
             "model": "gpt-test",
             "base_url": null,
             "api_key": null,
+            "model_capability_revision":"test-published", "context_window_tokens":100000, "output_reserve_tokens":10000, "protocol_overhead_estimator_id":"responses-json-v1",
             "supports_images": true,
             "supports_reasoning": true,
             "supports_responses": true,
@@ -250,6 +200,7 @@ mod tests {
             "model": "gpt-test",
             "base_url": null,
             "api_key": null,
+            "model_capability_revision":"test-published", "context_window_tokens":100000, "output_reserve_tokens":10000, "protocol_overhead_estimator_id":"responses-json-v1",
             "supports_images": false,
             "supports_reasoning": false,
             "supports_responses": false,
@@ -264,23 +215,15 @@ mod tests {
     }
 
     #[test]
-    fn engine_job_policy_defaults_enabled_to_true() {
+    fn engine_job_policy_uses_explicit_pipeline_limits() {
         let policy: EngineJobPolicy = serde_json::from_value(serde_json::json!({
             "job_type": "thread_summary",
-            "summary_prompt": null,
-            "rollup_summary_prompt": null,
-            "token_limit": null,
-            "target_summary_tokens": null,
-            "interval_seconds": null,
-            "max_threads_per_tick": null,
-            "count_limit": null,
-            "keep_level0_count": null,
-            "max_level": null,
-            "updated_at": "2026-05-20T00:00:00Z"
+            "model_capability_revision": "published-fixture", "context_window_tokens": 100000,
+            "output_reserve_tokens": 10000, "max_model_input_tokens": 90000
         }))
         .expect("policy");
 
-        assert!(policy.enabled);
+        assert_eq!(policy.max_model_input_tokens, 90_000);
     }
 
     #[test]

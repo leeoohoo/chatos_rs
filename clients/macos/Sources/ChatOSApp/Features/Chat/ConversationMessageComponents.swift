@@ -6,6 +6,9 @@ struct UserTurnMessageView: View {
     let showsTaskGraph: Bool
     let onOpenProcess: () -> Void
     let onOpenTaskGraph: () -> Void
+    var messageOverride: ChatMessage? = nil
+
+    private var message: ChatMessage { messageOverride ?? turn.userMessage }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -15,15 +18,16 @@ struct UserTurnMessageView: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text("你").appFont(.caption.weight(.semibold))
-                    Text(turn.userMessage.createdAt, style: .time)
+                    Text(message.createdAt, style: .time)
                         .appFont(.caption2)
                         .foregroundStyle(.tertiary)
                 }
-                if !turn.userMessage.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(turn.userMessage.text)
+                if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(message.text)
+                        .textSelection(.enabled)
                 }
-                if !turn.userMessage.attachments.isEmpty {
-                    MessageAttachmentChips(attachments: turn.userMessage.attachments)
+                if !message.attachments.isEmpty {
+                    MessageAttachmentChips(attachments: message.attachments)
                 }
                 if showsProcess || showsTaskGraph {
                     HStack(spacing: 8) {
@@ -33,7 +37,7 @@ struct UserTurnMessageView: View {
                         }
                         if showsTaskGraph {
                             Button("任务图", systemImage: "point.3.connected.trianglepath.dotted", action: onOpenTaskGraph)
-                                .help("查看这条用户消息创建的 Task Runner 任务图")
+                                .help("查看这条用户消息创建的任务图")
                         }
                     }
                     .buttonStyle(.bordered)
@@ -50,13 +54,12 @@ struct UserTurnMessageView: View {
     }
 
     private var showsProcess: Bool {
-        !turn.processEvents.isEmpty
+        messageOverride == nil && !turn.processEvents.isEmpty
     }
 
 }
 
 struct AssistantReplyView: View {
-    @EnvironmentObject private var model: AppModel
     let reply: ConversationAssistantReply
     var projectRootPath: String? = nil
 
@@ -65,20 +68,15 @@ struct AssistantReplyView: View {
             agentIcon
             VStack(alignment: .leading, spacing: 5) {
                 replyHeader
-                MarkdownDocumentView(
-                    markdown: reply.message.text,
-                    allowsTextSelection: false
-                )
-                .environment(\.openURL, petFileOpenAction)
+                if let surveyID = reply.planReviewSurveyID {
+                    PlanReviewReply(surveyID: surveyID, text: reply.message.text)
+                } else {
+                    MarkdownDocumentView(
+                        markdown: reply.message.text,
+                        allowsTextSelection: true
+                    )
+                }
             }
-        }
-    }
-
-    private var petFileOpenAction: OpenURLAction {
-        OpenURLAction { url in
-            model.openPetFileLink(url, projectRootPath: projectRootPath)
-                ? .handled
-                : .systemAction
         }
     }
 
@@ -98,8 +96,114 @@ struct AssistantReplyView: View {
     }
 }
 
-struct TaskAgentReplyView: View {
+private struct PlanReviewReply: View {
     @EnvironmentObject private var model: AppModel
+    let surveyID: String
+    let text: String
+
+    var body: some View {
+        if let ownerUserID = model.localProjectOwnerUserID {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(text).appFont(.callout.weight(.medium))
+                Button {
+                    model.requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
+                    model.selection = .requirementSurveys
+                } label: {
+                    Label(model.localized("查看并确认方案", english: "Review and Confirm Plan"), systemImage: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(12)
+            .background(AppPalette.ai.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        } else {
+            MarkdownDocumentView(markdown: text, allowsTextSelection: true)
+        }
+    }
+}
+
+struct TaskGraphDeliveryReplyView: View {
+    @Environment(\.chatLanguage) private var language
+    let reply: ConversationAssistantReply
+    @State private var isExpanded = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "shippingbox.fill")
+                .foregroundStyle(AppPalette.ai)
+                .appFont(.title3)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(language.localized("任务组最终交付", english: "Task Group Delivery"))
+                        .appFont(.caption.weight(.semibold))
+                    Text(reply.message.createdAt, style: .time)
+                        .appFont(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    StatusCapsule(
+                        title: language.localized("已汇总", english: "Delivered"),
+                        color: AppPalette.ai
+                    )
+                }
+
+                if isExpanded || !TaskGraphDeliveryPresentation.shouldCollapse(reply.message.text) {
+                    MarkdownDocumentView(
+                        markdown: reply.message.text,
+                        allowsTextSelection: true
+                    )
+                } else {
+                    Text(TaskGraphDeliveryPresentation.preview(reply.message.text))
+                        .appFont(.callout)
+                        .foregroundStyle(.primary)
+                        .lineLimit(8)
+                        .textSelection(.enabled)
+                }
+
+                if TaskGraphDeliveryPresentation.shouldCollapse(reply.message.text) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        Label(
+                            isExpanded
+                                ? language.localized("收起完整交付", english: "Collapse Full Delivery")
+                                : language.localized("展开完整交付", english: "Show Full Delivery"),
+                            systemImage: isExpanded ? "chevron.up" : "chevron.down"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(13)
+            .background(AppPalette.ai.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(AppPalette.ai.opacity(0.18), lineWidth: 1)
+            }
+        }
+    }
+}
+
+enum TaskGraphDeliveryPresentation {
+    static let collapsedCharacterLimit = 1_200
+    static let previewCharacterLimit = 800
+
+    static func shouldCollapse(_ text: String) -> Bool {
+        text.count > collapsedCharacterLimit || text.split(separator: "\n").count > 14
+    }
+
+    static func preview(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > previewCharacterLimit else { return trimmed }
+        return String(trimmed.prefix(previewCharacterLimit))
+            .trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+}
+
+struct TaskAgentReplyView: View {
+    @Environment(\.chatLanguage) private var language
     let reply: ConversationAssistantReply
     let expandedSection: TaskReplyInspectorSection?
     var projectRootPath: String? = nil
@@ -123,9 +227,8 @@ struct TaskAgentReplyView: View {
                 }
                 MarkdownDocumentView(
                     markdown: reply.message.text,
-                    allowsTextSelection: false
+                    allowsTextSelection: true
                 )
-                .environment(\.openURL, petFileOpenAction)
                 HStack(spacing: 14) {
                     inspectorButton(
                         title: "执行过程",
@@ -139,14 +242,6 @@ struct TaskAgentReplyView: View {
                     )
                 }
             }
-        }
-    }
-
-    private var petFileOpenAction: OpenURLAction {
-        OpenURLAction { url in
-            model.openPetFileLink(url, projectRootPath: projectRootPath)
-                ? .handled
-                : .systemAction
         }
     }
 
@@ -171,27 +266,20 @@ struct TaskAgentReplyView: View {
         }
         .buttonStyle(.plain)
         .help(isSelected
-              ? model.localized("再次点击收起", english: "Click again to collapse")
-              : model.localized("在当前消息下方展开", english: "Expand below the current message"))
+              ? language.localized("再次点击收起", english: "Click again to collapse")
+              : language.localized("在当前消息下方展开", english: "Expand below the current message"))
     }
 
     private func statusTitle(_ status: String?) -> String {
-        switch status?.lowercased() {
-        case "succeeded", "completed", "success": "已完成"
-        case "failed": "失败"
-        case "blocked": "阻塞"
-        case "running", "processing", "in_progress": "执行中"
-        default: status ?? "任务"
-        }
+        MessageTaskStatusPresentation.title(
+            forRawStatus: status,
+            localized: { language.localized($0, english: $1) }
+        )
     }
 
     private func statusColor(_ status: String?) -> Color {
-        switch status?.lowercased() {
-        case "succeeded", "completed", "success": .green
-        case "failed": .red
-        case "blocked": .orange
-        case "running", "processing", "in_progress": AppPalette.ai
-        default: .secondary
-        }
+        MessageTaskStatusPresentation.color(
+            for: MessageTaskPresentationStatus(taskStatus: status)
+        )
     }
 }

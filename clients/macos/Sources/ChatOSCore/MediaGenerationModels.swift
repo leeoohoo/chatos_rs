@@ -1,4 +1,5 @@
 import Foundation
+import ChatOSModelCapabilities
 
 public struct MediaGenerationModel: Codable, Identifiable, Sendable, Equatable {
     public var id: String
@@ -8,6 +9,7 @@ public struct MediaGenerationModel: Codable, Identifiable, Sendable, Equatable {
     public var enabled: Bool
     public var taskEnabled: Bool
     public var hasAPIKey: Bool
+    public var supportsImages: Bool?
 
     public init(
         id: String,
@@ -16,7 +18,8 @@ public struct MediaGenerationModel: Codable, Identifiable, Sendable, Equatable {
         modelName: String,
         enabled: Bool,
         taskEnabled: Bool,
-        hasAPIKey: Bool
+        hasAPIKey: Bool,
+        supportsImages: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -25,6 +28,7 @@ public struct MediaGenerationModel: Codable, Identifiable, Sendable, Equatable {
         self.enabled = enabled
         self.taskEnabled = taskEnabled
         self.hasAPIKey = hasAPIKey
+        self.supportsImages = supportsImages
     }
 
     enum CodingKeys: String, CodingKey {
@@ -32,16 +36,13 @@ public struct MediaGenerationModel: Codable, Identifiable, Sendable, Equatable {
         case modelName = "model"
         case taskEnabled = "task_enabled"
         case hasAPIKey = "has_api_key"
+        case supportsImages = "supports_images"
     }
 
-    public var isLikelyVideoModel: Bool {
-        let value = "\(name) \(modelName)".lowercased()
-        return [
-            "video", "sora", "veo", "kling", "seedance", "hailuo",
-            "minimax", "runway", "luma", "pixverse", "vidu", "hunyuan",
-            "cogvideo", "wan2", "wan-", "wan_",
-        ].contains(where: value.contains)
-    }
+    public var supportsImageGeneration: Bool { ModelWorkload.forModel(modelName) == .image }
+    public var supportsChat: Bool { ModelWorkload.forModel(modelName) == .chat }
+    public var supportsImageInput: Bool { supportsImages == true }
+    public var isLikelyVideoModel: Bool { ModelWorkload.forModel(modelName) == .video }
 
     /// NewAPI's unified `/v1/videos` contract exposes model capabilities by profile.
     public var supportsVideoLastFrame: Bool {
@@ -128,11 +129,20 @@ public struct ImageGenerationInputImage: Codable, Sendable, Equatable {
     public var name: String
     public var mimeType: String
     public var base64Data: String
+    public var fileURL: URL? = nil
 
     public init(name: String, mimeType: String, base64Data: String) {
         self.name = name
         self.mimeType = mimeType
         self.base64Data = base64Data
+        self.fileURL = nil
+    }
+
+    public init(name: String, mimeType: String, fileURL: URL) {
+        self.name = name
+        self.mimeType = mimeType
+        self.base64Data = ""
+        self.fileURL = fileURL
     }
 
     enum CodingKeys: String, CodingKey {
@@ -148,19 +158,24 @@ public struct GeneratedMediaAsset: Codable, Identifiable, Sendable, Equatable {
     public var base64Data: String?
     public var url: URL?
     public var revisedPrompt: String?
+    /// Keeps an app-controlled temporary response file alive while this value is in use.
+    /// It is intentionally transient and omitted from Codable payloads.
+    public var mediaFile: GeneratedMediaFile?
 
     public init(
         id: String,
         mimeType: String,
         base64Data: String? = nil,
         url: URL? = nil,
-        revisedPrompt: String? = nil
+        revisedPrompt: String? = nil,
+        mediaFile: GeneratedMediaFile? = nil
     ) {
         self.id = id
         self.mimeType = mimeType
         self.base64Data = base64Data
-        self.url = url
+        self.url = mediaFile?.url ?? url
         self.revisedPrompt = revisedPrompt
+        self.mediaFile = mediaFile
     }
 
     enum CodingKeys: String, CodingKey {
@@ -169,6 +184,25 @@ public struct GeneratedMediaAsset: Codable, Identifiable, Sendable, Equatable {
         case base64Data = "base64_data"
         case url
         case revisedPrompt = "revised_prompt"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        mimeType = try values.decode(String.self, forKey: .mimeType)
+        base64Data = try values.decodeIfPresent(String.self, forKey: .base64Data)
+        url = try values.decodeIfPresent(URL.self, forKey: .url)
+        revisedPrompt = try values.decodeIfPresent(String.self, forKey: .revisedPrompt)
+        mediaFile = nil
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(mimeType, forKey: .mimeType)
+        try values.encodeIfPresent(base64Data, forKey: .base64Data)
+        try values.encodeIfPresent(url, forKey: .url)
+        try values.encodeIfPresent(revisedPrompt, forKey: .revisedPrompt)
     }
 }
 
@@ -215,6 +249,9 @@ public struct ImageGenerationResult: Codable, Sendable, Equatable {
 }
 
 public struct VideoGenerationRequest: Sendable, Equatable {
+    /// Stable identity for a logical provider submission. Durable callers must reuse this
+    /// value across process restarts; it is safe to persist and never contains credentials.
+    public var clientRequestID: String?
     public var modelConfigID: String
     public var prompt: String
     public var size: String
@@ -227,6 +264,7 @@ public struct VideoGenerationRequest: Sendable, Equatable {
     public var ratio: String
 
     public init(
+        clientRequestID: String? = nil,
         modelConfigID: String,
         prompt: String,
         size: String,
@@ -238,6 +276,7 @@ public struct VideoGenerationRequest: Sendable, Equatable {
         referencePurpose: VideoGenerationReferencePurpose = .reference,
         ratio: String = "16:9"
     ) {
+        self.clientRequestID = clientRequestID
         self.modelConfigID = modelConfigID
         self.prompt = prompt
         self.size = size
@@ -264,11 +303,20 @@ public struct VideoGenerationInputVideo: Sendable, Equatable {
     public var name: String
     public var mimeType: String
     public var base64Data: String
+    public var fileURL: URL?
 
     public init(name: String, mimeType: String, base64Data: String) {
         self.name = name
         self.mimeType = mimeType
         self.base64Data = base64Data
+        self.fileURL = nil
+    }
+
+    public init(name: String, mimeType: String, fileURL: URL) {
+        self.name = name
+        self.mimeType = mimeType
+        self.base64Data = ""
+        self.fileURL = fileURL
     }
 }
 
@@ -276,11 +324,20 @@ public struct VideoGenerationInputAudio: Sendable, Equatable {
     public var name: String
     public var mimeType: String
     public var base64Data: String
+    public var fileURL: URL?
 
     public init(name: String, mimeType: String, base64Data: String) {
         self.name = name
         self.mimeType = mimeType
         self.base64Data = base64Data
+        self.fileURL = nil
+    }
+
+    public init(name: String, mimeType: String, fileURL: URL) {
+        self.name = name
+        self.mimeType = mimeType
+        self.base64Data = ""
+        self.fileURL = fileURL
     }
 }
 
@@ -365,6 +422,54 @@ public struct VideoGenerationProgress: Sendable, Equatable {
     }
 }
 
+public final class GeneratedMediaFile: @unchecked Sendable, Equatable {
+    public let url: URL
+    public let byteCount: Int
+    public let deleteWhenReleased: Bool
+
+    private let lock = NSLock()
+    private let cleanup: (@Sendable () -> Void)?
+    private var removed = false
+
+    public init(
+        url: URL,
+        byteCount: Int,
+        deleteWhenReleased: Bool = false,
+        cleanup: (@Sendable () -> Void)? = nil
+    ) {
+        self.url = url
+        self.byteCount = byteCount
+        self.deleteWhenReleased = deleteWhenReleased
+        self.cleanup = cleanup
+    }
+
+    deinit {
+        removeIfNeeded()
+    }
+
+    public func removeIfNeeded() {
+        guard deleteWhenReleased else { return }
+        lock.lock()
+        guard !removed else {
+            lock.unlock()
+            return
+        }
+        removed = true
+        lock.unlock()
+        if let cleanup {
+            cleanup()
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    public static func == (lhs: GeneratedMediaFile, rhs: GeneratedMediaFile) -> Bool {
+        lhs.url == rhs.url
+            && lhs.byteCount == rhs.byteCount
+            && lhs.deleteWhenReleased == rhs.deleteWhenReleased
+    }
+}
+
 public struct VideoGenerationResult: Sendable, Equatable {
     public var id: String
     public var modelConfigID: String
@@ -372,6 +477,7 @@ public struct VideoGenerationResult: Sendable, Equatable {
     public var createdAt: String
     public var mimeType: String
     public var videoData: Data
+    public var videoFile: GeneratedMediaFile?
 
     public init(
         id: String,
@@ -387,14 +493,64 @@ public struct VideoGenerationResult: Sendable, Equatable {
         self.createdAt = createdAt
         self.mimeType = mimeType
         self.videoData = videoData
+        self.videoFile = nil
+    }
+
+    public init(
+        id: String,
+        modelConfigID: String,
+        modelName: String,
+        createdAt: String,
+        mimeType: String,
+        videoFile: GeneratedMediaFile
+    ) {
+        self.id = id
+        self.modelConfigID = modelConfigID
+        self.modelName = modelName
+        self.createdAt = createdAt
+        self.mimeType = mimeType
+        self.videoData = Data()
+        self.videoFile = videoFile
     }
 }
 
-public protocol MediaGenerationServicing: Sendable {
+public protocol MediaGenerationModelCatalogProviding: Sendable {
     func fetchModels() async throws -> [MediaGenerationModel]
+}
+
+public protocol MediaImageGenerating: Sendable {
     func generateImage(_ request: ImageGenerationRequest) async throws -> ImageGenerationResult
+}
+
+public protocol MediaVideoGenerating: Sendable {
     func generateVideo(
         _ request: VideoGenerationRequest,
         progress: @escaping @Sendable (VideoGenerationProgress) async -> Void
     ) async throws -> VideoGenerationResult
 }
+
+public struct MediaStudioTextGenerationRequest: Sendable, Equatable {
+    public var modelConfigID: String
+    public var prompt: String
+    public var images: [ImageGenerationInputImage]
+
+    public init(
+        modelConfigID: String,
+        prompt: String,
+        images: [ImageGenerationInputImage] = []
+    ) {
+        self.modelConfigID = modelConfigID
+        self.prompt = prompt
+        self.images = images
+    }
+}
+
+public protocol MediaStudioTextGenerating: Sendable {
+    func generateText(_ request: MediaStudioTextGenerationRequest) async throws -> String
+}
+
+public protocol MediaGenerationServicing:
+    MediaGenerationModelCatalogProviding,
+    MediaImageGenerating,
+    MediaVideoGenerating,
+    Sendable {}

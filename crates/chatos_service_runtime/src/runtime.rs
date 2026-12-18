@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use base64::Engine;
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::env;
@@ -11,10 +10,9 @@ use tokio::sync::Mutex;
 
 use crate::config::{DiscoveryMode, RuntimeConfig};
 use crate::consul::{
-    ConsulHealthEntry, ConsulKvEntry, ConsulRegisterCheck, ConsulRegisterRequest, ServiceEndpoint,
+    ConsulHealthEntry, ConsulRegisterCheck, ConsulRegisterRequest, ServiceEndpoint,
     ServiceRegistration,
 };
-use crate::env_config::merge_env_config_text;
 use crate::utils::{non_empty, normalize_path};
 use crate::{build_http_client, HttpClientTimeouts, ServiceRuntimeError};
 
@@ -114,28 +112,6 @@ impl ChatosServiceRuntime {
             "consul service registration failed: {} {}",
             status.as_u16(),
             body
-        )))
-    }
-
-    pub async fn deregister_self(&self) -> Result<(), ServiceRuntimeError> {
-        if !self.config.enabled || self.config.discovery_mode == DiscoveryMode::StaticOnly {
-            return Ok(());
-        }
-        let Some(consul) = self.config.consul_http_addr.as_deref() else {
-            return Ok(());
-        };
-        let endpoint = format!(
-            "{}/v1/agent/service/deregister/{}",
-            consul.trim_end_matches('/'),
-            urlencoding::encode(self.config.service_id.as_str())
-        );
-        let response = self.client.put(endpoint).send().await?;
-        if response.status().is_success() {
-            return Ok(());
-        }
-        Err(ServiceRuntimeError::Message(format!(
-            "consul service deregistration failed: {}",
-            response.status().as_u16()
         )))
     }
 
@@ -315,74 +291,6 @@ impl ChatosServiceRuntime {
         *counter = counter.wrapping_add(1);
         endpoint
     }
-
-    pub async fn get_config_text(&self, key: &str) -> Result<Option<String>, ServiceRuntimeError> {
-        if !self.config.enabled || self.config.discovery_mode == DiscoveryMode::StaticOnly {
-            return Ok(None);
-        }
-        let Some(consul) = self.config.consul_http_addr.as_deref() else {
-            return Ok(None);
-        };
-        let endpoint = format!(
-            "{}/v1/kv/{}",
-            consul.trim_end_matches('/'),
-            key.trim_start_matches('/')
-        );
-        let response = self.client.get(endpoint).send().await?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !response.status().is_success() {
-            return Err(ServiceRuntimeError::Message(format!(
-                "consul kv read failed for {}: {}",
-                key,
-                response.status().as_u16()
-            )));
-        }
-        let values = response.json::<Vec<ConsulKvEntry>>().await?;
-        let Some(value) = values.into_iter().next().and_then(|entry| entry.value) else {
-            return Ok(None);
-        };
-        let decoded = base64::engine::general_purpose::STANDARD.decode(value.as_bytes())?;
-        Ok(Some(
-            String::from_utf8_lossy(decoded.as_slice()).into_owned(),
-        ))
-    }
-
-    pub async fn get_service_config_text(
-        &self,
-        service_name: &str,
-    ) -> Result<Option<String>, ServiceRuntimeError> {
-        let key = format!(
-            "chatos/{}/services/{}/config",
-            self.config.env_name, service_name
-        );
-        self.get_config_text(key.as_str()).await
-    }
-
-    pub async fn apply_config_center_env(
-        &self,
-        service_name: &str,
-    ) -> Result<usize, ServiceRuntimeError> {
-        if !self.config.enabled || self.config.discovery_mode == DiscoveryMode::StaticOnly {
-            return Ok(0);
-        }
-
-        let shared_key = format!("chatos/{}/shared/config", self.config.env_name);
-        let mut values = HashMap::new();
-        if let Some(text) = self.get_config_text(shared_key.as_str()).await? {
-            merge_env_config_text(&mut values, text.as_str())?;
-        }
-        if let Some(text) = self.get_service_config_text(service_name).await? {
-            merge_env_config_text(&mut values, text.as_str())?;
-        }
-
-        let mut applied = 0;
-        for (key, value) in values {
-            applied += apply_managed_env_var(key.as_str(), value.as_str());
-        }
-        Ok(applied)
-    }
 }
 
 pub async fn register_current_service(
@@ -413,35 +321,6 @@ pub async fn resolve_service_base_url(service_name: &str, fallback_base_url: &st
     client_runtime()
         .resolve_base_url(service_name, Some(fallback_base_url))
         .await
-}
-
-pub async fn resolve_service_url(
-    service_name: &str,
-    fallback_url: &str,
-    path_suffix: &str,
-) -> String {
-    let runtime = client_runtime();
-    if runtime.config.discovery_mode != DiscoveryMode::StaticOnly {
-        match runtime.discover(service_name).await {
-            Ok(endpoints) if !endpoints.is_empty() => {
-                let endpoint = runtime.select_endpoint(service_name, &endpoints).await;
-                return format!(
-                    "{}{}",
-                    endpoint.base_url().trim_end_matches('/'),
-                    normalize_path(path_suffix)
-                );
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(
-                    service = service_name,
-                    error = %err,
-                    "service URL discovery failed; falling back to static URL"
-                );
-            }
-        }
-    }
-    fallback_url.trim().trim_end_matches('/').to_string()
 }
 
 pub async fn apply_config_center_env(service_name: &str) -> Result<usize, String> {

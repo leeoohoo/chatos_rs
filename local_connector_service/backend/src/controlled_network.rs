@@ -60,7 +60,6 @@ impl std::fmt::Debug for ControlledNetworkPolicySigner {
             .debug_struct("ControlledNetworkPolicySigner")
             .field("key_id", &self.key_id)
             .field("public_key", &self.public_key)
-            .field("ttl", &self.ttl)
             .finish_non_exhaustive()
     }
 }

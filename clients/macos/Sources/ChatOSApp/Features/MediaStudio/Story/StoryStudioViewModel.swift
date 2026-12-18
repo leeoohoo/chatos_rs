@@ -6,6 +6,14 @@ import Foundation
 
 @MainActor
 final class StoryStudioViewModel: ObservableObject {
+    // ObservableObject requires this publisher through a nonisolated protocol
+    // requirement. Store one stable instance explicitly: the synthesized lazy
+    // discovery path crashes in optimized builds when mutating this ViewModel's
+    // large set of @Published properties during authentication bootstrap. An
+    // explicit publisher is not wired to @Published automatically, so every root
+    // state property below forwards from willSet. Keep that forwarding when adding
+    // new root state or SwiftUI will only reflect it after the view is rebuilt.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
     static let imageGenerationLockNotice = "还有图片版本正在后台生成。已确认的素材仍可继续生成视频；项目结构与模型设置将在图片完成后恢复修改。"
     struct SourceDraft { var source: String; var style: String; var ratio: String }
     struct CreationHistoryImage: Identifiable, Sendable {
@@ -27,6 +35,11 @@ final class StoryStudioViewModel: ObservableObject {
         var seconds: Int
         var fileURL: URL
         var isCurrentVersion = true
+
+        var historyTrashID: String {
+            guard let range = id.range(of: ":archived-video:") else { return id }
+            return id.replacingCharacters(in: range, with: ":video:")
+        }
     }
     struct CreationHistoryGroup: Identifiable, Sendable {
         var id: UUID { projectID }
@@ -69,140 +82,245 @@ final class StoryStudioViewModel: ObservableObject {
         var projectID: UUID
         var segmentID: String
     }
-    @Published var projects: [StoryProject] = []
-    @Published var selectedProjectID: UUID?
-    @Published var selectedSegmentID: String?
-    @Published var selectedSegments: Set<String> = []
-    @Published var isLoading = false
-    @Published var isBusy = false
-    @Published var operation = ""
-    @Published var errorMessage: String?
-    @Published var progress: VideoGenerationProgress?
-    @Published var activeSegmentID: String?
-    @Published var activeProjectID: UUID?
-    @Published var activeAgentRunID: UUID?
-    @Published var pauseRequested = false
-    @Published var agentRuns: [StoryAgentRun] = []
-    @Published var isLoadingAgentRuns = false
-    @Published var mediaBatches: [StoryMediaBatch] = []
-    @Published var optimizationSuggestion: StoryPlanningTools.OptimizationSuggestion?
-    @Published var optimizationTarget: StoryPlanningTools.OptimizationTarget?
-    @Published var streamingModelText = ""
-    @Published var streamingToolName: String?
-    @Published var activeAssetGenerations: Set<AssetGenerationKey> = []
-    @Published var assetGenerationErrors: [AssetGenerationKey: String] = [:]
-    @Published var activeFrameGenerations: Set<FrameGenerationKey> = []
-    @Published var frameGenerationErrors: [FrameGenerationKey: String] = [:]
-    @Published var activeVideoGenerations: Set<VideoGenerationKey> = []
-    @Published var videoGenerationProgress: [VideoGenerationKey: VideoGenerationProgress] = [:]
-    @Published var activeVideoFrameExtractions: Set<VideoGenerationKey> = []
-    let store: StoryProjectStore
-    let media: any MediaGenerationServicing
+    private struct ProjectFingerprints {
+        var current: String
+        var legacy: String?
+
+        func matches(_ persisted: String) -> Bool {
+            persisted == current || persisted == legacy
+        }
+    }
+
+    @Published var projects: [StoryProject] = [] {
+        willSet { objectWillChange.send() }
+        didSet {
+            cachedCreationHistoryGroups.removeAll()
+            projectFingerprintCache = [:]
+        }
+    }
+    @Published var selectedProjectID: UUID? { willSet { objectWillChange.send() } }
+    @Published var selectedSegmentID: String? { willSet { objectWillChange.send() } }
+    @Published var selectedSegments: Set<String> = [] { willSet { objectWillChange.send() } }
+    @Published var isLoading = false { willSet { objectWillChange.send() } }
+    @Published var isLoadingMoreProjects = false { willSet { objectWillChange.send() } }
+    @Published var hasMoreProjects = false { willSet { objectWillChange.send() } }
+    @Published var isBusy = false { willSet { objectWillChange.send() } }
+    @Published var operation = "" { willSet { objectWillChange.send() } }
+    @Published var errorMessage: String? { willSet { objectWillChange.send() } }
+    let generationActivity = StoryGenerationActivityState()
+    let planningActivity = StoryPlanningActivityState()
+    @Published var activeSegmentID: String? { willSet { objectWillChange.send() } }
+    @Published var activeProjectID: UUID? { willSet { objectWillChange.send() } }
+    @Published var activeAgentRunID: UUID? { willSet { objectWillChange.send() } }
+    @Published var pauseRequested = false { willSet { objectWillChange.send() } }
+    @Published var agentRuns: [StoryPlanningRunSnapshot] = [] {
+        willSet { objectWillChange.send() }
+        didSet { agentDraftFingerprintCache = [:] }
+    }
+    @Published var isLoadingAgentRuns = false { willSet { objectWillChange.send() } }
+    @Published var isLoadingMoreAgentRuns = false { willSet { objectWillChange.send() } }
+    @Published var hasMoreAgentRuns = false { willSet { objectWillChange.send() } }
+    @Published var mediaBatches: [StoryMediaBatchSnapshot] = [] { willSet { objectWillChange.send() } }
+    @Published var isLoadingMoreMediaBatches = false { willSet { objectWillChange.send() } }
+    @Published var hasMoreMediaBatches = false { willSet { objectWillChange.send() } }
+    @Published var optimizationSuggestion: StoryPlanningTools.OptimizationSuggestion? {
+        willSet { objectWillChange.send() }
+    }
+    @Published var optimizationTarget: StoryPlanningTools.OptimizationTarget? {
+        willSet { objectWillChange.send() }
+    }
+    @Published var activeAssetGenerations: Set<AssetGenerationKey> = [] {
+        willSet { objectWillChange.send() }
+    }
+    @Published var assetGenerationErrors: [AssetGenerationKey: String] = [:] {
+        willSet { objectWillChange.send() }
+    }
+    @Published var activeFrameGenerations: Set<FrameGenerationKey> = [] {
+        willSet { objectWillChange.send() }
+    }
+    @Published var frameGenerationErrors: [FrameGenerationKey: String] = [:] {
+        willSet { objectWillChange.send() }
+    }
+    @Published var activeVideoGenerations: Set<VideoGenerationKey> = [] {
+        willSet { objectWillChange.send() }
+    }
+    @Published var activeVideoFrameExtractions: Set<VideoGenerationKey> = [] {
+        willSet { objectWillChange.send() }
+    }
+    let projectCatalog: StoryProjectCatalogUseCase
+    let projectMutation: StoryProjectMutationUseCase
+    let storyPlanning: StoryPlanningUseCase?
+    let storyHistory: StoryHistoryUseCase
+    let storyMediaBatch: StoryMediaBatchUseCase
+    let storyMediaAccess: StoryMediaAccessUseCase
+    let storyMediaConfirmation = StoryMediaConfirmationUseCase()
+    let storyImageImport: StoryImageImportUseCase
+    let storyAssetImageGeneration: StoryAssetImageGenerationUseCase
+    let storyFrameImageGeneration: StoryFrameImageGenerationUseCase
+    let storyVideoGeneration: StoryVideoGenerationUseCase
+    let storyVideoTailExtraction: StoryVideoTailExtractionUseCase
+    let storyDirectVideoQueue = StoryDirectVideoQueueUseCase()
     let planner: (any StoryPlanningServicing)?
-    let agentServices: (any AgentServiceProviding)?
-    let agentSettings: AgentSettingsStore
     var owner: String?
     var session = UUID()
     var task: Task<Void, Never>?
     var loadTask: Task<Void, Never>?
     var historyTask: Task<Void, Never>?
+    var agentRunPageTask: Task<Void, Never>?
+    var mediaBatchPageTask: Task<Void, Never>?
+    var projectCursor: StoryProjectCatalogCursor?
+    var projectCatalogLoadState = StoryProjectCatalogLoadState()
+    var projectMutationState = StoryProjectMutationState()
+    var storyPlanningExecutionState = StoryPlanningExecutionState()
+    var storyHistoryLoadState = StoryHistoryLoadState()
+    var storyMediaBatchExecutionState = StoryMediaBatchExecutionState()
+    var storyImageImportState = StoryImageImportState()
+    var storyAssetImageGenerationState = StoryAssetImageGenerationState()
+    var storyFrameImageGenerationState = StoryFrameImageGenerationState()
+    var storyVideoGenerationState = StoryVideoGenerationState()
+    var storyVideoTailExtractionState = StoryVideoTailExtractionState()
+    var storyDirectVideoQueueState = StoryDirectVideoQueueState()
+    var agentRunCursor: StoryHistoryCursor?
+    var mediaBatchCursor: StoryHistoryCursor?
     var assetGenerationTasks: [AssetGenerationKey: Task<Void, Never>] = [:]
     var frameGenerationTasks: [FrameGenerationKey: Task<Void, Never>] = [:]
     var videoGenerationTasks: [VideoGenerationKey: Task<Void, Never>] = [:]
+    var pendingVideoRecoveries: [VideoGenerationKey: StoryProject] = [:]
+    var pendingVideoRecoveryOrder: [VideoGenerationKey] = []
+    var videoRecoveryTask: Task<Void, Never>?
     var videoFrameExtractionTasks: [VideoGenerationKey: Task<Void, Never>] = [:]
     var videoBatchTask: Task<Void, Never>?
     var sourceDrafts: [UUID: SourceDraft] = [:]
+    var hasLoadedInitialProjects = false
+    private var cachedCreationHistoryGroups: [UUID: CreationHistoryGroup?] = [:]
+    private var projectFingerprintCache: [UUID: ProjectFingerprints] = [:]
+    private var agentDraftFingerprintCache: [UUID: String] = [:]
 
-    init(media: any MediaGenerationServicing, planner: (any StoryPlanningServicing)? = nil,
-         store: StoryProjectStore = StoryProjectStore(), agentServices: (any AgentServiceProviding)? = nil,
-         agentSettings: AgentSettingsStore = .init()) {
-        self.media = media; self.planner = planner; self.store = store
-        self.agentServices = agentServices ?? (planner as? any AgentServiceProviding)
-        self.agentSettings = agentSettings
+    init(
+        planner: (any StoryPlanningServicing)?,
+        projectCatalog: StoryProjectCatalogUseCase,
+        projectMutation: StoryProjectMutationUseCase,
+        storyPlanning: StoryPlanningUseCase?,
+        storyHistory: StoryHistoryUseCase,
+        storyMediaBatch: StoryMediaBatchUseCase,
+        storyMediaAccess: StoryMediaAccessUseCase,
+        storyImageImport: StoryImageImportUseCase,
+        storyAssetImageGeneration: StoryAssetImageGenerationUseCase,
+        storyFrameImageGeneration: StoryFrameImageGenerationUseCase,
+        storyVideoGeneration: StoryVideoGenerationUseCase,
+        storyVideoTailExtraction: StoryVideoTailExtractionUseCase
+    ) {
+        self.planner = planner
+        self.projectCatalog = projectCatalog
+        self.projectMutation = projectMutation
+        self.storyPlanning = storyPlanning
+        self.storyHistory = storyHistory
+        self.storyMediaBatch = storyMediaBatch
+        self.storyMediaAccess = storyMediaAccess
+        self.storyImageImport = storyImageImport
+        self.storyAssetImageGeneration = storyAssetImageGeneration
+        self.storyFrameImageGeneration = storyFrameImageGeneration
+        self.storyVideoGeneration = storyVideoGeneration
+        self.storyVideoTailExtraction = storyVideoTailExtraction
     }
 
     var project: StoryProject? { projects.first { $0.id == selectedProjectID } }
     var segment: StorySegment? { project?.segments.first { $0.id == selectedSegmentID } }
+    var progress: VideoGenerationProgress? {
+        get { generationActivity.batchProgress }
+        set { generationActivity.setBatchProgress(newValue) }
+    }
+    var videoGenerationProgress: [VideoGenerationKey: VideoGenerationProgress] {
+        generationActivity.videoProgress
+    }
+    var streamingModelText: String { planningActivity.modelText }
+    var streamingToolName: String? { planningActivity.toolName }
     var canCreate: Bool {
         owner != nil && !isLoading && !isBusy
             && activeAssetGenerations.isEmpty && activeFrameGenerations.isEmpty
     }
-    var supportsAgentPlanning: Bool { agentServices != nil }
-    var projectAgentRuns: [StoryAgentRun] { agentRuns.filter { $0.projectID == selectedProjectID } }
-    var latestAgentRun: StoryAgentRun? { projectAgentRuns.first }
-    var projectMediaBatches: [StoryMediaBatch] { mediaBatches.filter { $0.draft.id == selectedProjectID } }
+    var supportsAgentPlanning: Bool { storyPlanning != nil }
+    var projectAgentRuns: [StoryPlanningRunSnapshot] { agentRuns.filter { $0.projectID == selectedProjectID } }
+    var latestAgentRun: StoryPlanningRunSnapshot? { projectAgentRuns.first }
+    var projectMediaBatches: [StoryMediaBatchSnapshot] {
+        mediaBatches.filter { $0.projectID == selectedProjectID }
+    }
     var creationHistoryGroups: [CreationHistoryGroup] {
-        projects.compactMap { project in
-            var images: [CreationHistoryImage] = []
-            for resource in project.resources {
-                for image in resource.images where isGenerated(image) {
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    let kind: CreationHistoryImage.Kind = switch resource.kind {
-                    case .character: .character
-                    case .scene: .scene
-                    case .prop: .prop
-                    }
-                    images.append(.init(
-                        id: "\(project.id):resource:\(resource.id):\(image.id)",
-                        title: resource.name, prompt: resource.prompt, kind: kind, asset: asset
-                    ))
+        projects.compactMap(creationHistoryGroup).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func creationHistoryGroup(for project: StoryProject) -> CreationHistoryGroup? {
+        if let cached = cachedCreationHistoryGroups[project.id] { return cached }
+        var images: [CreationHistoryImage] = []
+        for resource in project.resources {
+            for image in resource.images where isGenerated(image) {
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                let kind: CreationHistoryImage.Kind = switch resource.kind {
+                case .character: .character
+                case .scene: .scene
+                case .prop: .prop
                 }
+                images.append(.init(
+                    id: "\(project.id):resource:\(resource.id):\(image.id)",
+                    title: resource.name, prompt: resource.prompt, kind: kind, asset: asset
+                ))
             }
-            for segment in project.segments {
-                for image in segment.firstFrames.images where isGenerated(image) {
-                    if image.derivedFromVideoJobID != nil { continue }
-                    if segment.inheritedFirstFrameSourceSegmentID != nil,
-                       image.id == segment.confirmedFrameID { continue }
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    images.append(.init(
-                        id: "\(project.id):first:\(segment.id):\(image.id)",
-                        title: segment.title, prompt: segment.detail?.firstFramePrompt ?? segment.synopsis,
-                        kind: .firstFrame, asset: asset
-                    ))
-                }
-                for image in segment.lastFrames.images where isGenerated(image) {
-                    guard let asset = mediaAsset(image, projectID: project.id) else { continue }
-                    images.append(.init(
-                        id: "\(project.id):last:\(segment.id):\(image.id)",
-                        title: segment.title,
-                        prompt: image.derivedFromVideoJobID == nil
-                            ? segment.detail?.effectiveLastFramePrompt ?? segment.synopsis
-                            : segment.synopsis,
-                        kind: image.derivedFromVideoJobID == nil ? .lastFrame : .videoLastFrame,
-                        asset: asset
-                    ))
-                }
-            }
-            var videos: [CreationHistoryVideo] = []
-            for (index, segment) in project.segments.enumerated() {
-                for video in segment.archivedVideos {
-                    guard let fileURL = videoURL(video, projectID: project.id) else { continue }
-                    let attempt = segment.previousAttempts.last { $0.jobID == video.jobID }
-                    videos.append(.init(
-                        id: "\(project.id):archived-video:\(segment.id):\(video.jobID)",
-                        segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
-                        prompt: attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
-                        modelName: video.modelName, createdAt: attempt?.createdAt ?? project.updatedAt,
-                        seconds: attempt?.seconds ?? segment.seconds, fileURL: fileURL,
-                        isCurrentVersion: false
-                    ))
-                }
-                if let video = segment.video, let fileURL = videoURL(video, projectID: project.id) {
-                    videos.append(.init(
-                        id: "\(project.id):video:\(segment.id):\(video.jobID)",
-                        segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
-                        prompt: segment.attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
-                        modelName: video.modelName, createdAt: segment.attempt?.createdAt ?? project.updatedAt,
-                        seconds: segment.seconds, fileURL: fileURL
-                    ))
-                }
-            }
-            guard !images.isEmpty || !videos.isEmpty else { return nil }
-            return .init(projectID: project.id, projectTitle: project.title, updatedAt: project.updatedAt,
-                         totalSegmentCount: project.segments.count,
-                         images: images, videos: videos)
         }
-        .sorted { $0.updatedAt > $1.updatedAt }
+        for segment in project.segments {
+            for image in segment.firstFrames.images where isGenerated(image) {
+                if image.derivedFromVideoJobID != nil { continue }
+                if segment.inheritedFirstFrameSourceSegmentID != nil,
+                   image.id == segment.confirmedFrameID { continue }
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                images.append(.init(
+                    id: "\(project.id):first:\(segment.id):\(image.id)",
+                    title: segment.title, prompt: segment.detail?.firstFramePrompt ?? segment.synopsis,
+                    kind: .firstFrame, asset: asset
+                ))
+            }
+            for image in segment.lastFrames.images where isGenerated(image) {
+                guard let asset = mediaAsset(image, projectID: project.id) else { continue }
+                images.append(.init(
+                    id: "\(project.id):last:\(segment.id):\(image.id)",
+                    title: segment.title,
+                    prompt: image.derivedFromVideoJobID == nil
+                        ? segment.detail?.effectiveLastFramePrompt ?? segment.synopsis
+                        : segment.synopsis,
+                    kind: image.derivedFromVideoJobID == nil ? .lastFrame : .videoLastFrame,
+                    asset: asset
+                ))
+            }
+        }
+        var videos: [CreationHistoryVideo] = []
+        for (index, segment) in project.segments.enumerated() {
+            for video in segment.archivedVideos {
+                guard let fileURL = videoURL(video, projectID: project.id) else { continue }
+                let attempt = segment.previousAttempts.last { $0.jobID == video.jobID }
+                videos.append(.init(
+                    id: "\(project.id):archived-video:\(segment.id):\(video.jobID)",
+                    segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
+                    prompt: attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
+                    modelName: video.modelName, createdAt: attempt?.createdAt ?? project.updatedAt,
+                    seconds: attempt?.seconds ?? segment.seconds, fileURL: fileURL,
+                    isCurrentVersion: false
+                ))
+            }
+            if let video = segment.video, let fileURL = videoURL(video, projectID: project.id) {
+                videos.append(.init(
+                    id: "\(project.id):video:\(segment.id):\(video.jobID)",
+                    segmentID: segment.id, segmentNumber: index + 1, title: segment.title,
+                    prompt: segment.attempt?.prompt ?? segment.detail?.videoPrompt ?? segment.synopsis,
+                    modelName: video.modelName, createdAt: segment.attempt?.createdAt ?? project.updatedAt,
+                    seconds: segment.seconds, fileURL: fileURL
+                ))
+            }
+        }
+        let group: CreationHistoryGroup? = images.isEmpty && videos.isEmpty ? nil : .init(
+            projectID: project.id, projectTitle: project.title, updatedAt: project.updatedAt,
+            totalSegmentCount: project.segments.count, images: images, videos: videos
+        )
+        cachedCreationHistoryGroups.updateValue(group, forKey: project.id)
+        return group
     }
     func reusableStoryImages(kind: StoryResource.Kind, excluding projectID: UUID) -> [ReusableStoryImage] {
         projects
@@ -224,7 +342,9 @@ final class StoryStudioViewModel: ObservableObject {
     }
     var hasActiveAssetGenerations: Bool { !activeAssetGenerations.isEmpty }
     var hasActiveFrameGenerations: Bool { !activeFrameGenerations.isEmpty }
-    var hasActiveVideoGenerations: Bool { !activeVideoGenerations.isEmpty || videoBatchTask != nil }
+    var hasActiveVideoGenerations: Bool {
+        !activeVideoGenerations.isEmpty || videoBatchTask != nil || videoRecoveryTask != nil
+    }
     func hasActiveAssetGenerations(projectID: UUID) -> Bool {
         activeAssetGenerations.contains { $0.projectID == projectID }
     }
@@ -258,7 +378,10 @@ final class StoryStudioViewModel: ObservableObject {
     private func isGenerated(_ image: StoryImage) -> Bool {
         image.generationAttemptID != nil || image.providerResultID != nil || image.providerAssetID != nil
     }
-    func effectiveAgentPolicy() throws -> AgentRunPolicy { try agentSettings.load().effective(.story) }
+    func validateStoryPlanningAvailability() throws {
+        guard let storyPlanning else { return }
+        try storyPlanning.validateAvailability()
+    }
 
     /// The canonical project remains unchanged until the agent finishes and the store can apply
     /// the whole run atomically. Only an actively executing run replaces it for live preview;
@@ -275,53 +398,180 @@ final class StoryStudioViewModel: ObservableObject {
     /// A persisted planning draft is recoverable history, not a process-wide lock. After a
     /// logout, crash, or server restart the canonical project remains usable while this run can
     /// be resumed explicitly from the banner.
-    func recoverableAgentRun(projectID: UUID) -> StoryAgentRun? {
+    func recoverableAgentRun(projectID: UUID) -> StoryPlanningRunSnapshot? {
         guard let canonical = projects.first(where: { $0.id == projectID }),
-              let canonicalDigest = try? StoryAgentRun.digest(canonical) else { return nil }
+              let canonicalFingerprints = fingerprints(for: canonical) else { return nil }
         return agentRuns.first { run in
             guard run.projectID == projectID, !run.applied, run.abandonedAt == nil,
-                  (try? StoryAgentRun.matchesPersistedDigest(run.baseDigest, project: canonical)) == true,
-                  let draftDigest = try? StoryAgentRun.digest(run.draft) else { return false }
-            return draftDigest != canonicalDigest
+                  canonicalFingerprints.matches(run.baseProjectFingerprint),
+                  let draftDigest = fingerprint(forAgentDraft: run) else { return false }
+            return draftDigest != canonicalFingerprints.current
         }
     }
 
-    private func presentationAgentRun(for canonical: StoryProject) -> StoryAgentRun? {
+    private func presentationAgentRun(for canonical: StoryProject) -> StoryPlanningRunSnapshot? {
         // Only show the mutable draft while its in-memory task is actually running. A saved
         // interrupted draft must never replace the normal workbench after a fresh login.
         guard isBusy, activeProjectID == canonical.id, let activeAgentRunID else { return nil }
-        guard let canonicalDigest = try? StoryAgentRun.digest(canonical) else { return nil }
+        guard let canonicalFingerprints = fingerprints(for: canonical) else { return nil }
         return agentRuns.first { run in
             guard run.id == activeAgentRunID, run.projectID == canonical.id,
                   !run.applied, run.abandonedAt == nil,
-                  (try? StoryAgentRun.matchesPersistedDigest(run.baseDigest, project: canonical)) == true,
-                  let draftDigest = try? StoryAgentRun.digest(run.draft) else { return false }
-            return draftDigest != canonicalDigest
+                  canonicalFingerprints.matches(run.baseProjectFingerprint),
+                  let draftDigest = fingerprint(forAgentDraft: run) else { return false }
+            return draftDigest != canonicalFingerprints.current
         }
     }
 
+    private func fingerprints(for project: StoryProject) -> ProjectFingerprints? {
+        if let cached = projectFingerprintCache[project.id] { return cached }
+        guard let current = try? StoryProjectFingerprint.current(project) else { return nil }
+        let value = ProjectFingerprints(
+            current: current,
+            legacy: try? StoryProjectFingerprint.legacyIncludingCapabilities(project)
+        )
+        projectFingerprintCache[project.id] = value
+        return value
+    }
+
+    private func fingerprint(forAgentDraft run: StoryPlanningRunSnapshot) -> String? {
+        if let cached = agentDraftFingerprintCache[run.id] { return cached }
+        guard let value = try? StoryProjectFingerprint.current(run.draft) else { return nil }
+        agentDraftFingerprintCache[run.id] = value
+        return value
+    }
+
     func activate(userID: String) {
-        guard owner != userID else { return }
-        reset()
+        if owner == userID {
+            guard !hasLoadedInitialProjects, !isLoading, loadTask == nil else { return }
+            beginInitialProjectLoad(userID: userID)
+            return
+        }
+        if owner != nil {
+            reset()
+        }
         owner = userID
-        let token = session
+        beginInitialProjectLoad(userID: userID)
+    }
+
+    private func beginInitialProjectLoad(userID: String) {
+        let accountSessionID = session
+        let request = projectCatalogLoadState.begin(
+            ownerUserID: userID,
+            accountSessionID: accountSessionID,
+            kind: .initial
+        )
+        let projectCatalog = projectCatalog
+        errorMessage = nil
         isLoading = true
-        loadTask = Task {
+        loadTask = Task { [weak self, projectCatalog] in
+            let result: Result<StoryProjectCatalogPage, Error>
             do {
-                let snapshot = try await store.load(owner: userID)
-                guard session == token else { return }
-                projects = snapshot.projects
-                if snapshot.unreadableCount > 0 { errorMessage = "有 \(snapshot.unreadableCount) 个剧情无法读取，原文件已保留。" }
+                result = .success(try await projectCatalog.loadInitial(ownerUserID: userID))
             } catch {
-                guard session == token else { return }
+                result = .failure(error)
+            }
+            guard let self,
+                  self.projectCatalogLoadState.accepts(
+                    request,
+                    ownerUserID: self.owner,
+                    accountSessionID: self.session
+                  ) else { return }
+            defer {
+                _ = self.projectCatalogLoadState.finish(request)
+                self.isLoading = false
+                self.loadTask = nil
+            }
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let snapshot):
+                let collection = projectCatalog.replacing(with: snapshot)
+                projects = collection.projects
+                projectCursor = collection.nextCursor
+                hasMoreProjects = collection.nextCursor != nil
+                hasLoadedInitialProjects = true
+                enqueueDurableVideoRecoveries(
+                    collection.projects,
+                    owner: userID,
+                    token: accountSessionID
+                )
+                if collection.unreadableCount > 0 { errorMessage = "有 \(collection.unreadableCount) 个剧情无法读取，原文件已保留。" }
+            case .failure(let error):
+                hasLoadedInitialProjects = false
                 errorMessage = error.localizedDescription
             }
-            isLoading = false
+        }
+    }
+
+    func loadMoreProjects() {
+        guard let owner, let cursor = projectCursor,
+              !isLoading, !isLoadingMoreProjects else { return }
+        let accountSessionID = session
+        let request = projectCatalogLoadState.begin(
+            ownerUserID: owner,
+            accountSessionID: accountSessionID,
+            kind: .next(cursor)
+        )
+        let projectCatalog = projectCatalog
+        isLoadingMoreProjects = true
+        loadTask = Task { [weak self, projectCatalog] in
+            let result: Result<StoryProjectCatalogPage, Error>
+            do {
+                result = .success(try await projectCatalog.loadNext(
+                    ownerUserID: owner,
+                    after: cursor
+                ))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self,
+                  self.projectCatalogLoadState.accepts(
+                    request,
+                    ownerUserID: self.owner,
+                    accountSessionID: self.session
+                  ),
+                  !Task.isCancelled else { return }
+            defer {
+                _ = self.projectCatalogLoadState.finish(request)
+                self.isLoadingMoreProjects = false
+                self.loadTask = nil
+            }
+            switch result {
+            case .success(let snapshot):
+                let collection = projectCatalog.merging(
+                    snapshot,
+                    into: .init(projects: projects, nextCursor: projectCursor)
+                )
+                projects = collection.projects
+                projectCursor = collection.nextCursor
+                hasMoreProjects = collection.nextCursor != nil
+                enqueueDurableVideoRecoveries(
+                    snapshot.projects,
+                    owner: owner,
+                    token: accountSessionID
+                )
+                if snapshot.unreadableCount > 0 {
+                    errorMessage = "有 \(snapshot.unreadableCount) 个更早剧情无法读取，原文件已保留。"
+                }
+            case .failure(let error):
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     func reset() {
         session = UUID(); owner = nil
+        projectCatalogLoadState.reset()
+        projectMutationState.reset()
+        storyPlanningExecutionState.reset()
+        storyHistoryLoadState.reset()
+        storyMediaBatchExecutionState.reset()
+        storyImageImportState.reset()
+        storyAssetImageGenerationState.reset()
+        storyFrameImageGenerationState.reset()
+        storyVideoGenerationState.reset()
+        storyVideoTailExtractionState.reset()
+        storyDirectVideoQueueState.reset()
         task?.cancel(); loadTask?.cancel(); task = nil; loadTask = nil
         for generationTask in assetGenerationTasks.values { generationTask.cancel() }
         assetGenerationTasks = [:]; activeAssetGenerations = []; assetGenerationErrors = [:]
@@ -329,23 +579,55 @@ final class StoryStudioViewModel: ObservableObject {
         frameGenerationTasks = [:]; activeFrameGenerations = []; frameGenerationErrors = [:]
         for generationTask in videoGenerationTasks.values { generationTask.cancel() }
         videoBatchTask?.cancel(); videoBatchTask = nil
-        videoGenerationTasks = [:]; activeVideoGenerations = []; videoGenerationProgress = [:]
+        videoRecoveryTask?.cancel(); videoRecoveryTask = nil
+        pendingVideoRecoveries = [:]; pendingVideoRecoveryOrder = []
+        videoGenerationTasks = [:]; activeVideoGenerations = []
         for extractionTask in videoFrameExtractionTasks.values { extractionTask.cancel() }
         videoFrameExtractionTasks = [:]; activeVideoFrameExtractions = []
-        historyTask?.cancel(); historyTask = nil; agentRuns = []; mediaBatches = []; isLoadingAgentRuns = false
+        historyTask?.cancel(); historyTask = nil
+        agentRunPageTask?.cancel(); agentRunPageTask = nil
+        mediaBatchPageTask?.cancel(); mediaBatchPageTask = nil
+        agentRuns = []; mediaBatches = []; isLoadingAgentRuns = false
+        isLoadingMoreAgentRuns = false; hasMoreAgentRuns = false; agentRunCursor = nil
+        isLoadingMoreMediaBatches = false; hasMoreMediaBatches = false; mediaBatchCursor = nil
+        isLoadingMoreProjects = false; hasMoreProjects = false; projectCursor = nil
+        hasLoadedInitialProjects = false
         projects = []; selectedProjectID = nil; selectedSegmentID = nil; selectedSegments = []
         sourceDrafts = [:]; optimizationSuggestion = nil; optimizationTarget = nil
-        isBusy = false; isLoading = false; operation = ""; errorMessage = nil; progress = nil; activeSegmentID = nil; activeProjectID = nil; activeAgentRunID = nil; pauseRequested = false
-        streamingModelText = ""; streamingToolName = nil
+        isBusy = false; isLoading = false; operation = ""; errorMessage = nil; activeSegmentID = nil; activeProjectID = nil; activeAgentRunID = nil; pauseRequested = false
+        generationActivity.reset()
+        planningActivity.reset()
     }
 
     func open(_ id: UUID) {
         guard !isBusy || activeProjectID == id else { return }
-        selectedProjectID = id; selectedSegmentID = activeSegmentID ?? project?.segments.first?.id; selectedSegments = []
+        guard let openedProject = projects.first(where: { $0.id == id }) else { return }
+        selectedProjectID = id
+        selectedSegmentID = activeSegmentID ?? openedProject.segments.first?.id
+        selectedSegments = []
+        storyHistoryLoadState.reset()
+        agentRunPageTask?.cancel(); agentRunPageTask = nil
+        mediaBatchPageTask?.cancel(); mediaBatchPageTask = nil
+        isLoadingMoreAgentRuns = false; isLoadingMoreMediaBatches = false
         errorMessage = nil
+        agentRuns = []; mediaBatches = []
+        agentRunCursor = nil; mediaBatchCursor = nil
+        hasMoreAgentRuns = false; hasMoreMediaBatches = false
         loadAgentHistory(id)
     }
-    func backToList() { selectedProjectID = nil; selectedSegmentID = nil; selectedSegments = [] }
+    func backToList() {
+        selectedProjectID = nil
+        selectedSegmentID = nil
+        selectedSegments = []
+        storyHistoryLoadState.reset()
+        historyTask?.cancel(); historyTask = nil
+        agentRunPageTask?.cancel(); agentRunPageTask = nil
+        mediaBatchPageTask?.cancel(); mediaBatchPageTask = nil
+        isLoadingAgentRuns = false; isLoadingMoreAgentRuns = false; isLoadingMoreMediaBatches = false
+        agentRunCursor = nil; mediaBatchCursor = nil
+        hasMoreAgentRuns = false; hasMoreMediaBatches = false
+        if !isBusy { agentRuns = []; mediaBatches = [] }
+    }
     func dismissError() { errorMessage = nil }
     func requestPause() { pauseRequested = true }
 
@@ -358,14 +640,13 @@ final class StoryStudioViewModel: ObservableObject {
     }
 
     func optimizeSourceDraft(_ source: String, style: String, target: StoryPlanningTools.OptimizationTarget) {
-        guard let project, project.segments.isEmpty else { return }
+        guard let project, project.segments.isEmpty, let planner else { return }
         optimizationSuggestion = nil; optimizationTarget = nil
-        run(target == .source ? "正在优化完整剧情" : "正在优化画面风格") { _, token in
-            guard let planner = self.planner else { throw StoryError.unavailable }
+        run(target == .source ? "正在优化完整剧情" : "正在优化画面风格") { [weak self, planner] _, token in
             let request = try StoryPlanningTools.optimizationRequest(project, source: source, style: style, target: target)
             let data = try await planner.plan(request)
             let suggestion = try StoryPlanningTools.decodeOptimization(data, target: target)
-            try self.check(token)
+            guard let self, self.session == token, !Task.isCancelled else { return }
             self.optimizationTarget = target
             self.optimizationSuggestion = suggestion
         }
@@ -377,19 +658,46 @@ final class StoryStudioViewModel: ObservableObject {
 
     func create(_ draft: StoryProject, availableModels: [MediaGenerationModel]) async -> Bool {
         guard canCreate, let owner else { return false }
-        let token = session
+        let accountSessionID = session
+        guard let request = projectMutationState.begin(
+            ownerUserID: owner,
+            accountSessionID: accountSessionID,
+            kind: .create(projectID: draft.id)
+        ) else { return false }
+        let projectMutation = projectMutation
         isBusy = true; errorMessage = nil
-        defer { if session == token { isBusy = false } }
+        defer {
+            if projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) {
+                _ = projectMutationState.finish(request)
+                isBusy = false
+            }
+        }
         do {
-            try validateModels(draft.models, available: availableModels)
-            var next = draft
-            next.models = modelSelectionWithCapabilities(draft.models, available: availableModels)
-            try await commit(next, owner: owner, token: token)
-            guard session == token else { return false }
-            selectedProjectID = next.id; selectedSegmentID = nil; selectedSegments = []
+            let saved = try await projectMutation.create(
+                draft,
+                ownerUserID: owner,
+                availableModels: availableModels
+            )
+            guard projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) else { return false }
+            publishProject(saved, token: accountSessionID)
+            selectedProjectID = saved.id; selectedSegmentID = nil; selectedSegments = []
             return true
         } catch {
-            if session == token { errorMessage = error.localizedDescription }
+            if projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) {
+                errorMessage = error.localizedDescription
+            }
             return false
         }
     }
@@ -397,22 +705,55 @@ final class StoryStudioViewModel: ObservableObject {
     func updateSettings(_ draft: StoryProject, availableModels: [MediaGenerationModel]) async -> Bool {
         guard !isBusy, activeAssetGenerations.isEmpty, activeFrameGenerations.isEmpty,
               let current = project, let owner, draft.id == current.id else { return false }
-        let token = session
+        let accountSessionID = session
+        guard let request = projectMutationState.begin(
+            ownerUserID: owner,
+            accountSessionID: accountSessionID,
+            kind: .updateSettings(projectID: current.id)
+        ) else { return false }
+        let projectMutation = projectMutation
+        let preservingVideoSegmentIDs = Set(activeVideoGenerations.lazy
+            .filter { $0.projectID == current.id }
+            .map(\.segmentID))
         isBusy = true; errorMessage = nil
-        defer { if session == token { isBusy = false } }
+        defer {
+            if projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) {
+                _ = projectMutationState.finish(request)
+                isBusy = false
+            }
+        }
         do {
-            try validateModels(draft.models, available: availableModels)
-            // A remote job must remain attached to the model configuration that submitted it.
-            guard !current.hasUnresolvedVideoJobs || draft.models.videoModelID == current.models.videoModelID else { throw StoryError.unresolvedSubmission }
-            guard !current.hasUnresolvedImageJobs || draft.models.imageModelID == current.models.imageModelID else { throw StoryError.unresolvedSubmission }
-            var next = current
-            next.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            next.description = draft.description
-            next.models = modelSelectionWithCapabilities(draft.models, available: availableModels)
-            try await commit(next, owner: owner, token: token)
-            return session == token
+            let saved = try await projectMutation.updateSettings(
+                current: current,
+                change: .init(
+                    projectID: draft.id,
+                    title: draft.title,
+                    description: draft.description,
+                    models: draft.models
+                ),
+                ownerUserID: owner,
+                availableModels: availableModels,
+                preservingVideoSegmentIDs: preservingVideoSegmentIDs
+            )
+            guard projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) else { return false }
+            publishProject(saved, token: accountSessionID)
+            return true
         } catch {
-            if session == token { errorMessage = error.localizedDescription }
+            if projectMutationState.accepts(
+                request,
+                ownerUserID: self.owner,
+                accountSessionID: session
+            ) {
+                errorMessage = error.localizedDescription
+            }
             return false
         }
     }
@@ -420,220 +761,6 @@ final class StoryStudioViewModel: ObservableObject {
     func saveSource(_ source: String, style: String, ratio: String) {
         guard var next = project, next.segments.isEmpty else { return }
         next.source = source; next.style = style; next.ratio = ratio
-        run("保存剧情") { owner, token in try await self.commit(next, owner: owner, token: token) }
+        runCommit("保存剧情", project: next)
     }
-
-    func planOutline(userIdeas: String = "") {
-        guard let project, project.segments.isEmpty, !project.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if supportsAgentPlanning { startAgent(stage: .outline, targets: [], userIdeas: userIdeas); return }
-        run("正在分析完整剧情并规划分段") { owner, token in
-            guard let planner = self.planner else { throw StoryError.unavailable }
-            let request = try StoryPlanningTools.outlineRequest(project, userIdeas: userIdeas)
-            let data = try await planner.plan(request)
-            let next = try StoryPlanningTools.applyOutline(data, to: project)
-            try await self.commit(next, owner: owner, token: token)
-            self.selectedSegmentID = next.segments.first?.id
-        }
-    }
-
-    func refineSegments(_ ids: [String], userIdeas: String = "") {
-        guard let project else { return }
-        let targets = project.segments.filter {
-            ids.contains($0.id) && $0.detail == nil && $0.attempt == nil && $0.video == nil
-        }.map(\.id)
-        guard !targets.isEmpty else { return }
-        if supportsAgentPlanning {
-            startAgent(stage: .refine, targets: targets, userIdeas: userIdeas); return
-        }
-        run("逐段细化镜头计划") { owner, token in
-            guard let planner = self.planner else { throw StoryError.unavailable }
-            for id in targets {
-                try self.check(token)
-                if self.pauseRequested { break }
-                guard var next = self.projects.first(where: { $0.id == project.id }),
-                      let index = next.segments.firstIndex(where: { $0.id == id }), next.segments[index].detail == nil,
-                      next.segments[index].attempt == nil, next.segments[index].video == nil else { continue }
-                self.operation = "细化第 \(index + 1) / \(next.segments.count) 段"
-                let request = try StoryPlanningTools.detailRequest(next, segmentID: id, userIdeas: userIdeas)
-                next.segments[index].detail = try StoryPlanningTools.decodeDetail(
-                    await planner.plan(request), duration: next.segments[index].seconds
-                )
-                next.segments[index].confirmedFrameID = nil
-                next.segments[index].confirmedLastFrameID = nil
-                next.segments[index].useLastFrameForVideo = false
-                try await self.commit(next, owner: owner, token: token)
-            }
-        }
-    }
-
-    func regenerateSegmentPlans(_ ids: [String], userIdeas: String = "") {
-        guard let project else { return }
-        let targets = project.segments.filter {
-            ids.contains($0.id) && $0.detail != nil
-                && ($0.video != nil || ($0.attempt == nil && $0.video == nil))
-        }.map(\.id)
-        guard !targets.isEmpty else { return }
-        if supportsAgentPlanning {
-            startAgent(stage: .refine, targets: targets, userIdeas: userIdeas)
-            return
-        }
-        run("重新生成分段镜头计划") { owner, token in
-            guard let planner = self.planner else { throw StoryError.unavailable }
-            for id in targets {
-                try self.check(token)
-                if self.pauseRequested { break }
-                guard var next = self.projects.first(where: { $0.id == project.id }),
-                      let index = next.segments.firstIndex(where: { $0.id == id }),
-                      next.segments[index].detail != nil,
-                      next.segments[index].video != nil
-                        || (next.segments[index].attempt == nil && next.segments[index].video == nil) else { continue }
-                self.operation = "重新生成第 \(index + 1) / \(next.segments.count) 段"
-                // This mutation remains local until the new plan succeeds and commits.
-                next.segments[index].archiveCompletedVideoForRegeneration()
-                let request = try StoryPlanningTools.detailRequest(next, segmentID: id, userIdeas: userIdeas)
-                next.segments[index].detail = try StoryPlanningTools.decodeDetail(
-                    await planner.plan(request), duration: next.segments[index].seconds
-                )
-                next.segments[index].confirmedFrameID = nil
-                next.segments[index].confirmedLastFrameID = nil
-                next.segments[index].useLastFrameForVideo = false
-                try await self.commit(next, owner: owner, token: token)
-            }
-        }
-    }
-
-    func saveSegment(_ edited: StorySegment, relations: [StorySegmentRelation]) {
-        guard var next = project, let index = next.segments.firstIndex(where: { $0.id == edited.id }),
-              next.segments[index].attempt == nil, next.segments[index].video == nil else { return }
-        run("保存分段") { owner, token in
-            if let detail = edited.detail { try detail.validate(duration: edited.seconds) }
-            let original = next.segments[index]
-            let originalRelations = next.relations(for: edited.id)
-            if original.synopsis != edited.synopsis || original.kind != edited.kind || original.seconds != edited.seconds
-                || original.detail?.continuityIn != edited.detail?.continuityIn
-                || original.detail?.continuityOut != edited.detail?.continuityOut
-                || original.characterIDs != edited.characterIDs || original.sceneIDs != edited.sceneIDs
-                || original.propIDs != edited.propIDs || originalRelations != relations {
-                for adjacent in [index - 1, index + 1] where next.segments.indices.contains(adjacent) && next.segments[adjacent].attempt == nil {
-                    next.segments[adjacent].detail = nil
-                    next.segments[adjacent].confirmedFrameID = nil
-                    next.segments[adjacent].confirmedLastFrameID = nil
-                }
-            }
-            next.segments[index].title = edited.title
-            next.segments[index].synopsis = edited.synopsis
-            next.segments[index].kind = edited.kind
-            next.segments[index].seconds = edited.seconds
-            next.segments[index].detail = edited.detail
-            next.segments[index].characterIDs = edited.characterIDs
-            next.segments[index].sceneIDs = edited.sceneIDs
-            next.segments[index].propIDs = edited.propIDs
-            next.segments[index].videoGuidanceMode = edited.videoGuidanceMode
-            next.relations.removeAll { $0.segmentID == edited.id }
-            next.relations.append(contentsOf: relations)
-            next.segments[index].confirmedFrameID = nil
-            next.segments[index].confirmedLastFrameID = nil
-            try next.validate()
-            try await self.commit(next, owner: owner, token: token)
-        }
-    }
-
-    func setUseLastFrameForVideo(_ enabled: Bool, segmentID: String) {
-        setVideoGuidanceMode(enabled ? .firstAndLastFrames : .firstFrame, segmentID: segmentID)
-    }
-
-    func setVideoGuidanceMode(_ mode: StoryVideoGuidanceMode, segmentID: String) {
-        guard var next = project, let index = next.segments.firstIndex(where: { $0.id == segmentID }),
-              next.segments[index].attempt == nil, next.segments[index].video == nil,
-              next.segments[index].videoGuidanceMode != mode else { return }
-        switch mode {
-        case .firstFrame:
-            break
-        case .firstAndLastFrames:
-            guard next.segments[index].lastFrame != nil else { return }
-        case .previousVideo:
-            guard index > 0, next.segments[index - 1].video != nil else { return }
-        case .sourceVideo:
-            guard next.segments[index].archivedVideos.last != nil else { return }
-        }
-        next.segments[index].videoGuidanceMode = mode
-        run("保存视频衔接方式") { owner, token in
-            try await self.commit(next, owner: owner, token: token)
-        }
-    }
-
-    func adjustSegmentDurationsForVideoModel(_ segmentIDs: Set<String>, model: MediaGenerationModel) {
-        guard var next = project, model.id == next.models.videoModelID,
-              !segmentIDs.isEmpty else { return }
-        let supported = VideoGenerationProfile(modelName: model.modelName).durations.sorted()
-        var changed = false
-        for index in next.segments.indices where segmentIDs.contains(next.segments[index].id) {
-            guard next.segments[index].attempt == nil, next.segments[index].video == nil,
-                  next.segments[index].imageGenerationAttemptID == nil,
-                  next.segments[index].lastFrameGenerationAttemptID == nil,
-                  !supported.contains(next.segments[index].seconds),
-                  let adjusted = supported.first(where: { $0 >= next.segments[index].seconds }) else { continue }
-            let original = next.segments[index].seconds
-            next.segments[index].seconds = adjusted
-            if var detail = next.segments[index].detail,
-               let lastIndex = detail.shots.indices.last,
-               detail.shots[lastIndex].end == original {
-                detail.shots[lastIndex].end = adjusted
-                next.segments[index].detail = detail
-            }
-            for relationIndex in next.relations.indices
-                where next.relations[relationIndex].segmentID == next.segments[index].id
-                    && next.relations[relationIndex].endSecond == original {
-                next.relations[relationIndex].endSecond = adjusted
-            }
-            changed = true
-        }
-        guard changed else { return }
-        next.models.supportedVideoDurations = supported
-        run("调整为视频模型支持的时长") { owner, token in
-            try await self.commit(next, owner: owner, token: token)
-        }
-    }
-
-    func addSegment() {
-        guard var next = project, !next.hasUnresolvedJobs, next.completedCount == 0 else { return }
-        let end = next.source.count
-        guard end > 0 else { return }
-        next.segments.append(.init(id: UUID().uuidString, title: "新分段", synopsis: "请编辑本段剧情与镜头计划",
-                                   sourceRange: .init(start: max(0, end - 1), end: end)))
-        invalidatePlans(&next)
-        run("添加分段") { owner, token in
-            try await self.commit(next, owner: owner, token: token)
-            self.selectedSegmentID = next.segments.last?.id
-        }
-    }
-
-    func moveSegment(_ id: String, offset: Int) {
-        guard var next = project, !next.hasUnresolvedJobs, next.completedCount == 0,
-              let index = next.segments.firstIndex(where: { $0.id == id }), next.segments.indices.contains(index + offset) else { return }
-        next.segments.swapAt(index, index + offset)
-        invalidatePlans(&next)
-        run("调整剧情顺序") { owner, token in try await self.commit(next, owner: owner, token: token) }
-    }
-
-    func removeSegment(_ id: String) {
-        guard var next = project, !next.hasUnresolvedJobs, next.completedCount == 0 else { return }
-        next.segments.removeAll { $0.id == id }
-        next.relations.removeAll { $0.segmentID == id }
-        invalidatePlans(&next)
-        run("删除分段") { owner, token in
-            try await self.commit(next, owner: owner, token: token)
-            self.selectedSegments.remove(id)
-            self.selectedSegmentID = next.segments.first?.id
-        }
-    }
-
-    private func invalidatePlans(_ project: inout StoryProject) {
-        for index in project.segments.indices {
-            project.segments[index].detail = nil
-            project.segments[index].confirmedFrameID = nil
-            project.segments[index].confirmedLastFrameID = nil
-        }
-    }
-
 }

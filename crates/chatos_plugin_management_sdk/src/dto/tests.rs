@@ -32,6 +32,10 @@ fn system_agent_keys_match_registry_keys() {
         "chatos_conversation_agent"
     );
     assert_eq!(
+        SystemAgentKey::LocalAgentExecutionAgent.as_str(),
+        "local_agent_execution_agent"
+    );
+    assert_eq!(
         SystemAgentKey::LocalConnectorCommandApprovalAgent.as_str(),
         "local_connector_command_approval_agent"
     );
@@ -43,17 +47,10 @@ fn system_agent_keys_match_registry_keys() {
 
 #[test]
 fn system_mcp_keys_are_stable_and_complete() {
-    assert_eq!(SystemMcpKey::ALL.len(), 15);
+    assert_eq!(SystemMcpKey::ALL.len(), 11);
     assert!("task_manager".parse::<SystemMcpKey>().is_err());
-    assert_eq!(SystemMcpKey::TaskProcessLog.as_str(), "task_process_log");
-    assert_eq!(
-        "task_runner_service".parse::<SystemMcpKey>(),
-        Ok(SystemMcpKey::TaskRunnerService)
-    );
-    assert_eq!(
-        "task_process_log".parse::<SystemMcpKey>(),
-        Ok(SystemMcpKey::TaskProcessLog)
-    );
+    assert!("task_runner_service".parse::<SystemMcpKey>().is_err());
+    assert!("task_process_log".parse::<SystemMcpKey>().is_err());
 }
 
 #[test]

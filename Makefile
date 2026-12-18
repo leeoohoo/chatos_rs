@@ -6,10 +6,10 @@ DOCKER_BOOTSTRAP_FILE := $(if $(wildcard docker/bootstrap.conf),docker/bootstrap
 
 .PHONY: help dev docker-up docker-fast docker-dev docker-rebuild docker-restart docker-restart-fast docker-restart-dev docker-build docker-clean-images docker-down docker-reset docker-logs docker-ps docker-config
 .PHONY: local-dev local-dev-stop local-dev-status local-dev-logs postgres-up postgres-migrate postgres-verify postgres-down
-.PHONY: build build-rust build-frontends build-macos-client build-windows-client build-browser-plugin build-computer-use-plugin build-document-plugin build-plugins
-.PHONY: test smoke smoke-repo smoke-local-project-entry verify verify-fast test-rust-workspaces check-frontends code-size-report hotspot-line-warnings
-.PHONY: test-chat-app-server test-user-service test-task-runner-service test-local-connector-service test-mcp-management-service test-memory-engine
-.PHONY: test-macos-client test-windows-client test-browser-plugin test-computer-use-plugin test-document-plugin test-plugins
+.PHONY: build build-rust build-frontends build-macos-client build-browser-plugin build-computer-use-plugin build-document-plugin build-plugins
+.PHONY: test smoke smoke-repo smoke-local-project-entry verify verify-fast test-rust-workspaces check-frontends code-size-report
+.PHONY: test-user-service test-local-connector-service test-memory-engine
+.PHONY: test-macos-client test-browser-plugin test-computer-use-plugin test-document-plugin test-plugins
 .PHONY: type-check-admin-console
 
 help:
@@ -25,7 +25,7 @@ help:
 	@echo "  make docker-up              # pull/start the prebuilt Docker stack"
 	@echo "  make docker-fast            # start/reconcile existing Docker images without pulling"
 	@echo "  make docker-dev             # build/start Docker images from local source"
-	@echo "  make docker-rebuild         # rebuild selected services: SERVICES=\"task-runner-backend\""
+	@echo "  make docker-rebuild         # rebuild selected services: SERVICES=\"local-connector-service-backend\""
 	@echo "  make docker-restart         # recreate the prebuilt Docker stack"
 	@echo "  make docker-restart-fast    # recreate existing Docker images without pulling"
 	@echo "  make docker-restart-dev     # recreate with local image builds"
@@ -37,7 +37,6 @@ help:
 	@echo "  make docker-ps              # show Docker service status"
 	@echo "  make build                  # build Rust services and frontends"
 	@echo "  make build-macos-client     # build the native macOS client"
-	@echo "  make build-windows-client   # build the native Windows client"
 	@echo "  make build-plugins          # build the maintained first-party plugin targets"
 	@echo "  make test                   # run repo checks and core backend/frontend tests"
 	@echo "  make smoke                  # run lightweight repo checks"
@@ -129,9 +128,6 @@ build-frontends:
 build-macos-client:
 	@swift build --package-path clients/macos
 
-build-windows-client:
-	@dotnet build clients/windows/ChatOS.Win.sln --configuration Release
-
 build-browser-plugin:
 	@cargo build --manifest-path plugins/browser/Cargo.toml --workspace
 
@@ -147,7 +143,7 @@ build-document-plugin:
 
 build-plugins: build-browser-plugin build-computer-use-plugin build-document-plugin
 
-test: smoke test-chat-app-server test-user-service test-task-runner-service test-local-connector-service test-mcp-management-service test-memory-engine
+test: smoke test-user-service test-local-connector-service test-memory-engine
 
 smoke: smoke-repo
 
@@ -164,10 +160,7 @@ check-frontends:
 	@bash scripts/verify-repository.sh frontends
 
 smoke-repo:
-	@bash scripts/check_api_surface.sh
-	@bash scripts/check_api_path_baseline.sh
 	@python3 scripts/check-agent-tool-plane-boundaries.py
-	@bash scripts/check-hotspot-line-budgets.sh
 	@bash -n docker/deploy.sh
 	@bash -n docker/deploy-harness-ci.sh
 	@bash -n scripts/local-dev-stack.sh scripts/local-dev-stack/environment.sh scripts/local-dev-stack/services.sh
@@ -177,29 +170,17 @@ smoke-repo:
 	@docker compose --env-file $(DOCKER_BOOTSTRAP_FILE) -f docker/compose.yml -f docker/compose.platform.yml -f docker/compose.build.yml config >/dev/null
 	@bash scripts/check-large-files.sh --fail
 
-test-chat-app-server:
-	@cargo test -p chat_app_server_rs -q
-
 test-user-service:
 	@cd user_service/backend && cargo test -q
 
-test-task-runner-service:
-	@cargo test -p task_runner_service_backend -q
-
 test-local-connector-service:
 	@cargo test -p local_connector_service_backend -q
-
-test-mcp-management-service:
-	@cargo test -p mcp_management_service_backend -q
 
 test-memory-engine:
 	@cd memory_engine/backend && cargo test -q
 
 test-macos-client:
 	@swift test --package-path clients/macos
-
-test-windows-client:
-	@dotnet test clients/windows/ChatOS.Win.sln --configuration Release
 
 test-browser-plugin:
 	@cargo test --manifest-path plugins/browser/Cargo.toml --workspace
@@ -219,9 +200,6 @@ test-plugins: test-browser-plugin test-computer-use-plugin test-document-plugin
 
 code-size-report:
 	@bash scripts/code-size-report.sh
-
-hotspot-line-warnings:
-	@bash scripts/check-hotspot-line-budgets.sh --warn-planned
 
 type-check-admin-console:
 	@cd admin_console && npm run type-check

@@ -5,10 +5,15 @@ import OSLog
 
 public typealias NativeApprovalMemoryProviderFactory = @Sendable (
     _ tenantID: String,
-    _ workspaceID: String,
+    _ projectID: String?,
     _ runID: UUID,
     _ runtimeScope: String
 ) async throws -> AgentMemoryContextProvider
+
+typealias NativeCustomPluginStateSaver = @Sendable (
+    _ state: NativeConnectorPersistentState,
+    _ store: NativeConnectorStateStore
+) throws -> Void
 
 public struct NativeConnectorConfiguration: Sendable {
     public var gatewayBaseURL: URL
@@ -33,38 +38,69 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         category: "NativeLocalConnector"
     )
 
+    let scoutMedia: NativeDesignScoutMedia?
     let configuration: NativeConnectorConfiguration
     let ticketProvider: any LocalConnectorPairingTicketProviding
     let gateway: NativeConnectorGateway
     let stateStore: NativeConnectorStateStore
+    let activityHistoryStore: NativeConnectorActivityHistoryStore
     let pluginInstaller: NativePluginInstaller
+    let customPluginStateSaver: NativeCustomPluginStateSaver
+    let pluginIntegritySnapshots = NativePluginIntegritySnapshotCache()
+    let pluginPermissionSnapshots = NativePluginPermissionSnapshotCache()
     let mcpCodeWriteStore = NativeMCPCodeWriteStore()
     let mcpTerminalStore = NativeMCPTerminalStore()
     let pluginRuntimeStore = NativePluginRuntimeStore()
-    var pluginSkillRuntimeSessions: [String: NativePluginSkillRuntimeSession] = [:]
     let pluginApplicationRuntime: NativePluginApplicationRuntime
+    let localAgentModelCredentialStore: NativeLocalAgentModelCredentialStore
     let browserExtensionPairingRuntime = NativeBrowserExtensionPairingRuntime()
+    let companionAgentDrainCoordinator = CompanionAgentDrainCoordinator()
     let pluginRuntimeRootURL: URL
-    let remoteConnectionRuntime: (any NativeRemoteConnectionRuntimeProviding)?
     let approvalMemoryProviderFactory: NativeApprovalMemoryProviderFactory?
     weak var companionRuntime: (any LocalConnectorCompanionRuntimeProviding)?
+    var companionConversationClient: NativeLocalAgentConversationClient?
+    var localAgentHostClient: (any LocalAgentHostClientServicing)?
+    var pluginHookSyncGeneration: UInt64 = 0
+    var pluginHookSyncTask: Task<Void, Never>?
+    var companionConversationService: NativeLocalAgentConversationService?
+    var companionMessageTaskService: NativeLocalAgentMessageTaskGraphService?
+    var companionAskUserService: NativeLocalAgentAskUserPromptService?
     var agentGroupChatService: NativeAgentGroupChatService?
     var agentGroupChatScheduler: LocalAgentGroupChatScheduler?
+    var pluginConfigurationChangedHandler: (@Sendable () async -> Void)?
     let secretStore: NativeConnectorSecretStore
     var state: NativeConnectorPersistentState
+    var activityHistory: NativeConnectorActivityHistory
     var cachedAccessToken: String?
     var hasLoadedAccessToken = false
     var cachedDeviceIdentity: NativeConnectorDeviceIdentity?
     var managedRuntimeConfigCache: NativeManagedRuntimeConfigCache?
     var managedRuntimeConfigRefresh: NativeManagedRuntimeConfigRefresh?
     var managedRuntimeConfigGeneration = 0
+    var pluginSourceCache: NativePluginSourceCache?
+    var pluginSourceRefresh: NativePluginSourceRefresh?
+    var pluginSourceGeneration = 0
+    var pluginIntegrityRepairTask: Task<Void, Never>?
+    var customPluginRuntimeHealth: [String: NativeCustomPluginRuntimeHealth] = [:]
+    var modelCatalogCache: NativeModelCatalogCache?
+    var modelCatalogRefresh: NativeModelCatalogRefresh?
+    var modelCatalogGeneration = 0
     var gatewayConnected = false
     var webSocket: URLSessionWebSocketTask?
     var receiveTask: Task<Void, Never>?
     var heartbeatTask: Task<Void, Never>?
+    /// Owns connection teardown and credential recovery after a socket failure.
+    /// This must not be the receive/heartbeat task: teardown cancels those tasks.
+    var gatewayConnectionFailureTask: Task<Void, Never>?
+    var gatewayConnectionFailureGeneration: UInt64 = 0
     var reconnectTask: Task<Void, Never>?
+    var connectorCredentialRenewalTask: Task<Void, Never>?
+    var gatewayConnectedBootstrapTask: Task<Void, Never>?
+    var gatewayConnectedBootstrapGeneration: UInt64 = 0
+    var companionRelayTasks: [UUID: Task<Void, Never>] = [:]
     var shouldMaintainGatewayConnection = false
     var isSystemSleeping = false
+    var powerTransitionGeneration: UInt64 = 0
     var lastGatewayPongAt: Date?
     var gatewayReconnectFailureCount = 0
     var gatewayConnectionCleanupCount = 0
@@ -79,40 +115,81 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         UUID: AsyncStream<LocalConnectorApprovalEvent>.Continuation
     ] = [:]
     var sessionApprovalAllowlist: Set<String> = []
+    var localApprovalAgentRuntime: NativeApprovalAgentRuntimeConfiguration?
+    var localApprovalAgentUnavailableReason = "本机审批 Agent 尚未从任务运行时载入。"
     var seenRelayNonces: [String: Int64] = [:]
-    var terminalRelaySessions: [String: any NativeTerminalRelaySessionProtocol] = [:]
-    let terminalRelayEventPump = NativeTerminalRelayEventPump()
-    var terminalRelayEventTask: Task<Void, Never>?
 
     public init(
         configuration: NativeConnectorConfiguration,
         ticketProvider: any LocalConnectorPairingTicketProviding,
-        remoteConnectionRuntime: (any NativeRemoteConnectionRuntimeProviding)? = nil,
+        scoutMedia: NativeDesignScoutMedia? = nil,
         approvalMemoryProviderFactory: NativeApprovalMemoryProviderFactory? = nil
-    ) {
+    ) throws {
+        try self.init(
+            configuration: configuration,
+            ticketProvider: ticketProvider,
+            scoutMedia: scoutMedia,
+            approvalMemoryProviderFactory: approvalMemoryProviderFactory,
+            pluginInstallerFactory: { NativePluginInstaller(rootURL: $0) },
+            customPluginStateSaver: { state, store in try store.save(state) }
+        )
+    }
+
+    init(
+        configuration: NativeConnectorConfiguration,
+        ticketProvider: any LocalConnectorPairingTicketProviding,
+        scoutMedia: NativeDesignScoutMedia? = nil,
+        approvalMemoryProviderFactory: NativeApprovalMemoryProviderFactory? = nil,
+        pluginInstallerFactory: @Sendable (URL) -> NativePluginInstaller,
+        customPluginStateSaver: @escaping NativeCustomPluginStateSaver = { state, store in
+            try store.save(state)
+        }
+    ) throws {
+        self.scoutMedia = scoutMedia
         self.configuration = configuration
         self.ticketProvider = ticketProvider
         self.gateway = NativeConnectorGateway(baseURL: configuration.gatewayBaseURL)
         self.stateStore = NativeConnectorStateStore(stateURL: configuration.stateURL)
+        self.activityHistoryStore = NativeConnectorActivityHistoryStore(
+            historyURL: configuration.stateURL.deletingLastPathComponent()
+                .appendingPathComponent("activity-history.json")
+        )
         self.secretStore = NativeConnectorSecretStore(
             rootURL: configuration.stateURL.deletingLastPathComponent()
-                .appendingPathComponent("Secrets", isDirectory: true)
+                .appendingPathComponent("Secrets", isDirectory: true),
+            migrateLegacyKeychain: true
         )
         let connectorRootURL = configuration.stateURL.deletingLastPathComponent()
         let pluginInstallationRootURL = connectorRootURL
             .appendingPathComponent("Plugins", isDirectory: true)
         let pluginRuntimeRootURL = connectorRootURL
             .appendingPathComponent("PluginRuntime", isDirectory: true)
-        self.pluginInstaller = NativePluginInstaller(rootURL: pluginInstallationRootURL)
+        self.pluginInstaller = pluginInstallerFactory(pluginInstallationRootURL)
+        self.customPluginStateSaver = customPluginStateSaver
         self.pluginRuntimeRootURL = pluginRuntimeRootURL
+        self.localAgentModelCredentialStore = NativeLocalAgentModelCredentialStore(
+            rootURL: connectorRootURL
+                .appendingPathComponent("Secrets", isDirectory: true)
+                .appendingPathComponent("LocalAgentModels", isDirectory: true)
+        )
         self.pluginApplicationRuntime = NativePluginApplicationRuntime(
             processStateURL: pluginRuntimeRootURL
                 .appendingPathComponent("application-processes.json"),
             pluginInstallationRootURL: pluginInstallationRootURL
         )
-        self.remoteConnectionRuntime = remoteConnectionRuntime
         self.approvalMemoryProviderFactory = approvalMemoryProviderFactory
-        self.state = (try? stateStore.load()) ?? .empty
+        self.state = try stateStore.load()
+        self.activityHistory = (try? activityHistoryStore.load()) ?? .empty
+        try? self.pluginInstaller.recoverCustomPluginTransactions(
+            referencedInstallationPaths: (self.state.installedPluginRecords ?? [:]).values.map {
+                $0.installationPath
+            }
+        )
+        _ = try? self.pluginInstaller.removeUnreferencedInstallations(
+            referencedInstallationPaths: (self.state.installedPluginRecords ?? [:]).values.map {
+                $0.installationPath
+            }
+        )
     }
 
     /// NSApplication's termination callback is synchronous. Keep this entry
@@ -138,6 +215,67 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         companionRuntime = runtime
     }
 
+    public func setLocalAgentCompanionServices(
+        host: (any LocalAgentHostClientServicing)?,
+        conversation: NativeLocalAgentConversationService?,
+        messageTasks: NativeLocalAgentMessageTaskGraphService?,
+        askUser: NativeLocalAgentAskUserPromptService?
+    ) async {
+        localAgentHostClient = host
+        companionConversationClient = host.map(NativeLocalAgentConversationClient.init(host:))
+        companionConversationService = conversation
+        companionMessageTaskService = messageTasks
+        companionAskUserService = askUser
+        await syncTrustedPluginHookBundles()
+    }
+
+    public func configureLocalApprovalAgent(
+        ownerUserID: String,
+        bootstrap: NativeLocalAgentBootstrapResult
+    ) {
+        localApprovalAgentRuntime = nil
+        guard let modelConfigID = state.commandApprovalModelConfigID?.trimmedNonEmpty else {
+            localApprovalAgentUnavailableReason = "本机审批 Agent 尚未配置模型。"
+            return
+        }
+        guard let snapshot = bootstrap.modelSnapshots.first(where: {
+            $0.ownerUserID == ownerUserID && $0.modelConfigRef == modelConfigID
+        }) else {
+            localApprovalAgentUnavailableReason = "本机审批 Agent 所选模型未载入任务运行时。"
+            return
+        }
+        let credentialVariable = localAgentModelCredentialStore.environmentVariable(
+            modelConfigRef: modelConfigID
+        )
+        guard snapshot.credentialRef == "env:\(credentialVariable)" else {
+            localApprovalAgentUnavailableReason = "本机审批 Agent 的模型凭据引用无效。"
+            return
+        }
+        do {
+            guard let credential = try localAgentModelCredentialStore.loadWithoutUserInteraction(
+                ownerUserID: ownerUserID,
+                modelConfigRef: modelConfigID
+            )?.trimmedNonEmpty else {
+                localApprovalAgentUnavailableReason = "本机审批 Agent 的模型凭据不可用。"
+                return
+            }
+            localApprovalAgentRuntime = try .init(
+                ownerUserID: ownerUserID,
+                model: .init(snapshot: snapshot, apiKey: credential),
+                systemPrompt: LocalAgentPromptCatalog.render(.approvalSystem),
+                thinkingLevel: state.commandApprovalThinkingLevel?.trimmedNonEmpty
+            )
+            localApprovalAgentUnavailableReason = ""
+        } catch {
+            localApprovalAgentUnavailableReason = "本机审批 Agent 配置无效：\(error.localizedDescription)"
+        }
+    }
+
+    public func resetLocalApprovalAgent() {
+        localApprovalAgentRuntime = nil
+        localApprovalAgentUnavailableReason = "本机审批 Agent 尚未从任务运行时载入。"
+    }
+
     public func setAgentGroupChatService(_ service: NativeAgentGroupChatService) {
         agentGroupChatService = service
     }
@@ -146,8 +284,17 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         agentGroupChatScheduler = scheduler
     }
 
+    public func setPluginConfigurationChangedHandler(
+        _ handler: (@Sendable () async -> Void)?
+    ) {
+        pluginConfigurationChangedHandler = handler
+    }
+
     public func pairWithCurrentChatOSSession(deviceName: String?) async throws -> LocalConnectorStatus {
         invalidateManagedRuntimeConfig()
+        invalidatePluginSources()
+        invalidateModelCatalog()
+        await pluginPermissionSnapshots.invalidateAll()
         let resolvedName = deviceName?.trimmedNonEmpty ?? Host.current().localizedName ?? "Mac"
         let ticket = try await ticketProvider.issueLocalConnectorPairingTicket()
         let login = try await gateway.exchange(ticket: ticket, deviceName: resolvedName)
@@ -177,6 +324,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
                 state.gatewayConnectionEnabled = true
                 lastConnectorCredentialRefreshAttemptAt = nil
                 try stateStore.save(state)
+                scheduleConnectorCredentialRenewal(for: login.token)
                 try await connectGateway()
                 try? await Task.sleep(for: .milliseconds(200))
                 return statusSnapshot()
@@ -206,6 +354,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         state.gatewayConnectionEnabled = true
         lastConnectorCredentialRefreshAttemptAt = nil
         try stateStore.save(state)
+        scheduleConnectorCredentialRenewal(for: login.token)
         try await connectGateway()
         try? await Task.sleep(for: .milliseconds(200))
         return statusSnapshot()
@@ -225,6 +374,9 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     public func suspendForSignedOut() async {
+        connectorCredentialRenewalTask?.cancel()
+        connectorCredentialRenewalTask = nil
+        resetLocalApprovalAgent()
         await stopServerAccess()
         await pluginApplicationRuntime.stopAll()
         await browserExtensionPairingRuntime.stop()
@@ -234,12 +386,17 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         guard state.deviceID != nil else { throw NativeConnectorError.notPaired }
         state.gatewayConnectionEnabled = true
         try stateStore.save(state)
+        if let token = try accessToken() {
+            scheduleConnectorCredentialRenewal(for: token)
+        }
         try await connectGateway()
         return statusSnapshot()
     }
 
     public func disconnect() async throws -> LocalConnectorStatus {
         let token = try? accessToken()
+        connectorCredentialRenewalTask?.cancel()
+        connectorCredentialRenewalTask = nil
         state.gatewayConnectionEnabled = false
         await stopServerAccess()
         try stateStore.save(state)
@@ -251,28 +408,41 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
 
     private func stopServerAccess() async {
         invalidateManagedRuntimeConfig()
+        invalidatePluginSources()
+        invalidateModelCatalog()
+        await pluginPermissionSnapshots.invalidateAll()
         shouldMaintainGatewayConnection = false
         gatewayReconnectFailureCount = 0
-        closeAllTerminalRelaySessions()
         await stopGatewayConnection()
     }
 
     public func prepareForSystemSleep() async {
+        powerTransitionGeneration &+= 1
+        let generation = powerTransitionGeneration
         guard state.deviceID != nil else { return }
         isSystemSleeping = true
+        cancelGatewayConnectionFailureHandling()
         reconnectTask?.cancel()
         reconnectTask = nil
         await closeGatewayConnection(terminatePluginSessions: true)
+        guard !Task.isCancelled,
+              powerTransitionGeneration == generation,
+              isSystemSleeping else { return }
         await pluginApplicationRuntime.stopAll()
+        guard !Task.isCancelled,
+              powerTransitionGeneration == generation,
+              isSystemSleeping else { return }
         await browserExtensionPairingRuntime.stop()
     }
 
     public func recoverGatewayConnection(forceReconnect: Bool = false) async {
+        powerTransitionGeneration &+= 1
         guard state.deviceID != nil, state.gatewayConnectionEnabled != false else { return }
         isSystemSleeping = false
         shouldMaintainGatewayConnection = true
         if forceReconnect {
             gatewayReconnectFailureCount = 0
+            cancelGatewayConnectionFailureHandling()
         }
         if forceReconnect, webSocket != nil {
             await closeGatewayConnection(terminatePluginSessions: true)
@@ -308,14 +478,14 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         guard let workspace = state.workspaces.first(where: { $0.id == workspaceID }) else {
             throw NativeConnectorError.workspaceUnavailable
         }
-        let result = try NativeTerminalExecutor.execute(
+        let result = try await NativeTerminalExecutor.execute(
             command: "/bin/zsh",
             args: ["-lc", commandLine],
             cwd: cwd ?? workspace.absoluteRoot,
             workspace: workspace
         )
         let now = ISO8601DateFormatter().string(from: Date())
-        state.commandHistory.insert(
+        activityHistory.commands.insert(
             .init(
                 id: UUID().uuidString,
                 source: "native-terminal",
@@ -331,22 +501,22 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             ),
             at: 0
         )
-        state.commandHistory = Array(state.commandHistory.prefix(1_000))
-        try stateStore.save(state)
+        activityHistory.commands = Array(activityHistory.commands.prefix(1_000))
+        try await activityHistoryStore.save(activityHistory)
         return result
     }
 
     public func fetchCommandHistory(limit: Int) async throws -> [LocalConnectorCommandHistoryEntry] {
-        Array(state.commandHistory.prefix(max(1, min(limit, 200))))
+        Array(activityHistory.commands.prefix(max(1, min(limit, 200))))
     }
 
     public func clearCommandHistory() async throws {
-        state.commandHistory = []
-        try stateStore.save(state)
+        activityHistory.commands = []
+        try await activityHistoryStore.save(activityHistory)
     }
 
     public func fetchApprovalSettings() async throws -> LocalConnectorApprovalSettings {
-        .init(defaultMode: state.approvalMode, history: state.approvalHistory)
+        .init(defaultMode: state.approvalMode, history: activityHistory.approvals)
     }
 
     public func updateDefaultApprovalMode(
@@ -368,7 +538,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         }
         state.approvalMode = mode
         try stateStore.save(state)
-        return .init(defaultMode: mode, history: state.approvalHistory)
+        return .init(defaultMode: mode, history: activityHistory.approvals)
     }
 
     public func fetchPendingApprovals() async throws -> [LocalConnectorPendingApproval] {
@@ -376,7 +546,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     public func approvalSnapshots() async -> AsyncStream<[LocalConnectorPendingApproval]> {
-        AsyncStream { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = UUID()
             approvalSnapshotContinuations[id] = continuation
             continuation.yield(pendingApprovals)
@@ -387,7 +557,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     public func approvalEvents() async -> AsyncStream<LocalConnectorApprovalEvent> {
-        AsyncStream { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let id = UUID()
             approvalEventContinuations[id] = continuation
             continuation.onTermination = { [weak self] _ in
@@ -396,55 +566,67 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         }
     }
 
-    public func resolveApproval(id: String, decision: String) async throws {
+    public func resolveApproval(
+        id: String,
+        decision: LocalConnectorApprovalDecision
+    ) async throws {
         let pending = pendingApprovals.first(where: { $0.id == id })
+        if let pending, !pending.allows(decision) {
+            throw NativeConnectorError.server(
+                status: 409,
+                message: "当前审批不允许该操作。"
+            )
+        }
         pendingApprovals.removeAll(where: { $0.id == id })
         publishApprovalSnapshot()
         let continuation = pendingApprovalContinuations.removeValue(forKey: id)
         let approvalScopeKey = pendingApprovalScopeKeys.removeValue(forKey: id)
+        let resolvedDecision: NativeApprovalDecision
+        switch decision {
+        case .accept, .acceptForSession:
+            if decision == .acceptForSession, let approvalScopeKey {
+                sessionApprovalAllowlist.insert(approvalScopeKey)
+            }
+            resolvedDecision = .approve(
+                reason: "用户已在本机批准。",
+                rememberAllow: decision == .acceptForSession
+            )
+        case .decline:
+            resolvedDecision = .deny(reason: "用户已在本机拒绝。")
+        }
+        defer { continuation?.resume(returning: resolvedDecision) }
         if let pending {
-            state.approvalHistory.insert(
+            activityHistory.approvals.insert(
                 .init(
                     id: UUID().uuidString,
                     command: pending.command,
+                    purpose: pending.purpose,
                     cwd: pending.cwd,
                     source: pending.source,
                     mode: state.approvalMode,
-                    decision: decision,
+                    decision: decision.rawValue,
                     risk: pending.risk,
                     reason: pending.reason,
                     createdAt: ISO8601DateFormatter().string(from: Date())
                 ),
                 at: 0
             )
-            try stateStore.save(state)
+            activityHistory.approvals = Array(activityHistory.approvals.prefix(1_000))
             publishApprovalEvent(.init(
                 requestID: pending.requestID,
                 command: pending.command,
+                purpose: pending.purpose,
                 cwd: pending.cwd,
                 source: pending.source,
                 risk: pending.risk,
-                decision: ["accept", "acceptForSession", "approve"].contains(decision)
-                    ? "approved"
-                    : "denied",
-                reason: decision == "acceptForSession"
+                decision: decision == .decline ? "denied" : "approved",
+                reason: decision == .acceptForSession
                     ? "用户已允许当前会话继续执行此类操作。"
-                    : (decision == "decline" ? "用户已拒绝这次操作。" : "用户已允许这次操作。"),
+                    : (decision == .decline ? "用户已拒绝这次操作。" : "用户已允许这次操作。"),
                 mode: state.approvalMode,
                 reviewer: .user
             ))
-        }
-        switch decision {
-        case "accept", "acceptForSession", "approve":
-            if decision == "acceptForSession", let approvalScopeKey {
-                sessionApprovalAllowlist.insert(approvalScopeKey)
-            }
-            continuation?.resume(returning: .approve(
-                reason: "用户已在本机批准。",
-                rememberAllow: decision == "acceptForSession"
-            ))
-        default:
-            continuation?.resume(returning: .deny(reason: "用户已在本机拒绝。"))
+            try await activityHistoryStore.save(activityHistory)
         }
     }
 
@@ -561,7 +743,11 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
 
     func accessToken() throws -> String? {
         if hasLoadedAccessToken { return cachedAccessToken }
-        guard let data = try secretStore.load(account: Self.accessTokenAccount) else {
+        // Authenticated activation issues a fresh token; migrating the old one adds a second Keychain prompt.
+        guard let data = try secretStore.load(
+            account: Self.accessTokenAccount,
+            migrateLegacy: false
+        ) else {
             cachedAccessToken = nil
             hasLoadedAccessToken = true
             return nil

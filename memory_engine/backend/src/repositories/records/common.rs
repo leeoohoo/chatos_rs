@@ -16,9 +16,11 @@ pub(crate) fn build_record_query<'a>(
     role: Option<&'a str>,
     record_type: Option<&'a str>,
     summary_status: Option<&'a str>,
-) -> QueryBuilder<'a, Postgres> {
+) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new(select);
-    query.push(" WHERE thread_id=").push_bind(thread_id);
+    query
+        .push(" WHERE recall_eligible AND thread_id=")
+        .push_bind(thread_id);
     append(&mut query, "tenant_id", tenant_id);
     append(&mut query, "source_id", source_id);
     append(&mut query, "role", role);
@@ -33,7 +35,7 @@ pub(crate) fn build_record_query<'a>(
     query
 }
 
-fn append<'a>(query: &mut QueryBuilder<'a, Postgres>, column: &str, value: Option<&'a str>) {
+fn append(query: &mut QueryBuilder<Postgres>, column: &str, value: Option<&str>) {
     if let Some(value) = normalized(value) {
         query.push(" AND ").push(column).push("=").push_bind(value);
     }
@@ -101,7 +103,5 @@ pub(crate) fn estimate_pending_record_tokens(record: &EngineRecord) -> i64 {
 }
 
 fn estimate_tokens_text(text: &str) -> i64 {
-    let chars = text.chars().count() as i64;
-    let bytes = text.len() as i64;
-    ((chars * 3 + bytes.saturating_sub(chars) * 4 + 11) / 12).max(1)
+    i64::try_from(memory_engine_sdk::estimate_text_tokens(text).max(1)).unwrap_or(i64::MAX)
 }

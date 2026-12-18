@@ -2,6 +2,7 @@ import ChatOSCore
 import Foundation
 
 struct NativeWorkspaceFilesystem: Sendable {
+    private static let defaultMaximumDirectoryEntries = 5_000
     private static let maximumTextPreviewBytes: Int64 = 2 * 1_024 * 1_024
     private static let maximumImagePreviewBytes: Int64 = 25 * 1_024 * 1_024
     private static let maximumSearchFileBytes: Int64 = 2 * 1_024 * 1_024
@@ -9,6 +10,7 @@ struct NativeWorkspaceFilesystem: Sendable {
     private static let searchDuration: TimeInterval = 3
 
     private let workspace: LocalConnectorWorkspace
+    private let maximumDirectoryEntries: Int
     private var fileManager: FileManager { .default }
 
     private static let previewableImageExtensions: Set<String> = [
@@ -16,8 +18,12 @@ struct NativeWorkspaceFilesystem: Sendable {
         "png", "svg", "tif", "tiff", "webp",
     ]
 
-    init(workspace: LocalConnectorWorkspace) {
+    init(
+        workspace: LocalConnectorWorkspace,
+        maximumDirectoryEntries: Int = Self.defaultMaximumDirectoryEntries
+    ) {
         self.workspace = workspace
+        self.maximumDirectoryEntries = max(1, maximumDirectoryEntries)
     }
 
     func resolveExistingURL(_ path: String) throws -> URL {
@@ -25,22 +31,29 @@ struct NativeWorkspaceFilesystem: Sendable {
         return try existingURL(path, root: root)
     }
 
-    func list(path: String, includeFiles: Bool) throws -> NativeJSONValue {
+    func list(
+        path: String,
+        includeFiles: Bool,
+        maximumEntries: Int? = nil
+    ) throws -> NativeJSONValue {
         let root = try workspaceRoot()
         let directory = try existingURL(path, root: root)
         guard try resourceValues(directory).isDirectory == true else {
-            throw NativeWorkspaceRelayError.notDirectory
+            throw NativeWorkspaceFilesystemError.notDirectory
         }
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
             .fileSizeKey, .contentModificationDateKey,
         ]
-        let urls = try fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: Array(keys),
-            options: []
+        let maximum = min(max(1, maximumEntries ?? maximumDirectoryEntries), maximumDirectoryEntries)
+        let enumerated = try directChildren(
+            of: directory,
+            keys: keys,
+            maximumEntries: maximum
         )
+        let urls = enumerated.urls
         let entries = try urls.compactMap { url -> NativeWorkspaceEntry? in
+            try Task.checkCancellation()
             let values = try url.resourceValues(forKeys: keys)
             guard values.isSymbolicLink != true else { return nil }
             let isDirectory = values.isDirectory == true
@@ -68,6 +81,7 @@ struct NativeWorkspaceFilesystem: Sendable {
             "path": .string(relative),
             "parent": parent,
             "entries": .array(entries.map(\.jsonValue)),
+            "truncated": .bool(enumerated.truncated),
         ])
     }
 
@@ -75,16 +89,26 @@ struct NativeWorkspaceFilesystem: Sendable {
         let root = try workspaceRoot()
         let url = try existingURL(path, root: root)
         let values = try resourceValues(url)
-        guard values.isRegularFile == true else { throw NativeWorkspaceRelayError.notFile }
+        guard values.isRegularFile == true else { throw NativeWorkspaceFilesystemError.notFile }
         let size = Int64(values.fileSize ?? 0)
         let extensionName = url.pathExtension.lowercased()
         let maximumPreviewBytes = Self.previewableImageExtensions.contains(extensionName)
             ? Self.maximumImagePreviewBytes
             : Self.maximumTextPreviewBytes
         guard size <= maximumPreviewBytes else {
-            throw NativeWorkspaceRelayError.fileTooLarge(size)
+            throw NativeWorkspaceFilesystemError.fileTooLarge(size)
         }
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        let data: Data
+        do {
+            data = try NativeBoundedFileReader.read(
+                url,
+                maximumBytes: Int(maximumPreviewBytes)
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw NativeWorkspaceFilesystemError.fileTooLarge(size)
+        }
         let isBinary = data.prefix(8_000).contains(0)
         return .object([
             "path": .string(relativePath(url, root: root)),
@@ -99,15 +123,16 @@ struct NativeWorkspaceFilesystem: Sendable {
         let root = try workspaceRoot()
         let start = try existingURL(path, root: root)
         guard try resourceValues(start).isDirectory == true else {
-            throw NativeWorkspaceRelayError.notDirectory
+            throw NativeWorkspaceFilesystemError.notDirectory
         }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { throw NativeWorkspaceRelayError.missingField("query") }
+        guard !needle.isEmpty else { throw NativeWorkspaceFilesystemError.missingField("query") }
         let maximum = min(max(limit, 1), 500)
         let deadline = Date().addingTimeInterval(Self.searchDuration)
         var stack = [start]
         var matches: [NativeWorkspaceEntry] = []
         var visitedDirectories = 0
+        var visitedEntries = 0
         var truncated = false
 
         while let directory = stack.popLast() {
@@ -118,11 +143,19 @@ struct NativeWorkspaceFilesystem: Sendable {
                 break
             }
             visitedDirectories += 1
-            let urls = (try? fileManager.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
-                options: []
-            )) ?? []
+            let remainingVisits = Self.maximumSearchVisits - visitedEntries
+            guard remainingVisits > 0 else {
+                truncated = true
+                break
+            }
+            let enumerated = try? directChildren(
+                of: directory,
+                keys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+                maximumEntries: remainingVisits
+            )
+            let urls = enumerated?.urls ?? []
+            visitedEntries += urls.count
+            truncated = truncated || enumerated?.truncated == true
             for url in urls {
                 guard !currentTaskIsCancelled, Date() < deadline, matches.count < maximum else {
                     truncated = true
@@ -151,6 +184,7 @@ struct NativeWorkspaceFilesystem: Sendable {
         return .object([
             "matches": .array(matches.map(\.jsonValue)),
             "visited_dirs": .number(Double(visitedDirectories)),
+            "visited_entries": .number(Double(visitedEntries)),
             "truncated": .bool(truncated),
         ])
     }
@@ -159,7 +193,7 @@ struct NativeWorkspaceFilesystem: Sendable {
         let root = try workspaceRoot()
         let start = try existingURL(path, root: root)
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { throw NativeWorkspaceRelayError.missingField("query") }
+        guard !needle.isEmpty else { throw NativeWorkspaceFilesystemError.missingField("query") }
         let maximum = min(max(limit, 1), 500)
         let deadline = Date().addingTimeInterval(Self.searchDuration)
         var stack = [start]
@@ -180,16 +214,26 @@ struct NativeWorkspaceFilesystem: Sendable {
             guard values?.isSymbolicLink != true else { continue }
             if values?.isDirectory == true {
                 guard url == start || !shouldSkipSearchDirectory(url) else { continue }
-                stack.append(contentsOf: (try? fileManager.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-                    options: []
-                )) ?? [])
+                let remainingVisits = Self.maximumSearchVisits - visits - stack.count
+                guard remainingVisits > 0 else {
+                    truncated = true
+                    continue
+                }
+                let enumerated = try? directChildren(
+                    of: url,
+                    keys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                    maximumEntries: remainingVisits
+                )
+                stack.append(contentsOf: enumerated?.urls ?? [])
+                truncated = truncated || enumerated?.truncated == true
                 continue
             }
             let size = Int64(values?.fileSize ?? 0)
             guard values?.isRegularFile == true, size <= Self.maximumSearchFileBytes,
-                  let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+                  let data = try? NativeBoundedFileReader.read(
+                    url,
+                    maximumBytes: Int(Self.maximumSearchFileBytes)
+                  ),
                   !data.prefix(8_000).contains(0) else { continue }
             scannedFiles += 1
             let content = String(decoding: data, as: UTF8.self)
@@ -210,7 +254,7 @@ struct NativeWorkspaceFilesystem: Sendable {
                     break
                 }
             }
-            if truncated { break }
+            if matches.count >= maximum { break }
         }
         return .object([
             "matches": .array(matches),
@@ -223,6 +267,30 @@ struct NativeWorkspaceFilesystem: Sendable {
         Self.ignoredSearchDirectoryNames.contains(url.lastPathComponent)
     }
 
+    private func directChildren(
+        of directory: URL,
+        keys: Set<URLResourceKey>,
+        maximumEntries: Int
+    ) throws -> (urls: [URL], truncated: Bool) {
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsSubdirectoryDescendants]
+        ) else {
+            throw NativeWorkspaceFilesystemError.notDirectory
+        }
+        var urls: [URL] = []
+        urls.reserveCapacity(min(maximumEntries, 1_024))
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            if urls.count >= maximumEntries {
+                return (urls, true)
+            }
+            urls.append(url)
+        }
+        return (urls, false)
+    }
+
     private var currentTaskIsCancelled: Bool {
         withUnsafeCurrentTask { $0?.isCancelled == true }
     }
@@ -232,179 +300,35 @@ struct NativeWorkspaceFilesystem: Sendable {
         "node_modules", "DerivedData", "Pods", "target", "dist", "build", "vendor",
     ]
 
-    func createDirectory(path: String) throws -> NativeJSONValue {
-        let root = try workspaceRoot()
-        let components = try normalizedComponents(path, permitsRoot: false)
-        var current = root
-        for component in components {
-            current.appendPathComponent(component, isDirectory: true)
-            do {
-                let values = try current.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard values.isSymbolicLink != true else { throw NativeWorkspaceRelayError.symbolicLink }
-                guard values.isDirectory == true else { throw NativeWorkspaceRelayError.notDirectory }
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                try fileManager.createDirectory(at: current, withIntermediateDirectories: false)
-            }
-        }
-        return .object(["path": .string(components.joined(separator: "/")), "created": .bool(true)])
-    }
-
-    func write(path: String, content: String, createOnly: Bool) throws -> NativeJSONValue {
-        let root = try workspaceRoot()
-        let target = try writableURL(path, root: root)
-        let existed = fileManager.fileExists(atPath: target.path)
-        if existed {
-            let values = try resourceValues(target)
-            guard values.isSymbolicLink != true, values.isRegularFile == true else {
-                throw NativeWorkspaceRelayError.notFile
-            }
-            guard !createOnly else { throw NativeWorkspaceRelayError.alreadyExists }
-        }
-        let data = Data(content.utf8)
-        if createOnly {
-            do {
-                try data.write(to: target, options: [.withoutOverwriting])
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                throw NativeWorkspaceRelayError.alreadyExists
-            }
-        } else {
-            try data.write(to: target, options: [.atomic])
-        }
-        let values = try resourceValues(target)
-        return .object([
-            "path": .string(relativePath(target, root: root)),
-            "size": .number(Double(values.fileSize ?? data.count)),
-            "modified_at": values.contentModificationDate.map { .number(Double(milliseconds($0))) } ?? .null,
-            "created": .bool(!existed),
-        ])
-    }
-
-    func delete(path: String, recursive: Bool) throws -> NativeJSONValue {
-        let root = try workspaceRoot()
-        let target = try entryURLWithoutFollowingLeaf(path, root: root)
-        let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        let isDirectory = values.isDirectory == true && values.isSymbolicLink != true
-        do {
-            if isDirectory && !recursive {
-                try fileManager.removeItem(at: target)
-            } else {
-                try fileManager.removeItem(at: target)
-            }
-        } catch let error as CocoaError where error.code == .fileWriteFileExists || error.code == .fileWriteUnknown {
-            if isDirectory && !recursive { throw NativeWorkspaceRelayError.directoryNotEmpty }
-            throw error
-        }
-        return .object([
-            "path": .string(relativePath(target, root: root)),
-            "is_dir": .bool(isDirectory),
-            "recursive": .bool(recursive),
-            "deleted": .bool(true),
-        ])
-    }
-
-    func move(sourcePath: String, targetPath: String, replaceExisting: Bool) throws -> NativeJSONValue {
-        let root = try workspaceRoot()
-        let source = try entryURLWithoutFollowingLeaf(sourcePath, root: root)
-        let target = try writableURL(targetPath, root: root)
-        let sourceValues = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        let isDirectory = sourceValues.isDirectory == true && sourceValues.isSymbolicLink != true
-        if source == target {
-            return moveValue(source: source, target: target, root: root, isDirectory: isDirectory, replaced: false, moved: false)
-        }
-        if isDirectory {
-            let sourcePrefix = source.path.hasSuffix("/") ? source.path : source.path + "/"
-            guard !target.path.hasPrefix(sourcePrefix) else { throw NativeWorkspaceRelayError.unsafePath }
-        }
-        var replaced = false
-        if fileManager.fileExists(atPath: target.path) {
-            guard replaceExisting else { throw NativeWorkspaceRelayError.alreadyExists }
-            try fileManager.removeItem(at: target)
-            replaced = true
-        }
-        try fileManager.moveItem(at: source, to: target)
-        return moveValue(source: source, target: target, root: root, isDirectory: isDirectory, replaced: replaced, moved: true)
-    }
-
-    private func moveValue(
-        source: URL,
-        target: URL,
-        root: URL,
-        isDirectory: Bool,
-        replaced: Bool,
-        moved: Bool
-    ) -> NativeJSONValue {
-        .object([
-            "from_path": .string(relativePath(source, root: root)),
-            "to_path": .string(relativePath(target, root: root)),
-            "name": .string(target.lastPathComponent),
-            "is_dir": .bool(isDirectory),
-            "replaced": .bool(replaced),
-            "moved": .bool(moved),
-        ])
-    }
-
     private func workspaceRoot() throws -> URL {
         let raw = URL(fileURLWithPath: workspace.absoluteRoot, isDirectory: true).standardizedFileURL
         let root = raw.resolvingSymlinksInPath().standardizedFileURL
         let values = try resourceValues(root)
-        guard values.isDirectory == true else { throw NativeWorkspaceRelayError.notDirectory }
+        guard values.isDirectory == true else { throw NativeWorkspaceFilesystemError.notDirectory }
         return root
     }
 
     private func existingURL(_ path: String, root: URL) throws -> URL {
-        let components = try normalizedComponents(path, permitsRoot: true)
+        let components = try normalizedComponents(path)
         let candidate = components.reduce(root) { $0.appendingPathComponent($1) }
-        guard fileManager.fileExists(atPath: candidate.path) else { throw NativeWorkspaceRelayError.notFound }
+        guard fileManager.fileExists(atPath: candidate.path) else { throw NativeWorkspaceFilesystemError.notFound }
         let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
-        guard contains(resolved, root: root) else { throw NativeWorkspaceRelayError.unsafePath }
+        guard contains(resolved, root: root) else { throw NativeWorkspaceFilesystemError.unsafePath }
         return resolved
     }
 
-    private func writableURL(_ path: String, root: URL) throws -> URL {
-        let components = try normalizedComponents(path, permitsRoot: false)
-        let target = components.reduce(root) { $0.appendingPathComponent($1) }
-        try validateParent(target.deletingLastPathComponent(), root: root)
-        if fileManager.fileExists(atPath: target.path) {
-            let resolved = target.resolvingSymlinksInPath().standardizedFileURL
-            guard resolved == target.standardizedFileURL, contains(resolved, root: root) else {
-                throw NativeWorkspaceRelayError.symbolicLink
-            }
-        }
-        return target.standardizedFileURL
-    }
-
-    private func entryURLWithoutFollowingLeaf(_ path: String, root: URL) throws -> URL {
-        let components = try normalizedComponents(path, permitsRoot: false)
-        let target = components.reduce(root) { $0.appendingPathComponent($1) }.standardizedFileURL
-        try validateParent(target.deletingLastPathComponent(), root: root)
-        guard fileManager.fileExists(atPath: target.path) else { throw NativeWorkspaceRelayError.notFound }
-        return target
-    }
-
-    private func validateParent(_ parent: URL, root: URL) throws {
-        guard fileManager.fileExists(atPath: parent.path) else { throw NativeWorkspaceRelayError.notFound }
-        let resolved = parent.resolvingSymlinksInPath().standardizedFileURL
-        guard resolved == parent.standardizedFileURL, contains(resolved, root: root) else {
-            throw NativeWorkspaceRelayError.symbolicLink
-        }
-        guard try resourceValues(resolved).isDirectory == true else {
-            throw NativeWorkspaceRelayError.notDirectory
-        }
-    }
-
-    private func normalizedComponents(_ path: String, permitsRoot: Bool) throws -> [String] {
+    private func normalizedComponents(_ path: String) throws -> [String] {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
-            throw NativeWorkspaceRelayError.unsafePath
+            throw NativeWorkspaceFilesystemError.unsafePath
         }
         var result: [String] = []
         for component in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
             let value = String(component)
             if value == "." { continue }
-            guard value != ".." else { throw NativeWorkspaceRelayError.unsafePath }
+            guard value != ".." else { throw NativeWorkspaceFilesystemError.unsafePath }
             result.append(value)
         }
-        guard permitsRoot || !result.isEmpty else { throw NativeWorkspaceRelayError.rootMutation }
         return result
     }
 
@@ -415,7 +339,7 @@ struct NativeWorkspaceFilesystem: Sendable {
                 .fileSizeKey, .contentModificationDateKey,
             ])
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            throw NativeWorkspaceRelayError.notFound
+            throw NativeWorkspaceFilesystemError.notFound
         }
     }
 

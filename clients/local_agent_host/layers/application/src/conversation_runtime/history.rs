@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+//! Read the selected sources. Only a Memory response can advance a cloud cursor.
+
+use super::{
+    history_merge::{visible_pending, Transcript},
+    JIGULI_AGENT_ID,
+};
+use crate::{LocalAgentRuntime, LocalAgentRuntimeError};
+use chatos_local_agent_ports::ClientStorageError;
+use chatos_local_agent_protocol::{
+    GetConversationHistoryCommand, LocalConversationHistoryPage, LocalConversationRecord,
+    LocalConversationResourceBinding, LocalConversationResourceKind,
+};
+
+enum HistoryRead<'a> {
+    Transcript,
+    RecentLocal,
+    LocalTurns(&'a [String]),
+}
+
+impl<'a> From<&'a GetConversationHistoryCommand> for HistoryRead<'a> {
+    fn from(command: &'a GetConversationHistoryCommand) -> Self {
+        match command.local_turn_ids.as_deref() {
+            None => Self::Transcript,
+            Some([]) => Self::RecentLocal,
+            Some(ids) => Self::LocalTurns(ids),
+        }
+    }
+}
+
+fn thread_id(conversation: &LocalConversationRecord) -> Result<String, LocalAgentRuntimeError> {
+    let agent_id = match conversation.resource.as_ref() {
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            ..
+        }) => JIGULI_AGENT_ID,
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Contact,
+            resource_id,
+        }) => resource_id.as_str(),
+        None => {
+            return Err(LocalAgentRuntimeError::InvalidRunState(
+                "Conversation transcript requires an Agent-bound resource".to_string(),
+            ))
+        }
+    };
+    Ok(format!("client-agent:agent:{agent_id}"))
+}
+
+impl LocalAgentRuntime {
+    pub(super) async fn conversation_history(
+        &self,
+        command: GetConversationHistoryCommand,
+    ) -> Result<LocalConversationHistoryPage, LocalAgentRuntimeError> {
+        let mut page = match HistoryRead::from(&command) {
+            HistoryRead::Transcript => self.authoritative_conversation_history(command).await?,
+            HistoryRead::RecentLocal => {
+                let mut page = self
+                    .store
+                    .get_conversation_history(
+                        &command.owner_user_id,
+                        &command.conversation_id,
+                        None,
+                        command.limit,
+                    )
+                    .await?;
+                // Local ordinals cannot be sent to Memory, even on legacy clients.
+                page.next_before_cursor = None;
+                if let Ok(thread) = thread_id(&page.conversation) {
+                    // Availability of the outbox must not gate offline reading.
+                    page.pending_turn_ids = self
+                        .store
+                        .pending_conversation_turn_ids(
+                            &command.owner_user_id,
+                            &thread,
+                            &command.conversation_id,
+                        )
+                        .await
+                        .ok()
+                        .map(|ids| visible_pending(&page.turns, ids));
+                }
+                page
+            }
+            HistoryRead::LocalTurns(ids) => {
+                self.store
+                    .get_conversation_turns(&command.owner_user_id, &command.conversation_id, ids)
+                    .await?
+            }
+        };
+        // A failed availability read must never prevent reading messages.
+        // Absence preserves the original per-Turn client lookup.
+        let turn_ids = page
+            .turns
+            .iter()
+            .map(|turn| turn.turn_id.as_str())
+            .collect::<Vec<_>>();
+        page.task_graph_turn_ids = self
+            .store
+            .task_graph_turn_ids(
+                &page.conversation.owner_user_id,
+                &page.conversation.conversation_id,
+                &turn_ids,
+            )
+            .await
+            .ok();
+        chatos_local_agent_domain::conversation_presentation::project_history(&mut page);
+        Ok(page)
+    }
+
+    pub(super) async fn authoritative_conversation_history(
+        &self,
+        command: GetConversationHistoryCommand,
+    ) -> Result<LocalConversationHistoryPage, LocalAgentRuntimeError> {
+        let source = self
+            .conversation_transcript_source
+            .as_ref()
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRunState(
+                    "Memory transcript source is required for conversation history".to_string(),
+                )
+            })?;
+        let local = self
+            .store
+            .get_conversation_record(&command.owner_user_id, &command.conversation_id)
+            .await?
+            .ok_or_else(|| ClientStorageError::NotFound(command.conversation_id.clone()))?;
+        let thread_id = thread_id(&local)?;
+        // Snapshot the committed outbox before reading Memory. Reading it after
+        // the HTTP response could lose an update that synced between the reads.
+        let pending = self
+            .store
+            .list_pending_conversation_memory_records(
+                &command.owner_user_id,
+                &thread_id,
+                &command.conversation_id,
+            )
+            .await?;
+        let remote = source
+            .list_conversation_records(
+                &command.owner_user_id,
+                &thread_id,
+                &command.conversation_id,
+                command.before_cursor.as_deref(),
+                command.limit,
+            )
+            .await
+            .map_err(LocalAgentRuntimeError::InvalidRunState)?;
+        let latest = command.before_cursor.is_none();
+        let mut transcript = Transcript::decode(&command.conversation_id, remote, pending, latest)?;
+        let turn_ids = transcript.turn_ids();
+        if !turn_ids.is_empty() {
+            let matching = self
+                .store
+                .get_conversation_turns(&command.owner_user_id, &command.conversation_id, &turn_ids)
+                .await?;
+            transcript.overlay(matching);
+        }
+        if latest {
+            let recent = self
+                .store
+                .get_conversation_history(
+                    &command.owner_user_id,
+                    &command.conversation_id,
+                    None,
+                    command.limit,
+                )
+                .await?;
+            transcript.overlay(recent);
+        }
+        // Keep the pre-Memory header version as the watermark for concurrent writebacks.
+        Ok(transcript.finish(local))
+    }
+}

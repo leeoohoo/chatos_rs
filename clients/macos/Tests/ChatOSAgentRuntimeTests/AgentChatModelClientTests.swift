@@ -3,6 +3,42 @@ import XCTest
 @testable import ChatOSAgentRuntime
 
 final class AgentChatModelClientTests: XCTestCase {
+    // scripts/verify_model_providers.py --swift supplies the loopback fixtures.
+    func testNativeWorkerResumesSignedToolCallsThroughRust() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"],
+              let portNumber = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
+        let budget = try AgentModelCapabilitySnapshot(revision: "fixture", contextWindowTokens: 8192,
+            outputReserveTokens: 1024, protocolOverheadEstimatorID: "json", tokenizerID: nil)
+        for profile in ["anthropic_messages", "gemini_generate_content", "deepseek_chat"] {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(portNumber)/\(profile)"))
+            let config = try AgentWorkerModelTransportConfiguration.responses(.init(
+                baseURL: url, model: "demo", apiKey: "mock-secret-\(profile)", thinking: nil,
+                maximumOutputTokens: 1024, temperature: nil, promptCacheKey: "demo", compactionThreshold: 2200,
+                provider: profile, capability: budget))
+            XCTAssertFalse(config.usesServerSideCompaction)
+            let client = try config.makeModelClient()
+            XCTAssertTrue(client.usesRuntimeCompaction)
+            var history: [AgentMessage] = [.init(role: .user, content: "older"),
+                .init(role: .assistant, content: String(repeating: "a", count: 9000)),
+                .init(role: .user, content: "inspect")]
+            let tools = [AgentToolDefinition(name: "read", description: "test", schema: Data(#"{"type":"object"}"#.utf8))]
+            let first = try await client.complete(messages: history, tools: tools, timeout: 20)
+            let transcript = try AgentMessage.memoryResponseOutput(XCTUnwrap(first.responseOutputJSON))
+            let text = String(decoding: transcript, as: UTF8.self)
+            XCTAssertFalse(text.contains("chatos_native"))
+            XCTAssertFalse(text.contains("chatos_compacted_input"))
+            XCTAssertTrue(text.contains("function_call"))
+            let call = try XCTUnwrap(first.toolCalls.first)
+            XCTAssertEqual(call.name, "read")
+            history.append(first)
+            history.append(.init(role: .tool, content: "file-result", toolCallID: call.id))
+            let restored = try JSONDecoder().decode([AgentMessage].self, from: JSONEncoder().encode(history))
+            let next = try config.makeModelClient()
+            let last = try await next.stream(messages: restored, tools: tools, timeout: 20) { _ in }
+            XCTAssertEqual(last.content, "ok")
+        }
+    }
+
     func testToolFreeRequestsDoNotAdvertiseToolCalling() async throws {
         let responses = try AgentResponsesModelClient(
             baseURL: URL(string: "https://api.openai.com/v1")!,
@@ -45,12 +81,157 @@ final class AgentChatModelClientTests: XCTestCase {
         )
     }
 
+    func testTextAttachmentsUseBoundedPreviewInBothAdapters() async throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-model-text-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        try Data(
+            repeating: 0x61,
+            count: AgentAttachmentDataLoader.maximumTextPreviewBytes + 256 * 1_024
+        ).write(to: fileURL)
+        let message = AgentMessage(
+            role: .user,
+            attachments: [.init(
+                name: "notes.txt",
+                mimeType: "text/plain",
+                kind: .file,
+                localFileURL: fileURL
+            )]
+        )
+
+        let responses = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://api.openai.com/v1")!,
+            model: "gpt-test",
+            apiKey: "secret",
+            transport: { request in
+                let payload = try Self.body(request)
+                let input = try XCTUnwrap(payload["input"] as? [[String: Any]])
+                let content = try XCTUnwrap(input.first?["content"] as? [[String: Any]])
+                let text = try XCTUnwrap(content.first?["text"] as? String)
+                XCTAssertTrue(text.contains("附件内容已截断"))
+                XCTAssertFalse(text.contains("data:"))
+                XCTAssertLessThan(text.utf8.count, 600 * 1_024)
+                return (
+                    Data(#"{"id":"resp","status":"completed","output":[]}"#.utf8),
+                    200
+                )
+            }
+        )
+        _ = try await responses.complete(messages: [message], tools: [], timeout: 20)
+
+        let chat = try AgentChatModelClient(
+            baseURL: URL(string: "https://model.example/v1")!,
+            model: "gpt-test",
+            apiKey: "secret",
+            transport: { request in
+                let payload = try Self.body(request)
+                let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+                let content = try XCTUnwrap(messages.first?["content"] as? [[String: Any]])
+                let text = try XCTUnwrap(content.first?["text"] as? String)
+                XCTAssertTrue(text.contains("附件内容已截断"))
+                XCTAssertFalse(text.contains("data:"))
+                XCTAssertLessThan(text.utf8.count, 600 * 1_024)
+                return (
+                    Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#.utf8),
+                    200
+                )
+            }
+        )
+        _ = try await chat.complete(messages: [message], tools: [], timeout: 20)
+    }
+
+    func testBinaryAttachmentsUseFileBackedBodiesInBothAdapters() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "agent-model-binary-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let image = Data(repeating: 0x7f, count: 160 * 1_024 + 1)
+        let pdf = Data("%PDF-1.7\nmodel fixture".utf8)
+        let imageURL = root.appendingPathComponent("image.png")
+        let pdfURL = root.appendingPathComponent("document.pdf")
+        try image.write(to: imageURL)
+        try pdf.write(to: pdfURL)
+        let attachments: [AgentMessageAttachment] = [
+            .init(
+                name: "image.png",
+                mimeType: "image/png",
+                kind: .image,
+                localFileURL: imageURL
+            ),
+            .init(
+                name: "document.pdf",
+                mimeType: "application/pdf",
+                kind: .file,
+                localFileURL: pdfURL
+            ),
+        ]
+
+        let responses = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://api.openai.com/v1")!,
+            model: "gpt-test",
+            apiKey: "secret",
+            transport: { request in
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Content-Length"))
+                let payload = try Self.body(request)
+                let input = try XCTUnwrap(payload["input"] as? [[String: Any]])
+                let content = try XCTUnwrap(input.first?["content"] as? [[String: Any]])
+                XCTAssertEqual(
+                    content[0]["image_url"] as? String,
+                    "data:image/png;base64,\(image.base64EncodedString())"
+                )
+                XCTAssertEqual(
+                    content[1]["file_data"] as? String,
+                    "data:application/pdf;base64,\(pdf.base64EncodedString())"
+                )
+                return (
+                    Data(#"{"id":"resp","status":"completed","output":[]}"#.utf8),
+                    200
+                )
+            }
+        )
+        _ = try await responses.complete(
+            messages: [.init(role: .user, attachments: attachments)],
+            tools: [],
+            timeout: 20
+        )
+
+        let chat = try AgentChatModelClient(
+            baseURL: URL(string: "https://model.example/v1")!,
+            model: "gpt-test",
+            apiKey: "secret",
+            transport: { request in
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Content-Length"))
+                let payload = try Self.body(request)
+                let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+                let content = try XCTUnwrap(messages.first?["content"] as? [[String: Any]])
+                let imagePart = try XCTUnwrap(content.first?["image_url"] as? [String: Any])
+                XCTAssertEqual(
+                    imagePart["url"] as? String,
+                    "data:image/png;base64,\(image.base64EncodedString())"
+                )
+                XCTAssertTrue((content[1]["text"] as? String)?.contains("%PDF-1.7") == true)
+                return (
+                    Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#.utf8),
+                    200
+                )
+            }
+        )
+        _ = try await chat.complete(
+            messages: [.init(role: .user, attachments: attachments)],
+            tools: [],
+            timeout: 20
+        )
+    }
+
     func testResponsesUsesCompactionAndStatelessFullOutputContinuation() async throws {
         let recorder = ResponsesTransportRecorder()
         let client = try AgentResponsesModelClient(
             baseURL: URL(string: "https://api.openai.com/v1/chat/completions")!,
             model: "gpt-test", apiKey: "secret", maximumOutputTokens: 1_200,
-            temperature: 0, transport: { request in try await recorder.send(request) }
+            temperature: 0, compactionThreshold: 170_000,
+            transport: { request in try await recorder.send(request) }
         )
         let initial: [AgentMessage] = [
             .init(role: .system, content: "Use tools"),
@@ -73,7 +254,7 @@ final class AgentChatModelClientTests: XCTestCase {
         XCTAssertNil(firstBody["max_tokens"])
         XCTAssertEqual(
             ((firstBody["context_management"] as? [[String: Any]])?.first?["compact_threshold"] as? Int),
-            200_000
+            170_000
         )
         XCTAssertEqual(
             ((firstBody["tools"] as? [[String: Any]])?.first?["name"] as? String),
@@ -88,6 +269,85 @@ final class AgentChatModelClientTests: XCTestCase {
         XCTAssertEqual(history[3]["type"] as? String, "function_call_output")
         XCTAssertEqual(history[3]["call_id"] as? String, "call_1")
         XCTAssertEqual(secondBody["prompt_cache_key"] as? String, "chatos-native:gpt-test")
+    }
+
+    func testImageRequestContinuesAfterStreamedCompactionAndToolCall() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = Data(repeating: 0x5a, count: 256 * 1_024 + 1)
+        try image.write(to: url)
+        let user = AgentMessage(role: .user, content: "查看截图", attachments: [
+            .init(name: "screen.png", mimeType: "image/png", kind: .image, localFileURL: url),
+        ])
+        let client = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://model.example/v1")!, model: "test", apiKey: "secret",
+            transport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                XCTAssertEqual(input.compactMap { $0["type"] as? String },
+                               ["compaction", "function_call", "function_call_output"])
+                XCTAssertEqual(input.count, 3)
+                XCTAssertEqual(input.first?["encrypted_content"] as? String, "state")
+                XCTAssertEqual(input.last?["call_id"] as? String, "call_1")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Content-Length"))
+                return (Data(#"{"id":"resp_2","output":[]}"#.utf8), 200)
+            },
+            streamTransport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                let content = try XCTUnwrap(input.first?["content"] as? [[String: Any]])
+                XCTAssertEqual(content.last?["image_url"] as? String,
+                               "data:image/png;base64,\(image.base64EncodedString())")
+                let sse = """
+                data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"compaction","encrypted_content":"state"},{"type":"function_call","call_id":"call_1","name":"work","arguments":"{}"}]}}
+
+                """
+                return .init(statusCode: 200, body: AsyncThrowingStream { stream in
+                    stream.yield(Data(sse.utf8))
+                    stream.finish()
+                })
+            }
+        )
+        let reply = try await client.stream(messages: [user], tools: runtimeTestTools,
+                                            timeout: 20, onEvent: { _ in })
+        let tool = AgentMessage(role: .tool, content: "done", toolCallID: "call_1")
+        _ = try await client.complete(messages: [user, reply, tool], tools: runtimeTestTools, timeout: 20)
+    }
+
+    func testOnlyAttachmentsAfterLatestCompactionAreRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let imageURL = root.appendingPathComponent("new.png")
+        let image = Data("new image".utf8)
+        try image.write(to: imageURL)
+        let history: [AgentMessage] = [
+            .init(role: .user, attachments: [
+                .init(name: "expired.txt", mimeType: "text/plain", kind: .file,
+                      localFileURL: root.appendingPathComponent("expired.txt")),
+            ]),
+            .init(role: .assistant, content: "", toolCalls: [], responseOutputJSON: Data(
+                #"[{"type":"compaction","encrypted_content":"old"}]"#.utf8
+            ), usage: nil),
+            .init(role: .user, content: "previous"),
+            .init(role: .assistant, content: "", toolCalls: [], responseOutputJSON: Data(
+                #"[{"type":"reasoning"},{"type":"compaction","encrypted_content":"latest"}]"#.utf8
+            ), usage: nil),
+            .init(role: .user, attachments: [
+                .init(name: "new.png", mimeType: "image/png", kind: .image, localFileURL: imageURL),
+            ]),
+        ]
+        let client = try AgentResponsesModelClient(
+            baseURL: URL(string: "https://model.example/v1")!, model: "test", apiKey: "secret",
+            transport: { request in
+                let input = try XCTUnwrap(Self.body(request)["input"] as? [[String: Any]])
+                XCTAssertEqual(input.count, 2)
+                XCTAssertEqual(input.first?["encrypted_content"] as? String, "latest")
+                let content = try XCTUnwrap(input.last?["content"] as? [[String: Any]])
+                XCTAssertEqual(content.first?["image_url"] as? String,
+                               "data:image/png;base64,\(image.base64EncodedString())")
+                return (Data(#"{"id":"resp","output":[]}"#.utf8), 200)
+            }
+        )
+        _ = try await client.complete(messages: history, tools: [], timeout: 20)
     }
 
     func testEverySafeGatewaySelectsResponsesCompaction() {
@@ -144,21 +404,29 @@ final class AgentChatModelClientTests: XCTestCase {
     }
 
     func testResponsesStreamingReportsOfficialTerminalFailuresPrecisely() async throws {
-        let cases: [(String, String)] = [
+        let cases: [(String, String, Bool)] = [
             (
                 #"data: {"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"# + "\n\n",
-                "OpenAI Responses 明确返回 response.incomplete（原因：max_output_tokens）"
+                "OpenAI Responses 明确返回 response.incomplete（原因：max_output_tokens）", false
             ),
             (
                 #"data: {"type":"response.failed","response":{"id":"resp_2","status":"failed","error":{"code":"server_error","message":"do-not-display-this-value"}}}"# + "\n\n",
-                "OpenAI Responses 明确返回 response.failed（代码：server_error）"
+                "OpenAI Responses 明确返回 response.failed（代码：server_error）", true
             ),
             (
                 #"data: {"type":"error","code":"rate_limit_exceeded","message":"do-not-display-this-value","param":null,"sequence_number":1}"# + "\n\n",
-                "OpenAI Responses 数据流返回 error 事件（代码：rate_limit_exceeded）"
+                "OpenAI Responses 数据流返回 error 事件（代码：rate_limit_exceeded）", true
+            ),
+            (
+                #"data: {"type":"error","error":{"type":"engine_overloaded_error","message":"do-not-display-this-value"}}"# + "\n\n",
+                "OpenAI Responses 数据流返回 error 事件（代码：engine_overloaded_error）", true
+            ),
+            (
+                #"data: {"type":"error","error":{"code":"invalid_api_key","type":"server_error","message":"do-not-display-this-value"}}"# + "\n\n",
+                "OpenAI Responses 数据流返回 error 事件（代码：invalid_api_key）", false
             ),
         ]
-        for (sse, expectedPrefix) in cases {
+        for (sse, expectedPrefix, transient) in cases {
             let client = try responsesStreamingClient(sse: sse)
             do {
                 _ = try await client.stream(
@@ -170,7 +438,9 @@ final class AgentChatModelClientTests: XCTestCase {
                 XCTFail("Official failure terminal must stop the run")
             } catch {
                 XCTAssertTrue(error.localizedDescription.hasPrefix(expectedPrefix))
+                XCTAssertTrue(error.localizedDescription.contains("该次模型响应中的工具调用未执行"))
                 XCTAssertFalse(error.localizedDescription.contains("do-not-display-this-value"))
+                XCTAssertEqual(AgentRuntimeError.isTransient(error), transient)
             }
         }
     }
@@ -299,6 +569,11 @@ final class AgentChatModelClientTests: XCTestCase {
     }
 
     func testStreamingReassemblesTextAndFragmentedToolArguments() async throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-stream-image-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let image = Data(repeating: 0x5a, count: 80 * 1_024 + 1)
+        try image.write(to: imageURL)
         let raw = """
         data: {"choices":[{"delta":{"content":"正在分析"}}]}
 
@@ -319,12 +594,29 @@ final class AgentChatModelClientTests: XCTestCase {
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
                 XCTAssertEqual(payload["stream"] as? Bool, true)
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Content-Length"))
+                let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+                let content = try XCTUnwrap(messages.first?["content"] as? [[String: Any]])
+                let imagePart = try XCTUnwrap(content.last?["image_url"] as? [String: Any])
+                XCTAssertEqual(
+                    imagePart["url"] as? String,
+                    "data:image/png;base64,\(image.base64EncodedString())"
+                )
                 let pair = AsyncThrowingStream<Data, Error>.makeStream()
                 for chunk in chunks { pair.continuation.yield(chunk) }
                 pair.continuation.finish()
                 return AgentHTTPStreamResponse(statusCode: 200, body: pair.stream)
             })
-        let message = try await client.stream(messages: [AgentMessage(role: .user, content: "规划")], tools: runtimeTestTools,
+        let message = try await client.stream(messages: [AgentMessage(
+            role: .user,
+            content: "规划",
+            attachments: [.init(
+                name: "image.png",
+                mimeType: "image/png",
+                kind: .image,
+                localFileURL: imageURL
+            )]
+        )], tools: runtimeTestTools,
                                               timeout: 10, onEvent: { await events.append($0) })
         XCTAssertEqual(message.content, "正在分析")
         XCTAssertEqual(message.toolCalls, [AgentToolCall(id: "call_1", name: "story_finish", arguments: #"{"ok":true}"#)])

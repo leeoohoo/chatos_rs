@@ -3,7 +3,28 @@ import CryptoKit
 import Foundation
 
 actor StoryProjectStore {
-    struct Snapshot: Sendable { var projects: [StoryProject]; var unreadableCount: Int }
+    nonisolated static let maximumProjectBytes = 16 * 1_024 * 1_024
+    nonisolated static let maximumRunBytes = 64 * 1_024 * 1_024
+    nonisolated static let defaultProjectPageSize = 40
+    nonisolated static let defaultHistoryPageSize = 20
+
+    struct PageCursor: Sendable, Equatable {
+        var modifiedAt: Date
+        var filename: String
+    }
+    struct Snapshot: Sendable {
+        var projects: [StoryProject]
+        var unreadableCount: Int
+        var nextCursor: PageCursor? = nil
+    }
+    struct FileCandidate {
+        var url: URL
+        var cursor: PageCursor
+    }
+    struct FilePage {
+        var candidates: ArraySlice<FileCandidate>
+        var nextCursor: PageCursor?
+    }
     struct AssetImageGenerationIntent: Sendable {
         var project: StoryProject
         var resource: StoryResource
@@ -26,18 +47,50 @@ actor StoryProjectStore {
             .appendingPathComponent("ChatOSSwift/StoryStudio", isDirectory: true)).resolvingSymlinksInPath()
     }
 
-    func load(owner: String) throws -> Snapshot {
+    func load(owner: String, after cursor: PageCursor? = nil,
+              limit requestedLimit: Int = defaultProjectPageSize) throws -> Snapshot {
         let directory = accountDirectory(owner)
         guard FileManager.default.fileExists(atPath: directory.path) else { return .init(projects: [], unreadableCount: 0) }
+        let limit = min(max(requestedLimit, 1), 200)
         var projects: [StoryProject] = []
         var unreadable = 0
-        for folder in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+        guard let folders = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var candidates: [FileCandidate] = []
+        candidates.reserveCapacity(limit + 1)
+        for case let folder as URL in folders {
+            try Task.checkCancellation()
+            guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
             guard UUID(uuidString: folder.lastPathComponent) != nil else { continue }
             let manifest = folder.appendingPathComponent("project.json")
             guard FileManager.default.fileExists(atPath: manifest.path) else { continue }
+            let modifiedAt = (try? manifest.resourceValues(
+                forKeys: [.contentModificationDateKey]
+            ).contentModificationDate) ?? .distantPast
+            let candidate = FileCandidate(
+                url: manifest,
+                cursor: .init(modifiedAt: modifiedAt, filename: folder.lastPathComponent)
+            )
+            guard cursor.map({ Self.isAfter(candidate.cursor, cursor: $0) }) ?? true else { continue }
+            Self.retain(candidate, in: &candidates, capacity: limit + 1)
+        }
+        let hasMore = candidates.count > limit
+        let page = candidates.prefix(limit)
+        for candidate in page {
+            try Task.checkCancellation()
+            let manifest = candidate.url
+            let folder = manifest.deletingLastPathComponent()
             do {
-                guard (try manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 16 * 1024 * 1024 else { throw StoryError.invalidProject }
-                var project = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: manifest))
+                var project = try JSONDecoder().decode(
+                    StoryProject.self,
+                    from: AppBoundedFileReader.read(
+                        manifest,
+                        maximumBytes: Self.maximumProjectBytes
+                    )
+                )
                 guard project.id.uuidString == folder.lastPathComponent else { throw StoryError.invalidProject }
                 let repairedContinuity = StoryContinuityContext.reconcileInheritedFirstFrames(&project)
                 try project.validate()
@@ -58,7 +111,63 @@ actor StoryProjectStore {
                 projects.append(project)
             } catch { unreadable += 1 } // Never replace or delete an unreadable manifest.
         }
-        return .init(projects: projects.sorted { $0.updatedAt > $1.updatedAt }, unreadableCount: unreadable)
+        return .init(
+            projects: projects.sorted { $0.updatedAt > $1.updatedAt },
+            unreadableCount: unreadable,
+            nextCursor: hasMore ? page.last?.cursor : nil
+        )
+    }
+
+    /// Selects a stable newest-first page from file metadata without decoding every JSON body.
+    /// The caller can continue with `nextCursor`; no record is migrated, rewritten, or deleted.
+    func filePage(in directory: URL, after cursor: PageCursor?, limit requestedLimit: Int,
+                  accepts: (URL) -> Bool) throws -> FilePage {
+        guard FileManager.default.fileExists(atPath: directory.path) else {
+            return .init(candidates: [], nextCursor: nil)
+        }
+        let limit = min(max(requestedLimit, 1), 200)
+        guard let urls = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var candidates: [FileCandidate] = []
+        candidates.reserveCapacity(limit + 1)
+        for case let url as URL in urls {
+            try Task.checkCancellation()
+            guard accepts(url),
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { continue }
+            let modifiedAt = (try? url.resourceValues(
+                forKeys: [.contentModificationDateKey]
+            ).contentModificationDate) ?? .distantPast
+            let candidate = FileCandidate(
+                url: url,
+                cursor: .init(modifiedAt: modifiedAt, filename: url.lastPathComponent)
+            )
+            guard cursor.map({ Self.isAfter(candidate.cursor, cursor: $0) }) ?? true else { continue }
+            Self.retain(candidate, in: &candidates, capacity: limit + 1)
+        }
+        let hasMore = candidates.count > limit
+        let page = candidates.prefix(limit)
+        return .init(candidates: page, nextCursor: hasMore ? page.last?.cursor : nil)
+    }
+
+    static func retain(_ candidate: FileCandidate, in values: inout [FileCandidate], capacity: Int) {
+        let index = values.firstIndex { isNewer(candidate.cursor, than: $0.cursor) } ?? values.endIndex
+        guard index < capacity else { return }
+        values.insert(candidate, at: index)
+        if values.count > capacity { values.removeLast() }
+    }
+
+    static func isNewer(_ lhs: PageCursor, than rhs: PageCursor) -> Bool {
+        if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
+        return lhs.filename > rhs.filename
+    }
+
+    static func isAfter(_ value: PageCursor, cursor: PageCursor) -> Bool {
+        if value.modifiedAt != cursor.modifiedAt { return value.modifiedAt < cursor.modifiedAt }
+        return value.filename < cursor.filename
     }
 
     func save(_ input: StoryProject, owner: String) throws {
@@ -67,7 +176,9 @@ actor StoryProjectStore {
         try project.validate()
         let folder = directory(owner: owner, projectID: project.id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try JSONEncoder().encode(project).write(to: folder.appendingPathComponent("project.json"), options: .atomic)
+        let data = try JSONEncoder().encode(project)
+        guard data.count <= Self.maximumProjectBytes else { throw StoryError.invalidProject }
+        try data.write(to: folder.appendingPathComponent("project.json"), options: .atomic)
     }
 
     /// Saves an ordinary project edit while retaining provider-owned state for video jobs
@@ -75,7 +186,9 @@ actor StoryProjectStore {
     /// returned job ID or a video that completed in the opposite order.
     func save(_ input: StoryProject, owner: String,
               preservingVideoSegmentIDs: Set<String>) throws -> StoryProject {
-        guard !preservingVideoSegmentIDs.isEmpty else {
+        let manifest = directory(owner: owner, projectID: input.id).appendingPathComponent("project.json")
+        guard FileManager.default.fileExists(atPath: manifest.path) else {
+            guard preservingVideoSegmentIDs.isEmpty else { throw StoryError.invalidProject }
             var project = input
             StoryContinuityContext.reconcileInheritedFirstFrames(&project)
             try save(project, owner: owner)
@@ -83,229 +196,24 @@ actor StoryProjectStore {
         }
         let current = try loadProject(projectID: input.id, owner: owner)
         var project = input
-        for segmentID in preservingVideoSegmentIDs {
+        project.version = max(project.version, current.version)
+        let durableJobSegmentIDs = Set(current.segments.lazy.compactMap { segment in
+            segment.videoJobRecordID == nil ? nil : segment.id
+        })
+        for segmentID in preservingVideoSegmentIDs.union(durableJobSegmentIDs) {
             guard let currentSegment = current.segments.first(where: { $0.id == segmentID }),
-                  let index = project.segments.firstIndex(where: { $0.id == segmentID }) else { continue }
+                  let index = project.segments.firstIndex(where: { $0.id == segmentID }) else {
+                if durableJobSegmentIDs.contains(segmentID) {
+                    throw StoryError.unresolvedSubmission
+                }
+                continue
+            }
             project.segments[index].attempt = currentSegment.attempt
+            project.segments[index].videoJobRecordID = currentSegment.videoJobRecordID
             project.segments[index].video = currentSegment.video
             project.segments[index].error = currentSegment.error
         }
         StoryContinuityContext.reconcileInheritedFirstFrames(&project)
-        try save(project, owner: owner)
-        return project
-    }
-
-    /// Creates one durable, ID-addressed intent from the latest manifest. The store actor
-    /// serializes this tiny transaction while the expensive provider calls remain concurrent.
-    func beginAssetImageGeneration(projectID: UUID, resourceID: String, attemptID: UUID,
-                                   owner: String) throws -> AssetImageGenerationIntent {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard var resource = project.resource(id: resourceID) else { throw StoryError.invalidPlan }
-        guard resource.media.generationAttemptID == nil else { throw StoryError.unresolvedSubmission }
-        resource.media.generationAttemptID = attemptID
-        try project.replaceResource(resource)
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return .init(project: project, resource: resource, attemptID: attemptID)
-    }
-
-    /// Merges a completed image into the latest manifest instead of replacing the whole
-    /// project snapshot. A late or mismatched task can therefore never write into another
-    /// resource, and reverse-order completions preserve every result.
-    func completeAssetImageGeneration(_ data: Data, mimeType: String, projectID: UUID,
-                                      resourceID: String, attemptID: UUID,
-                                      providerResultID: String?, providerAssetID: String?,
-                                      owner: String) throws -> (StoryProject, StoryImage) {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard var resource = project.resource(id: resourceID),
-              resource.media.generationAttemptID == attemptID else {
-            throw StoryError.unresolvedSubmission
-        }
-        let image = try saveImage(data, mimeType: mimeType, projectID: projectID, owner: owner,
-                                  sourceResourceID: resourceID, generationAttemptID: attemptID,
-                                  providerResultID: providerResultID, providerAssetID: providerAssetID)
-        resource.media.images.append(image)
-        resource.media.generationAttemptID = nil
-        let automaticallyConfirmed = resource.media.confirmedImageID == nil
-        if automaticallyConfirmed { resource.media.confirmedImageID = image.id }
-        try project.replaceResource(resource)
-        if automaticallyConfirmed {
-            for index in project.segments.indices
-                where project.segments[index].resourceIDs.contains(resourceID)
-                    && project.segments[index].attempt == nil {
-                project.segments[index].confirmedFrameID = nil
-                project.segments[index].confirmedLastFrameID = nil
-            }
-        }
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return (project, image)
-    }
-
-    func beginFrameImageGeneration(projectID: UUID, segmentID: String, role: StoryFrameRole,
-                                   attemptID: UUID, owner: String) throws -> FrameImageGenerationIntent {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].attempt == nil else { throw StoryError.invalidPlan }
-        switch role {
-        case .first:
-            guard project.segments[index].firstFrames.generationAttemptID == nil else { throw StoryError.unresolvedSubmission }
-            project.segments[index].firstFrames.generationAttemptID = attemptID
-        case .last:
-            guard project.segments[index].lastFrames.generationAttemptID == nil else { throw StoryError.unresolvedSubmission }
-            project.segments[index].lastFrames.generationAttemptID = attemptID
-        }
-        StoryContinuityContext.reconcileInheritedFirstFrames(&project)
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return .init(project: project, segment: project.segments[index], role: role, attemptID: attemptID)
-    }
-
-    func completeFrameImageGeneration(_ data: Data, mimeType: String, projectID: UUID,
-                                      segmentID: String, role: StoryFrameRole, attemptID: UUID,
-                                      providerResultID: String?, providerAssetID: String?,
-                                      owner: String) throws -> (StoryProject, StoryImage) {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }) else { throw StoryError.invalidPlan }
-        let matchesAttempt = role == .first
-            ? project.segments[index].firstFrames.generationAttemptID == attemptID
-            : project.segments[index].lastFrames.generationAttemptID == attemptID
-        guard matchesAttempt else { throw StoryError.unresolvedSubmission }
-        let image = try saveImage(data, mimeType: mimeType, projectID: projectID, owner: owner,
-                                  sourceResourceID: segmentID, generationAttemptID: attemptID,
-                                  providerResultID: providerResultID, providerAssetID: providerAssetID)
-        switch role {
-        case .first:
-            project.segments[index].firstFrames.images.append(image)
-            project.segments[index].firstFrames.generationAttemptID = nil
-            if project.segments[index].firstFrames.confirmedImageID == nil {
-                project.segments[index].firstFrames.confirmedImageID = image.id
-                project.segments[index].inheritedFirstFrameSourceSegmentID = nil
-            }
-        case .last:
-            project.segments[index].lastFrames.images.append(image)
-            project.segments[index].lastFrames.generationAttemptID = nil
-            if project.segments[index].lastFrames.confirmedImageID == nil {
-                project.segments[index].lastFrames.confirmedImageID = image.id
-            }
-        }
-        StoryContinuityContext.reconcileInheritedFirstFrames(&project)
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return (project, image)
-    }
-
-    /// Persists the per-segment video intent against the latest project manifest. Other
-    /// segments may begin or finish concurrently without replacing this segment's state.
-    func beginVideoGeneration(projectID: UUID, segmentID: String, attempt: StoryVideoAttempt,
-                              owner: String) throws -> VideoGenerationIntent {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].isReady else { throw StoryError.invalidPlan }
-        project.segments[index].attempt = attempt
-        project.segments[index].error = nil
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return .init(project: project, segment: project.segments[index], attempt: attempt)
-    }
-
-    func updateVideoGenerationProgress(_ progress: VideoGenerationProgress, projectID: UUID,
-                                       segmentID: String, attemptID: UUID,
-                                       owner: String) throws -> StoryProject {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].attempt?.id == attemptID else {
-            throw StoryError.unresolvedSubmission
-        }
-        if let jobID = progress.jobID {
-            let existing = project.segments[index].attempt?.jobID
-            guard existing == nil || existing == jobID else { throw StoryError.invalidPlan }
-            project.segments[index].attempt?.jobID = jobID
-        }
-        project.segments[index].attempt?.status = progress.status
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return project
-    }
-
-    func completeVideoGeneration(_ result: VideoGenerationResult, projectID: UUID,
-                                 segmentID: String, attemptID: UUID,
-                                 owner: String) throws -> (StoryProject, StoryVideo) {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].attempt?.id == attemptID else {
-            throw StoryError.unresolvedSubmission
-        }
-        let video = try saveVideo(result, projectID: projectID, owner: owner)
-        project.segments[index].video = video
-        project.segments[index].attempt?.status = "completed"
-        project.segments[index].error = nil
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return (project, video)
-    }
-
-    /// Saves the frame decoded from a completed local video without replacing the
-    /// pre-generated tail that was confirmed as guidance for the video provider.
-    func applyActualVideoLastFrame(_ data: Data, projectID: UUID, segmentID: String,
-                                   videoJobID: String, owner: String,
-                                   forceNew: Bool = false) throws -> (StoryProject, StoryImage) {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].video?.jobID == videoJobID else {
-            throw StoryError.unresolvedSubmission
-        }
-        if !forceNew, let existing = project.segments[index].lastFrames.images.first(where: {
-            $0.derivedFromVideoJobID == videoJobID
-        }) {
-            project.segments[index].actualVideoLastFrameID = existing.id
-            StoryContinuityContext.reconcileInheritedFirstFrames(&project)
-            project.updatedAt = Date()
-            try save(project, owner: owner)
-            return (project, existing)
-        }
-        let image = try saveImage(
-            data, mimeType: "image/png", projectID: projectID, owner: owner,
-            sourceResourceID: segmentID, providerResultID: videoJobID,
-            providerAssetID: "video-last-frame", derivedFromVideoJobID: videoJobID
-        )
-        project.segments[index].lastFrames.images.append(image)
-        project.segments[index].actualVideoLastFrameID = image.id
-        StoryContinuityContext.reconcileInheritedFirstFrames(&project)
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return (project, image)
-    }
-
-    func failVideoGeneration(_ error: String, projectID: UUID, segmentID: String,
-                             attemptID: UUID, owner: String) throws -> StoryProject {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }),
-              project.segments[index].attempt?.id == attemptID else {
-            throw StoryError.unresolvedSubmission
-        }
-        project.segments[index].error = error
-        project.updatedAt = Date()
-        try save(project, owner: owner)
-        return project
-    }
-
-    /// A deterministic failure before the provider POST must release the local intent. Keeping
-    /// it would falsely ask the user to recover a task ID that can never exist.
-    func failVideoGenerationBeforeSubmission(_ error: String, projectID: UUID, segmentID: String,
-                                             attemptID: UUID, owner: String) throws -> StoryProject {
-        var project = try loadProject(projectID: projectID, owner: owner)
-        guard let index = project.segments.firstIndex(where: { $0.id == segmentID }) else {
-            throw StoryError.invalidPlan
-        }
-        if let attempt = project.segments[index].attempt {
-            guard attempt.id == attemptID, attempt.jobID == nil else {
-                throw StoryError.unresolvedSubmission
-            }
-            project.segments[index].attempt = nil
-        }
-        project.segments[index].error = error
-        project.updatedAt = Date()
         try save(project, owner: owner)
         return project
     }
@@ -315,25 +223,49 @@ actor StoryProjectStore {
         let folder = directory(owner: owner, projectID: run.projectID).appendingPathComponent("runs", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(run)
-        guard data.count <= 64 * 1024 * 1024 else { throw StoryAgentError.invalidRun }
+        guard data.count <= Self.maximumRunBytes else { throw StoryAgentError.invalidRun }
         try data.write(to: folder.appendingPathComponent("\(run.id).json"), options: .atomic)
     }
 
-    func loadRuns(owner: String, projectID: UUID) throws -> (runs: [StoryAgentRun], unreadable: Int) {
+    func loadRuns(owner: String, projectID: UUID, after cursor: PageCursor? = nil,
+                  limit: Int = defaultHistoryPageSize)
+        throws -> (runs: [StoryAgentRun], unreadable: Int, nextCursor: PageCursor?) {
         let folder = directory(owner: owner, projectID: projectID).appendingPathComponent("runs", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: folder.path) else { return ([], 0) }
         var runs: [StoryAgentRun] = []; var unreadable = 0
-        for url in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]) {
-            guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+        let page = try filePage(in: folder, after: cursor, limit: limit) {
+            $0.pathExtension == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil
+        }
+        for candidate in page.candidates {
+            try Task.checkCancellation()
+            let url = candidate.url
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
             do {
-                guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 64 * 1024 * 1024 else { throw StoryAgentError.invalidRun }
-                let run = try JSONDecoder().decode(StoryAgentRun.self, from: Data(contentsOf: url))
+                let run = try JSONDecoder().decode(
+                    StoryAgentRun.self,
+                    from: AppBoundedFileReader.read(
+                        url,
+                        maximumBytes: Self.maximumRunBytes
+                    )
+                )
                 guard run.id == id else { throw StoryAgentError.invalidRun }
                 try run.validate(owner: owner, projectID: projectID)
                 runs.append(run)
             } catch { unreadable += 1 }
         }
-        return (runs.sorted { $0.updatedAt > $1.updatedAt }, unreadable)
+        return (runs.sorted { $0.updatedAt > $1.updatedAt }, unreadable, page.nextCursor)
+    }
+
+    func loadRun(owner: String, projectID: UUID, runID: UUID) throws -> StoryAgentRun {
+        let url = directory(owner: owner, projectID: projectID)
+            .appendingPathComponent("runs", isDirectory: true)
+            .appendingPathComponent("\(runID).json")
+        let run = try JSONDecoder().decode(
+            StoryAgentRun.self,
+            from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumRunBytes)
+        )
+        guard run.id == runID else { throw StoryAgentError.invalidRun }
+        try run.validate(owner: owner, projectID: projectID)
+        return run
     }
 
     /// Canonical project replacement is guarded by the original digest. A crash after project save
@@ -344,7 +276,10 @@ actor StoryProjectStore {
         guard run.abandonedAt == nil, run.checkpoint.status == .completed else { throw StoryAgentError.incompletePlan }
         try StoryAgentTools.validateCompletion(run)
         let url = directory(owner: owner, projectID: run.projectID).appendingPathComponent("project.json")
-        let current = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: url))
+        let current = try JSONDecoder().decode(
+            StoryProject.self,
+            from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumProjectBytes)
+        )
         let digest = try StoryAgentRun.digest(current)
         let draftDigest = try StoryAgentRun.digest(run.draft)
         guard try StoryAgentRun.matchesPersistedDigest(run.baseDigest, project: current)
@@ -369,7 +304,10 @@ actor StoryProjectStore {
         guard (try? StoryAgentTools.validateCompletion(input)) != nil else { return nil }
 
         let url = directory(owner: owner, projectID: input.projectID).appendingPathComponent("project.json")
-        let current = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: url))
+        let current = try JSONDecoder().decode(
+            StoryProject.self,
+            from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumProjectBytes)
+        )
         let currentDigest = try StoryAgentRun.digest(current)
         let draftDigest = try StoryAgentRun.digest(input.draft)
         guard try StoryAgentRun.matchesPersistedDigest(input.baseDigest, project: current)
@@ -403,10 +341,69 @@ actor StoryProjectStore {
         return image
     }
 
-    func saveVideo(_ result: VideoGenerationResult, projectID: UUID, owner: String) throws -> StoryVideo {
-        guard !result.videoData.isEmpty, result.videoData.count <= 512 * 1024 * 1024 else { throw StoryError.unsafeFile }
+    func saveImage(_ file: GeneratedMediaFile, mimeType: String, projectID: UUID, owner: String,
+                   sourceResourceID: String? = nil, generationAttemptID: UUID? = nil,
+                   providerResultID: String? = nil, providerAssetID: String? = nil,
+                   derivedFromVideoJobID: String? = nil) async throws -> StoryImage {
+        let maximumBytes = 20 * 1_024 * 1_024
+        guard file.byteCount > 0, file.byteCount <= maximumBytes,
+              ["image/png", "image/jpeg", "image/webp"].contains(mimeType) else {
+            throw StoryError.unsafeFile
+        }
+        let ext = mimeType == "image/jpeg" ? "jpg" : mimeType == "image/webp" ? "webp" : "png"
+        let image = StoryImage(filename: "\(UUID().uuidString).\(ext)", mimeType: mimeType,
+                               sourceResourceID: sourceResourceID,
+                               generationAttemptID: generationAttemptID,
+                               providerResultID: providerResultID,
+                               providerAssetID: providerAssetID,
+                               derivedFromVideoJobID: derivedFromVideoJobID)
+        let folder = directory(owner: owner, projectID: projectID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destinationURL = try fileURL(
+            image.filename,
+            projectID: projectID,
+            owner: owner
+        )
+        defer { withExtendedLifetime(file) {} }
+        try await AppCancellableDetachedWork.run {
+            try AppBoundedFileReader.copy(
+                file.url,
+                to: destinationURL,
+                expectedBytes: file.byteCount,
+                maximumBytes: maximumBytes
+            )
+        }
+        return image
+    }
+
+    func saveVideo(_ result: VideoGenerationResult, projectID: UUID, owner: String) async throws -> StoryVideo {
+        let maximumBytes = 512 * 1_024 * 1_024
+        guard (result.videoFile != nil) != (!result.videoData.isEmpty) else {
+            throw StoryError.unsafeFile
+        }
         let video = StoryVideo(filename: "\(UUID().uuidString).mp4", jobID: result.id, modelName: result.modelName)
-        try saveFile(result.videoData, filename: video.filename, projectID: projectID, owner: owner)
+        let folder = directory(owner: owner, projectID: projectID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destinationURL = try fileURL(
+            video.filename,
+            projectID: projectID,
+            owner: owner
+        )
+        if let videoFile = result.videoFile {
+            try await AppCancellableDetachedWork.run {
+                try AppBoundedFileReader.copy(
+                    videoFile.url,
+                    to: destinationURL,
+                    expectedBytes: videoFile.byteCount,
+                    maximumBytes: maximumBytes
+                )
+            }
+        } else {
+            guard result.videoData.count <= maximumBytes else { throw StoryError.unsafeFile }
+            try await AppCancellableDetachedWork.run {
+                try result.videoData.write(to: destinationURL, options: .atomic)
+            }
+        }
         return video
     }
 
@@ -417,13 +414,15 @@ actor StoryProjectStore {
         try data.write(to: url, options: .atomic)
     }
 
-    private func loadProject(projectID: UUID, owner: String) throws -> StoryProject {
+    func loadProject(projectID: UUID, owner: String) throws -> StoryProject {
         let url = directory(owner: owner, projectID: projectID).appendingPathComponent("project.json")
-        guard FileManager.default.fileExists(atPath: url.path),
-              (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 16 * 1024 * 1024 else {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             throw StoryError.invalidProject
         }
-        var project = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: url))
+        var project = try JSONDecoder().decode(
+            StoryProject.self,
+            from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumProjectBytes)
+        )
         guard project.id == projectID else { throw StoryError.invalidProject }
         StoryContinuityContext.reconcileInheritedFirstFrames(&project)
         try project.validate()
@@ -445,5 +444,95 @@ actor StoryProjectStore {
     }
     private nonisolated func directory(owner: String, projectID: UUID) -> URL {
         accountDirectory(owner).appendingPathComponent(projectID.uuidString, isDirectory: true)
+    }
+}
+
+extension StoryProjectStore {
+    /// Resolves only the exact project/segment/batch carried by a durable workload. A damaged
+    /// referenced manifest throws so maintenance preserves the job instead of guessing.
+    func referencesVideoJob(
+        id: UUID,
+        owner: String,
+        projectID: UUID,
+        segmentID: String,
+        batchID: UUID?
+    ) throws -> Bool {
+        let folder = directory(owner: owner, projectID: projectID)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return false }
+        let folderValues = try folder.resourceValues(forKeys: [
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+        ])
+        guard folderValues.isDirectory == true, folderValues.isSymbolicLink != true else {
+            throw StoryError.invalidProject
+        }
+        let projectManifest = folder.appendingPathComponent("project.json")
+        var projectReferences = false
+        if FileManager.default.fileExists(atPath: projectManifest.path) {
+            let manifestValues = try projectManifest.resourceValues(forKeys: [
+                .isRegularFileKey,
+                .isSymbolicLinkKey,
+            ])
+            guard manifestValues.isRegularFile == true,
+                  manifestValues.isSymbolicLink != true else {
+                throw StoryError.invalidProject
+            }
+            let project = try loadProject(projectID: projectID, owner: owner)
+            projectReferences = project.segments.first(where: { $0.id == segmentID })?
+                .videoJobRecordID == id
+        }
+        guard let batchID else { return projectReferences }
+        let batchManifest = folder.appendingPathComponent("media-batch-\(batchID).json")
+        guard FileManager.default.fileExists(atPath: batchManifest.path) else {
+            return projectReferences
+        }
+        let batchValues = try batchManifest.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+        ])
+        guard batchValues.isRegularFile == true, batchValues.isSymbolicLink != true else {
+            throw StoryError.invalidProject
+        }
+        let batch = try loadMediaBatch(owner: owner, projectID: projectID, batchID: batchID)
+        let batchReferences = batch.jobs["videos:\(segmentID)"]?.videoJobRecordID == id
+        return projectReferences || batchReferences
+    }
+}
+
+extension StoryProjectStore: StoryProjectCatalogLoading {
+    func loadStoryProjects(
+        ownerUserID: String,
+        after cursor: StoryProjectCatalogCursor?,
+        limit: Int
+    ) async throws -> StoryProjectCatalogPage {
+        let snapshot = try load(
+            owner: ownerUserID,
+            after: cursor.map { .init(modifiedAt: $0.modifiedAt, filename: $0.recordID) },
+            limit: limit
+        )
+        return StoryProjectCatalogPage(
+            projects: snapshot.projects,
+            unreadableCount: snapshot.unreadableCount,
+            nextCursor: snapshot.nextCursor.map {
+                .init(modifiedAt: $0.modifiedAt, recordID: $0.filename)
+            }
+        )
+    }
+}
+
+extension StoryProjectStore: StoryProjectMutationPersisting {
+    func persistStoryProject(
+        _ project: StoryProject,
+        ownerUserID: String,
+        preservingVideoSegmentIDs: Set<String>
+    ) async throws -> StoryProject {
+        var next = project
+        StoryContinuityContext.reconcileInheritedFirstFrames(&next)
+        next.updatedAt = Date()
+        return try save(
+            next,
+            owner: ownerUserID,
+            preservingVideoSegmentIDs: preservingVideoSegmentIDs
+        )
     }
 }

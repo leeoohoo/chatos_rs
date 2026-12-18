@@ -4,6 +4,55 @@ import Testing
 
 struct NativeMCPTerminalStoreTests {
     @Test
+    func taskShellEnvironmentDropsInheritedGitLocationOverrides() {
+        let sanitized = NativeMCPTerminalStore.sanitizedEnvironment([
+            "PATH": "/usr/bin:/bin",
+            "LANG": "en_US.UTF-8",
+            "GIT_DIR": "/real/repository/.git",
+            "GIT_WORK_TREE": "/candidate",
+            "GIT_INDEX_FILE": "/real/repository/.git/index",
+            "GIT_COMMON_DIR": "/real/repository/.git",
+            "GIT_OBJECT_DIRECTORY": "/real/repository/.git/objects",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": "/alternate/objects",
+        ])
+
+        #expect(sanitized == [
+            "PATH": "/usr/bin:/bin",
+            "LANG": "en_US.UTF-8",
+        ])
+    }
+
+    @Test
+    func directReadOnlyTaskShellReadsSourceAndOnlyWritesToPrivateScratch() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let source = fixture.root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        let existing = source.appendingPathComponent("existing.txt")
+        try "original".write(to: existing, atomically: true, encoding: .utf8)
+        let outside = fixture.root.appendingPathComponent("outside.txt")
+        let store = NativeMCPTerminalStore()
+
+        let result = try await store.execute(
+            command: """
+            cat existing.txt
+            (printf modified > existing.txt) 2>/dev/null && exit 41
+            (printf outside > \(shellQuote(outside.path))) 2>/dev/null && exit 42
+            printf scratch > "$TMPDIR/allowed.txt" && cat "$TMPDIR/allowed.txt"
+            """,
+            cwd: source,
+            projectRoot: source,
+            background: false,
+            readOnlyProject: true
+        )
+
+        #expect(try result.bool("success"))
+        #expect(try result.string("stdout") == "originalscratch")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "original")
+        #expect(!FileManager.default.fileExists(atPath: outside.path))
+    }
+
+    @Test
     func backgroundProcessCanBePolledAndWaited() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }
@@ -28,6 +77,125 @@ struct NativeMCPTerminalStoreTests {
         #expect(output.contains("first"))
         #expect(output.contains("second"))
         #expect(try waited.bool("exited"))
+    }
+
+    @Test
+    func oneExitEventResumesAllConcurrentWaiters() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let started = try await store.execute(
+            command: "sleep 0.2",
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true
+        )
+        let id = try started.string("terminal_id")
+        let root = fixture.root
+
+        let results = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    let waited = try await store.call(
+                        name: "process_wait",
+                        arguments: [
+                            "terminal_id": .string(id),
+                            "timeout_ms": .number(5_000),
+                        ],
+                        projectRoot: root
+                    )
+                    return try waited.bool("exited")
+                }
+            }
+            var values: [Bool] = []
+            for try await value in group { values.append(value) }
+            return values
+        }
+
+        #expect(results.count == 12)
+        #expect(results.allSatisfy { $0 })
+    }
+
+    @Test
+    func taskCheckpointLetsTheAgentInspectAndContinueAnAlreadyStartedProcess() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(taskReviewInterval: .milliseconds(100))
+        let runID = "cleanup-run"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: #"""
+            printf 'cleanup applied\n' >> journal
+            printf 'waiting to verify\n'
+            read -r reply
+            printf 'verified\n'
+            """#,
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true,
+            ownerRunID: runID,
+            purpose: "Verify recorded changes"
+        )
+        let id = try started.string("terminal_id")
+        let arguments: [String: NativeJSONValue] = ["terminal_id": .string(id), "timeout_ms": .number(1_000)]
+        // Warm shell startup is unrelated to the silence interval after a real output.
+        var didReceiveOutput = false
+        for _ in 0..<100 {
+            let poll = try await store.call(name: "process_poll", arguments: ["terminal_id": .string(id)],
+                                            projectRoot: fixture.root, ownerRunID: runID)
+            if try poll.string("output_tail").contains("waiting to verify") {
+                didReceiveOutput = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(didReceiveOutput)
+        let first = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                         ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try first.string("wait_status") == "checkpoint")
+        #expect(try first.string("purpose") == "Verify recorded changes")
+        #expect(try first.bool("busy"))
+        #expect(try !first.bool("completed"))
+        #expect(try first.string("output").contains("waiting to verify"))
+        let second = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                          ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try second.string("wait_status") == "timeout")
+        #expect(try second.bool("busy"))
+        _ = try await store.call(name: "process_write", arguments: [
+            "terminal_id": .string(id), "data": .string("continue"), "submit": .bool(true),
+        ], projectRoot: fixture.root, ownerRunID: runID)
+        let completed = try await store.call(name: "process_wait", arguments: arguments, projectRoot: fixture.root,
+                                             ownerRunID: runID, allowsTaskInspection: true)
+        #expect(try completed.bool("exited"))
+        #expect(try completed.string("output").contains("verified"))
+        let journal = try String(contentsOf: fixture.root.appendingPathComponent("journal"), encoding: .utf8)
+        #expect(journal == "cleanup applied\n")
+    }
+
+    @Test
+    func taskInspectionTargetsTheExactOwnedWaitAndLeavesTheProcessRunning() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let runID = "waiting-run"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: "read -r reply", cwd: fixture.root, projectRoot: fixture.root,
+            background: true, ownerRunID: runID
+        )
+        let id = try started.string("terminal_id")
+        async let waiting = store.call(name: "process_wait", arguments: [
+            "terminal_id": .string(id), "timeout_ms": .number(2_000),
+        ], projectRoot: fixture.root, ownerRunID: runID, allowsTaskInspection: true)
+        for _ in 0..<100 {
+            if await store.taskActivities(runIDs: [runID])[runID]?.terminal?.id == id { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!(await store.requestTaskInspection(runID: "other-run", terminalID: id)))
+        #expect(await store.requestTaskInspection(runID: runID, terminalID: id))
+        let observed = try await waiting
+        #expect(try observed.string("wait_status") == "inspection_requested")
+        #expect(try observed.bool("busy"))
     }
 
     @Test
@@ -136,6 +304,191 @@ struct NativeMCPTerminalStoreTests {
         #expect(cancelled == 1)
         #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
+
+    @Test
+    func processHandlesAreIsolatedByOwningLocalAgentRun() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeLocalAgentTerminalStore()
+        let started = try await store.execute(
+            command: "sleep 5",
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true,
+            ownerRunID: "run-a"
+        )
+        let id = try started.string("terminal_id")
+        let arguments: [String: NativeJSONValue] = ["terminal_id": .string(id)]
+
+        do {
+            _ = try await store.call(
+                name: "process_poll",
+                arguments: arguments,
+                projectRoot: fixture.root,
+                ownerRunID: "run-b"
+            )
+            Issue.record("Another Agent Run accessed a process handle it does not own")
+        } catch {
+            // Expected: scoped calls reveal neither process state nor output across Runs.
+        }
+        _ = try await store.call(
+            name: "process_poll",
+            arguments: arguments,
+            projectRoot: fixture.root,
+            ownerRunID: "run-a"
+        )
+        _ = await store.cancel(ownerRunID: "run-a")
+    }
+
+    @Test
+    func staleProcessHandleAfterTerminalStoreRestartIsRecoverable() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let restartedStore = NativeLocalAgentTerminalStore()
+
+        do {
+            _ = try await restartedStore.call(
+                name: "process_kill",
+                arguments: ["terminal_id": .string("terminal-from-previous-app-process")],
+                projectRoot: fixture.root,
+                ownerRunID: "run-a"
+            )
+            Issue.record("A stale process handle unexpectedly reached terminal mutation")
+        } catch let error as NativeLocalAgentPlatformToolError {
+            #expect(error == .projectToolRejected("当前项目中没有找到该命令进程"))
+            #expect(error.isKnownPreEffectFailure)
+        } catch {
+            Issue.record("Unexpected error type: \(error)")
+        }
+    }
+
+    @Test
+    func terminalWriteFailureStillRequiresSideEffectReview() {
+        #expect(!NativeMCPTerminalError.writeFailed("partial write unknown").isKnownPreEffectFailure)
+    }
+
+    @Test
+    func processListingIsScopedToOwningLocalAgentRunWithoutAProcessHandle() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeLocalAgentTerminalStore()
+        let first = try await store.execute(
+            command: "sleep 5",
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true,
+            ownerRunID: "run-a"
+        )
+        _ = try await store.execute(
+            command: "sleep 5",
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: true,
+            ownerRunID: "run-b"
+        )
+
+        let listed = try await store.call(
+            name: "process_list",
+            arguments: [:],
+            projectRoot: fixture.root,
+            ownerRunID: "run-a"
+        )
+        let processes = try listed.array("processes")
+
+        #expect(processes.count == 1)
+        #expect(try processes[0].string("terminal_id") == first.string("terminal_id"))
+        await store.cancelAll()
+    }
+
+    @Test
+    func largeOutputIsByteBoundedAndReportsDroppedOffsets() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let completed = try await store.execute(
+            command: "/usr/bin/python3 -c 'import sys; sys.stdout.write(\"x\" * 3000000)'",
+            cwd: fixture.root,
+            projectRoot: fixture.root,
+            background: false
+        )
+        let id = try completed.string("terminal_id")
+        let polled = try await store.call(
+            name: "process_poll",
+            arguments: [
+                "terminal_id": .string(id),
+                "offset": .number(0),
+                "limit": .number(200),
+            ],
+            projectRoot: fixture.root
+        )
+
+        #expect(try completed.bool("truncated"))
+        #expect(try completed.string("output").count <= 512 * 1_024)
+        #expect(try polled.bool("truncated"))
+    }
+
+    @Test
+    func exitedProcessHistoryIsBounded() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(maximumRetainedExitedProcesses: 2)
+
+        for index in 0..<3 {
+            let started = try await store.execute(
+                command: "printf '\(index)'",
+                cwd: fixture.root,
+                projectRoot: fixture.root,
+                background: true
+            )
+            _ = try await store.call(
+                name: "process_wait",
+                arguments: [
+                    "terminal_id": .string(try started.string("terminal_id")),
+                    "timeout_ms": .number(5_000),
+                ],
+                projectRoot: fixture.root
+            )
+        }
+
+        let listed = try await store.call(
+            name: "process_list",
+            arguments: [
+                "include_exited": .bool(true),
+                "limit": .number(100),
+            ],
+            projectRoot: fixture.root
+        )
+        #expect(try listed.number("process_count") == 2)
+    }
+
+    @Test
+    func exitedProcessHistoryIsGloballyByteBounded() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(
+            maximumRetainedExitedProcesses: 10,
+            maximumRetainedExitedLogBytes: 300
+        )
+
+        for _ in 0..<2 {
+            _ = try await store.execute(
+                command: "printf '%0200d' 0",
+                cwd: fixture.root,
+                projectRoot: fixture.root,
+                background: false
+            )
+        }
+
+        let listed = try await store.call(
+            name: "process_list",
+            arguments: [
+                "include_exited": .bool(true),
+                "limit": .number(100),
+            ],
+            projectRoot: fixture.root
+        )
+        #expect(try listed.number("process_count") == 1)
+    }
 }
 
 private struct TerminalFixture {
@@ -164,6 +517,24 @@ private extension NativeJSONValue {
         }
         return value
     }
+
+    func number(_ key: String) throws -> Int {
+        guard case let .object(values) = self, case let .number(value)? = values[key] else {
+            throw TerminalTestError.invalidShape
+        }
+        return Int(value)
+    }
+
+    func array(_ key: String) throws -> [NativeJSONValue] {
+        guard case let .object(values) = self, case let .array(value)? = values[key] else {
+            throw TerminalTestError.invalidShape
+        }
+        return value
+    }
 }
 
 private enum TerminalTestError: Error { case invalidShape }
+
+private func shellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}

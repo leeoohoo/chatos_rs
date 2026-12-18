@@ -26,14 +26,19 @@ export type ProviderFormValues = {
   enabled: boolean;
   supports_images: boolean;
   supports_reasoning: boolean;
-  supports_responses: boolean;
 };
 
-export const PROVIDER_OPTIONS = [
-  { label: 'GPT / OpenAI', value: 'gpt' },
-  { label: 'DeepSeek', value: 'deepseek' },
-  { label: 'Kimi', value: 'kimi' },
-  { label: 'GLM', value: 'glm' },
+export const CONNECTION_OPTIONS = [
+  { label: 'Responses compatible · ChatOS compaction', value: 'responses_compatible' },
+  { label: 'Chat Completions · ChatOS compaction', value: 'chat_compatible' },
+  { label: 'Claude Messages · ChatOS compaction', value: 'anthropic_messages' },
+  { label: 'Gemini GenerateContent · ChatOS compaction', value: 'gemini_generate_content' },
+  { label: 'DeepSeek Responses · ChatOS compaction', value: 'deepseek_responses' },
+  { label: 'DeepSeek Chat · ChatOS compaction', value: 'deepseek_chat' },
+  { label: 'Kimi Chat · ChatOS compaction', value: 'kimi_chat' },
+  { label: 'GLM Chat · ChatOS compaction', value: 'glm_chat' },
+  { label: 'OpenAI Responses · upstream compaction', value: 'openai_responses' },
+  { label: 'New API / legacy gateway · upstream compaction', value: 'gpt' },
 ];
 
 export const PROMPT_VENDOR_OPTIONS = [
@@ -42,22 +47,6 @@ export const PROMPT_VENDOR_OPTIONS = [
   { label: 'GPT / OpenAI', value: 'gpt' },
   { label: 'Kimi / Moonshot', value: 'kimi' },
 ];
-
-export function defaultPromptVendor(provider: string): AgentPromptVendor {
-  switch (provider.trim().toLowerCase()) {
-    case 'glm':
-    case 'zhipu':
-    case 'zhipuai':
-      return 'glm';
-    case 'deepseek':
-      return 'deepseek';
-    case 'kimi':
-    case 'moonshot':
-      return 'kimi';
-    default:
-      return 'gpt';
-  }
-}
 
 export const ALL_USERS_SCOPE = '__all_users__';
 
@@ -117,7 +106,7 @@ function normalizeProviderValues(values: ProviderFormValues) {
     enabled: values.enabled,
     supports_images: values.supports_images,
     supports_reasoning: values.supports_reasoning,
-    supports_responses: values.supports_responses,
+    supports_responses: !['anthropic_messages', 'gemini_generate_content', 'chat_compatible', 'deepseek_chat', 'kimi_chat', 'glm_chat'].includes(values.provider),
   };
 }
 
@@ -226,7 +215,7 @@ export function ModelCapabilityTags({
 }: {
   record: Pick<
     UserModelConfigRecord | UserModelProviderRecord,
-    'enabled' | 'supports_images' | 'supports_reasoning' | 'supports_responses'
+    'enabled' | 'supports_images' | 'supports_reasoning'
   >;
   showEnabled?: boolean;
 }) {
@@ -239,7 +228,6 @@ export function ModelCapabilityTags({
       ) : null}
       {record.supports_images ? <Tag>Image</Tag> : null}
       {record.supports_reasoning ? <Tag>Reasoning</Tag> : null}
-      {record.supports_responses ? <Tag>Responses</Tag> : null}
     </Space>
   );
 }

@@ -5,187 +5,107 @@ import Foundation
 import XCTest
 
 final class NativeAgentPluginToolProviderTests: XCTestCase {
-    func testRequirementSurveyUsesSharedProgressiveSkillTools() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("requirement-survey-skill-\(UUID().uuidString)")
-        let databaseURL = root.appendingPathComponent("chat.db")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: databaseURL)
-        let tools = NativeMCPRequirementSurveyTools(
-            store: store,
-            ownerUserID: "alice",
-            projectID: "project-1",
-            creatorAgentID: "agent-1",
-            sourceDeliveryID: "delivery-1",
-            now: { 1 }
-        )
+    func testSharedPluginDisplayNameUsesDistinctComponentQualifiers() {
+        let components = ["solution-authoring-mcp", "solution-executor-mcp"]
 
-        let result = try await tools.call(
-            name: "skill_activate",
-            arguments: [
-                "skill_ref": .string(
-                    LocalAgentProgressiveSkillCatalog.requirementSurveyResolveRef
-                ),
-            ]
-        )
-        let object = try XCTUnwrap(result.jsonObject)
-        XCTAssertEqual(object["name"]?.jsonString, "requirement-survey-resolve")
-        XCTAssertEqual(object["instructions_sha256"]?.jsonString?.count, 64)
-        XCTAssertTrue(object["instructions"]?.jsonString?.contains(
-            "requirement_survey_resolve"
-        ) == true)
         XCTAssertEqual(
-            object["resources"]?.jsonArray?.first?.jsonObject?["relative_path"]?.jsonString,
-            "references/example.md"
+            NativeLocalConnectorService.agentPluginComponentQualifier(
+                components[0],
+                among: components
+            ),
+            "Authoring"
         )
         XCTAssertEqual(
-            object["resources"]?.jsonArray?.first?.jsonObject?["sha256"]?.jsonString?.count,
-            64
+            NativeLocalConnectorService.agentPluginComponentQualifier(
+                components[1],
+                among: components
+            ),
+            "Executor"
         )
-
-        let resource = try await tools.call(
-            name: "skill_read_resource",
-            arguments: [
-                "skill_ref": .string(
-                    LocalAgentProgressiveSkillCatalog.requirementSurveyResolveRef
-                ),
-                "relative_path": .string("references/example.md"),
-            ]
-        )
-        XCTAssertTrue(resource.jsonObject?["content"]?.jsonString?.contains(
-            "execution_steps"
-        ) == true)
     }
 
-    func testTodoAuthorizationCatalogUsesExecutorRuntimeToolDefinitions() {
-        let cases: [(LocalAgentTodoBuiltinCapability, [NativeJSONValue])] = [
-            (.projectRead, NativeMCPCodeReadTools.toolDefinitions),
-            (.projectWrite, NativeMCPCodeWriteStore.toolDefinitions),
-            (.terminal, NativeMCPTerminalStore.toolDefinitions),
-            (.requirementSurveyRead, NativeMCPRequirementSurveyTools.readToolDefinitions),
-            (.requirementSurveyWrite, NativeMCPRequirementSurveyTools.writeToolDefinitions),
-        ]
-
-        for (capability, definitions) in cases {
-            let descriptor = LocalAgentTodoAuthorizationCatalog.descriptor(for: capability)
-            XCTAssertEqual(descriptor.capability, capability)
-            XCTAssertEqual(
-                descriptor.toolNames,
-                definitions.compactMap { $0.jsonObject?["name"]?.jsonString }
-            )
-            XCTAssertFalse(descriptor.displayName.isEmpty)
-            XCTAssertFalse(descriptor.detail.isEmpty)
-            XCTAssertFalse(descriptor.toolNames.isEmpty)
+    func testProgressivePluginCatalogAcceptsREAToolCountWithinBound() throws {
+        let tools: [NativeJSONValue] = (1...207).map { index in
+            .object([
+                "name": .string("rea_tool_\(index)"),
+                "description": .string("REA tool \(index)"),
+                "inputSchema": .object(["type": .string("object")]),
+            ])
         }
+
+        let validated = try NativeLocalConnectorService.validatedAgentPluginTools(tools)
+
+        XCTAssertEqual(validated.count, 207)
+        XCTAssertEqual(NativeLocalConnectorService.maximumAgentPluginToolCount, 512)
     }
 
-    func testRequirementSurveyCreateSchemaSupportsRankingQuestions() throws {
-        let create = try XCTUnwrap(
-            NativeMCPRequirementSurveyTools.writeToolDefinitions.first {
-                $0.jsonObject?["name"]?.jsonString == "requirement_survey_create"
-            }
+    func testProgressivePluginCatalogStillRejectsUnboundedToolInventory() {
+        let tools: [NativeJSONValue] = (1...513).map { index in
+            .object([
+                "name": .string("tool_\(index)"),
+                "inputSchema": .object(["type": .string("object")]),
+            ])
+        }
+
+        XCTAssertThrowsError(
+            try NativeLocalConnectorService.validatedAgentPluginTools(tools)
         )
-        let kinds = create.jsonObject?["inputSchema"]?.jsonObject?["properties"]?
-            .jsonObject?["questions"]?.jsonObject?["items"]?.jsonObject?["properties"]?
-            .jsonObject?["kind"]?.jsonObject?["enum"]?.jsonArray?
-            .compactMap(\.jsonString)
-
-        XCTAssertEqual(kinds, ["single_choice", "multiple_choice", "ranking"])
     }
 
-    func testTodoProjectWriteCommitUsesExecutionPlanAuthorizationWithoutSecondApproval() async throws {
+    func testInstalledPluginCatalogExcludesUntrustedInstallations() async throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("todo-project-write-\(UUID().uuidString)", isDirectory: true)
-        let project = root.appendingPathComponent("project", isDirectory: true)
-        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            .appendingPathComponent("agent-plugin-integrity-\(UUID().uuidString)")
+        let installation = root.appendingPathComponent("plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: installation, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let manifestURL = installation.appendingPathComponent("chatos.plugin.json")
+        try Data(#"{"schemaVersion":3,"name":"test-agent-plugin","version":"1.0.0","description":"test","mcpServers":{"test":{"type":"stdio","bin":"test","args":[]}},"permissions":[]}"#.utf8)
+            .write(to: manifestURL)
 
         let stateURL = root.appendingPathComponent("connector-state.json")
         var state = NativeConnectorPersistentState.empty
         state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
         state.deviceID = "device-1"
-        state.workspaces = [.init(
-            id: "workspace-1",
-            alias: "test",
-            absoluteRoot: root.path,
-            fingerprint: "test"
-        )]
+        state.installedPluginIDs = ["plugin-1"]
+        state.installedPluginRecords = [
+            "plugin-1": .init(
+                pluginID: "plugin-1",
+                releaseID: "release-1",
+                version: "1.0.0",
+                artifactSHA256: String(repeating: "a", count: 64),
+                installationPath: installation.path,
+                installedAt: "2026-10-07T00:00:00Z"
+            ),
+        ]
         try JSONEncoder().encode(state).write(to: stateURL)
 
-        let service = NativeLocalConnectorService(
+        var service = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
                 stateURL: stateURL
             ),
             ticketProvider: AgentPluginTestTicketProvider()
         )
-        let context = try LocalAgentChatRunContext(
-            ownerUserID: "alice",
-            projectID: "project-1",
-            roomID: "room-1",
-            agentID: "agent-1",
-            deliveryID: "delivery-1",
-            triggerMessageID: "message-1",
-            rootMessageID: "message-1",
-            runID: "run-1",
-            hopCount: 0,
-            lane: .executor
-        )
-        let resolvedProject = try await service.resolveProjectPath(project.path)
-        let provider = NativeAgentBuiltinToolProvider(
-            service: service,
-            runContext: context,
-            resolvedProject: resolvedProject,
-            allowedCapabilities: [.projectWrite]
-        )
+        var installed = try await service.installedAgentPlugins(ownerUserID: "alice")
+        XCTAssertTrue(installed.isEmpty, "Legacy installs without trusted hashes must be hidden")
 
-        let opened = try await provider.execute(.init(
-            id: "open-1",
-            name: "open_edit_session",
-            arguments: #"{"purpose":"test"}"#
-        ))
-        XCTAssertFalse(opened.isError)
-        let openedValue = try JSONDecoder().decode(
-            NativeJSONValue.self,
-            from: Data(opened.content.utf8)
-        )
-        let sessionID = try XCTUnwrap(
-            openedValue.jsonObject?["result"]?.jsonObject?["session_id"]?.jsonString
-        )
-        let staged = try await provider.execute(.init(
-            id: "stage-1",
-            name: "stage_edit_batch",
-            arguments: NativeJSONValue.object([
-                "session_id": .string(sessionID),
-                "operations": .array([.object([
-                    "kind": .string("write"),
-                    "path": .string("docs/delivered.md"),
-                    "content": .string("delivered\n"),
-                    "expected_sha256": .null,
-                ])]),
-            ]).canonicalJSONString
-        ))
-        XCTAssertFalse(staged.isError)
-
-        let committed = try await provider.execute(.init(
-            id: "commit-1",
-            name: "commit_edit_session",
-            arguments: NativeJSONValue.object([
-                "session_id": .string(sessionID),
-            ]).canonicalJSONString
-        ))
-
-        XCTAssertFalse(committed.isError)
-        XCTAssertTrue(committed.content.contains("docs/delivered.md"))
-        XCTAssertEqual(
-            try String(
-                contentsOf: project.appendingPathComponent("docs/delivered.md"),
-                encoding: .utf8
+        state.installedPluginRecords?["plugin-1"]?.packageFileSHA256 =
+            try NativePluginInstallationIntegrity.snapshot(
+                installationURL: installation,
+                maximumFiles: 100,
+                maximumBytes: 1_024 * 1_024
+            )
+        try Data("\n".utf8).write(to: manifestURL, options: .atomic)
+        try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+        service = try NativeLocalConnectorService(
+            configuration: .init(
+                gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
+                stateURL: stateURL
             ),
-            "delivered\n"
+            ticketProvider: AgentPluginTestTicketProvider()
         )
-        let pendingApprovals = try await service.fetchPendingApprovals()
-        XCTAssertTrue(pendingApprovals.isEmpty)
+        installed = try await service.installedAgentPlugins(ownerUserID: "alice")
+        XCTAssertTrue(installed.isEmpty, "Modified installs must be hidden from task planning")
     }
 
     func testInstalledPluginRunsDirectlyWithoutRelayRequest() async throws {
@@ -204,19 +124,56 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        let projectInput = project.appendingPathComponent("plugin-input.txt")
+        let projectOutput = project.appendingPathComponent("plugin-output.txt")
+        try "original-project-input".write(to: projectInput, atomically: true, encoding: .utf8)
         let executable = bin.appendingPathComponent("test-mcp")
         let script = #"""
         #!/bin/sh
+        expanded=0
         while IFS= read -r line; do
+          request_id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
           case "$line" in
             *'"method":"initialize"'*)
-              printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"instructions":"test"}}'
+              printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"instructions\":\"test\"}}"
               ;;
             *'"method":"tools/list"'*)
-              printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"local_echo","description":"Echo locally","inputSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false},"annotations":{"readOnlyHint":true},"_meta":{"chatos/skillGate":{"allOf":["test-agent-plugin"]}}}]}}'
+              if [ "$expanded" = 1 ]; then
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"tools\":[{\"name\":\"local_echo\",\"description\":\"Echo locally\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"required\":[\"value\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true},\"_meta\":{\"chatos/skillGate\":{\"allOf\":[\"test-agent-plugin\"],\"selectByArgument\":{\"pointer\":\"/value\",\"map\":{\"hello\":\"test-agent-plugin\",\"fail\":\"test-agent-plugin\",\"hello again\":\"test-agent-plugin\",\"restored\":\"test-agent-plugin\",\"task\":\"test-agent-plugin\",\"slow\":\"test-agent-plugin\",\"expand\":\"test-agent-plugin\"}}}}},{\"name\":\"page_create\",\"description\":\"Create a page\",\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false}}]}}"
+              else
+                printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"tools\":[{\"name\":\"local_echo\",\"description\":\"Echo locally\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"required\":[\"value\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true},\"_meta\":{\"chatos/skillGate\":{\"allOf\":[\"test-agent-plugin\"],\"selectByArgument\":{\"pointer\":\"/value\",\"map\":{\"hello\":\"test-agent-plugin\",\"fail\":\"test-agent-plugin\",\"hello again\":\"test-agent-plugin\",\"restored\":\"test-agent-plugin\",\"task\":\"test-agent-plugin\",\"slow\":\"test-agent-plugin\",\"expand\":\"test-agent-plugin\"}}}}}]}}"
+              fi
               ;;
             *'"method":"tools/call"'*)
-              printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"local-plugin-ok project-1"}]}}'
+              case "$line" in
+                *'"value":"expand"'*)
+                  expanded=1
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"expanded\"}]}}"
+                  (/bin/sleep 0.05; printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}') &
+                  ;;
+                *'"name":"page_create"'*)
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"page-created\"}]}}"
+                  ;;
+                *'"value":"fail"'*)
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"error\":{\"code\":-32602,\"message\":\"requirements.users is invalid at /Users/alice/private.json; api_key=secret-value\"}}"
+                  ;;
+                *'"value":"slow"'*)
+                  sleep 0.2
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok project-1\"}]}}"
+                  ;;
+                *'"value":"task"'*)
+                  input=$(cat "$CHATOS_WORKSPACE/plugin-input.txt")
+                  access=read-only
+                  if (printf 'plugin-write' > "$CHATOS_WORKSPACE/plugin-output.txt") 2>/dev/null; then
+                    access=write
+                  fi
+                  artifact=$(printf 'artifact' > "$CHATOS_PLUGIN_ARTIFACT_DIR/task.txt" && cat "$CHATOS_PLUGIN_ARTIFACT_DIR/task.txt")
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok $input $access $artifact\"}]}}"
+                  ;;
+                *)
+                  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":${request_id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"local-plugin-ok project-1\"}]}}"
+                  ;;
+              esac
               ;;
           esac
         done
@@ -238,6 +195,8 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
 
         Activate this fixed Release Skill before calling `local_echo`.
 
+        Legacy host guidance: call `skill_skill_activate` and pass activation evidence.
+
         Read [references/examples.md](references/examples.md) only when an exact echo example is needed.
         """#
         try Data(skillMarkdown.utf8).write(to: skill.appendingPathComponent("SKILL.md"))
@@ -251,8 +210,14 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
           "version": "1.0.0",
           "description": "test",
           "skills": [{"path":"skills/test-agent-plugin"}],
+          "runtimeContext": {
+            "scope": "workspace",
+            "components": ["test-mcp"],
+            "required": ["workspace.root"]
+          },
           "permissions": [
-            {"permission":"process.spawn","required":true,"components":["test-mcp"]}
+            {"permission":"process.spawn","required":true,"components":["test-mcp"]},
+            {"permission":"workspace.write","required":false,"components":["test-mcp"]}
           ],
           "mcpServers": {
             "test-mcp": {"type":"stdio","bin":"test-mcp","args":[],"env":{}}
@@ -261,6 +226,11 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         """#
         try Data(manifest.utf8).write(
             to: installation.appendingPathComponent("chatos.plugin.json")
+        )
+        let packageFileSHA256 = try NativePluginInstallationIntegrity.snapshot(
+            installationURL: installation,
+            maximumFiles: 20_000,
+            maximumBytes: 512 * 1_024 * 1_024
         )
 
         let stateURL = root.appendingPathComponent("connector-state.json")
@@ -281,12 +251,13 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
                 version: "1.0.0",
                 artifactSHA256: String(repeating: "a", count: 64),
                 installationPath: installation.path,
-                installedAt: "2026-09-16T00:00:00Z"
+                installedAt: "2026-09-16T00:00:00Z",
+                packageFileSHA256: packageFileSHA256
             ),
         ]
         try JSONEncoder().encode(state).write(to: stateURL)
 
-        let service = NativeLocalConnectorService(
+        let service = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
                 stateURL: stateURL
@@ -306,12 +277,24 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
             lane: .executor
         )
         let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
-        XCTAssertEqual(installed.map(\.id), ["plugin-1"])
+        XCTAssertEqual(installed.map(\.id), ["plugin-1:test-mcp"])
         XCTAssertEqual(installed.first?.displayName, "test-agent-plugin")
+        try await checkDirectChatPlugins(service: service, root: root, plugin: XCTUnwrap(installed.first))
+        let selectionID = NativeLocalAgentTaskToolAuthorization.pluginSelectionID(
+            pluginKey: "plugin-1", componentKey: "test-mcp"
+        )
+        let releaseSnapshot = NativeLocalAgentTaskPluginReleaseSnapshot(
+            pluginKey: "plugin-1",
+            componentKey: "test-mcp",
+            pluginID: "plugin-1",
+            releaseID: "release-1",
+            version: "1.0.0",
+            artifactSHA256: String(repeating: "a", count: 64)
+        )
         let providers = try await service.makeAgentPluginSkillToolProviders(
             ownerUserID: "alice",
             runContext: runContext,
-            pluginIDs: ["plugin-1"],
+            plugins: installed,
             projectContext: .init(
                 projectID: "project-1",
                 projectName: "Test",
@@ -323,6 +306,7 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         XCTAssertEqual(definitions.map(\.name), ["local_echo"])
         XCTAssertEqual(definitions.first?.effect, .readOnly)
         XCTAssertNotNil(definitions.first?.pluginSkillGate)
+
 
         let blockedDirect = try await providers[0].execute(.init(
             id: "call-1",
@@ -339,188 +323,156 @@ final class NativeAgentPluginToolProviderTests: XCTestCase {
         ))
         XCTAssertFalse(outcome.isError)
         XCTAssertTrue(outcome.content.contains("local-plugin-ok"))
+        let rejected = try await providers[0].execute(.init(
+            id: "call-rejected",
+            name: "local_echo",
+            arguments: #"{"value":"fail"}"#
+        ))
+        XCTAssertTrue(rejected.isError)
+        XCTAssertFalse(rejected.madeProgress)
+        XCTAssertTrue(rejected.content.contains("requirements.users is invalid"))
+        XCTAssertFalse(rejected.content.contains("/Users/alice"))
+        XCTAssertFalse(rejected.content.contains("secret-value"))
+        let recovered = try await providers[0].execute(.init(
+            id: "call-recovered",
+            name: "local_echo",
+            arguments: #"{"value":"hello again"}"#
+        ))
+        XCTAssertFalse(recovered.isError)
+        XCTAssertTrue(recovered.content.contains("local-plugin-ok"))
 
-        let broker = try await service.makeAgentCapabilityToolProvider(
-            ownerUserID: "alice",
-            runContext: runContext,
-            projectContext: .init(
-                projectID: "project-1",
-                projectName: "Test",
-                projectRoot: project.path
-            ),
-            executionPlan: .init(
-                builtinCapabilities: [
-                    .projectRead, .projectWrite, .terminal, .requirementSurveyRead,
-                ],
-                plugins: [.init(pluginID: "plugin-1", displayName: "test-agent-plugin")]
+        do {
+            _ = try await service.makeAgentCapabilityToolProvider(
+                ownerUserID: "alice",
+                runContext: runContext,
+                projectContext: .init(
+                    projectID: "project-1",
+                    projectName: "Test",
+                    projectRoot: project.path
+                ),
+                executionPlan: .init(plugins: [.init(
+                    pluginID: "plugin-1",
+                    componentKey: "test-mcp",
+                    displayName: "test-agent-plugin",
+                    pluginKey: "plugin-1",
+                    releaseID: "stale-release",
+                    version: "1.0.0",
+                    artifactSHA256: String(repeating: "a", count: 64)
+                )])
             )
-        )
-        let brokerDefinitions = try await broker.definitions()
-        XCTAssertEqual(
-            Set(brokerDefinitions.map(\.name)),
-            [
-                "capability_search", "capability_describe", "capability_skill_activate",
-                "capability_skill_read_resource", "capability_invoke",
-            ]
-        )
-        let brokerCoverage = ToolSkillCoverageCatalog.product.audit(
-            brokerDefinitions.map {
-                .init(
-                    providerID: $0.providerID,
-                    toolName: $0.name,
-                    skillBindingID: $0.skillBindingID
-                )
+            XCTFail("team Todo must reject a changed Plugin Release")
+        } catch let error as NativePluginRuntimeError {
+            guard case .invalidRequest = error else {
+                return XCTFail("unexpected team Release error: \(error)")
             }
-        )
-        XCTAssertEqual(brokerCoverage.coveredTools, 5)
-        XCTAssertTrue(brokerCoverage.isComplete)
-
-        let search = try await broker.execute(.init(
-            id: "search-1",
-            name: "capability_search",
-            arguments: #"{"query":"test"}"#
-        ))
-        XCTAssertTrue(search.content.contains("plugin_1"))
-        XCTAssertTrue(search.content.contains("test-agent-plugin"))
-        XCTAssertFalse(search.content.contains("plugin-1"))
-
-        let description = try await broker.execute(.init(
-            id: "describe-1",
-            name: "capability_describe",
-            arguments: #"{"plugin_option":"plugin_1"}"#
-        ))
-        XCTAssertTrue(description.content.contains("tool_1"))
-        XCTAssertTrue(description.content.contains("local_echo"))
-        XCTAssertTrue(description.content.contains("test-agent-plugin"))
-        XCTAssertFalse(description.content.contains("project-1"))
-
-        let pluginDescription = try JSONDecoder().decode(
-            NativeJSONValue.self,
-            from: Data(description.content.utf8)
-        ).jsonObject
-        let pluginTools = try XCTUnwrap(pluginDescription?["tools"]?.jsonArray)
-        let echoTool = try XCTUnwrap(pluginTools.first?.jsonObject)
-        let echoToolOption = try XCTUnwrap(echoTool["tool_option"]?.jsonString)
-        XCTAssertEqual(
-            echoTool["required_skills"]?.jsonArray?.compactMap(\.jsonString),
-            ["test-agent-plugin"]
-        )
-
-        let gatedPlugin = try await broker.execute(.init(
-            id: "invoke-1",
-            name: "capability_invoke",
-            arguments: """
-            {"plugin_option":"plugin_1","tool_option":"\(echoToolOption)","arguments":{"value":"hello"}}
-            """
-        ))
-        XCTAssertTrue(gatedPlugin.isError)
-        XCTAssertTrue(gatedPlugin.content.contains("test-agent-plugin"))
-
-        let pluginActivation = try await broker.execute(.init(
-            id: "activate-plugin-skill",
-            name: "capability_skill_activate",
-            arguments: #"{"plugin_option":"plugin_1","skill_name":"test-agent-plugin"}"#
-        ))
-        XCTAssertFalse(pluginActivation.isError)
-        XCTAssertTrue(pluginActivation.content.contains("Test Agent Plugin"))
-        let pluginReference = try await broker.execute(.init(
-            id: "read-plugin-reference",
-            name: "capability_skill_read_resource",
-            arguments: #"{"plugin_option":"plugin_1","skill_name":"test-agent-plugin","relative_path":"references/examples.md"}"#
-        ))
-        XCTAssertFalse(pluginReference.isError)
-        XCTAssertTrue(pluginReference.content.contains("bounded value"))
-
-        let invoked = try await broker.execute(.init(
-            id: "invoke-2",
-            name: "capability_invoke",
-            arguments: """
-            {"plugin_option":"plugin_1","tool_option":"\(echoToolOption)","arguments":{"value":"hello"}}
-            """
-        ))
-        XCTAssertFalse(invoked.isError)
-        XCTAssertTrue(invoked.content.contains("local-plugin-ok"))
-        XCTAssertFalse(invoked.content.contains("project-1"))
-        XCTAssertTrue(invoked.content.contains("[internal-project]"))
-
-        let builtinDescription = try await broker.execute(.init(
-            id: "describe-builtin",
-            name: "capability_describe",
-            arguments: #"{"plugin_option":"builtin_1"}"#
-        ))
-        let builtinObject = try JSONDecoder().decode(
-            NativeJSONValue.self,
-            from: Data(builtinDescription.content.utf8)
-        ).jsonObject
-        let builtinTools = try XCTUnwrap(builtinObject?["tools"]?.jsonArray)
-        let processList = try XCTUnwrap(builtinTools.first {
-            $0.jsonObject?["name"]?.jsonString == "process_list"
-        }?.jsonObject)
-        let processListOption = try XCTUnwrap(processList["tool_option"]?.jsonString)
-        XCTAssertEqual(
-            processList["required_skills"]?.jsonArray?.compactMap(\.jsonString),
-            ["chatos-terminal", "chatos-terminal-process-observation"]
-        )
-        let listDirectory = try XCTUnwrap(builtinTools.first {
-            $0.jsonObject?["name"]?.jsonString == "list_dir"
-        }?.jsonObject)
-        XCTAssertEqual(
-            listDirectory["required_skills"]?.jsonArray?.compactMap(\.jsonString),
-            ["chatos-project-files", "chatos-project-read"]
-        )
-        XCTAssertNil(builtinTools.first {
-            $0.jsonObject?["name"]?.jsonString == "skill_activate"
-        })
-        let surveyRead = try XCTUnwrap(builtinTools.first {
-            $0.jsonObject?["name"]?.jsonString == "requirement_survey_get"
-        }?.jsonObject)
-        XCTAssertEqual(
-            surveyRead["required_skills"]?.jsonArray?.compactMap(\.jsonString),
-            ["requirement-survey", "requirement-survey-read-results"]
-        )
-
-        let gated = try await broker.execute(.init(
-            id: "invoke-gated",
-            name: "capability_invoke",
-            arguments: """
-            {"plugin_option":"builtin_1","tool_option":"\(processListOption)","arguments":{}}
-            """
-        ))
-        XCTAssertTrue(gated.isError)
-        XCTAssertTrue(gated.content.contains("chatos-terminal"))
-
-        for skillName in ["chatos-terminal", "chatos-terminal-process-observation"] {
-            let activated = try await broker.execute(.init(
-                id: "activate-\(skillName)",
-                name: "capability_skill_activate",
-                arguments: """
-                {"plugin_option":"builtin_1","skill_name":"\(skillName)"}
-                """
-            ))
-            XCTAssertFalse(activated.isError)
-            XCTAssertTrue(activated.content.contains(skillName))
         }
 
-        let reference = try await broker.execute(.init(
-            id: "read-terminal-reference",
-            name: "capability_skill_read_resource",
-            arguments: #"{"plugin_option":"builtin_1","skill_name":"chatos-terminal-process-observation","relative_path":"references/scenarios.md","limit":2000}"#
-        ))
-        XCTAssertFalse(reference.isError)
-        XCTAssertTrue(reference.content.contains("Background build"))
+        try await checkCapabilityBroker(
+            service: service,
+            runContext: runContext,
+            installed: installed,
+            project: project
+        )
+        try await checkUnavailableReleases(
+            service: service,
+            project: project,
+            selectionID: selectionID
+        )
+        try await checkTaskPlugins(
+            service: service,
+            project: project,
+            selectionID: selectionID,
+            releaseSnapshot: releaseSnapshot,
+            skillMarkdown: skillMarkdown,
+            projectOutput: projectOutput
+        )
+        try await checkPlatformInvocation(
+            service: service,
+            project: project,
+            selectionID: selectionID,
+            releaseSnapshot: releaseSnapshot,
+            root: root
+        )
+    }
 
-        let observed = try await broker.execute(.init(
-            id: "invoke-observed",
-            name: "capability_invoke",
-            arguments: """
-            {"plugin_option":"builtin_1","tool_option":"\(processListOption)","arguments":{}}
-            """
-        ))
-        XCTAssertFalse(observed.isError)
-        XCTAssertTrue(observed.content.contains("process_count"))
+    func platformInvocation(
+        runID: String,
+        name: String,
+        arguments: LocalAgentJSONValue
+    ) -> LocalAgentToolInvocationRecord {
+        .init(
+            invocationID: "invocation-\(name)",
+            runID: runID,
+            batchID: "batch-1",
+            callID: "call-\(name)",
+            toolName: name,
+            executionRoute: "platform",
+            arguments: arguments,
+            sideEffecting: name == "capability_invoke",
+            requiresApproval: false,
+            approvalStatus: "not_required",
+            approvalDecidedBy: nil,
+            approvalReason: nil,
+            approvalDecidedAtUnixMs: nil,
+            status: "running",
+            result: nil,
+            error: nil,
+            version: 1,
+            claimToken: "claim-1",
+            claimUntilUnixMs: nil,
+            createdAtUnixMs: 1,
+            updatedAtUnixMs: 1
+        )
     }
 }
 
-private struct AgentPluginTestTicketProvider: LocalConnectorPairingTicketProviding {
+actor FrozenTaskSkillHostStub: LocalAgentHostClientServicing {
+    let bundle: LocalAgentSkillBundleSnapshot
+    let refs: Set<String>
+    private var types: [String] = []
+
+    init(bundle: LocalAgentSkillBundleSnapshot, refs: Set<String>) {
+        self.bundle = bundle
+        self.refs = refs
+    }
+
+    func start(ownerUserID: String) async throws {}
+    func stop() async {}
+
+    func request(command: Data) async throws -> Data {
+        let object = try JSONDecoder().decode(NativeJSONValue.self, from: command).jsonObject
+        guard object?["owner_user_id"]?.jsonString == "alice",
+              object?["run_id"]?.jsonString == "frozen-run",
+              let type = object?["type"]?.jsonString else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        types.append(type)
+        let result: NativeJSONValue
+        switch type {
+        case "get_run_skill_bundle":
+            result = .object([
+                "type": .string("run_skill_bundle"), "run_id": .string("frozen-run"),
+                "bundle": try JSONDecoder().decode(NativeJSONValue.self, from: JSONEncoder().encode(bundle)),
+            ])
+        case "get_run_skill_activations":
+            result = .object([
+                "type": .string("run_skill_activations"), "run_id": .string("frozen-run"),
+                "skill_refs": .array(refs.sorted().map(NativeJSONValue.string)),
+            ])
+        case "get_run_capability_disclosures":
+            result = .object([
+                "type": .string("run_capability_disclosures"),
+                "run_id": .string("frozen-run"),
+                "disclosures": .array([]),
+            ])
+        default: throw NativeLocalAgentHostError.invalidResponse
+        }
+        return try JSONEncoder().encode(result)
+    }
+
+    func queryTypes() -> [String] { types }
+}
+
+struct AgentPluginTestTicketProvider: LocalConnectorPairingTicketProviding {
     func issueLocalConnectorPairingTicket() async throws -> String { "unused" }
 }

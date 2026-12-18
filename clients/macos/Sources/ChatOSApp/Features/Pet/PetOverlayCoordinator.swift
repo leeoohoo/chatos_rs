@@ -1,6 +1,15 @@
+import AppKit
 import ChatOSCore
 import Combine
 import Foundation
+
+enum PetStatusRefreshPolicy {
+    static let activeInterval = Duration.seconds(20)
+
+    static func shouldRun(isMonitoring: Bool, activeWorkCount: Int) -> Bool {
+        isMonitoring && activeWorkCount > 0
+    }
+}
 
 @MainActor
 final class PetOverlayCoordinator {
@@ -11,8 +20,11 @@ final class PetOverlayCoordinator {
     private var realtimeTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var recoveryRequestedWhileRunning = false
+    private var recoveryGeneration: UInt64 = 0
     private var cancellables = Set<AnyCancellable>()
     private var isAuthenticated = false
+    private var isMonitoring = false
 
     init(model: AppModel, store: PetOverlayStore, preferences: PetPreferencesStore) {
         self.model = model
@@ -54,7 +66,6 @@ final class PetOverlayCoordinator {
 
         store.startExpirationMonitoring()
         store.onDisposition = { [weak self, weak model] activity, disposition in
-            guard activity.inboxID != nil else { return }
             Task {
                 do {
                     try await model?.applyPetActivityDisposition(disposition, to: activity)
@@ -110,7 +121,7 @@ final class PetOverlayCoordinator {
             }
             .store(in: &cancellables)
 
-        Publishers.CombineLatest(model.$projects, model.$contacts)
+        Publishers.CombineLatest(model.directory.projectsPublisher, model.directory.contactsPublisher)
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak self] _, _ in
                 self?.recoverCloudState()
@@ -129,6 +140,23 @@ final class PetOverlayCoordinator {
             .filter { !$0 }
             .receive(on: RunLoop.main)
             .sink { [weak store] _ in store?.removeCompletionActivities() }
+        .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.recoverCloudState() }
+            .store(in: &cancellables)
+
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.recoverCloudState() }
+            .store(in: &cancellables)
+
+        store.$presentation
+            .map(\.activeWorkCount)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateStatusRefresh() }
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: .chatOSPetOpenFileRequested)
@@ -155,19 +183,27 @@ final class PetOverlayCoordinator {
             authenticated = false
         }
 
-        if authenticated != isAuthenticated {
-            isAuthenticated = authenticated
-            if authenticated {
+        isAuthenticated = authenticated
+        let shouldMonitor = authenticated && enabled
+        if shouldMonitor != isMonitoring {
+            isMonitoring = shouldMonitor
+            if shouldMonitor {
                 startRealtime()
                 recoverCloudState()
-                startStatusRefresh()
+                updateStatusRefresh()
             } else {
                 realtimeTask?.cancel()
                 realtimeTask = nil
                 recoveryTask?.cancel()
                 recoveryTask = nil
+                recoveryGeneration &+= 1
+                recoveryRequestedWhileRunning = false
                 refreshTask?.cancel()
                 refreshTask = nil
+            }
+        }
+        if !authenticated {
+            if !store.activities.isEmpty {
                 store.clear()
             }
         }
@@ -175,8 +211,8 @@ final class PetOverlayCoordinator {
     }
 
     private func startRealtime() {
-        guard realtimeTask == nil, let model else { return }
-        let realtime = model.realtimeService
+        guard realtimeTask == nil,
+              let realtime = model?.petActivityService else { return }
         realtimeTask = Task { [weak self] in
             let stream = await realtime.petActivityEvents()
             do {
@@ -206,26 +242,59 @@ final class PetOverlayCoordinator {
     }
 
     private func startStatusRefresh() {
-        guard refreshTask == nil else { return }
+        guard refreshTask == nil,
+              PetStatusRefreshPolicy.shouldRun(
+                  isMonitoring: isMonitoring,
+                  activeWorkCount: store.presentation.activeWorkCount
+              ) else { return }
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                guard let self, !Task.isCancelled else { return }
-                if self.store.presentation.activeWorkCount > 0 {
-                    self.recoverCloudState()
+                do {
+                    try await Task.sleep(for: PetStatusRefreshPolicy.activeInterval)
+                } catch {
+                    return
                 }
+                guard let self,
+                      !Task.isCancelled,
+                      PetStatusRefreshPolicy.shouldRun(
+                          isMonitoring: self.isMonitoring,
+                          activeWorkCount: self.store.presentation.activeWorkCount
+                      ) else { return }
+                self.recoverCloudState()
             }
         }
     }
 
+    private func updateStatusRefresh() {
+        guard PetStatusRefreshPolicy.shouldRun(
+            isMonitoring: isMonitoring,
+            activeWorkCount: store.presentation.activeWorkCount
+        ) else {
+            refreshTask?.cancel()
+            refreshTask = nil
+            return
+        }
+        startStatusRefresh()
+    }
+
     private func recoverCloudState() {
         guard isAuthenticated, let model else { return }
-        recoveryTask?.cancel()
+        // Reconcile signals can arrive faster than the local host can answer. Cancelling the
+        // in-flight authoritative read for every signal can starve reconciliation indefinitely,
+        // leaving terminal Runs displayed as active. Coalesce those signals into one guaranteed
+        // follow-up read instead.
+        guard recoveryTask == nil else {
+            recoveryRequestedWhileRunning = true
+            return
+        }
+        recoveryRequestedWhileRunning = false
+        recoveryGeneration &+= 1
+        let generation = recoveryGeneration
         let sources: [PetActivitySource] = [
             .askUserPrompt,
             .chat,
             .taskBoard,
-            .taskRunner,
+            .taskExecution,
         ]
         let expectedVersions = store.versions(for: sources)
         recoveryTask = Task { [weak self, weak model] in
@@ -241,18 +310,24 @@ final class PetOverlayCoordinator {
                     sources: sources,
                     expectedVersions: expectedVersions
                 )
-                self.recoveryTask = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.recoveryTask = nil
             }
+            self?.finishRecovery(generation: generation)
         }
+    }
+
+    private func finishRecovery(generation: UInt64) {
+        guard generation == recoveryGeneration else { return }
+        recoveryTask = nil
+        guard recoveryRequestedWhileRunning, isMonitoring else { return }
+        recoveryRequestedWhileRunning = false
+        recoverCloudState()
     }
 
     private func shouldApply(_ event: PetActivityEvent) -> Bool {
         guard case let .upsert(activity) = event else { return true }
-        if !preferences.showProcess,
-           activity.kind == .working || activity.kind == .reviewing {
+        if !preferences.showProcess, activity.kind == .working {
             return false
         }
         if !preferences.showCompletions, activity.kind == .succeeded {

@@ -1,6 +1,6 @@
 {
   "name": "open-computer-use",
-  "version": "0.8.17",
+  "version": "0.9.0",
   "description": "Visual-first macOS Computer Use MCP server for ChatOS.",
   "license": "MIT",
   "bin": {
@@ -8,9 +8,15 @@
   },
   "scripts": {
     "test": "swift test",
-    "audit:skill-gates": "node ../../scripts/audit-plugin-skill-gates.mjs --manifest chatos.plugin.json --cwd . -- swift run visual-computer-use-mcp",
+    "test:packaging": "node --test ./scripts/package-support.test.mjs ./scripts/skill-platform-support.test.mjs",
+    "audit:skill-gates": "node ./scripts/audit-skill-gates.mjs",
     "build:app": "./scripts/build-macos-app.sh",
-    "pack:chatos": "npm run audit:skill-gates && node ./scripts/build-chatos-package.mjs"
+    "build:windows": "node ./scripts/build-windows-worker.mjs",
+    "smoke:windows": "node ./scripts/smoke-windows-worker.mjs",
+    "smoke:windows:screen": "node ./scripts/smoke-windows-worker.mjs --screen",
+    "pack:chatos": "npm run pack:macos",
+    "pack:macos": "node ./scripts/build-chatos-package.mjs --platform macos",
+    "pack:windows": "node ./scripts/build-chatos-package.mjs --platform windows"
   },
   "files": [
     "bin/",

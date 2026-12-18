@@ -12,9 +12,27 @@ test('package contains manifests, built UI, runtime entries, and finished skills
   assert.equal(manifest.name, 'solution-studio');
   assert.equal(manifest.mcpServers, './.mcp.json');
   const chatosManifest = JSON.parse(await readFile('chatos.plugin.json', 'utf8'));
+  const packageManifest = JSON.parse(await readFile('package.json', 'utf8'));
+  const lockManifest = JSON.parse(await readFile('package-lock.json', 'utf8'));
+  assert.equal(manifest.version, packageManifest.version);
+  assert.equal(chatosManifest.version, packageManifest.version);
+  assert.equal(lockManifest.version, packageManifest.version);
+  assert.equal(lockManifest.packages[''].version, packageManifest.version);
+  // Keep the release manifest within the platform SDK's RawMcpServer contract.
+  // Client-only presentation extensions previously made platform uploads fail with HTTP 400.
+  for (const server of Object.values(chatosManifest.mcpServers)) {
+    assert.deepEqual(Object.keys(server).sort(), ['args', 'bin', 'env', 'type']);
+  }
+  assert.deepEqual(chatosManifest.dependencies.supportedPlatforms, ['macos', 'linux']);
+  assert.ok(packageManifest.files.includes('!dist/chatos-artifacts/'), 'release packages must not embed previous plugin tarballs');
   assert.deepEqual(chatosManifest.runtimeContext.optional, ['project.id', 'workspace.id', 'workspace.root']);
-  const files = ['skills/solution-studio/SKILL.md', 'skills/solution-discovery/SKILL.md', 'skills/solution-design/SKILL.md', 'skills/solution-execution-plan/SKILL.md', 'skills/solution-validation/SKILL.md'];
+  const files = ['skills/solution-studio/SKILL.md', 'skills/solution-discovery/SKILL.md', 'skills/solution-design/SKILL.md', 'skills/solution-execution-plan/SKILL.md', 'skills/solution-task-execution/SKILL.md', 'skills/solution-validation/SKILL.md'];
   for (const file of files) assert.doesNotMatch(await readFile(file, 'utf8'), /TODO|\[TODO:/);
+  for (const file of ['skills/solution-studio/SKILL.md', 'skills/solution-execution-plan/SKILL.md', 'skills/solution-validation/SKILL.md']) {
+    const skill = await readFile(file, 'utf8');
+    assert.match(skill, /stale_plan/);
+    assert.match(skill, /basedOnDesignRevision/);
+  }
   const app = await readFile('ui/assets/app.js', 'utf8');
   assert.doesNotMatch(app, /Diagram Studio|关联图表/);
   assert.doesNotMatch(app, /基于代码与文档证据|从目标与约束开始/);
@@ -26,6 +44,7 @@ test('packaged runtime starts without node_modules', async () => {
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'solution-studio-data-'));
   const port = await availablePort();
   await Promise.all([
+    cp('package.json', path.join(packageRoot, 'package.json')),
     cp('bin', path.join(packageRoot, 'bin'), { recursive: true }),
     cp('dist', path.join(packageRoot, 'dist'), { recursive: true }),
     cp('ui', path.join(packageRoot, 'ui'), { recursive: true })
@@ -34,9 +53,9 @@ test('packaged runtime starts without node_modules', async () => {
     cwd: packageRoot,
     env: {
       ...process.env,
-      SOLUTION_STUDIO_HOST: '127.0.0.1',
-      SOLUTION_STUDIO_PORT: String(port),
-      SOLUTION_STUDIO_DATA_DIR: dataRoot
+      CHATOS_PLUGIN_APP_HOST: '127.0.0.1',
+      CHATOS_PLUGIN_APP_PORT: String(port),
+      CHATOS_PLUGIN_DATA_DIR: dataRoot
     },
     stdio: ['ignore', 'ignore', 'pipe']
   });

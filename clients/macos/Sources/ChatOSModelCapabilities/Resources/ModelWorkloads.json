@@ -1,0 +1,14 @@
+{
+  "imagePrefixes": [
+    "gpt-image-",
+    "dall-e-"
+  ],
+  "videoPrefixes": [
+    "minimax-h3",
+    "sora",
+    "veo",
+    "kling",
+    "seedance",
+    "hailuo"
+  ]
+}

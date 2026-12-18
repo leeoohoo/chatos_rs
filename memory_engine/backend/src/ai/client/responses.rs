@@ -7,8 +7,8 @@ use tracing::{info, warn};
 
 use super::AiClient;
 
-pub(super) fn request_kind(_supports_responses: bool) -> &'static str {
-    "responses"
+pub(super) fn request_kind(provider: &str) -> &'static str {
+    chatos_service_runtime::model_transport::ModelTransport::resolve(provider).endpoint()
 }
 
 pub(super) fn validate_summary_text(

@@ -1,25 +1,46 @@
 import ChatOSCore
 import Foundation
 
+private enum ConversationSendPresentationError: LocalizedError {
+    case runtimeUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .runtimeUnavailable:
+            "任务组件连接已中断，请重新发送。"
+        }
+    }
+}
+
 extension ConversationSessionViewModel {
     func sendDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outgoingAttachments = attachments
-        guard (!text.isEmpty || !outgoingAttachments.isEmpty), !isSending else { return }
-        guard let commandService else {
+        let plan = ConversationSendPlanner.plan(
+            draft: draft,
+            attachments: attachments,
+            explicitCapabilitySelection: selectedCapability,
+            turns: turns,
+            isSending: isSending
+        )
+        if case .ignore = plan { return }
+        guard let sendUseCase else {
             sendError = "聊天发送服务尚未连接。"
             return
         }
-
-        if let activeTurn = turns.last(where: { $0.status == .streaming }) {
+        switch plan {
+        case .ignore:
+            return
+        case let .blocked(reason):
+            sendError = reason.message
+        case let .guidance(submission, turnID):
             sendGuidance(
-                text,
-                attachments: outgoingAttachments,
-                turnID: activeTurn.id,
-                using: commandService
+                submission.content,
+                attachments: submission.attachments,
+                turnID: turnID,
+                using: sendUseCase
             )
-        } else {
-            sendNewTurn(text, attachments: outgoingAttachments, using: commandService)
+        case var .newTurn(submission):
+            submission.pluginDesignSelection = pluginDesignSelection
+            sendNewTurn(submission, using: sendUseCase)
         }
     }
 
@@ -27,112 +48,193 @@ extension ConversationSessionViewModel {
         _ text: String,
         attachments: [ConversationAttachmentDraft],
         turnID: String,
-        using service: any ConversationCommandServicing
+        using useCase: ConversationSendUseCase
     ) {
-        beginSending()
-        Task {
+        let submission = ConversationDraftSubmission(
+            content: text,
+            attachments: attachments,
+            explicitCapabilitySelection: nil
+        )
+        let token = beginSending(submission)
+        let sessionID = sessionID
+        sendTask = Task { [weak self] in
             do {
-                _ = try await service.sendGuidance(
-                    ConversationSendCommand(
-                        sessionID: sessionID,
-                        turnID: turnID,
-                        content: text,
-                        attachments: attachments
-                    )
+                _ = try await useCase.sendGuidance(
+                    sessionID: sessionID,
+                    turnID: turnID,
+                    submission: submission
                 )
-                refreshLatestSilently()
+                guard !Task.isCancelled,
+                      let self,
+                      self.sendLifecycleState.accepts(token) else { return }
+                self.refreshLatestSilently()
+                self.finishSending(token)
             } catch ConversationCommandError.guidanceTargetInactive {
-                sendNewTurn(text, attachments: attachments, using: service)
-                return
+                guard !Task.isCancelled,
+                      let self,
+                      self.sendLifecycleState.accepts(token) else { return }
+                self.startNewTurn(submission, using: useCase, token: token)
             } catch {
-                restoreDraft(text, attachments: attachments, error: error)
+                guard !Task.isCancelled,
+                      let self,
+                      self.sendLifecycleState.accepts(token) else { return }
+                self.restoreDraft(submission, error: error)
+                self.finishSending(token)
             }
-            isSending = false
         }
     }
 
     private func sendNewTurn(
-        _ text: String,
-        attachments: [ConversationAttachmentDraft],
-        using service: any ConversationCommandServicing
+        _ submission: ConversationDraftSubmission,
+        using useCase: ConversationSendUseCase
     ) {
-        let turn = makeOptimisticTurn(text, attachments: attachments)
-        beginSending()
+        let token = beginSending(submission)
+        startNewTurn(submission, using: useCase, token: token)
+    }
+
+    private func startNewTurn(
+        _ submission: ConversationDraftSubmission,
+        using useCase: ConversationSendUseCase,
+        token: ConversationSendToken
+    ) {
+        guard sendLifecycleState.accepts(token) else { return }
+        let turn = useCase.makeOptimisticTurn(
+            sessionID: sessionID,
+            submission: submission,
+            existingTurns: turns
+        )
+        activeSendOptimisticTurnID = turn.id
         selectedTurnID = turn.id
         timelineObservationState.invalidate()
+        let sessionID = sessionID
+        let reasoningEnabled = runtimeControls.reasoningEnabled
 
-        Task {
-            await historyStore.applyRealtime(
-                RealtimeTurnEvent(
-                    eventID: "optimistic-\(turn.id)",
-                    eventSequence: turn.sequence,
-                    turn: turn
-                ),
-                userIsReadingOlderContent: false
-            )
-            await refreshSnapshot()
+        sendTask = Task { [weak self] in
+            let stagedSnapshot = await useCase.stageOptimisticTurn(turn)
+            guard !Task.isCancelled,
+                  self?.presentOptimisticSnapshot(stagedSnapshot, token: token) == true else {
+                _ = await useCase.rollbackOptimisticTurn(
+                    sessionID: sessionID,
+                    turnID: turn.id
+                )
+                return
+            }
 
             do {
-                _ = try await service.sendNewTurn(
-                    ConversationSendCommand(
-                        sessionID: sessionID,
-                        turnID: turn.id,
-                        content: text,
-                        attachments: attachments,
-                        reasoningEnabled: reasoningEnabled
-                    )
+                _ = try await useCase.sendNewTurn(
+                    sessionID: sessionID,
+                    turnID: turn.id,
+                    submission: submission,
+                    reasoningEnabled: reasoningEnabled
                 )
-                refreshLatestSilently()
+                guard !Task.isCancelled,
+                      let self,
+                      self.sendLifecycleState.accepts(token) else { return }
+                self.refreshLatestSilently()
+                self.finishSending(token)
             } catch {
-                await historyStore.discardOptimisticTurn(sessionID: sessionID, turnID: turn.id)
-                await refreshSnapshot()
-                restoreDraft(text, attachments: attachments, error: error)
+                let rollbackSnapshot = await useCase.rollbackOptimisticTurn(
+                    sessionID: sessionID,
+                    turnID: turn.id
+                )
+                guard !Task.isCancelled,
+                      let self,
+                      self.sendLifecycleState.accepts(token) else { return }
+                self.applyHistorySnapshot(rollbackSnapshot)
+                self.restoreDraft(submission, error: error)
+                self.finishSending(token)
             }
-            isSending = false
         }
     }
 
-    private func beginSending() {
+    private func beginSending(
+        _ submission: ConversationDraftSubmission
+    ) -> ConversationSendToken {
+        sendTask?.cancel()
+        let token = sendLifecycleState.begin()
+        activeSendSubmission = submission
+        activeSendOptimisticTurnID = nil
+        cancelPendingAttachmentImports()
         draft = ""
         attachments = []
         attachmentError = nil
+        selectedCapability = nil
         sendError = nil
         isSending = true
+        return token
+    }
+
+    private func presentOptimisticSnapshot(
+        _ snapshot: ConversationHistorySnapshot,
+        token: ConversationSendToken
+    ) -> Bool {
+        guard sendLifecycleState.accepts(token) else { return false }
+        applyHistorySnapshot(snapshot)
+        return true
+    }
+
+    private func finishSending(_ token: ConversationSendToken) {
+        guard sendLifecycleState.finish(token) else { return }
+        sendTask = nil
+        activeSendSubmission = nil
+        activeSendOptimisticTurnID = nil
+        isSending = false
+    }
+
+    func cancelActiveSendForRuntimeUnavailable() {
+        guard let submission = activeSendSubmission else {
+            sendLifecycleState.reset()
+            sendTask?.cancel()
+            sendTask = nil
+            if sendRecoveryTask == nil {
+                isSending = false
+            }
+            return
+        }
+
+        let optimisticTurnID = activeSendOptimisticTurnID
+        sendLifecycleState.reset()
+        sendTask?.cancel()
+        sendTask = nil
+        activeSendSubmission = nil
+        activeSendOptimisticTurnID = nil
+        restoreDraft(submission, error: ConversationSendPresentationError.runtimeUnavailable)
+
+        guard let optimisticTurnID, let sendUseCase else {
+            isSending = false
+            return
+        }
+
+        let sessionID = sessionID
+        sendRecoveryTask?.cancel()
+        sendRecoveryTask = Task { [weak self] in
+            let snapshot = await sendUseCase.rollbackOptimisticTurn(
+                sessionID: sessionID,
+                turnID: optimisticTurnID
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.applyHistorySnapshot(snapshot)
+            self.sendRecoveryTask = nil
+            self.isSending = false
+        }
     }
 
     private func restoreDraft(
-        _ text: String,
-        attachments: [ConversationAttachmentDraft],
+        _ submission: ConversationDraftSubmission,
         error: Error
     ) {
-        if draft.isEmpty { draft = text }
-        let currentIDs = Set(self.attachments.map(\.id))
-        self.attachments.insert(
-            contentsOf: attachments.filter { !currentIDs.contains($0.id) },
-            at: 0
+        let recovery = ConversationSendUseCase.recoverComposer(
+            currentDraft: draft,
+            currentAttachments: attachments,
+            currentExplicitCapabilitySelection: selectedCapability,
+            failedSubmission: submission
         )
+        draft = recovery.draft
+        attachments = recovery.attachments
+        selectedCapability = recovery.explicitCapabilitySelection
+        if selectedCapability == submission.explicitCapabilitySelection {
+            pluginDesignSelection = pluginDesignSelection ?? submission.pluginDesignSelection
+        }
         sendError = error.localizedDescription
-    }
-
-    private func makeOptimisticTurn(
-        _ text: String,
-        attachments: [ConversationAttachmentDraft]
-    ) -> ConversationTurn {
-        let now = Date()
-        return ConversationTurn(
-            id: "turn_\(UUID().uuidString.lowercased())",
-            sessionID: sessionID,
-            sequence: (turns.map(\.sequence).max() ?? 0) + 1,
-            revision: 0,
-            userMessage: ChatMessage(
-                id: "optimistic_\(UUID().uuidString.lowercased())",
-                role: .user,
-                text: text,
-                createdAt: now,
-                attachments: attachments.map(\.reference)
-            ),
-            status: .streaming,
-            startedAt: now
-        )
     }
 }

@@ -2,49 +2,6 @@ use super::*;
 
 pub(super) fn definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
     vec![
-        definition(
-            MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS_CONFIG_KEY,
-            "内部请求必须签名",
-            "Memory Engine 是否必须校验来自内部服务的签名请求",
-            "Memory Engine / Security",
-            "service",
-            Some("memory-engine"),
-            "boolean",
-            json!(true),
-            None,
-            None,
-            &[],
-            "restart_required",
-            &["MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS"],
-            358,
-            now,
-        ),
-        secret_definition(
-            MEMORY_ENGINE_CHATOS_INTERNAL_API_SECRET_CONFIG_KEY,
-            "Chatos Internal Secret",
-            "Memory Engine 校验来自 Chatos Backend 的内部签名请求时使用的共享密钥",
-            "Memory Engine / Security",
-            "service",
-            Some("memory-engine"),
-            json!("change_me_chatos_memory_engine_secret"),
-            "restart_required",
-            &["CHATOS_MEMORY_ENGINE_INTERNAL_API_SECRET"],
-            359,
-            now,
-        ),
-        secret_definition(
-            MEMORY_ENGINE_TASK_RUNNER_INTERNAL_API_SECRET_CONFIG_KEY,
-            "Task Runner Internal Secret",
-            "Memory Engine 校验来自 Task Runner 的内部签名请求时使用的共享密钥",
-            "Memory Engine / Security",
-            "service",
-            Some("memory-engine"),
-            json!("change_me_task_runner_memory_engine_secret"),
-            "restart_required",
-            &["TASK_RUNNER_MEMORY_ENGINE_INTERNAL_API_SECRET"],
-            360,
-            now,
-        ),
         secret_definition(
             MEMORY_ENGINE_USER_SERVICE_INTERNAL_API_SECRET_CONFIG_KEY,
             "User Service Internal Secret",
@@ -81,6 +38,28 @@ pub(super) fn definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
             json!("change_me_plugin_management_memory_engine_secret"),
             "restart_required",
             &["PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET"],
+            363,
+            now,
+        ),
+        secret_definition(
+            MEMORY_ENGINE_RUNTIME_CONTEXT_ASSERTION_KEYS_CONFIG_KEY,
+            "Runtime Context Assertion Key Set",
+            "Memory Engine 校验 Runtime Context Assertion 的独立轮换密钥集，按 key id 配置 issuer 与 secret",
+            "Memory Engine / Security",
+            "service",
+            Some("memory-engine"),
+            json!({
+                "local-connector-2026-11": {
+                    "issuer": "local-connector-service",
+                    "secret": "change_me_local_connector_memory_assertion_secret"
+                },
+                "local-agent-host-2026-11": {
+                    "issuer": "local-agent-host",
+                    "secret": "change_me_local_agent_host_memory_assertion_secret"
+                }
+            }),
+            "restart_required",
+            &["MEMORY_ENGINE_RUNTIME_CONTEXT_ASSERTION_KEYS_JSON"],
             363,
             now,
         ),

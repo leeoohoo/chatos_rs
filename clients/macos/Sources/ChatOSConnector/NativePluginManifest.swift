@@ -3,9 +3,23 @@ import Foundation
 enum NativeBrowserPluginIdentity {
     static let packageName = "chatos-browser-cdp"
     static let componentKey = "browser-cdp-mcp"
+    static let marketplaceKey = "chatos-browser-cdp@chatos-marketplace"
+}
+
+enum NativeWebDesignPluginIdentity {
+    static let packageName = "chatos-web-design-studio"
+    static let componentKey = "web-design-mcp"
+    static let marketplaceKey = "chatos-web-design-studio@chatos-marketplace"
+}
+
+enum NativeDocumentPluginIdentity {
+    static let packageName = "chatos-document-mcp"
+    static let componentKey = "document-mcp"
+    static let marketplaceKey = "chatos-document-mcp@chatos-marketplace"
 }
 
 struct NativePreparedPluginLaunch: Sendable {
+    var record: NativeInstalledPluginRecord
     var manifest: NativePluginManifest
     var componentKey: String
     var server: NativePluginManifest.MCPServer
@@ -16,9 +30,67 @@ struct NativePreparedPluginLaunch: Sendable {
     var visualSessionURL: URL
     var artifactURL: URL
     var displayName: String
+    var permissionSnapshot: Set<String> = []
+    var workspaceRoot: URL? = nil
+    var readOnlyProject = false
 }
 
 enum NativePluginManifestLoader {
+    static let maximumManifestBytes = 2 * 1_024 * 1_024
+
+    static func loadManifest(from url: URL) throws -> NativePluginManifest {
+        let manifest = try JSONDecoder().decode(
+            NativePluginManifest.self,
+            from: NativeBoundedFileReader.read(
+                url,
+                maximumBytes: maximumManifestBytes
+            )
+        )
+        guard macOSCompatible(manifest.dependencies.supportedPlatforms) else {
+            throw NativePluginRuntimeError.invalidManifest("Plugin 不支持当前 Mac")
+        }
+        try validateWorkflow(manifest)
+        return manifest
+    }
+
+    private static func validateWorkflow(_ manifest: NativePluginManifest) throws {
+        guard let policy = manifest.workflow?.taskPolicy else { return }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        guard !policy.policyID.isEmpty,
+              policy.policyID.utf8.count <= 256,
+              policy.policyID.unicodeScalars.allSatisfy(allowed.contains),
+              (1...64).contains(policy.planningTask.requiredBuiltinKinds.count),
+              Set(policy.planningTask.requiredBuiltinKinds).count
+                == policy.planningTask.requiredBuiltinKinds.count,
+              policy.planningTask.requiredBuiltinKinds.allSatisfy({ kind in
+                  !kind.isEmpty && kind.utf8.count <= 256
+                    && kind.unicodeScalars.allSatisfy(allowed.contains)
+              }) else {
+            throw NativePluginRuntimeError.invalidManifest("Plugin workflow.taskPolicy 无效")
+        }
+        // shortcut: the first runtime-contract release is transported with the trusted Hook
+        // bundle; split it into a standalone policy bundle when non-Hook workflows are added.
+        guard !manifest.hooks.isEmpty else {
+            throw NativePluginRuntimeError.invalidManifest(
+                "当前版本的 workflow.taskPolicy 需要至少一个 Hook 组件"
+            )
+        }
+    }
+
+    static func macOSCompatible(_ platforms: [String]) -> Bool {
+        #if arch(arm64)
+        let currentPlatform = "macos-arm64"
+        #elseif arch(x86_64)
+        let currentPlatform = "macos-x64"
+        #else
+        let currentPlatform = "macos"
+        #endif
+        return platforms.isEmpty || platforms.contains { value in
+            let platform = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return platform == "macos" || platform == currentPlatform
+        }
+    }
+
     static func prepare(
         record: NativeInstalledPluginRecord,
         componentKey requestedComponentKey: String,
@@ -36,10 +108,45 @@ enum NativePluginManifestLoader {
         let installationURL = URL(fileURLWithPath: record.installationPath, isDirectory: true)
             .standardizedFileURL
         let manifestURL = installationURL.appendingPathComponent("chatos.plugin.json")
-        let manifest = try JSONDecoder().decode(
-            NativePluginManifest.self,
-            from: Data(contentsOf: manifestURL, options: .mappedIfSafe)
+        let manifest = try loadManifest(from: manifestURL)
+        return try prepare(
+            record: record,
+            manifest: manifest,
+            componentKey: requestedComponentKey,
+            serverKey: serverKey,
+            adapterSessionID: adapterSessionID,
+            ownerUserID: ownerUserID,
+            deviceID: deviceID,
+            workspaceID: workspaceID,
+            workspaceRoot: workspaceRoot,
+            projectID: projectID,
+            projectName: projectName,
+            permissionSnapshot: permissionSnapshot,
+            runtimeRootURL: runtimeRootURL
         )
+    }
+
+    /// Prepares a launch from a manifest that the caller already loaded for the same installed
+    /// record. This avoids reading and decoding the immutable installed manifest once per MCP
+    /// component while retaining all launch-time record, schema, component and permission checks.
+    static func prepare(
+        record: NativeInstalledPluginRecord,
+        manifest: NativePluginManifest,
+        componentKey requestedComponentKey: String,
+        serverKey: String?,
+        adapterSessionID: String,
+        ownerUserID: String,
+        deviceID: String,
+        workspaceID: String? = nil,
+        workspaceRoot: URL?,
+        projectID: String? = nil,
+        projectName: String? = nil,
+        permissionSnapshot: Set<String>,
+        runtimeRootURL: URL,
+        readOnlyProject: Bool = false
+    ) throws -> NativePreparedPluginLaunch {
+        let installationURL = URL(fileURLWithPath: record.installationPath, isDirectory: true)
+            .standardizedFileURL
         guard manifest.schemaVersion == 3,
               manifest.version == record.version else {
             throw NativePluginRuntimeError.invalidManifest("Plugin manifest 与已安装 Release 不一致")
@@ -53,6 +160,9 @@ enum NativePluginManifestLoader {
         }
         let requiredPermissions = manifest.permissions.filter {
             $0.required && ($0.components.isEmpty || $0.components.contains(componentKey))
+        }
+        if readOnlyProject, requiredPermissions.contains(where: { $0.permission == "workspace.write" }) {
+            throw NativePluginRuntimeError.permissionDenied("此 Plugin 需要项目写权限，当前任务只允许读取项目")
         }
         guard requiredPermissions.allSatisfy({ permissionSnapshot.contains($0.permission) }) else {
             throw NativePluginRuntimeError.permissionDenied("Plugin 必需权限尚未授权")
@@ -130,7 +240,13 @@ enum NativePluginManifestLoader {
             options: .atomic
         )
 
-        var environment = server.env
+        var environment = server.env.mapValues {
+            Self.expandingCompatibilityVariables(
+                $0,
+                installationPath: installationURL.path,
+                dataPath: dataURL.path
+            )
+        }
         environment.merge([
             "CHATOS_PLUGIN_ROOT": installationURL.path,
             "CHATOS_PLUGIN_DATA_DIR": dataURL.path,
@@ -141,6 +257,10 @@ enum NativePluginManifestLoader {
             "CHATOS_PLUGIN_ID": record.pluginID,
             "CHATOS_PLUGIN_COMPONENT_KEY": componentKey,
             "CHATOS_PLUGIN_RUNTIME_SESSION_ID": adapterSessionID,
+            "PLUGIN_ROOT": installationURL.path,
+            "PLUGIN_DATA": dataURL.path,
+            "CLAUDE_PLUGIN_ROOT": installationURL.path,
+            "CLAUDE_PLUGIN_DATA": dataURL.path,
         ], uniquingKeysWith: { _, runtime in runtime })
         environment.merge(runtimeContext.environment, uniquingKeysWith: { _, runtime in runtime })
 #if os(macOS)
@@ -153,21 +273,48 @@ enum NativePluginManifestLoader {
         }
 #endif
         return .init(
+            record: record,
             manifest: manifest,
             componentKey: componentKey,
             server: server,
             executableURL: executableURL,
-            arguments: server.args,
+            arguments: server.args.map {
+                Self.expandingCompatibilityVariables(
+                    $0,
+                    installationPath: installationURL.path,
+                    dataPath: dataURL.path
+                )
+            },
             environment: environment,
             installationURL: installationURL,
             visualSessionURL: visualSessionURL,
             artifactURL: artifactURL,
-            displayName: manifest.interface?.displayName?.nonEmptyTrimmed ?? manifest.name
+            displayName: server.agent?.displayName.nonEmptyTrimmed
+                ?? manifest.interface?.displayName?.nonEmptyTrimmed
+                ?? manifest.name,
+            permissionSnapshot: permissionSnapshot,
+            workspaceRoot: workspaceRoot,
+            readOnlyProject: readOnlyProject
         )
     }
 
     private static func safeExecutableName(_ value: String) -> Bool {
         !value.isEmpty && value.count <= 128 && !value.contains("/") && value != "." && value != ".."
+    }
+
+    private static func expandingCompatibilityVariables(
+        _ value: String,
+        installationPath: String,
+        dataPath: String
+    ) -> String {
+        var result = value
+        for token in ["${PLUGIN_ROOT}", "$PLUGIN_ROOT", "${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT"] {
+            result = result.replacingOccurrences(of: token, with: installationPath)
+        }
+        for token in ["${PLUGIN_DATA}", "$PLUGIN_DATA", "${CLAUDE_PLUGIN_DATA}", "$CLAUDE_PLUGIN_DATA"] {
+            result = result.replacingOccurrences(of: token, with: dataPath)
+        }
+        return result
     }
 
     static func sha256(_ value: String) -> String {

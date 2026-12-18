@@ -10,55 +10,40 @@ import SwiftUI
 @MainActor
 extension AppModel {
     func refreshWorkspace() {
-        guard let ownerUserID = authenticatedUserID else { return }
-        workspaceLoadGeneration += 1
-        let generation = workspaceLoadGeneration
-        isWorkspaceLoading = true
-        workspaceError = nil
-
-        Task {
-            do {
-                let registry = try await localProjectsService.registry()
-                let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: workspaceService, ownerUserID: ownerUserID)
-                let deviceID = try? await localProjectsService.deviceID(ownerUserID: ownerUserID)
-                try? await localProjectsService.repairRootWorkspaceBindings(ownerUserID: ownerUserID)
-                var local = try await loader.loadLocal(deviceID: deviceID)
-                guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-                local.contacts = workspaceContacts
-                local.conversations = workspaceConversations
-                await publishWorkspace(local, generation: generation, ownerUserID: ownerUserID)
-                guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-                let result = try await loader.refresh(deviceID: deviceID)
-                guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-                var snapshot = result.snapshot
-                if result.remoteError != nil {
-                    snapshot.contacts = workspaceContacts
-                    snapshot.conversations = workspaceConversations
-                }
-                await publishWorkspace(snapshot, generation: generation, ownerUserID: ownerUserID)
-                guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-                workspaceError = result.remoteError
-            } catch {
-                guard generation == workspaceLoadGeneration else { return }
-                workspaceError = error.localizedDescription
+        directory.refresh(
+            localProjectsService: localProjectsService,
+            workspaceService: workspaceService,
+            projectRunService: projectRunService,
+            canRefreshRemote: { [weak hostLifecycle] owner in hostLifecycle?.workspaceOwnerUserID == owner },
+            onApply: { [weak self] in
+                self?.reconcileSelection()
+                self?.attachSelectedConversationIfNeeded()
             }
-            if generation == workspaceLoadGeneration {
-                isWorkspaceLoading = false
-            }
-        }
+        )
     }
 
-    func publishWorkspace(_ snapshot: WorkspaceSnapshot, generation: Int64, ownerUserID: String) async {
-        guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-        await projectRunService.updateProjects(snapshot.projects)
-        guard generation == workspaceLoadGeneration, ownerUserID == authenticatedUserID else { return }
-        workspaceProjects = snapshot.projects
-        workspaceContacts = snapshot.contacts
-        workspaceConversations = snapshot.conversations
-        let resources = WorkspaceResourceResolver.resolve(snapshot)
-        contacts = resources.contacts
-        projects = resources.projects
-        reconcileSelection()
+    private func attachSelectedConversationIfNeeded() {
+        // A valid selection does not emit a new Combine value. Attach a conversation that only
+        // became available in the authoritative snapshot, without reactivating an unchanged
+        // session during both phases of every workspace refresh.
+        switch selection {
+        case let .project(id):
+            let conversationID = projects.first(where: { $0.id == id })?.conversationID
+            if projectConversation?.sessionID != conversationID {
+                activateConversation(for: selection)
+            } else if conversationID == nil {
+                prepareProjectConversationIfNeeded(projectID: id)
+            }
+        case let .contact(id):
+            let conversationID = contacts.first(where: { $0.id == id })?.conversationID
+            if contactConversation?.sessionID != conversationID {
+                activateConversation(for: selection)
+            }
+        default:
+            if projectConversation != nil || contactConversation != nil {
+                activateConversation(for: selection)
+            }
+        }
     }
 
     var localProjectCreator: AccountLocalProjectCreator? {
@@ -85,51 +70,30 @@ extension AppModel {
     }
 
     func refreshPluginApplications() {
-        pluginApplicationsLoadGeneration += 1
-        let generation = pluginApplicationsLoadGeneration
-        isPluginApplicationsLoading = true
-        pluginApplicationsError = nil
-        let service = localConnectorService
-        Task { [weak self] in
-            do {
-                let applications = try await service.fetchPluginApplications()
-                guard let self, generation == pluginApplicationsLoadGeneration else { return }
-                pluginApplications = applications
-                reconcilePluginApplicationSelection()
-            } catch {
-                guard let self, generation == pluginApplicationsLoadGeneration else { return }
-                pluginApplicationsError = error.localizedDescription
-            }
-            guard let self, generation == pluginApplicationsLoadGeneration else { return }
-            isPluginApplicationsLoading = false
+        resources.refreshPlugins { [weak self] in
+            self?.reconcilePluginApplicationSelection()
         }
     }
 
     func pluginApplication(pluginID: String, componentKey: String) -> LocalConnectorPluginApplication? {
-        pluginApplications.first {
+        resources.pluginApplications.first {
             $0.pluginID == pluginID && $0.componentKey == componentKey
         }
     }
 
-    func launchPluginApplication(
-        _ application: LocalConnectorPluginApplication,
-        context: LocalConnectorPluginApplicationContext? = nil
-    ) async throws -> LocalConnectorPluginApplicationLaunch {
-        guard let owner = authenticatedUserID else { throw CancellationError() }
-        let accountGeneration = workspaceAccountGeneration
-        let resolved: LocalConnectorPluginApplicationContext?
-        if let projectID = context?.projectID {
-            resolved = try await localProjectsService.pluginContext(ownerUserID: owner, projectID: projectID)
-        } else {
-            resolved = context
-        }
-        guard owner == authenticatedUserID, accountGeneration == workspaceAccountGeneration else { throw CancellationError() }
-        let launch = try await localConnectorService.launchPluginApplication(
-            pluginID: application.pluginID, componentKey: application.componentKey, context: resolved,
-            expectedOwnerUserID: owner
+    func makePluginApplicationHostViewModel(
+        application: LocalConnectorPluginApplication
+    ) -> PluginApplicationHostViewModel? {
+        guard let ownerUserID = authenticatedUserID else { return nil }
+        return PluginApplicationHostViewModel(
+            application: application,
+            ownerUserID: ownerUserID,
+            accountGeneration: workspaceAccountGeneration,
+            useCase: PluginApplicationLaunchUseCase(
+                contextProvider: localProjectsService,
+                launcher: localConnectorService
+            )
         )
-        guard owner == authenticatedUserID, accountGeneration == workspaceAccountGeneration else { throw CancellationError() }
-        return launch
     }
 
     func reconcilePluginApplicationSelection() {
@@ -140,36 +104,13 @@ extension AppModel {
     }
 
     func recoverLocalConnector(forceReconnect: Bool) {
-        let now = Date()
-        let secondsSinceLastRecovery = lastLocalConnectorRecoveryDate.map {
-            now.timeIntervalSince($0)
-        }
-        let hasLiveTask = localConnectorRecoveryTask.map { !$0.isCancelled } ?? false
-        guard LocalConnectorRecoveryPolicy.shouldStart(
-            forceReconnect: forceReconnect,
-            hasLiveTask: hasLiveTask,
-            secondsSinceLastRecovery: secondsSinceLastRecovery
-        ) else { return }
-
-        localConnectorRecoveryTask?.cancel()
-        localConnectorRecoveryGeneration += 1
-        let generation = localConnectorRecoveryGeneration
-        lastLocalConnectorRecoveryDate = now
-        let service = localConnectorService
-        localConnectorRecoveryTask = Task { [weak self] in
-            await service.recoverGatewayConnection(forceReconnect: forceReconnect)
-            do {
-                try await Task.sleep(for: .milliseconds(500))
-            } catch {
-                guard self?.localConnectorRecoveryGeneration == generation else { return }
-                self?.localConnectorRecoveryTask = nil
-                return
-            }
-            guard !Task.isCancelled,
-                  self?.localConnectorRecoveryGeneration == generation else { return }
+        connectorLifecycle.recover(service: localConnectorService, forceReconnect: forceReconnect) { [weak self] in
             self?.localConnectorControl.refreshStatus()
-            self?.localConnectorRecoveryTask = nil
         }
+    }
+
+    func prepareLocalConnectorForSystemSleep() {
+        connectorLifecycle.prepareForSleep(service: localConnectorService)
     }
 
 }
@@ -186,5 +127,20 @@ enum LocalConnectorRecoveryPolicy {
         if hasLiveTask { return false }
         guard let secondsSinceLastRecovery else { return true }
         return secondsSinceLastRecovery >= minimumRecoveryInterval
+    }
+}
+
+extension WorkspaceSnapshot {
+    mutating func preserveUnavailableProjectMetadata(from existingProjects: [WorkspaceProject]) {
+        let existingByID = Dictionary(uniqueKeysWithValues: existingProjects.map { ($0.id, $0) })
+        projects = projects.map { project in
+            guard let existing = existingByID[project.id] else { return project }
+            var merged = project
+            merged.rootPath = project.rootPath ?? existing.rootPath
+            merged.displayRootPath = project.displayRootPath ?? existing.displayRootPath
+            merged.latestConversationID = project.latestConversationID ?? existing.latestConversationID
+            merged.projectContext = project.projectContext ?? existing.projectContext
+            return merged
+        }
     }
 }

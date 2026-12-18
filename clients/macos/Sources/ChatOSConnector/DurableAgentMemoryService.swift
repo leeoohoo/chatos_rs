@@ -3,7 +3,7 @@ import Foundation
 import SQLite3
 
 /// Adds a client-owned cache and durable upload queue in front of Memory Engine.
-/// A local Agent can keep working while the service is unreachable; immutable
+/// An Agent can keep working while the service is unreachable; immutable
 /// records are uploaded with their program-generated ids when connectivity returns.
 public struct OfflineCapableAgentServiceProvider: AgentServiceProviding {
     private let upstream: any AgentServiceProviding
@@ -92,7 +92,8 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
         }
     }
 
-    func compose() async throws -> AgentMemoryContext {
+    func compose(_ request: AgentMemoryComposeRequest) async throws -> AgentMemoryContext {
+        _ = request
         guard await store.shouldAttemptRemote() else {
             return try await store.compose(scope: scope)
         }
@@ -100,7 +101,7 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
             let service = try await remoteService()
             try await service.ensureThread()
             try await flush(using: service)
-            let context = try await service.compose()
+            let context = try await service.compose(request)
             try await store.save(context: context, scope: scope)
             await store.recordRemoteSuccess()
             return context
@@ -111,6 +112,27 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
             // Cached Memory plus records not represented in the last successful
             // compose is a complete local continuation boundary.
             return try await store.compose(scope: scope)
+        }
+    }
+
+    func compactSummary() async throws {
+        guard await store.shouldAttemptRemote() else {
+            throw AgentMemoryCompactionFailure(reason: AgentContextError.unavailable.localizedDescription)
+        }
+        do {
+            let service = try await remoteService()
+            try await service.ensureThread()
+            try await flush(using: service)
+            try await service.compactSummary()
+            await store.recordRemoteSuccess()
+        } catch {
+            try Self.rethrowIntegrityFailure(error)
+            remote = nil
+            await store.recordRemoteFailure()
+            // Required compaction cannot fall back to a stale projection: doing so would make the
+            // caller believe the budget was recovered while returning the same oversized context.
+            if let failure = error as? AgentMemoryCompactionFailure { throw failure }
+            throw AgentMemoryCompactionFailure(reason: error.localizedDescription)
         }
     }
 
@@ -127,14 +149,7 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
             guard !batch.isEmpty else { return }
             let wasAttempted = batch.contains(where: \.attempted)
             try await store.markAttempted(batch.map(\.entry.id), scope: scope)
-            do {
-                try await service.sync(batch.map(\.entry), reconciling: wasAttempted)
-            } catch AgentContextError.syncUncertain {
-                // A successful point lookup would have reconciled the batch.
-                // `syncUncertain` means it is definitely absent, so the same
-                // immutable ids can now be uploaded without rewriting records.
-                try await service.sync(batch.map(\.entry), reconciling: false)
-            }
+            try await service.sync(batch.map(\.entry), reconciling: wasAttempted)
             try await store.markUploaded(batch.map(\.entry.id), scope: scope)
         }
     }
@@ -158,16 +173,27 @@ actor SQLiteAgentMemoryCacheStore {
         let index: Int
         let message: AgentMessage
         let createdAt: Date
+        let conversationTurnID: String
+        let toolExchange: AgentMemoryToolExchange?
 
         init(_ entry: AgentMemoryEntry) {
             id = entry.id
             index = entry.index
             message = entry.message
             createdAt = entry.createdAt
+            conversationTurnID = entry.conversationTurnID
+            toolExchange = entry.toolExchange
         }
 
         var entry: AgentMemoryEntry {
-            .init(id: id, index: index, message: message, createdAt: createdAt)
+            .init(
+                id: id,
+                index: index,
+                message: message,
+                createdAt: createdAt,
+                conversationTurnID: conversationTurnID,
+                toolExchange: toolExchange
+            )
         }
 
         func isEquivalent(to entry: AgentMemoryEntry) -> Bool {
@@ -175,6 +201,8 @@ actor SQLiteAgentMemoryCacheStore {
                 && index == entry.index
                 && message == entry.message
                 && abs(createdAt.timeIntervalSince(entry.createdAt)) <= 0.001
+                && conversationTurnID == entry.conversationTurnID
+                && toolExchange == entry.toolExchange
         }
     }
 

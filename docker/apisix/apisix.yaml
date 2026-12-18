@@ -39,7 +39,7 @@ routes:
       request-id: *request_id
       uri-blocker: &block_internal_api
         block_rules:
-          - "^/api/(?:admin/(?:user-service|task-runner|plugin-management|memory-engine|config-center)/|(?:chatos|user|plugin|plugins|task|memory|local)/)(?:api/)?internal(?:/|\\?|$)"
+          - "^/api/(?:admin/(?:user-service|plugin-management|memory-engine|config-center)/|(?:user|plugin|plugins|memory|local)/)(?:api/)?internal(?:/|\\?|$)"
         rejected_code: 404
       client-control: &admin_api_body_limit
         max_body_size: 268435456
@@ -55,24 +55,6 @@ routes:
         read: 3600
       nodes:
         "user-service-backend:39190": 1
-
-  - id: admin-task-runner-api
-    priority: 800
-    hosts: *admin_hosts
-    uri: /api/admin/task-runner/*
-    plugins:
-      request-id: *request_id
-      uri-blocker: *block_internal_api
-      client-control: *admin_api_body_limit
-      proxy-rewrite:
-        regex_uri:
-          - "^/api/admin/task-runner/?(.*)"
-          - "/api/$1"
-    upstream:
-      type: roundrobin
-      timeout: *admin_api_timeout
-      nodes:
-        "task-runner-backend:39090": 1
 
   - id: admin-plugin-management-api
     priority: 800
@@ -207,17 +189,6 @@ routes:
         uri: https://admin.jgoool.com/plugins
         ret_code: 302
 
-  - id: legacy-task-admin-redirect
-    priority: 700
-    hosts:
-      - task.jgoool.com
-    uri: /*
-    plugins:
-      request-id: *request_id
-      redirect:
-        uri: https://admin.jgoool.com/task-runner
-        ret_code: 302
-
   - id: official-website-robots
     priority: 900
     hosts:
@@ -262,16 +233,38 @@ routes:
 
   # The native connector uses its historical public paths. Route the whole
   # dedicated hostname to the connector instead of exposing port 39230.
-  - id: local-connector-public-host
-    priority: 700
-    hosts:
+  - id: block-local-connector-public-metrics
+    priority: 950
+    hosts: &connector_hosts
       - connector.jgoool.com
       - local-connector.jgoool.com
+    uri: /metrics
+    plugins:
+      request-id: *request_id
+      fault-injection: *reject_not_found
+
+  - id: block-local-connector-aliased-metrics
+    priority: 950
+    uri: /api/connector/metrics
+    plugins:
+      request-id: *request_id
+      fault-injection: *reject_not_found
+
+  - id: local-connector-public-host
+    priority: 700
+    hosts: *connector_hosts
     uri: /*
     plugins:
       request-id: *request_id
       client-control:
         max_body_size: 134217728
+      limit-req: &api_ip_rate_limit
+        rate: 60
+        burst: 120
+        rejected_code: 429
+        rejected_msg: '{"error":"gateway rate limit exceeded"}'
+        key_type: var
+        key: remote_addr
     enable_websocket: true
     upstream:
       type: roundrobin
@@ -282,30 +275,9 @@ routes:
       nodes:
         "local-connector-service-backend:39230": 1
 
-  # Keep the Plugin UI resource origin isolated while making APISIX the only
-  # application listener used by the host Nginx reverse proxy.
-  - id: plugin-ui-resource-host
-    priority: 900
-    hosts:
-      - plugin-ui.jgoool.com
-    uri: /api/plugin-ui/workbench/*
-    methods:
-      - GET
-      - HEAD
-    plugins:
-      request-id: *request_id
-    upstream:
-      type: roundrobin
-      timeout:
-        connect: 5
-        send: 30
-        read: 30
-      nodes:
-        "chatos-backend:3997": 1
-
-  - id: chatos-api-alias
+  - id: user-service-api
     priority: 520
-    uri: /api/chatos/*
+    uri: /api/user/*
     plugins:
       request-id: *request_id
       uri-blocker: *block_internal_api
@@ -313,58 +285,11 @@ routes:
         allow_origins: "*"
         allow_methods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
         allow_headers: "Authorization,Content-Type,X-Request-Id,X-SSE-Ticket,X-Chatos-Client-Surface"
-        expose_headers: "X-Request-Id,Content-Disposition"
+        expose_headers: "X-Request-Id,Content-Disposition,X-Access-Token"
         max_age: 3600
         allow_credential: false
       client-control: &api_body_limit
         max_body_size: 134217728
-      limit-req: &api_ip_rate_limit
-        rate: 60
-        burst: 120
-        rejected_code: 429
-        rejected_msg: '{"error":"gateway rate limit exceeded"}'
-        key_type: var
-        key: remote_addr
-      proxy-rewrite:
-        regex_uri:
-          - "^/api/chatos/?(.*)"
-          - "/api/$1"
-    enable_websocket: true
-    upstream:
-      type: roundrobin
-      timeout:
-        connect: 5
-        send: 300
-        read: 3600
-      nodes:
-        "chatos-backend:3997": 1
-
-  - id: chatos-health
-    priority: 600
-    uri: /api/chatos/health
-    plugins:
-      request-id: *request_id
-      cors: *api_cors
-      limit-req: *api_ip_rate_limit
-      proxy-rewrite:
-        uri: /health
-    upstream:
-      type: roundrobin
-      timeout:
-        connect: 5
-        send: 10
-        read: 10
-      nodes:
-        "chatos-backend:3997": 1
-
-  - id: user-service-api
-    priority: 520
-    uri: /api/user/*
-    plugins:
-      request-id: *request_id
-      uri-blocker: *block_internal_api
-      cors: *api_cors
-      client-control: *api_body_limit
       limit-req: *api_ip_rate_limit
       proxy-rewrite:
         regex_uri:
@@ -421,25 +346,6 @@ routes:
       nodes:
         "plugin-management-backend:39260": 1
 
-  - id: mcp-protocol-api
-    priority: 560
-    uri: /api/mcp
-    plugins:
-      request-id: *request_id
-      cors: *api_cors
-      client-control: *api_body_limit
-      limit-req: *api_ip_rate_limit
-      proxy-rewrite:
-        uri: /mcp
-    upstream:
-      type: roundrobin
-      timeout:
-        connect: 5
-        send: 600
-        read: 3600
-      nodes:
-        "mcp-management-service-backend:39280": 1
-
   - id: local-connector-api
     priority: 520
     uri: /api/local/*
@@ -489,28 +395,6 @@ routes:
         read: 3600
       nodes:
         "local-connector-service-backend:39230": 1
-
-  - id: task-runner-api
-    priority: 520
-    uri: /api/task/*
-    plugins:
-      request-id: *request_id
-      uri-blocker: *block_internal_api
-      cors: *api_cors
-      client-control: *api_body_limit
-      limit-req: *api_ip_rate_limit
-      proxy-rewrite:
-        regex_uri:
-          - "^/api/task/?(.*)"
-          - "/api/$1"
-    upstream:
-      type: roundrobin
-      timeout:
-        connect: 5
-        send: 600
-        read: 3600
-      nodes:
-        "task-runner-backend:39090": 1
 
   - id: memory-engine-api
     priority: 520

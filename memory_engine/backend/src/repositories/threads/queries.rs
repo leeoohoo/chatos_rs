@@ -20,20 +20,47 @@ pub async fn get_thread_by_id(
     get_thread(db, Some(tenant_id), Some(source_id), thread_id).await
 }
 
+pub(crate) async fn get_thread_with_recall_epoch(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+) -> Result<Option<(EngineThread, i64, bool)>, String> {
+    let row = sqlx::query_as::<_, (Json<serde_json::Value>, i64, bool)>(
+        "SELECT t.data,COALESCE(e.revision,0),EXISTS (SELECT 1 FROM engine_memory_user_controls c \
+           WHERE c.tenant_id=$1 AND c.source_id=$2 AND (c.pinned OR c.corrected_value IS NOT NULL)) \
+         FROM engine_threads t \
+         LEFT JOIN engine_memory_recall_epochs e USING (tenant_id,source_id) \
+         WHERE (t.tenant_id,t.source_id,t.id)=($1,$2,$3) AND t.recall_eligible",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    row.map(|(data, epoch, preferred)| decode(data).map(|thread| (thread, epoch, preferred)))
+        .transpose()
+}
+
 pub async fn get_thread(
     db: &Db,
     tenant_id: Option<&str>,
     source_id: Option<&str>,
     thread_id: &str,
 ) -> Result<Option<EngineThread>, String> {
+    let tenant_id = normalize_optional_text(tenant_id)
+        .ok_or_else(|| "tenant_id is required to read a thread by id".to_string())?;
+    let source_id = normalize_optional_text(source_id)
+        .ok_or_else(|| "source_id is required to read a thread by id".to_string())?;
     let mut query = QueryBuilder::<Postgres>::new("SELECT data FROM engine_threads WHERE id=");
-    query.push_bind(thread_id);
-    if let Some(value) = normalize_optional_text(tenant_id) {
-        query.push(" AND tenant_id=").push_bind(value);
-    }
-    if let Some(value) = normalize_optional_text(source_id) {
-        query.push(" AND source_id=").push_bind(value);
-    }
+    query
+        .push_bind(thread_id)
+        .push(" AND tenant_id=")
+        .push_bind(tenant_id)
+        .push(" AND source_id=")
+        .push_bind(source_id)
+        .push(" AND recall_eligible");
     query
         .build_query_scalar::<Json<serde_json::Value>>()
         .fetch_optional(db)
@@ -41,25 +68,6 @@ pub async fn get_thread(
         .map_err(|error| error.to_string())?
         .map(decode)
         .transpose()
-}
-
-pub async fn list_threads_with_pending_records_by_token_threshold(
-    db: &Db,
-    tenant_id: Option<&str>,
-    source_id: Option<&str>,
-    token_threshold: i64,
-    limit: i64,
-) -> Result<Vec<EngineThread>, String> {
-    let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT data FROM engine_threads WHERE summary_status='pending' AND pending_summary_tokens>=",
-    );
-    query.push_bind(token_threshold.max(1));
-    append_optional_eq(&mut query, "tenant_id", tenant_id);
-    append_optional_eq(&mut query, "source_id", source_id);
-    query
-        .push(" ORDER BY updated_at ASC,created_at ASC LIMIT ")
-        .push_bind(limit.clamp(1, 500));
-    fetch_threads(db, query).await
 }
 
 pub async fn list_threads_by_label(
@@ -81,6 +89,7 @@ pub async fn list_threads_by_label(
         .push_bind(tenant_id)
         .push(" AND source_id=")
         .push_bind(source_id)
+        .push(" AND recall_eligible")
         .push(" AND data->'labels' ? ")
         .push_bind(label);
     append_optional_eq(&mut query, "status", status);
@@ -96,7 +105,8 @@ pub async fn list_threads(
     db: &Db,
     values: ListThreadsQuery<'_>,
 ) -> Result<Vec<EngineThread>, String> {
-    let mut query = QueryBuilder::<Postgres>::new("SELECT data FROM engine_threads WHERE TRUE");
+    let mut query =
+        QueryBuilder::<Postgres>::new("SELECT data FROM engine_threads WHERE recall_eligible");
     append_optional_eq(&mut query, "tenant_id", values.tenant_id);
     append_optional_eq(&mut query, "source_id", values.source_id);
     append_optional_eq(&mut query, "subject_id", values.subject_id);
@@ -125,22 +135,7 @@ pub async fn list_threads(
         ],
         false,
     );
-    append_json_aliases(
-        &mut query,
-        values.agent_id,
-        &[
-            "{metadata,legacy_session_mapping,agent_id}",
-            "{metadata,source_metadata,chat_runtime,contact_agent_id}",
-            "{metadata,source_metadata,chat_runtime,contactAgentId}",
-            "{metadata,source_metadata,contact,agent_id}",
-            "{metadata,source_metadata,contact,agentId}",
-            "{metadata,source_metadata,ui_contact,agent_id}",
-            "{metadata,source_metadata,ui_contact,agentId}",
-            "{metadata,source_metadata,ui_chat_selection,selected_agent_id}",
-            "{metadata,source_metadata,ui_chat_selection,selectedAgentId}",
-        ],
-        false,
-    );
+    append_agent_filter(&mut query, values.agent_id);
     append_json_aliases(
         &mut query,
         values.mapping_source,
@@ -181,19 +176,15 @@ pub async fn list_threads(
     fetch_threads(db, query).await
 }
 
-fn append_optional_eq<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    column: &str,
-    value: Option<&'a str>,
-) {
+fn append_optional_eq(query: &mut QueryBuilder<Postgres>, column: &str, value: Option<&str>) {
     if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
         query.push(" AND ").push(column).push("=").push_bind(value);
     }
 }
 
-fn append_json_aliases<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    value: Option<&'a str>,
+fn append_json_aliases(
+    query: &mut QueryBuilder<Postgres>,
+    value: Option<&str>,
     paths: &[&str],
     first_is_column: bool,
 ) {
@@ -215,9 +206,26 @@ fn append_json_aliases<'a>(
     query.push(")");
 }
 
+fn append_agent_filter(query: &mut QueryBuilder<Postgres>, value: Option<&str>) {
+    let Some(agent_id) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let agent_subject_id = if agent_id.starts_with("agent:") {
+        agent_id.to_string()
+    } else {
+        format!("agent:{agent_id}")
+    };
+    query
+        .push(" AND subject_id=")
+        .push_bind(agent_subject_id.clone())
+        .push(" AND data->'labels' ? ")
+        .push_bind(agent_subject_id)
+        .push(" AND data->'labels' ? 'memory-schema:v2'");
+}
+
 async fn fetch_threads(
     db: &Db,
-    mut query: QueryBuilder<'_, Postgres>,
+    mut query: QueryBuilder<Postgres>,
 ) -> Result<Vec<EngineThread>, String> {
     let rows = query
         .build_query_scalar::<Json<serde_json::Value>>()

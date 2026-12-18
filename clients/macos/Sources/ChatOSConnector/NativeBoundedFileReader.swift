@@ -1,0 +1,4 @@
+import ChatOSCore
+
+typealias NativeBoundedFileReader = BoundedFileReader
+typealias NativeBoundedFileReadError = BoundedFileReadError

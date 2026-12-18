@@ -5,6 +5,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chatos_service_runtime::{env_text, parse_bool_text, validate_production_secret};
+use serde::Deserialize;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeContextAssertionVerificationKey {
+    pub issuer: String,
+    pub secret: String,
+}
+
+pub use chatos_service_runtime::model_capability::PublishedModelCapability;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -20,37 +29,22 @@ pub struct AppConfig {
     pub worker_rollup_concurrency: usize,
     pub worker_subject_memory_concurrency: usize,
     pub worker_reconcile_concurrency: usize,
-    pub rabbitmq_url: String,
-    pub rabbitmq_exchange: String,
-    pub rabbitmq_reconnect_delay: Duration,
     pub cloud_agent_outbox_reconcile_interval: Duration,
     pub cloud_agent_outbox_batch_size: i64,
-    pub summary_queue: String,
-    pub summary_retry_queue: String,
-    pub summary_dead_letter_queue: String,
-    pub summary_max_delivery_attempts: u32,
     pub summary_retry_delay: Duration,
     pub summary_outbox_reconcile_interval: Duration,
     pub summary_outbox_batch_size: i64,
-    pub rollup_queue: String,
-    pub rollup_retry_queue: String,
-    pub rollup_dead_letter_queue: String,
-    pub rollup_max_delivery_attempts: u32,
-    pub rollup_retry_delay: Duration,
     pub rollup_outbox_reconcile_interval: Duration,
     pub rollup_outbox_batch_size: i64,
-    pub subject_memory_queue: String,
-    pub subject_memory_retry_queue: String,
-    pub subject_memory_dead_letter_queue: String,
-    pub subject_memory_max_delivery_attempts: u32,
-    pub subject_memory_retry_delay: Duration,
     pub subject_memory_outbox_reconcile_interval: Duration,
     pub subject_memory_outbox_batch_size: i64,
     pub subject_memory_lock_timeout_secs: i64,
     pub record_sync_lease_timeout_secs: i64,
     pub rollup_lock_timeout_secs: i64,
     pub internal_api_secrets: HashMap<String, String>,
-    pub require_signed_internal_requests: bool,
+    pub runtime_context_assertion_keys: HashMap<String, RuntimeContextAssertionVerificationKey>,
+    pub model_capabilities: HashMap<String, PublishedModelCapability>,
+    pub active_model_capability_revision: String,
     pub user_service_base_url: String,
     pub user_service_internal_base_url: String,
     pub user_service_internal_http: reqwest::Client,
@@ -76,21 +70,11 @@ impl AppConfig {
             required_usize("MEMORY_ENGINE_WORKER_SUBJECT_MEMORY_CONCURRENCY")?.max(1);
         let worker_reconcile_concurrency =
             required_usize("MEMORY_ENGINE_WORKER_RECONCILE_CONCURRENCY")?.max(1);
-        let rabbitmq_url = required_text("MEMORY_ENGINE_RABBITMQ_URL")?;
-        let rabbitmq_exchange = required_text("MEMORY_ENGINE_RABBITMQ_EXCHANGE")?;
-        let rabbitmq_reconnect_delay = Duration::from_millis(
-            required_u64("MEMORY_ENGINE_RABBITMQ_RECONNECT_DELAY_MS")?.max(100),
-        );
         let cloud_agent_outbox_reconcile_interval = Duration::from_millis(
             required_u64("MEMORY_ENGINE_CLOUD_AGENT_OUTBOX_RECONCILE_MS")?.max(1_000),
         );
         let cloud_agent_outbox_batch_size =
             required_i64("MEMORY_ENGINE_CLOUD_AGENT_OUTBOX_BATCH_SIZE")?.max(1);
-        let summary_queue = required_text("MEMORY_ENGINE_SUMMARY_QUEUE")?;
-        let summary_retry_queue = required_text("MEMORY_ENGINE_SUMMARY_RETRY_QUEUE")?;
-        let summary_dead_letter_queue = required_text("MEMORY_ENGINE_SUMMARY_DEAD_LETTER_QUEUE")?;
-        let summary_max_delivery_attempts =
-            required_u32("MEMORY_ENGINE_SUMMARY_MAX_DELIVERY_ATTEMPTS")?.max(1);
         let summary_retry_delay =
             Duration::from_millis(required_u64("MEMORY_ENGINE_SUMMARY_RETRY_DELAY_MS")?.max(100));
         let summary_outbox_reconcile_interval = Duration::from_millis(
@@ -98,27 +82,11 @@ impl AppConfig {
         );
         let summary_outbox_batch_size =
             required_i64("MEMORY_ENGINE_SUMMARY_OUTBOX_BATCH_SIZE")?.max(1);
-        let rollup_queue = required_text("MEMORY_ENGINE_ROLLUP_QUEUE")?;
-        let rollup_retry_queue = required_text("MEMORY_ENGINE_ROLLUP_RETRY_QUEUE")?;
-        let rollup_dead_letter_queue = required_text("MEMORY_ENGINE_ROLLUP_DEAD_LETTER_QUEUE")?;
-        let rollup_max_delivery_attempts =
-            required_u32("MEMORY_ENGINE_ROLLUP_MAX_DELIVERY_ATTEMPTS")?.max(1);
-        let rollup_retry_delay =
-            Duration::from_millis(required_u64("MEMORY_ENGINE_ROLLUP_RETRY_DELAY_MS")?.max(100));
         let rollup_outbox_reconcile_interval = Duration::from_millis(
             required_u64("MEMORY_ENGINE_ROLLUP_OUTBOX_RECONCILE_MS")?.max(1_000),
         );
         let rollup_outbox_batch_size =
             required_i64("MEMORY_ENGINE_ROLLUP_OUTBOX_BATCH_SIZE")?.max(1);
-        let subject_memory_queue = required_text("MEMORY_ENGINE_SUBJECT_MEMORY_QUEUE")?;
-        let subject_memory_retry_queue = required_text("MEMORY_ENGINE_SUBJECT_MEMORY_RETRY_QUEUE")?;
-        let subject_memory_dead_letter_queue =
-            required_text("MEMORY_ENGINE_SUBJECT_MEMORY_DEAD_LETTER_QUEUE")?;
-        let subject_memory_max_delivery_attempts =
-            required_u32("MEMORY_ENGINE_SUBJECT_MEMORY_MAX_DELIVERY_ATTEMPTS")?.max(1);
-        let subject_memory_retry_delay = Duration::from_millis(
-            required_u64("MEMORY_ENGINE_SUBJECT_MEMORY_RETRY_DELAY_MS")?.max(100),
-        );
         let subject_memory_outbox_reconcile_interval = Duration::from_millis(
             required_u64("MEMORY_ENGINE_SUBJECT_MEMORY_OUTBOX_RECONCILE_MS")?.max(1_000),
         );
@@ -160,38 +128,23 @@ impl AppConfig {
             worker_rollup_concurrency,
             worker_subject_memory_concurrency,
             worker_reconcile_concurrency,
-            rabbitmq_url,
-            rabbitmq_exchange,
-            rabbitmq_reconnect_delay,
             cloud_agent_outbox_reconcile_interval,
             cloud_agent_outbox_batch_size,
-            summary_queue,
-            summary_retry_queue,
-            summary_dead_letter_queue,
-            summary_max_delivery_attempts,
             summary_retry_delay,
             summary_outbox_reconcile_interval,
             summary_outbox_batch_size,
-            rollup_queue,
-            rollup_retry_queue,
-            rollup_dead_letter_queue,
-            rollup_max_delivery_attempts,
-            rollup_retry_delay,
             rollup_outbox_reconcile_interval,
             rollup_outbox_batch_size,
-            subject_memory_queue,
-            subject_memory_retry_queue,
-            subject_memory_dead_letter_queue,
-            subject_memory_max_delivery_attempts,
-            subject_memory_retry_delay,
             subject_memory_outbox_reconcile_interval,
             subject_memory_outbox_batch_size,
             subject_memory_lock_timeout_secs,
             record_sync_lease_timeout_secs,
             rollup_lock_timeout_secs,
             internal_api_secrets: caller_internal_api_secrets(),
-            require_signed_internal_requests: required_managed_bool(
-                "MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS",
+            runtime_context_assertion_keys: runtime_context_assertion_keys()?,
+            model_capabilities: published_model_capabilities()?,
+            active_model_capability_revision: required_text(
+                "CHATOS_ACTIVE_MODEL_CAPABILITY_REVISION",
             )?,
             user_service_base_url,
             user_service_internal_base_url,
@@ -199,15 +152,12 @@ impl AppConfig {
             user_service_request_timeout_ms,
         };
 
-        if !config.require_signed_internal_requests {
-            return Err("MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS must be true".to_string());
-        }
-        for caller in [
-            "chatos-backend",
-            "task-runner",
-            "user-service",
-            "configuration-center",
-        ] {
+        config
+            .model_capabilities
+            .get(&config.active_model_capability_revision)
+            .ok_or("active common model capability is not published in Configuration Center")?
+            .input_limit()?;
+        for caller in ["user-service", "configuration-center"] {
             if !config.internal_api_secrets.contains_key(caller) {
                 return Err(format!(
                     "dedicated Memory Engine internal secret is required for {caller}"
@@ -219,24 +169,133 @@ impl AppConfig {
                 format!("Memory Engine internal secret for {caller}").as_str(),
                 Some(secret.as_str()),
                 &[
-                    "change_me_chatos_memory_engine_secret",
-                    "change_me_task_runner_memory_engine_secret",
                     "change_me_user_service_memory_engine_secret",
                     "change_me_configuration_center_memory_engine_secret",
                 ],
+            )?;
+        }
+        if config.runtime_context_assertion_keys.is_empty() {
+            return Err(
+                "at least one Runtime Context Assertion verification key is required".to_string(),
+            );
+        }
+        for (key_id, key) in &config.runtime_context_assertion_keys {
+            validate_production_secret(
+                format!("Runtime Context Assertion key {key_id}").as_str(),
+                Some(key.secret.as_str()),
+                &["change_me_runtime_context_assertion_secret"],
             )?;
         }
         Ok(config)
     }
 }
 
+fn published_model_capabilities() -> Result<HashMap<String, PublishedModelCapability>, String> {
+    chatos_service_runtime::model_capability::catalog_from_env()
+}
+
+#[cfg(test)]
+pub(crate) fn test_model_capabilities() -> HashMap<String, PublishedModelCapability> {
+    HashMap::from([(
+        "test-model-capability-v1".to_string(),
+        PublishedModelCapability {
+            context_window_tokens: 117_031,
+            output_reserve_tokens: 17_031,
+            protocol_overhead_estimator_id: "responses-json-v1".to_string(),
+            tokenizer_id: Some("o200k_base".to_string()),
+        },
+    )])
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeContextAssertionKeyDocument {
+    issuer: String,
+    secret: String,
+}
+
+fn runtime_context_assertion_keys(
+) -> Result<HashMap<String, RuntimeContextAssertionVerificationKey>, String> {
+    let raw = required_text("MEMORY_ENGINE_RUNTIME_CONTEXT_ASSERTION_KEYS_JSON")?;
+    let documents: HashMap<String, RuntimeContextAssertionKeyDocument> =
+        serde_json::from_str(raw.as_str()).map_err(|error| {
+            format!("MEMORY_ENGINE_RUNTIME_CONTEXT_ASSERTION_KEYS_JSON is invalid: {error}")
+        })?;
+    documents
+        .into_iter()
+        .map(|(key_id, document)| {
+            let key_id = key_id.trim().to_string();
+            let issuer = document.issuer.trim().to_string();
+            if key_id.is_empty() || key_id.chars().any(char::is_control) {
+                return Err("Runtime Context Assertion key_id is invalid".to_string());
+            }
+            if issuer.is_empty() || issuer.chars().any(char::is_control) {
+                return Err(format!(
+                    "Runtime Context Assertion issuer is invalid for key {key_id}"
+                ));
+            }
+            Ok((
+                key_id,
+                RuntimeContextAssertionVerificationKey {
+                    issuer,
+                    secret: document.secret,
+                },
+            ))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn test_runtime_context_assertion_keys(
+) -> HashMap<String, RuntimeContextAssertionVerificationKey> {
+    HashMap::from([(
+        "test-runtime-context-key".to_string(),
+        RuntimeContextAssertionVerificationKey {
+            issuer: "test-runtime".to_string(),
+            secret: "test-runtime-context-assertion-secret-long-enough".to_string(),
+        },
+    )])
+}
+
+#[cfg(test)]
+pub(crate) fn test_app_config(database_url: impl Into<String>) -> AppConfig {
+    AppConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        database_url: database_url.into(),
+        ai_request_timeout_secs: 5,
+        api_enabled: true,
+        worker_enabled: false,
+        worker_interval_secs: 30,
+        worker_max_threads_per_tick: 1,
+        worker_summary_concurrency: 1,
+        worker_rollup_concurrency: 1,
+        worker_subject_memory_concurrency: 1,
+        worker_reconcile_concurrency: 1,
+        cloud_agent_outbox_reconcile_interval: Duration::from_secs(1),
+        cloud_agent_outbox_batch_size: 10,
+        summary_retry_delay: Duration::from_millis(100),
+        summary_outbox_reconcile_interval: Duration::from_secs(1),
+        summary_outbox_batch_size: 10,
+        rollup_outbox_reconcile_interval: Duration::from_secs(1),
+        rollup_outbox_batch_size: 10,
+        subject_memory_outbox_reconcile_interval: Duration::from_secs(1),
+        subject_memory_outbox_batch_size: 10,
+        subject_memory_lock_timeout_secs: 300,
+        record_sync_lease_timeout_secs: 300,
+        rollup_lock_timeout_secs: 300,
+        internal_api_secrets: HashMap::new(),
+        runtime_context_assertion_keys: test_runtime_context_assertion_keys(),
+        model_capabilities: test_model_capabilities(),
+        active_model_capability_revision: "test-model-capability-v1".into(),
+        user_service_base_url: "http://127.0.0.1:39190".to_string(),
+        user_service_internal_base_url: "https://127.0.0.1:39192".to_string(),
+        user_service_internal_http: reqwest::Client::new(),
+        user_service_request_timeout_ms: 300,
+    }
+}
+
 fn caller_internal_api_secrets() -> HashMap<String, String> {
     [
-        ("chatos-backend", "CHATOS_MEMORY_ENGINE_INTERNAL_API_SECRET"),
-        (
-            "task-runner",
-            "TASK_RUNNER_MEMORY_ENGINE_INTERNAL_API_SECRET",
-        ),
         (
             "user-service",
             "USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET",
@@ -284,11 +343,6 @@ fn required_u64(key: &str) -> Result<u64, String> {
     value
         .parse::<u64>()
         .map_err(|err| format!("{key} must be a valid integer: {err}"))
-}
-
-fn required_u32(key: &str) -> Result<u32, String> {
-    let value = required_u64(key)?;
-    u32::try_from(value).map_err(|_| format!("{key} is too large"))
 }
 
 fn required_i64(key: &str) -> Result<i64, String> {

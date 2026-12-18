@@ -31,6 +31,15 @@ export type BindClaimResult =
       client_session_id: string
     }
 
+export type DesktopLoginClaim = {
+  status: 'claimed'
+  claim_id: string
+  confirmation_secret: string
+  device_name: string
+  account_display_name: string
+  expires_at_unix: number
+}
+
 export type DeviceSummary = {
   id: string
   display_name: string
@@ -201,22 +210,6 @@ export type ClientSession = {
   last_seen_at: string
   expires_at_unix: number
   revoked_at?: string
-}
-
-export type WsTicketResponse = {
-  ticket: string
-  expires_in: number
-  expires_at: string
-}
-
-export type RealtimeEnvelope = {
-  topic?: string
-  event?: string
-  type?: string
-  conversation_id?: string
-  turn_id?: string
-  payload?: unknown
-  [key: string]: unknown
 }
 
 export type CompanionAgentSummary = {

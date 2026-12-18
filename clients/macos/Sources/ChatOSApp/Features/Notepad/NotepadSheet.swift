@@ -1,4 +1,5 @@
 import AppKit
+import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -9,14 +10,45 @@ struct NotepadSheet: View {
     @State private var prompt: NotepadPrompt?
     @State private var promptText = ""
     @State private var deleteTarget: NotepadDeleteTarget?
+    @State private var isExpanded = false
+    @FocusState private var isSearchFocused: Bool
+    private let eventHub: NativeLocalAgentEventHub?
+    private let ownerUserID: String?
     let onClose: () -> Void
 
-    init(service: any NotepadServicing, onClose: @escaping () -> Void) {
+    init(
+        service: any NotepadServicing,
+        eventHub: NativeLocalAgentEventHub?,
+        ownerUserID: String?,
+        onClose: @escaping () -> Void
+    ) {
         _viewModel = StateObject(wrappedValue: NotepadViewModel(service: service))
+        self.eventHub = eventHub
+        self.ownerUserID = ownerUserID
         self.onClose = onClose
     }
 
     var body: some View {
+        GeometryReader { geometry in
+            let margin: CGFloat = isExpanded ? 0 : 24
+            let width = isExpanded ? geometry.size.width : min(1_300, geometry.size.width - 2 * margin)
+            let height = isExpanded ? geometry.size.height : min(840, geometry.size.height - 2 * margin)
+
+            ZStack {
+                Color.black.opacity(0.24)
+                    .accessibilityHidden(true)
+                content
+                    .frame(width: max(0, width), height: max(0, height))
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .clipShape(.rect(cornerRadius: isExpanded ? 0 : 12))
+                    .shadow(radius: isExpanded ? 0 : 20)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
+            }
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -27,16 +59,42 @@ struct NotepadSheet: View {
                     .frame(minWidth: 720)
             }
         }
-        .frame(minWidth: 1_120, idealWidth: 1_300, minHeight: 720, idealHeight: 840)
-        .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, model.interfaceLocale)
         .task {
+            isSearchFocused = true
             viewModel.interfaceLanguage = model.interfaceLanguage
             await viewModel.load()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(8))
-                guard !Task.isCancelled else { break }
+                do {
+                    try await Task.sleep(
+                        for: NotepadExternalSyncPolicy.consistencyCheckInterval
+                    )
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 await viewModel.syncExternalChanges()
+            }
+        }
+        .task {
+            let updates = await viewModel.changeUpdates()
+            for await _ in updates {
+                guard !Task.isCancelled else { return }
+                viewModel.scheduleExternalSync()
+            }
+        }
+        .task {
+            guard let eventHub, let ownerUserID else { return }
+            await eventHub.configure(ownerUserID: ownerUserID)
+            let updates = await eventHub.updates()
+            for await update in updates {
+                guard !Task.isCancelled else { return }
+                guard update.ownerUserID == ownerUserID else { continue }
+                guard case let .events(events) = update.kind,
+                      NotepadExternalSyncPolicy.shouldRefresh(
+                        forEventTypes: events.map(\.eventType)
+                      ) else { continue }
+                viewModel.scheduleExternalSync()
             }
         }
         .onChange(of: model.interfaceLanguage) { _, language in
@@ -62,9 +120,6 @@ struct NotepadSheet: View {
         } message: {
             Text(deleteTarget?.message(language: model.interfaceLanguage) ?? "")
         }
-        .interactiveDismissDisabled(
-            viewModel.isDirty || viewModel.isSaving || viewModel.isUploadingImage
-        )
     }
 
     private var header: some View {
@@ -76,12 +131,22 @@ struct NotepadSheet: View {
                 ProgressView().controlSize(.small)
             }
             Spacer()
+            Button(
+                isExpanded ? "退出全屏" : "全屏",
+                systemImage: isExpanded
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right"
+            ) {
+                isExpanded.toggle()
+            }
+            .keyboardShortcut("f", modifiers: [.control, .command])
             Button("刷新", systemImage: "arrow.clockwise") {
                 Task { await viewModel.refresh() }
             }
             .disabled(viewModel.isLoading)
             Button("关闭") { close() }
                 .keyboardShortcut(.cancelAction)
+                .disabled(viewModel.isSaving || viewModel.isUploadingImage)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -93,6 +158,7 @@ struct NotepadSheet: View {
             VStack(spacing: 10) {
                 TextField("搜索标题或文件夹", text: $viewModel.searchQuery)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isSearchFocused)
 
                 HStack {
                     Text(model.localized(
@@ -397,6 +463,7 @@ struct NotepadSheet: View {
     }
 
     private func close() {
+        guard !viewModel.isSaving, !viewModel.isUploadingImage else { return }
         Task {
             if viewModel.isDirty, !(await viewModel.save()) { return }
             onClose()

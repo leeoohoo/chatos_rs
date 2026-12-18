@@ -83,12 +83,17 @@ fn preserves_published_manifest_hashes() {
     let fixtures = [
         (
             include_str!("../../../../plugins/computer-use/chatos.plugin.json"),
-            "be78eb386ac6a2f3906f08339c2afffdf8a7a04ad053cf17bb09190aa8ab85db",
+            "cfec40e2a57005a2cb6f6edb25aba7e6335deaa68d5251304757e4557c17f9fa",
+            false,
+        ),
+        (
+            include_str!("../../../../plugins/computer-use/windows/chatos.plugin.json"),
+            "3c8f460cc530080dbe7c700b2507a3f73cd8b22543ef958ef11c6e63a93ebf59",
             false,
         ),
         (
             include_str!("../../../../plugins/document/chatos.plugin.json"),
-            "ac2daee3d8a127eb2fd0a4fe0e5b24bdd508edb6e9d29166b0d7b23e6267cc43",
+            "1bd2ea703843d41c57197dd0cfb24badb11e5d25cf3154ff04990489ee1eba0a",
             true,
         ),
     ];
@@ -113,6 +118,40 @@ fn infers_stdio_transport_from_bin() {
     ));
     let normalized = serde_json::to_value(&manifest.mcp_servers[0]).expect("normalized MCP");
     assert!(normalized.get("requires_exclusive_execution").is_none());
+    assert!(normalized.get("allows_parallel_task_execution").is_none());
+}
+
+#[test]
+fn parses_browser_parallel_task_execution_capability() {
+    let manifest = parse_plugin_manifest(include_str!(
+        "../../../../plugins/browser/npm/chatos.plugin.json"
+    ))
+    .expect("browser manifest");
+    let server = manifest.mcp_servers.first().expect("browser MCP server");
+
+    assert!(!server.requires_exclusive_execution());
+    assert!(server.allows_parallel_task_execution());
+    let descriptors = plugin_component_descriptors(&manifest);
+    let descriptor = descriptors
+        .iter()
+        .find(|component| component.component_key == "browser-cdp-mcp")
+        .expect("browser component descriptor");
+    assert_eq!(
+        descriptor.metadata.get("allows_parallel_task_execution"),
+        Some(&json!(true))
+    );
+}
+
+#[test]
+fn rejects_conflicting_exclusive_and_parallel_task_capabilities() {
+    let raw = manifest_with_mcp(json!({
+        "type": "stdio",
+        "bin": "unsafe-mcp",
+        "requiresExclusiveExecution": true,
+        "allowsParallelTaskExecution": true
+    }));
+
+    assert!(parse_plugin_manifest(&raw).is_err());
 }
 
 #[test]
@@ -154,6 +193,81 @@ fn rejects_old_schema_versions() {
     .unwrap();
     raw["schemaVersion"] = json!(2);
     assert!(parse_plugin_manifest(raw.to_string().as_str()).is_err());
+}
+
+#[test]
+fn accepts_and_normalizes_declarative_task_policy() {
+    let manifest = parse_plugin_manifest(
+        r#"{
+          "schemaVersion":3,
+          "name":"workflow-fixture",
+          "version":"1.0.0",
+          "description":"Workflow fixture",
+          "author":{"name":"Fixture"},
+          "skills":"./skills",
+          "workflow":{"taskPolicy":{
+            "policyId":" plan-first ",
+            "requireMainChatTaskRoute":true,
+            "requireConfirmedPlanBeforeExecution":true,
+            "planningTask":{
+              "requiresExecution":true,
+              "requiredBuiltinKinds":["RequirementSurveyWrite","AskUser","AskUser"]
+            }
+          }},
+          "interface":{"displayName":"Workflow","shortDescription":"Workflow","longDescription":"Workflow fixture","developerName":"Fixture","category":"Developer Tools"}
+        }"#,
+    )
+    .expect("task policy manifest");
+    let policy = manifest
+        .workflow
+        .and_then(|workflow| workflow.task_policy)
+        .expect("task policy");
+    assert_eq!(policy.policy_id, "plan-first");
+    assert!(policy.require_main_chat_task_route);
+    assert_eq!(
+        policy.planning_task.required_builtin_kinds,
+        ["AskUser", "RequirementSurveyWrite"]
+    );
+    assert!(policy.require_confirmed_plan_before_execution);
+    assert!(policy.planning_task.requires_execution);
+}
+
+#[test]
+fn normalized_manifest_transport_ignores_future_contributions() {
+    let manifest = parse_plugin_manifest(
+        r#"{
+          "schemaVersion":3,
+          "name":"forward-compatible-fixture",
+          "version":"1.0.0",
+          "description":"Forward-compatible normalized manifest fixture",
+          "author":{"name":"Fixture"},
+          "skills":"./skills",
+          "interface":{"displayName":"Fixture","shortDescription":"Fixture","longDescription":"Fixture","developerName":"Fixture","category":"Developer Tools"}
+        }"#,
+    )
+    .expect("strict raw manifest");
+    let mut transport = serde_json::to_value(&manifest).expect("normalized manifest");
+    transport["futureContribution"] = json!({"enabled": true});
+
+    let decoded: PluginManifest =
+        serde_json::from_value(transport).expect("forward-compatible normalized transport");
+    assert_eq!(decoded, manifest);
+}
+
+#[test]
+fn raw_manifest_parser_remains_strict_for_unknown_contributions() {
+    let raw = r#"{
+      "schemaVersion":3,
+      "name":"strict-fixture",
+      "version":"1.0.0",
+      "description":"Strict manifest fixture",
+      "author":{"name":"Fixture"},
+      "skills":"./skills",
+      "futureContribution":{"enabled":true},
+      "interface":{"displayName":"Fixture","shortDescription":"Fixture","longDescription":"Fixture","developerName":"Fixture","category":"Developer Tools"}
+    }"#;
+
+    assert!(parse_plugin_manifest(raw).is_err());
 }
 
 #[test]

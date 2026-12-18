@@ -2,7 +2,7 @@
 
 这是 macOS Swift 版本的独立 Windows 原生后端，使用 C#、.NET 8、WPF 和 Win32。它只把真实屏幕像素作为 UI 事实来源，不读取 DOM、不读取 UI Automation / Accessibility tree，也不调用目标软件内部接口。
 
-当前目录只包含 Windows 核心与 MCP 工具层，不包含安装器、自动更新或第三方平台打包代码，方便与单独进行的平台适配工作合并。
+Windows 核心由根目录的 ChatOS 打包脚本发布为 x64 与 arm64 两个 self-contained single-file worker，并独立打包为 `open-computer-use-windows` Plugin。它与 macOS Plugin 共享源码版本和 Skills，但构建、发布和安装互不依赖；目标机器不需要预装 .NET。
 
 ## 实现范围
 
@@ -43,7 +43,26 @@ ARM64 Windows 使用：
 dotnet build .\VisualComputerUse.Windows\VisualComputerUse.Windows.csproj -c Release -r win-arm64
 ```
 
-本项目的安装器和面向具体宿主平台的发布方式由外部打包层决定；MCP 入口是生成的 `visual-computer-use-mcp.exe`。
+从 Plugin 根目录构建两个可发布 worker：
+
+```powershell
+npm run build:windows
+```
+
+产物会经过 PE 架构校验并复制为：
+
+```text
+bin/windows-x64/open-computer-use.exe
+bin/windows-arm64/open-computer-use.exe
+```
+
+Windows Marketplace `.tgz` 在 Windows 上独立构建：
+
+```powershell
+npm run pack:windows
+```
+
+产物是 `dist/chatos-artifacts/open-computer-use-windows-0.9.0.tgz`，CI 入口是 `.github/workflows/computer-use-windows-package.yml`。MCP 的源码构建入口仍是 `visual-computer-use-mcp.exe`。
 
 ## MCP 工具
 
@@ -73,3 +92,8 @@ Windows 的 `activate_application` 使用 `application` 参数，可传进程名
 6. `click`、`scroll` 确认真实事件命中虚拟热点，并恢复原物理鼠标位置。
 7. 在记事本测试中英文、Emoji、换行输入和常用快捷键。
 8. 在 100%、150%、200% 缩放及横向/纵向混合显示器布局下复测截图与 Overlay 对齐。
+
+仓库中的 `npm run smoke:windows` 会自动执行前两步并调用一个只读工具：先运行
+`--doctor`，再通过真实 stdio MCP 进程完成 `initialize`、`tools/list` 和
+`tools/call(check_permissions)`，严格校验服务身份、11 个工具的顺序和名称及权限快照字段；
+它不会把仅能启动进程误判为协议可用。

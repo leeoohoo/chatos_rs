@@ -15,7 +15,7 @@ public enum AgentGroupChatError: Error, Equatable, LocalizedError {
         case .conflict: "Agent 群聊状态已经变化，请刷新后重试。"
         case .notMember: "Agent 不是当前群聊成员。"
         case .permissionDenied: "当前身份不能执行这个群聊操作。"
-        case let .storage(message): "本地 Agent 群聊存储不可用：\(message)"
+        case let .storage(message): "Agent 群聊存储不可用：\(message)"
         }
     }
 }
@@ -49,6 +49,15 @@ public enum AgentGroupChatValidation {
     public static func optionalText(_ value: String, field: String, maximumLength: Int) throws {
         guard value.count <= maximumLength,
               value == value.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.contains("\0") else {
+            throw AgentGroupChatError.invalidField(field)
+        }
+    }
+
+    /// Markdown is file-like content: a trailing newline is valid and should be preserved.
+    public static func markdown(_ value: String, field: String, maximumLength: Int) throws {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.count <= maximumLength,
               !value.contains("\0") else {
             throw AgentGroupChatError.invalidField(field)
         }

@@ -1,0 +1,297 @@
+<div class="viz-dotted-background">
+  <section id="chatos-model-settings-preview" aria-labelledby="chatos-models-title">
+    <header class="preview-header">
+      <h2 id="chatos-models-title">AI 模型</h2>
+      <details class="provider-menu">
+        <summary>管理供应商</summary>
+        <div class="provider-panel"><strong>my_api</strong><small>模型目录与 API 凭据</small></div>
+      </details>
+    </header>
+
+    <section class="preview-section" aria-labelledby="chatos-task-title">
+      <div class="section-heading">
+        <div><h3 id="chatos-task-title">任务可用模型 <span data-count></span></h3>
+        <p>这些模型可用于创建新任务。</p></div>
+        <button type="button" data-action="open-picker">＋ 添加模型</button>
+      </div>
+      <div class="preview-group" data-list></div>
+      <p data-empty hidden>还没有可用于新任务的模型。</p>
+      <section class="picker-panel" aria-labelledby="chatos-picker-title" hidden>
+        <h3 id="chatos-picker-title">添加任务模型</h3>
+        <fieldset data-candidates><legend class="visually-hidden">选择要添加的模型</legend></fieldset>
+        <div class="inline-actions">
+          <button type="button" data-action="close-picker">取消</button>
+          <button type="button" class="primary" data-action="add" disabled>添加所选模型</button>
+        </div>
+      </section>
+    </section>
+
+    <section class="preview-section" aria-labelledby="chatos-defaults-title">
+      <h3 id="chatos-defaults-title">功能默认模型</h3>
+      <div class="preview-group">
+        <div class="setting-row">
+          <label for="chatos-memory-model">记忆摘要 <small>整理长期会话记忆</small></label>
+          <select id="chatos-memory-model" data-setting="memory">
+            <option value="gpt">gpt-6.1-sol</option><option value="flash">deepseek-flash</option><option value="">未配置</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="chatos-approval-model">本机自动审批 <small>仅保存到这台 Mac</small></label>
+          <select id="chatos-approval-model" data-setting="approval">
+            <option value="gpt">gpt-6.1-sol</option><option value="flash">deepseek-flash</option><option value="">未配置</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <details class="preview-advanced preview-group">
+      <summary>高级设置</summary>
+      <div class="setting-row"><label for="chatos-retries">请求失败时最多重试</label><span><input id="chatos-retries" data-setting="retries" aria-label="最大重试次数" type="number" min="0" max="10" value="5"> 次</span></div>
+      <div class="setting-row">
+        <label for="chatos-memory-thinking">记忆摘要推理强度</label>
+        <select id="chatos-memory-thinking" data-setting="memoryThinking"><option value="default">模型默认</option><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>
+      </div>
+      <div class="setting-row">
+        <label for="chatos-approval-thinking">本机审批推理强度</label>
+        <select id="chatos-approval-thinking" data-setting="approvalThinking"><option value="default">模型默认</option><option value="low" selected>低</option><option value="medium">中</option><option value="high">高</option></select>
+      </div>
+    </details>
+
+    <footer class="preview-footer">
+      <span data-status aria-live="polite"></span>
+      <button type="button" class="primary" data-action="save" disabled>保存更改</button>
+    </footer>
+    <template data-model-row>
+      <details class="model-row">
+        <summary><span><strong data-name></strong><small data-provider></small></span><span class="row-link">详情</span></summary>
+        <div class="model-editor">
+          <label>选模提示 <small>供创建任务时参考，可留空</small><input type="text" placeholder="例如：代码修改和复杂分析"></label>
+          <button type="button" data-action="remove">从任务列表移除</button>
+        </div>
+      </details>
+    </template>
+  </section>
+</div>
+<style>
+#chatos-model-settings-preview {
+  color-scheme: light dark;
+  --page: light-dark(#f5f5f7, #1f2023);
+  --panel: light-dark(#ffffff, #292a2e);
+  --input-surface: light-dark(#ffffff, #35363b);
+  --line: light-dark(#dddde3, #44464d);
+  --text: light-dark(#18181b, #f2f2f7);
+  --secondary-text: light-dark(#5e6069, #b5b7c1);
+  --link: light-dark(#005bc2, #95c5ff);
+  --button-fill: light-dark(#0065db, #3b89f2);
+  --button-text: light-dark(#ffffff, #15191f);
+  position: relative;
+  max-width: 690px;
+  margin: 12px auto;
+  padding: clamp(14px, 3.5vw, 24px);
+  background: var(--page);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  box-sizing: border-box;
+}
+#chatos-model-settings-preview [hidden] { display: none !important; }
+#chatos-model-settings-preview h2 { font-size: 20px; }
+#chatos-model-settings-preview h3 { font-size: 14px; }
+#chatos-model-settings-preview h2,
+#chatos-model-settings-preview h3,
+#chatos-model-settings-preview p { margin: 0; }
+#chatos-model-settings-preview small,
+#chatos-model-settings-preview p,
+#chatos-model-settings-preview [data-count],
+#chatos-model-settings-preview [data-status] { color: var(--secondary-text); }
+#chatos-model-settings-preview small { display: block; font-size: 12px; }
+#chatos-model-settings-preview [data-count] { margin-inline-start: 4px; font-weight: 400; }
+#chatos-model-settings-preview .preview-header,
+#chatos-model-settings-preview .section-heading,
+#chatos-model-settings-preview .preview-footer,
+#chatos-model-settings-preview .setting-row,
+#chatos-model-settings-preview .model-row > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px 14px;
+}
+#chatos-model-settings-preview .preview-section { display: grid; gap: 8px; margin-top: 19px; }
+#chatos-model-settings-preview .preview-group,
+#chatos-model-settings-preview .picker-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#chatos-model-settings-preview .preview-group:empty { display: none; }
+#chatos-model-settings-preview .setting-row,
+#chatos-model-settings-preview .model-row > summary,
+#chatos-model-settings-preview .preview-advanced > summary { padding: 9px 12px; }
+#chatos-model-settings-preview .setting-row + .setting-row,
+#chatos-model-settings-preview .model-row + .model-row { border-top: 1px solid var(--line); }
+#chatos-model-settings-preview .model-row > summary { list-style: none; }
+#chatos-model-settings-preview .model-row > summary::-webkit-details-marker,
+#chatos-model-settings-preview .provider-menu > summary::-webkit-details-marker { display: none; }
+#chatos-model-settings-preview .model-row .row-link { color: var(--link); font-size: 12px; }
+#chatos-model-settings-preview .preview-advanced { margin-top: 15px; }
+#chatos-model-settings-preview .preview-advanced .setting-row:first-of-type { border-top: 1px solid var(--line); }
+#chatos-model-settings-preview .provider-menu { position: relative; }
+#chatos-model-settings-preview .provider-menu > summary { list-style: none; }
+#chatos-model-settings-preview .provider-panel {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  min-width: 150px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#chatos-model-settings-preview button,
+#chatos-model-settings-preview .provider-menu > summary,
+#chatos-model-settings-preview select,
+#chatos-model-settings-preview input:not([type=checkbox]) {
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--input-surface);
+  color: var(--text);
+  font: inherit;
+  padding: 4px 9px;
+  max-width: 100%;
+}
+#chatos-model-settings-preview button.primary { background: var(--button-fill); color: var(--button-text); border-color: transparent; }
+#chatos-model-settings-preview button:disabled { opacity: .52; }
+#chatos-model-settings-preview input[type=number] { width: 62px; }
+#chatos-model-settings-preview .model-editor { padding: 0 12px 12px; display: grid; gap: 9px; justify-items: start; }
+#chatos-model-settings-preview .model-editor label,
+#chatos-model-settings-preview .model-editor input { width: 100%; }
+#chatos-model-settings-preview .model-editor input { display: block; margin-top: 5px; }
+#chatos-model-settings-preview .picker-panel { padding: 12px; }
+#chatos-model-settings-preview fieldset { border: 0; margin: 8px 0; padding: 0; min-width: 0; }
+#chatos-model-settings-preview .candidate { display: flex; gap: 7px; align-items: center; min-height: 32px; }
+#chatos-model-settings-preview .inline-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+#chatos-model-settings-preview .preview-footer { margin-top: 15px; }
+#chatos-model-settings-preview .preview-footer button { margin-inline-start: auto; }
+#chatos-model-settings-preview .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (pointer: coarse) {
+  #chatos-model-settings-preview button,
+  #chatos-model-settings-preview select,
+  #chatos-model-settings-preview summary,
+  #chatos-model-settings-preview .candidate { min-height: 44px; }
+  #chatos-model-settings-preview select,
+  #chatos-model-settings-preview input:not([type=checkbox]) { font-size: 16px; }
+}
+</style>
+<script>
+{
+  const root = document.getElementById("chatos-model-settings-preview");
+  const models = [
+    { id: "gpt", name: "gpt-6.1-sol", provider: "my_api" },
+    { id: "flash", name: "deepseek-flash", provider: "my_api" },
+    { id: "pro", name: "deepseek-v4-pro", provider: "my_api" },
+    { id: "luna", name: "gpt-6-luna", provider: "my_api" }
+  ];
+  const selected = new Set(["gpt", "flash"]);
+  const notes = { gpt: "代码修改和复杂分析" };
+  const list = root.querySelector("[data-list]");
+  const empty = root.querySelector("[data-empty]");
+  const count = root.querySelector("[data-count]");
+  const template = root.querySelector("[data-model-row]");
+  const status = root.querySelector("[data-status]");
+  const picker = root.querySelector(".picker-panel");
+  const candidates = root.querySelector("[data-candidates]");
+  const settings = Array.from(root.querySelectorAll("[data-setting]"));
+  const save = root.querySelector('[data-action="save"]');
+  const openPicker = root.querySelector('[data-action="open-picker"]');
+  const closePicker = root.querySelector('[data-action="close-picker"]');
+  const add = root.querySelector('[data-action="add"]');
+  const snapshot = () => JSON.stringify([
+    models.filter(model => selected.has(model.id)).map(model => [model.id, notes[model.id] || ""]),
+    settings.map(control => control.value)
+  ]);
+  let saved = snapshot();
+
+  function markChanges() {
+    const changed = saved !== snapshot();
+    save.disabled = !changed || settings.some(control => !control.checkValidity());
+    status.textContent = changed ? "有未保存的更改" : "";
+  }
+
+  function renderList() {
+    list.replaceChildren();
+    count.textContent = selected.size + " 个";
+    empty.hidden = selected.size !== 0;
+    for (const model of models.filter(item => selected.has(item.id))) {
+      const row = template.content.cloneNode(true);
+      row.querySelector("[data-name]").textContent = model.name;
+      row.querySelector("[data-provider]").textContent = model.provider;
+      const note = row.querySelector("input");
+      note.value = notes[model.id] || "";
+      note.addEventListener("input", () => {
+        notes[model.id] = note.value;
+        markChanges();
+      });
+      row.querySelector('[data-action="remove"]').addEventListener("click", () => {
+        selected.delete(model.id);
+        renderList();
+        if (!picker.hidden) renderPicker();
+        markChanges();
+        openPicker.focus();
+      });
+      list.append(row);
+    }
+  }
+
+  function renderPicker() {
+    candidates.querySelectorAll(".candidate, p").forEach(element => element.remove());
+    const available = models.filter(model => !selected.has(model.id));
+    for (const model of available) {
+      const label = document.createElement("label");
+      label.className = "candidate";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = model.id;
+      label.append(checkbox, model.name + " · " + model.provider);
+      candidates.append(label);
+    }
+    if (!available.length) {
+      const message = document.createElement("p");
+      message.textContent = "当前可选模型均已添加。";
+      candidates.append(message);
+    }
+    add.disabled = true;
+  }
+
+  openPicker.addEventListener("click", () => {
+    renderPicker();
+    picker.hidden = false;
+    (candidates.querySelector("input") || closePicker).focus();
+  });
+  closePicker.addEventListener("click", () => {
+    picker.hidden = true;
+    openPicker.focus();
+  });
+  candidates.addEventListener("change", () => {
+    add.disabled = !candidates.querySelector("input:checked");
+  });
+  add.addEventListener("click", () => {
+    candidates.querySelectorAll("input:checked").forEach(checkbox => selected.add(checkbox.value));
+    picker.hidden = true;
+    renderList();
+    markChanges();
+    openPicker.focus();
+  });
+  settings.forEach(control => control.addEventListener("input", markChanges));
+  save.addEventListener("click", () => {
+    saved = snapshot();
+    save.disabled = true;
+    status.textContent = "已保存";
+  });
+
+  renderList();
+}
+</script>

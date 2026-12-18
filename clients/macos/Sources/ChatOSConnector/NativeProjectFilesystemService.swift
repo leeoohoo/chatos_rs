@@ -1,20 +1,36 @@
 import AppKit
+import ChatOSCodeReadWorkerClient
 import ChatOSCore
 import Foundation
 
 public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendable {
-    private let connector: NativeLocalConnectorService
+    private static let maximumImagePreviewBytes: Int64 = 25 * 1_024 * 1_024
+    private static let sourceBackedImageExtensions: Set<String> = [
+        "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg",
+        "png", "tif", "tiff", "webp",
+    ]
 
-    public init(connector: NativeLocalConnectorService) {
+    private let connector: NativeLocalConnectorService
+    private let codeReadWorker: any CodeReadWorkerExecuting
+
+    public init(
+        connector: NativeLocalConnectorService,
+        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
+    ) {
         self.connector = connector
+        self.codeReadWorker = codeReadWorker
     }
 
     public func listEntries(path: String, forceRefresh: Bool) async throws -> ProjectDirectoryListing {
         let resolved = try await connector.resolveProjectPath(path)
-        let value = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .list(path: resolved.relativePath, includeFiles: true)
-        }.value
+        let value = try await executeWorker(
+            operation: "project_list_v1",
+            arguments: [
+                "path": .string(resolved.relativePath),
+                "max_entries": .number(5_000),
+            ],
+            resolved: resolved
+        )
         let object = try value.objectValue()
         let entries = try object.array("entries").map { item -> ProjectFileEntry in
             let entry = try item.objectValue()
@@ -36,16 +52,22 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
             parentPath: parentRelative.map(resolved.logicalPath),
             isWritable: true,
             entries: entries,
-            isTruncated: false
+            isTruncated: try object.bool("truncated")
         )
     }
 
     public func searchEntries(path: String, query: String, limit: Int) async throws -> [ProjectFileEntry] {
         let resolved = try await connector.resolveProjectPath(path)
-        let value = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .searchEntries(path: resolved.relativePath, query: query, limit: limit)
-        }.value
+        let value = try await executeWorker(
+            operation: "project_search_entries_v1",
+            arguments: [
+                "path": .string(resolved.relativePath),
+                "query": .string(query),
+                "max_results": .number(Double(limit)),
+                "timeout_ms": .number(3_000),
+            ],
+            resolved: resolved
+        )
         return try value.objectValue().array("matches").map { item in
             let entry = try item.objectValue()
             let relative = try entry.string("path")
@@ -63,11 +85,20 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
 
     public func searchContent(path: String, query: String, limit: Int) async throws -> [ProjectFileContentMatch] {
         let resolved = try await connector.resolveProjectPath(path)
-        let value = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .searchContent(path: resolved.relativePath, query: query, limit: limit)
-        }.value
-        return try value.objectValue().array("matches").map { item in
+        let value = try await executeWorker(
+            operation: "search_text",
+            arguments: [
+                "path": .string(resolved.relativePath),
+                "pattern": .string(query),
+                "max_results": .number(Double(limit)),
+                "case_insensitive": .bool(true),
+                "timeout_ms": .number(3_000),
+                "partial_on_timeout": .bool(true),
+                "max_line_characters": .number(2_000),
+            ],
+            resolved: resolved
+        )
+        return try value.objectValue().array("results").map { item in
             let match = try item.objectValue()
             let relative = try match.string("path")
             return ProjectFileContentMatch(
@@ -82,54 +113,139 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
 
     public func readFile(path: String) async throws -> ProjectFileContent {
         let resolved = try await connector.resolveProjectPath(path)
-        let value = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace).read(path: resolved.relativePath)
-        }.value
-        let object = try value.objectValue()
-        return .init(
-            path: path,
-            displayPath: resolved.relativePath == "." ? resolved.absoluteURL.lastPathComponent : resolved.relativePath,
-            name: resolved.absoluteURL.lastPathComponent,
-            contentType: nil,
-            isBinary: try object.bool("is_binary"),
-            isWritable: FileManager.default.isWritableFile(atPath: resolved.absoluteURL.path),
-            size: object.int64("size") ?? 0,
-            modifiedAt: object.millisecondsDate("modified_at"),
-            content: try object.string("content")
+        let values = try resolved.absoluteURL.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .fileSizeKey,
+            .contentModificationDateKey,
+        ])
+        guard values.isRegularFile == true else {
+            throw NativeWorkspaceFilesystemError.notFile
+        }
+        let size = Int64(values.fileSize ?? 0)
+        let isSourceBackedImage = Self.sourceBackedImageExtensions.contains(
+            resolved.absoluteURL.pathExtension.lowercased()
         )
+        if isSourceBackedImage {
+            guard size <= Self.maximumImagePreviewBytes else {
+                throw NativeWorkspaceFilesystemError.fileTooLarge(size)
+            }
+            return .init(
+                path: path,
+                displayPath: resolved.relativePath == "."
+                    ? resolved.absoluteURL.lastPathComponent
+                    : resolved.relativePath,
+                name: resolved.absoluteURL.lastPathComponent,
+                contentType: nil,
+                isBinary: true,
+                isWritable: FileManager.default.isWritableFile(atPath: resolved.absoluteURL.path),
+                size: size,
+                modifiedAt: values.contentModificationDate,
+                content: "",
+                sourceFileURL: resolved.absoluteURL
+            )
+        }
+
+        do {
+            let value = try await executeWorker(
+                operation: "read_file_raw",
+                arguments: [
+                    "path": .string(resolved.relativePath),
+                    "with_line_numbers": .bool(false),
+                ],
+                resolved: resolved
+            )
+            let object = try value.objectValue()
+            return .init(
+                path: path,
+                displayPath: resolved.relativePath == "."
+                    ? resolved.absoluteURL.lastPathComponent
+                    : resolved.relativePath,
+                name: resolved.absoluteURL.lastPathComponent,
+                contentType: nil,
+                isBinary: false,
+                isWritable: FileManager.default.isWritableFile(atPath: resolved.absoluteURL.path),
+                size: object.int64("size_bytes") ?? size,
+                modifiedAt: values.contentModificationDate,
+                content: try object.string("content")
+            )
+        } catch let error as CodeReadWorkerProcessClientError {
+            guard case let .requestRejected(code, _) = error, code == "binary_file" else {
+                throw error
+            }
+            return .init(
+                path: path,
+                displayPath: resolved.relativePath == "."
+                    ? resolved.absoluteURL.lastPathComponent
+                    : resolved.relativePath,
+                name: resolved.absoluteURL.lastPathComponent,
+                contentType: nil,
+                isBinary: true,
+                isWritable: FileManager.default.isWritableFile(atPath: resolved.absoluteURL.path),
+                size: size,
+                modifiedAt: values.contentModificationDate,
+                content: ""
+            )
+        }
     }
 
     public func writeFile(path: String, content: String) async throws {
         let resolved = try await connector.resolveProjectPath(path)
-        _ = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .write(path: resolved.relativePath, content: content, createOnly: false)
-        }.value
+        _ = try await executeFilesystemMutation(
+            operation: "project_write_file_v1",
+            arguments: [
+                "path": .string(resolved.relativePath),
+                "content": .string(content),
+                "create_only": .bool(false),
+            ],
+            resolved: resolved
+        )
     }
 
     public func createFile(parentPath: String, name: String) async throws {
         let resolved = try await connector.resolveProjectPath(parentPath)
         let target = childPath(parent: resolved.relativePath, name: name)
-        _ = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .write(path: target, content: "", createOnly: true)
-        }.value
+        _ = try await executeFilesystemMutation(
+            operation: "project_write_file_v1",
+            arguments: [
+                "path": .string(target),
+                "content": .string(""),
+                "create_only": .bool(true),
+            ],
+            resolved: resolved
+        )
     }
 
     public func createDirectory(parentPath: String, name: String) async throws {
         let resolved = try await connector.resolveProjectPath(parentPath)
         let target = childPath(parent: resolved.relativePath, name: name)
-        _ = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace).createDirectory(path: target)
-        }.value
+        _ = try await executeFilesystemMutation(
+            operation: "project_create_directory_v1",
+            arguments: ["path": .string(target)],
+            resolved: resolved
+        )
     }
 
     public func deleteEntry(path: String, recursive: Bool) async throws {
         let resolved = try await connector.resolveProjectPath(path)
-        _ = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: resolved.workspace)
-                .delete(path: resolved.relativePath, recursive: recursive)
-        }.value
+        _ = try await executeFilesystemMutation(
+            operation: "project_delete_entry_v1",
+            arguments: [
+                "path": .string(resolved.relativePath),
+                "recursive": .bool(recursive),
+            ],
+            resolved: resolved
+        )
+    }
+
+    public func copyEntryToPasteboard(path: String) async throws {
+        let resolved = try await connector.resolveProjectPath(path)
+        try await MainActor.run {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.writeObjects([resolved.absoluteURL as NSURL]) else {
+                throw NativeProjectFilesystemError.copyFailed
+            }
+        }
     }
 
     public func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws {
@@ -156,15 +272,62 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
     private func childPath(parent: String, name: String) -> String {
         parent == "." ? name : parent + "/" + name
     }
+
+    private func executeWorker(
+        operation: String,
+        arguments: [String: NativeJSONValue],
+        resolved: NativeResolvedProjectPath
+    ) async throws -> NativeJSONValue {
+        try await NativeCodeReadWorkerBridge.execute(
+            name: operation,
+            arguments: arguments,
+            projectRoot: URL(
+                fileURLWithPath: resolved.workspace.absoluteRoot,
+                isDirectory: true
+            ),
+            requestCWD: nil,
+            defaultToolRoot: nil,
+            client: codeReadWorker
+        )
+    }
+
+    private func executeFilesystemMutation(
+        operation: String,
+        arguments: [String: NativeJSONValue],
+        resolved: NativeResolvedProjectPath
+    ) async throws -> NativeJSONValue {
+        do {
+            return try await executeWorker(
+                operation: operation,
+                arguments: arguments,
+                resolved: resolved
+            )
+        } catch let error as CodeReadWorkerProcessClientError {
+            guard case let .requestRejected(code, _) = error else { throw error }
+            switch code {
+            case "path_outside_project": throw NativeWorkspaceFilesystemError.unsafePath
+            case "root_mutation": throw NativeWorkspaceFilesystemError.rootMutation
+            case "not_found": throw NativeWorkspaceFilesystemError.notFound
+            case "not_directory": throw NativeWorkspaceFilesystemError.notDirectory
+            case "not_file": throw NativeWorkspaceFilesystemError.notFile
+            case "symbolic_link": throw NativeWorkspaceFilesystemError.symbolicLink
+            case "already_exists": throw NativeWorkspaceFilesystemError.alreadyExists
+            case "directory_not_empty": throw NativeWorkspaceFilesystemError.directoryNotEmpty
+            default: throw error
+            }
+        }
+    }
 }
 
 private enum NativeProjectFilesystemError: LocalizedError {
     case invalidPayload(String)
+    case copyFailed
     case openFailed
 
     var errorDescription: String? {
         switch self {
         case let .invalidPayload(field): "本机文件系统返回的数据缺少字段：\(field)"
+        case .copyFailed: "无法将项目文件复制到剪贴板"
         case .openFailed: "无法使用默认应用打开文件"
         }
     }

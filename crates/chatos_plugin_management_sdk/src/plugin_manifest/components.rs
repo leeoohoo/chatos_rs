@@ -30,6 +30,7 @@ pub const PLUGIN_UI_BRIDGE_CAPABILITY_ARTIFACT_CREATE: &str = "artifact.create";
 pub const PLUGIN_UI_BRIDGE_CAPABILITY_ARTIFACT_UPDATE: &str = "artifact.update";
 pub const PLUGIN_RUNTIME_CONTEXT_MAX_COMPONENTS: usize = 64;
 pub const PLUGIN_RUNTIME_CONTEXT_MAX_FIELDS: usize = 16;
+pub const PLUGIN_TASK_POLICY_MAX_BUILTIN_KINDS: usize = 64;
 pub const PLUGIN_RUNTIME_CONTEXT_FIELD_PROJECT_ID: &str = "project.id";
 pub const PLUGIN_RUNTIME_CONTEXT_FIELD_WORKSPACE_ID: &str = "workspace.id";
 pub const PLUGIN_RUNTIME_CONTEXT_FIELD_WORKSPACE_ROOT: &str = "workspace.root";
@@ -107,6 +108,33 @@ pub struct PluginRuntimeContext {
     pub missing_context: PluginRuntimeContextMissingContext,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginPlanningTaskTemplate {
+    #[serde(default)]
+    pub required_builtin_kinds: Vec<String>,
+    #[serde(default)]
+    pub requires_execution: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginTaskPolicy {
+    pub policy_id: String,
+    #[serde(default)]
+    pub require_main_chat_task_route: bool,
+    #[serde(default)]
+    pub require_confirmed_plan_before_execution: bool,
+    pub planning_task: PluginPlanningTaskTemplate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWorkflowContribution {
+    #[serde(default)]
+    pub task_policy: Option<PluginTaskPolicy>,
+}
+
 const fn default_runtime_context_storage_isolation() -> PluginRuntimeContextStorageIsolation {
     PluginRuntimeContextStorageIsolation::Plugin
 }
@@ -160,6 +188,8 @@ pub enum PluginMcpServer {
         env: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "is_false")]
         requires_exclusive_execution: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        allows_parallel_task_execution: bool,
     },
     Http {
         component_key: String,
@@ -172,6 +202,8 @@ pub enum PluginMcpServer {
         connect_timeout_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "is_false")]
         requires_exclusive_execution: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        allows_parallel_task_execution: bool,
     },
 }
 
@@ -196,6 +228,19 @@ impl PluginMcpServer {
                 requires_exclusive_execution,
                 ..
             } => *requires_exclusive_execution,
+        }
+    }
+
+    pub fn allows_parallel_task_execution(&self) -> bool {
+        match self {
+            Self::Stdio {
+                allows_parallel_task_execution,
+                ..
+            }
+            | Self::Http {
+                allows_parallel_task_execution,
+                ..
+            } => *allows_parallel_task_execution,
         }
     }
 }
@@ -245,7 +290,9 @@ pub struct PluginAgent {
 }
 
 pub fn default_plugin_agent_base_agent() -> String {
-    SystemAgentKey::TaskRunnerRunPhase.as_str().to_string()
+    SystemAgentKey::LocalAgentExecutionAgent
+        .as_str()
+        .to_string()
 }
 
 pub const fn default_plugin_agent_max_iterations() -> usize {

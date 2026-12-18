@@ -16,7 +16,6 @@ import {
   Row,
   Select,
   Space,
-  Switch,
   Table,
   Tag,
   Typography,
@@ -35,17 +34,15 @@ import {
   buildCreateProviderPayload,
   buildProviderColumns,
   buildUpdateProviderPayload,
-  defaultPromptVendor,
   ModelCapabilityTags,
   type ProviderFormValues,
   userLabel,
 } from './models/modelPageUtils';
+import { UserOptionSelect } from './UserOptionSelect';
 
 const ModelProviderDrawer = lazy(() => import('./models/ModelProviderDrawer').then((module) => ({ default: module.ModelProviderDrawer })));
 
-type ModelTaskPreferencesDraft = {
-  task_enabled: boolean;
-  task_usage_scenario: string;
+type ModelParametersDraft = {
   task_thinking_level?: string;
   temperature?: number;
   max_output_tokens?: number;
@@ -70,17 +67,10 @@ export function ModelsPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<UserModelProviderRecord | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string | undefined>(currentUser.id);
-  const [userOptionsRequested, setUserOptionsRequested] = useState(false);
-  const [modelTaskDrafts, setModelTaskDrafts] = useState<
-    Record<string, ModelTaskPreferencesDraft>
+  const [modelParameterDrafts, setModelParameterDrafts] = useState<
+    Record<string, ModelParametersDraft>
   >({});
   const [form] = Form.useForm<ProviderFormValues>();
-
-  const usersQuery = useQuery({
-    queryKey: ['user-service', 'user-options'],
-    queryFn: () => api.listUserOptions(),
-    enabled: currentUser.role === 'super_admin' && userOptionsRequested,
-  });
 
   const isSuperAdmin = currentUser.role === 'super_admin';
 
@@ -102,9 +92,9 @@ export function ModelsPage() {
 
   useEffect(() => {
     const nextDrafts = Object.fromEntries(
-      (modelConfigsQuery.data || []).map((model) => [model.id, taskPreferencesDraft(model)]),
+      (modelConfigsQuery.data || []).map((model) => [model.id, modelParametersDraft(model)]),
     );
-    setModelTaskDrafts(nextDrafts);
+    setModelParameterDrafts(nextDrafts);
   }, [modelConfigsQuery.data]);
 
   const modelSettingsQuery = useQuery({
@@ -146,11 +136,9 @@ export function ModelsPage() {
     onError: showError,
   });
 
-  const updateModelTaskPreferencesMutation = useMutation({
-    mutationFn: ({ id, draft }: { id: string; draft: ModelTaskPreferencesDraft }) =>
+  const updateModelParametersMutation = useMutation({
+    mutationFn: ({ id, draft }: { id: string; draft: ModelParametersDraft }) =>
       api.updateModelConfig(id, {
-        task_enabled: draft.task_enabled,
-        task_usage_scenario: draft.task_usage_scenario.trim(),
         task_thinking_level: draft.task_thinking_level || '',
         temperature: draft.temperature,
         clear_temperature: draft.temperature == null,
@@ -164,11 +152,11 @@ export function ModelsPage() {
         (items) =>
           items?.map((item) => (item.id === result.id ? { ...item, ...result } : item)),
       );
-      setModelTaskDrafts((current) => ({
+      setModelParameterDrafts((current) => ({
         ...current,
-        [result.id]: taskPreferencesDraft(result),
+        [result.id]: modelParametersDraft(result),
       }));
-      message.success('任务模型偏好已保存');
+      message.success('模型参数已保存');
       await queryClient.invalidateQueries({ queryKey: ['user-service', 'model-configs'] });
     },
     onError: showError,
@@ -197,35 +185,42 @@ export function ModelsPage() {
     onError: showError,
   });
 
-  const userOptions = useMemo(
-    () => {
-      const users = new Map<string, UserOptionRecord>([
-        [currentUser.id, currentUser],
-        ...(usersQuery.data || []).map((item): [string, UserOptionRecord] => [item.id, item]),
-      ]);
-      return [...users.values()].map((item) => ({
-        label: `${item.display_name || item.username} (${item.username})`,
-        value: item.id,
-      }));
-    },
-    [currentUser, usersQuery.data],
-  );
-
   const currentProviders = providersQuery.data || [];
   const currentConfigs = modelConfigsQuery.data || [];
+  const ownerUserIds = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...(selectedUserId ? [selectedUserId] : []),
+          ...currentProviders.map((item) => item.owner_user_id),
+          ...currentConfigs.map((item) => item.owner_user_id),
+        ]),
+      ].sort(),
+    [currentConfigs, currentProviders, selectedUserId],
+  );
+  const ownerUsersQuery = useQuery({
+    queryKey: ['user-service', 'user-options', 'resolve', ownerUserIds],
+    queryFn: () => api.resolveUserOptions(ownerUserIds),
+    enabled: isSuperAdmin && ownerUserIds.length > 0,
+  });
+  const ownerUsers = useMemo(() => {
+    const users = new Map<string, UserOptionRecord>([[currentUser.id, currentUser]]);
+    for (const item of ownerUsersQuery.data || []) users.set(item.id, item);
+    return [...users.values()];
+  }, [currentUser, ownerUsersQuery.data]);
   const memoryEligibleConfigs = selectedUserId
     ? currentConfigs.filter((item) => item.owner_user_id === selectedUserId && item.model_name.trim())
     : [];
   const providerColumns = useMemo(
     () =>
       buildProviderColumns({
-        users: usersQuery.data,
+        users: ownerUsers,
         onRefresh: (record) => refreshProviderMutation.mutate(record),
         onEdit: openEditDrawer,
         onDelete: (id) => deleteProviderMutation.mutate(id),
         deleteLoading: deleteProviderMutation.isPending,
       }),
-    [deleteProviderMutation, refreshProviderMutation, usersQuery.data],
+    [deleteProviderMutation, ownerUsers, refreshProviderMutation],
   );
   function showWarnings(warnings?: string[]) {
     if (!warnings || warnings.length === 0) {
@@ -251,12 +246,11 @@ export function ModelsPage() {
     form.resetFields();
     form.setFieldsValue({
       owner_user_id: selectedUserId,
-      provider: 'gpt',
+      provider: 'responses_compatible',
       prompt_vendor: 'gpt',
       enabled: true,
       supports_images: false,
       supports_reasoning: false,
-      supports_responses: true,
       clear_api_key: false,
     });
     setDrawerOpen(true);
@@ -268,14 +262,13 @@ export function ModelsPage() {
       owner_user_id: record.owner_user_id,
       name: record.name,
       provider: record.provider,
-      prompt_vendor: record.prompt_vendor || defaultPromptVendor(record.provider),
+      prompt_vendor: record.prompt_vendor || 'gpt',
       api_key: '',
       clear_api_key: false,
       base_url: record.base_url || '',
       enabled: record.enabled,
       supports_images: record.supports_images,
       supports_reasoning: record.supports_reasoning,
-      supports_responses: record.supports_responses,
     });
     setDrawerOpen(true);
   }
@@ -309,11 +302,11 @@ export function ModelsPage() {
     );
   }
 
-  function updateModelTaskDraft(
+  function updateModelParameterDraft(
     modelId: string,
-    patch: Partial<ModelTaskPreferencesDraft>,
+    patch: Partial<ModelParametersDraft>,
   ) {
-    setModelTaskDrafts((current) => {
+    setModelParameterDrafts((current) => {
       const model = currentConfigs.find((item) => item.id === modelId);
       if (!model) {
         return current;
@@ -321,7 +314,7 @@ export function ModelsPage() {
       return {
         ...current,
         [modelId]: {
-          ...(current[modelId] || taskPreferencesDraft(model)),
+          ...(current[modelId] || modelParametersDraft(model)),
           ...patch,
         },
       };
@@ -345,21 +338,16 @@ export function ModelsPage() {
           </Typography.Title>
           <Typography.Text type="secondary">
             Save provider credentials here. User service fetches concrete models from the provider
-            catalog for Chat OS, Task Runner, and Memory Engine.
+            catalog for the desktop Local Agent Host and Memory Engine.
           </Typography.Text>
         </Space>
         <Space wrap>
           {isSuperAdmin ? (
-            <Select
+            <UserOptionSelect
               value={selectedUserId || ALL_USERS_SCOPE}
-              options={[{ label: 'All users', value: ALL_USERS_SCOPE }, ...userOptions]}
+              fixedOptions={[{ label: 'All users', value: ALL_USERS_SCOPE }]}
+              seedOptions={ownerUsers}
               onChange={(value) => setSelectedUserId(value === ALL_USERS_SCOPE ? undefined : value)}
-              onOpenChange={(open) => {
-                if (open) {
-                  setUserOptionsRequested(true);
-                }
-              }}
-              loading={usersQuery.isLoading}
               style={{ width: 280 }}
               placeholder="Select owner user"
             />
@@ -453,14 +441,7 @@ export function ModelsPage() {
         </Space>
       </Card>
 
-      <Card
-        title="任务模型偏好"
-        extra={
-          <Typography.Text type="secondary">
-            用途可不填；ChatOS AI 会结合模型能力和自己的经验选择。
-          </Typography.Text>
-        }
-      >
+      <Card title="模型参数">
         {modelConfigsQuery.isLoading ? (
           <Typography.Text type="secondary">正在加载模型…</Typography.Text>
         ) : currentConfigs.length === 0 ? (
@@ -468,10 +449,10 @@ export function ModelsPage() {
         ) : (
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
             {currentConfigs.map((model) => {
-              const draft = modelTaskDrafts[model.id] || taskPreferencesDraft(model);
+              const draft = modelParameterDrafts[model.id] || modelParametersDraft(model);
               const saving =
-                updateModelTaskPreferencesMutation.isPending &&
-                updateModelTaskPreferencesMutation.variables?.id === model.id;
+                updateModelParametersMutation.isPending &&
+                updateModelParametersMutation.variables?.id === model.id;
               return (
                 <Card
                   key={model.id}
@@ -490,24 +471,17 @@ export function ModelsPage() {
                   extra={
                     <Space size="middle" wrap>
                       {isSuperAdmin && !selectedUserId ? (
-                        <Tag>{userLabel(usersQuery.data, model.owner_user_id)}</Tag>
+                        <Tag>{userLabel(ownerUsers, model.owner_user_id)}</Tag>
                       ) : null}
                       {!model.enabled ? <Tag color="warning">模型已停用</Tag> : null}
                       <ModelCapabilityTags record={model} showEnabled={false} />
-                      <Typography.Text>用于任务</Typography.Text>
-                      <Switch
-                        checked={draft.task_enabled}
-                        onChange={(taskEnabled) =>
-                          updateModelTaskDraft(model.id, { task_enabled: taskEnabled })
-                        }
-                      />
                       <Button
                         type="primary"
                         size="small"
                         icon={<SaveOutlined />}
                         loading={saving}
                         onClick={() =>
-                          updateModelTaskPreferencesMutation.mutate({ id: model.id, draft })
+                          updateModelParametersMutation.mutate({ id: model.id, draft })
                         }
                       >
                         保存
@@ -516,19 +490,6 @@ export function ModelsPage() {
                   }
                 >
                   <Row gutter={[16, 12]} align="bottom">
-                    <Col xs={24} lg={8}>
-                      <Typography.Text type="secondary">任务用途</Typography.Text>
-                      <Input
-                        value={draft.task_usage_scenario}
-                        placeholder="例如：代码实现、分析、视觉理解"
-                        maxLength={500}
-                        onChange={(event) =>
-                          updateModelTaskDraft(model.id, {
-                            task_usage_scenario: event.target.value,
-                          })
-                        }
-                      />
-                    </Col>
                     <Col xs={24} sm={8} lg={5}>
                       <Typography.Text type="secondary">默认 Thinking</Typography.Text>
                       <Select
@@ -536,7 +497,7 @@ export function ModelsPage() {
                         options={TASK_THINKING_LEVEL_OPTIONS}
                         style={{ width: '100%' }}
                         onChange={(taskThinkingLevel) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             task_thinking_level: taskThinkingLevel || undefined,
                           })
                         }
@@ -553,7 +514,7 @@ export function ModelsPage() {
                         placeholder="默认"
                         style={{ width: '100%' }}
                         onChange={(temperature) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             temperature: temperature ?? undefined,
                           })
                         }
@@ -564,15 +525,23 @@ export function ModelsPage() {
                       <InputNumber
                         value={draft.max_output_tokens}
                         min={1}
+                        max={model.output_reserve_tokens ?? undefined}
                         precision={0}
                         placeholder="默认"
                         style={{ width: '100%' }}
                         onChange={(maxOutputTokens) =>
-                          updateModelTaskDraft(model.id, {
+                          updateModelParameterDraft(model.id, {
                             max_output_tokens: maxOutputTokens ?? undefined,
                           })
                         }
                       />
+                    </Col>
+                    <Col span={24}>
+                      <Typography.Text type="secondary">
+                        模型能力由配置中心发布：{model.model_capability_revision || '尚未配置'}
+                        {' · 窗口 '}{model.context_window_tokens ?? '未配置'}
+                        {' · 输出预留 '}{model.output_reserve_tokens ?? '未配置'}
+                      </Typography.Text>
                     </Col>
                   </Row>
                 </Card>
@@ -586,7 +555,7 @@ export function ModelsPage() {
         open={drawerOpen}
         editingProvider={editingProvider}
         isSuperAdmin={isSuperAdmin}
-        userOptions={userOptions}
+        userOptionSeeds={ownerUsers}
         form={form}
         saveLoading={createProviderMutation.isPending || updateProviderMutation.isPending}
         onClose={closeDrawer}
@@ -596,10 +565,8 @@ export function ModelsPage() {
   );
 }
 
-function taskPreferencesDraft(model: UserModelConfigRecord): ModelTaskPreferencesDraft {
+function modelParametersDraft(model: UserModelConfigRecord): ModelParametersDraft {
   return {
-    task_enabled: model.task_enabled,
-    task_usage_scenario: model.task_usage_scenario || '',
     task_thinking_level: model.task_thinking_level || undefined,
     temperature: model.temperature ?? undefined,
     max_output_tokens: model.max_output_tokens ?? undefined,

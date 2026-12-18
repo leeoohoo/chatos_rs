@@ -2,11 +2,14 @@ import ChatOSCore
 import SwiftUI
 
 struct LocalConnectorPluginsView: View {
-    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var viewModel: LocalConnectorControlCenterViewModel
     @State private var searchText = ""
     @State private var browserExtensionInstalled = false
+    @State private var browserExtensionStatusTask: Task<Void, Never>?
+    @State private var showsCustomInstaller = false
+    @State private var expandedHookHistoryPluginIDs: Set<String> = []
 
     var body: some View {
         SettingsGroupedPage {
@@ -30,9 +33,18 @@ struct LocalConnectorPluginsView: View {
                         .appFont(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Button(model.localized("检查更新", english: "Check for Updates"), systemImage: "arrow.clockwise") {
-                        viewModel.loadPlugins()
+                        viewModel.loadPlugins(forceRefresh: true)
                     }
                     .disabled(viewModel.isLoading)
+                    Button(
+                        model.localized("让安装助手处理", english: "Ask Installation Assistant"),
+                        systemImage: "bubble.left.and.text.bubble.right"
+                    ) {
+                        model.selection = .contact(WorkspaceSystemContact.pluginInstallerID)
+                    }
+                    Button(model.localized("手动安装…", english: "Install Manually…"), systemImage: "plus") {
+                        showsCustomInstaller = true
+                    }
                 }
             }
 
@@ -83,20 +95,26 @@ struct LocalConnectorPluginsView: View {
             }
         }
         .onAppear {
-            refreshBrowserExtensionStatus()
+            refreshBrowserExtensionStatus(automaticallyGuideAfterRefresh: true)
             refreshBrowserExtensionPairingStatuses()
-            automaticallyGuideBrowserExtensionIfNeeded()
         }
         .onChange(of: viewModel.plugins) { _, _ in
-            refreshBrowserExtensionStatus()
+            refreshBrowserExtensionStatus(automaticallyGuideAfterRefresh: true)
             refreshBrowserExtensionPairingStatuses()
-            automaticallyGuideBrowserExtensionIfNeeded()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 refreshBrowserExtensionStatus()
                 refreshBrowserExtensionPairingStatuses()
             }
+        }
+        .onDisappear {
+            browserExtensionStatusTask?.cancel()
+            browserExtensionStatusTask = nil
+        }
+        .sheet(isPresented: $showsCustomInstaller) {
+            CustomPluginInstallerSheet(viewModel: viewModel)
+                .environmentObject(model)
         }
     }
 
@@ -128,7 +146,20 @@ struct LocalConnectorPluginsView: View {
                             .padding(.vertical, 3)
                             .background(.blue.opacity(0.12), in: Capsule())
                     }
-                    if plugin.installed, !plugin.permissions.isEmpty {
+                    if plugin.installed, let runtimeStatus = plugin.runtimeStatus {
+                        LocalConnectorPluginRuntimeBadge(status: runtimeStatus)
+                    }
+                    if plugin.requiresReinstall {
+                        Label(
+                            model.localized("需要重新安装", english: "Reinstall required"),
+                            systemImage: "exclamationmark.shield.fill"
+                        )
+                        .appFont(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.orange.opacity(0.12), in: Capsule())
+                    } else if plugin.installed, !plugin.permissions.isEmpty {
                         permissionHealthBadge(plugin.permissions)
                     }
                     if isOperating {
@@ -136,7 +167,7 @@ struct LocalConnectorPluginsView: View {
                             .controlSize(.small)
                     }
                     Spacer()
-                    if plugin.installed {
+                    if plugin.installed, !plugin.requiresReinstall {
                         Toggle(
                             model.localized("启用", english: "Enabled"),
                             isOn: Binding(
@@ -152,10 +183,22 @@ struct LocalConnectorPluginsView: View {
                     .appFont(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                if plugin.installed {
-                    permissionSection(plugin, isOperating: isOperating)
+                if plugin.installed, plugin.runtimeStatus != nil {
+                    LocalConnectorPluginRuntimeSummary(plugin: plugin)
                 }
-                if plugin.installed, BrowserExtensionGuide.isBrowserPlugin(plugin) {
+                if let issue = plugin.installationIssue {
+                    Label(installationIssueMessage(issue), systemImage: "exclamationmark.triangle.fill")
+                        .appFont(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if plugin.installed, !plugin.requiresReinstall {
+                    permissionSection(plugin, isOperating: isOperating)
+                    hookHistorySection(plugin)
+                }
+                if plugin.installed,
+                   !plugin.requiresReinstall,
+                   BrowserExtensionGuide.isBrowserPlugin(plugin) {
                     browserExtensionSection(plugin, isOperating: isOperating)
                 }
                 if let operationError = viewModel.pluginErrorMessages[plugin.id] {
@@ -177,7 +220,12 @@ struct LocalConnectorPluginsView: View {
                     }
                     Spacer()
                     if plugin.installed {
-                        if plugin.updateAvailable {
+                        if plugin.requiresReinstall, plugin.installAvailable {
+                            Button(model.localized("安全重装", english: "Secure Reinstall")) {
+                                installPlugin(plugin)
+                            }
+                                .buttonStyle(.borderedProminent)
+                        } else if plugin.updateAvailable {
                             Button(model.localized("更新", english: "Update")) {
                                 installPlugin(plugin)
                             }
@@ -197,6 +245,169 @@ struct LocalConnectorPluginsView: View {
         }
     }
 
+    private func hookHistorySection(_ plugin: LocalConnectorPlugin) -> some View {
+        let isExpanded = expandedHookHistoryPluginIDs.contains(plugin.id)
+        let isLoading = viewModel.pluginHookHistoryLoadingIDs.contains(plugin.id)
+        let page = viewModel.pluginHookHistory[plugin.id]
+        return VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedHookHistoryPluginIDs.contains(plugin.id) },
+                set: { expanded in
+                    if expanded {
+                        expandedHookHistoryPluginIDs.insert(plugin.id)
+                        if !viewModel.pluginHookHistoryLoadedIDs.contains(plugin.id) {
+                            viewModel.loadPluginHookHistory(id: plugin.id, reset: true)
+                        }
+                    } else {
+                        expandedHookHistoryPluginIDs.remove(plugin.id)
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if isLoading, page == nil {
+                        ProgressView(model.localized(
+                            "正在读取 Hook 运行记录…",
+                            english: "Loading Hook activity…"
+                        ))
+                        .controlSize(.small)
+                    } else if let error = viewModel.pluginHookHistoryErrors[plugin.id] {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .appFont(.caption)
+                            .foregroundStyle(.orange)
+                    } else if page?.invocations.isEmpty == true {
+                        Text(model.localized(
+                            "暂时没有 Hook 运行记录。",
+                            english: "No Hook activity yet."
+                        ))
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    if let page {
+                        ForEach(page.invocations) { invocation in
+                            hookInvocationRow(invocation)
+                        }
+                        if page.nextBeforeInvocationID != nil {
+                            Button(model.localized("加载更早记录", english: "Load Earlier")) {
+                                viewModel.loadPluginHookHistory(id: plugin.id)
+                            }
+                            .disabled(isLoading)
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack {
+                    Label(
+                        model.localized("Hook 运行诊断", english: "Hook Diagnostics"),
+                        systemImage: "waveform.path.ecg"
+                    )
+                    .appFont(.subheadline.weight(.semibold))
+                    Spacer()
+                    if isExpanded {
+                        Button {
+                            viewModel.loadPluginHookHistory(id: plugin.id, reset: true)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(isLoading)
+                        .help(model.localized("刷新 Hook 运行记录", english: "Refresh Hook activity"))
+                    }
+                }
+            }
+        }
+    }
+
+    private func hookInvocationRow(
+        _ invocation: LocalConnectorPluginHookInvocation
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: hookStatusSymbol(invocation))
+                .foregroundStyle(hookStatusColor(invocation))
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(invocation.eventType)
+                        .appFont(.caption.weight(.semibold))
+                    Text(invocation.isAsync
+                         ? model.localized("异步", english: "Async")
+                         : model.localized("同步", english: "Sync"))
+                        .appFont(.caption2.weight(.medium))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                    Text(invocation.hookID)
+                        .appFont(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(hookDiagnosticSummary(invocation))
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                Text(Date(timeIntervalSince1970: Double(invocation.updatedAtUnixMs) / 1_000),
+                     format: .dateTime.year().month().day().hour().minute().second())
+                    .appFont(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func hookDiagnosticSummary(
+        _ invocation: LocalConnectorPluginHookInvocation
+    ) -> String {
+        let outputSum = invocation.stdoutBytes.addingReportingOverflow(invocation.stderrBytes)
+        let outputBytes = outputSum.overflow ? UInt64.max : outputSum.partialValue
+        var parts = [model.localized(
+            "耗时 \(invocation.durationMs) ms",
+            english: "\(invocation.durationMs) ms"
+        )]
+        if invocation.timedOut {
+            parts.append(model.localized("已超时", english: "Timed out"))
+        } else if let exitCode = invocation.exitCode {
+            parts.append(model.localized("退出码 \(exitCode)", english: "Exit \(exitCode)"))
+        }
+        if invocation.attempt > 1 {
+            parts.append(model.localized(
+                "第 \(invocation.attempt) 次尝试",
+                english: "Attempt \(invocation.attempt)"
+            ))
+        }
+        if invocation.stdoutOverflow || invocation.stderrOverflow {
+            parts.append(model.localized("输出已截断", english: "Output truncated"))
+        }
+        if outputBytes > 0 {
+            parts.append(ByteCountFormatter.string(
+                fromByteCount: Int64(clamping: outputBytes),
+                countStyle: .file
+            ))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func hookStatusSymbol(_ invocation: LocalConnectorPluginHookInvocation) -> String {
+        if invocation.timedOut { return "clock.badge.exclamationmark.fill" }
+        switch invocation.status {
+        case "succeeded": return "checkmark.circle.fill"
+        case "running": return "arrow.triangle.2.circlepath"
+        case "blocked": return "hand.raised.circle.fill"
+        default: return "xmark.circle.fill"
+        }
+    }
+
+    private func hookStatusColor(_ invocation: LocalConnectorPluginHookInvocation) -> Color {
+        if invocation.timedOut { return .orange }
+        switch invocation.status {
+        case "succeeded": return .green
+        case "running": return .blue
+        case "blocked": return .orange
+        default: return .red
+        }
+    }
+
     private func pluginVersionSubtitle(_ plugin: LocalConnectorPlugin) -> String {
         guard let installedVersion = plugin.installedVersion else {
             return "\(plugin.publisher) · \(plugin.latestVersion)"
@@ -211,6 +422,23 @@ struct LocalConnectorPluginsView: View {
             "\(plugin.publisher) · 已安装 \(installedVersion)",
             english: "\(plugin.publisher) · Installed \(installedVersion)"
         )
+    }
+
+    private func installationIssueMessage(
+        _ issue: LocalConnectorPluginInstallationIssue
+    ) -> String {
+        switch issue {
+        case .missingIntegrityRecord:
+            return model.localized(
+                "此 Plugin 来自旧版安装，缺少可信的逐文件完整性记录。它已停止提供给任务使用，请从 Marketplace 安全重装。",
+                english: "This plugin is from an older installation and lacks a trusted per-file integrity record. It is unavailable to tasks until securely reinstalled from Marketplace."
+            )
+        case .integrityCheckFailed:
+            return model.localized(
+                "此 Plugin 的安装文件未通过完整性校验。它已停止提供给任务使用，请从 Marketplace 安全重装。",
+                english: "This plugin installation failed its integrity check. It is unavailable to tasks until securely reinstalled from Marketplace."
+            )
+        }
     }
 
     private func browserExtensionSection(
@@ -290,9 +518,12 @@ struct LocalConnectorPluginsView: View {
 
     private func installPlugin(_ plugin: LocalConnectorPlugin) {
         viewModel.installPlugin(id: plugin.id) {
-            refreshBrowserExtensionStatus()
             if BrowserExtensionGuide.isBrowserPlugin(plugin) {
-                startBrowserExtensionGuide(plugin, onlyIfStorePromptNeeded: true)
+                refreshBrowserExtensionStatus { _ in
+                    startBrowserExtensionGuide(plugin, onlyIfStorePromptNeeded: true)
+                }
+            } else {
+                refreshBrowserExtensionStatus()
             }
         }
     }
@@ -302,26 +533,50 @@ struct LocalConnectorPluginsView: View {
         onlyIfStorePromptNeeded: Bool = false
     ) {
         if onlyIfStorePromptNeeded,
-           !BrowserExtensionGuide.shouldAutomaticallyGuide(pluginVersion: plugin.latestVersion) {
+           !BrowserExtensionGuide.shouldAutomaticallyGuide(
+                pluginVersion: plugin.latestVersion,
+                extensionInstalled: browserExtensionInstalled
+           ) {
             return
         }
         viewModel.startBrowserExtensionGuide(pluginID: plugin.id) {
-            refreshBrowserExtensionStatus()
             viewModel.refreshBrowserExtensionPairingStatus(pluginID: plugin.id)
-            if browserExtensionInstalled {
-                BrowserExtensionGuide.openOnboarding()
-            } else if onlyIfStorePromptNeeded {
-                BrowserExtensionGuide.openWebStoreAfterInstallIfNeeded(
-                    pluginVersion: plugin.latestVersion
-                )
-            } else {
-                BrowserExtensionGuide.openWebStore()
+            refreshBrowserExtensionStatus { installed in
+                if installed {
+                    BrowserExtensionGuide.openOnboarding()
+                } else if onlyIfStorePromptNeeded {
+                    BrowserExtensionGuide.openWebStoreAfterInstallIfNeeded(
+                        pluginVersion: plugin.latestVersion,
+                        extensionInstalled: false
+                    )
+                } else {
+                    BrowserExtensionGuide.openWebStore()
+                }
             }
         }
     }
 
-    private func refreshBrowserExtensionStatus() {
-        browserExtensionInstalled = BrowserExtensionGuide.isExtensionInstalled()
+    private func refreshBrowserExtensionStatus(
+        automaticallyGuideAfterRefresh: Bool = false,
+        completion: ((Bool) -> Void)? = nil
+    ) {
+        browserExtensionStatusTask?.cancel()
+        browserExtensionStatusTask = Task {
+            let detectionTask = Task.detached(priority: .utility) {
+                BrowserExtensionGuide.isExtensionInstalled()
+            }
+            let installed = await withTaskCancellationHandler {
+                await detectionTask.value
+            } onCancel: {
+                detectionTask.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            browserExtensionInstalled = installed
+            if automaticallyGuideAfterRefresh {
+                automaticallyGuideBrowserExtensionIfNeeded(extensionInstalled: installed)
+            }
+            completion?(installed)
+        }
     }
 
     private func refreshBrowserExtensionPairingStatuses() {
@@ -331,11 +586,12 @@ struct LocalConnectorPluginsView: View {
         }
     }
 
-    private func automaticallyGuideBrowserExtensionIfNeeded() {
+    private func automaticallyGuideBrowserExtensionIfNeeded(extensionInstalled: Bool) {
         guard let plugin = viewModel.plugins.first(where: {
             $0.installed && BrowserExtensionGuide.isBrowserPlugin($0)
         }), BrowserExtensionGuide.shouldAutomaticallyGuide(
-            pluginVersion: plugin.latestVersion
+            pluginVersion: plugin.latestVersion,
+            extensionInstalled: extensionInstalled
         ), !viewModel.pluginOperationIDs.contains(plugin.id) else {
             return
         }
@@ -532,137 +788,4 @@ struct LocalConnectorPluginsView: View {
             .background(color.opacity(0.1), in: Capsule())
     }
 
-    private func pluginPermissionLabel(_ permission: LocalConnectorPluginPermission) -> String {
-        let english: String? = switch permission.permissionID {
-        case "process.spawn": "Launch Local Processes"
-        case "computer.control": "Control Mac Apps"
-        case "computer.accessibility": "Accessibility"
-        case "computer.screen-recording": "Screen & System Audio Recording"
-        case "workspace.read": "Read Project Files"
-        case "workspace.write": "Write Project Files"
-        case "artifact.create": "Create Deliverables"
-        case "browser.managed.launch": "Launch Managed Browser"
-        case "browser.page.read": "Read Web Pages"
-        case "browser.page.control": "Control Web Pages"
-        case "browser.chrome.attach": "Connect to Existing Chrome"
-        case "browser.network.observe": "Inspect Browser Network"
-        case "browser.network.intercept": "Intercept Browser Requests"
-        case "browser.file.transfer": "Browser File Transfer"
-        case "browser.cdp.raw": "Run Raw CDP Commands"
-        default: nil
-        }
-        return model.interfaceLanguage == .english ? (english ?? permission.label) : permission.label
-    }
-
-    private func pluginPermissionSummary(_ permission: LocalConnectorPluginPermission) -> String {
-        let english: String? = switch permission.permissionID {
-        case "process.spawn": "Launch local MCP servers declared by the plugin."
-        case "computer.control": "Send mouse, keyboard, and scroll events."
-        case "computer.accessibility": "Allow the plugin to send real input events to apps on this Mac."
-        case "computer.screen-recording": "Allow the plugin to capture the real screen."
-        case "workspace.read": "Read project files bound to the current task."
-        case "workspace.write": "Modify project files within the current task's authorization scope."
-        case "artifact.create": "Create files in ChatOS-managed deliverable folders."
-        case "browser.managed.launch": "Launch browser sessions isolated and managed by ChatOS."
-        case "browser.page.read": "Read page content and structure in the managed browser."
-        case "browser.page.control": "Navigate, click, type, and scroll in the managed browser."
-        case "browser.chrome.attach": "Connect to a Chrome browser explicitly paired by the user."
-        case "browser.network.observe": "Inspect console, network, WebSocket, and HAR activity."
-        case "browser.network.intercept": "Abort or mock network requests explicitly selected by the user."
-        case "browser.file.transfer": "Upload selected files and save downloads as managed files."
-        case "browser.cdp.raw": "Run explicitly approved Chrome DevTools Protocol commands."
-        default: nil
-        }
-        return model.interfaceLanguage == .english ? (english ?? permission.summary) : permission.summary
-    }
-
-    private func pluginPermissionStatus(_ permission: LocalConnectorPluginPermission) -> String {
-        switch permission.status {
-        case "ready": return model.localized("已可用", english: "Available")
-        case "action_required": return model.localized("需要开启", english: "Action Required")
-        case "unknown": return model.localized("等待检测", english: "Not Checked")
-        default: return permission.statusLabel
-        }
-    }
-
-    private func pluginPermissionRequestLabel(_ permission: LocalConnectorPluginPermission) -> String {
-        switch permission.status {
-        case "ready": model.localized("已允许", english: "Allowed")
-        case "action_required", "unknown": model.localized("去开启", english: "Open Settings")
-        default: permission.requestLabel
-        }
-    }
-
-    private func pluginPermissionSettingsTarget(
-        _ permission: LocalConnectorPluginPermission,
-        fallback: String
-    ) -> String {
-        guard model.interfaceLanguage == .english else { return fallback }
-        return switch permission.permissionID {
-        case "computer.accessibility": "Privacy & Security > Accessibility"
-        case "computer.screen-recording": "Privacy & Security > Screen & System Audio Recording"
-        default: fallback
-        }
-    }
-
-    private func pluginPermissionNote(
-        _ permission: LocalConnectorPluginPermission,
-        fallback: String
-    ) -> String {
-        guard model.interfaceLanguage == .english else { return fallback }
-        if permission.status == "action_required" {
-            return "After authorizing, check again. Screen recording may require reconnecting the MCP server."
-        }
-        if permission.status == "unknown" {
-            return "The plugin has not provided a readable permission state. Open System Settings, then check again."
-        }
-        return permission.required
-            ? "Available after installation; no System Settings action is required."
-            : "No system authorization is required. This is used only when the related feature runs."
-    }
-
-    private func permissionCountLabel(_ permissions: [LocalConnectorPluginPermission]) -> String {
-        let required = permissions.filter(\.required).count
-        let optional = permissions.count - required
-        return optional > 0
-            ? model.localized(
-                "\(permissions.count) 项 · \(required) 必需 · \(optional) 可选",
-                english: "\(permissions.count) total · \(required) required · \(optional) optional"
-            )
-            : model.localized(
-                "\(permissions.count) 项 · 全部必需",
-                english: "\(permissions.count) total · all required"
-            )
-    }
-
-    private func isSystemPermission(_ permission: LocalConnectorPluginPermission) -> Bool {
-        permission.permissionID == "computer.accessibility"
-            || permission.permissionID == "computer.screen-recording"
-    }
-
-    private func permissionSymbol(_ status: String) -> String {
-        switch status {
-        case "ready": "checkmark.circle.fill"
-        case "action_required": "exclamationmark.triangle.fill"
-        case "unknown": "questionmark.circle.fill"
-        default: "clock.fill"
-        }
-    }
-
-    private func permissionColor(_ status: String) -> Color {
-        switch status {
-        case "ready": .green
-        case "action_required": .orange
-        case "unknown": .secondary
-        default: .blue
-        }
-    }
-
-    private func permissionBackground(_ status: String) -> Color {
-        switch status {
-        case "action_required": .orange.opacity(0.07)
-        case "ready": .green.opacity(0.05)
-        default: .secondary.opacity(0.06)
-        }
-    }
 }

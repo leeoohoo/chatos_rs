@@ -2,6 +2,10 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 pub fn normalize_provider(provider: &str) -> String {
+    if let Some(profile) = chatos_service_runtime::model_transport::ModelTransport::preset(provider)
+    {
+        return profile.vendor.into();
+    }
     match provider.trim().to_ascii_lowercase().as_str() {
         "openai" | "gpt" => "gpt".to_string(),
         "kimik2" | "kimi" | "moonshot" => "kimi".to_string(),
@@ -11,17 +15,18 @@ pub fn normalize_provider(provider: &str) -> String {
     }
 }
 
-pub fn is_gpt_provider(provider: &str) -> bool {
-    normalize_provider(provider) == "gpt"
-}
-
 pub fn effective_responses_support(_provider: &str, _base_url: &str, _configured: bool) -> bool {
-    // ChatOS has one model protocol. NewAPI translates this OpenAI Responses
-    // contract to the selected downstream vendor when necessary.
+    // All adapters produce stateless Responses items for the Agent.
+    // ModelTransport independently selects the HTTP protocol and compaction.
     true
 }
 
 pub fn default_base_url_for_provider(provider: &str, fallback_base_url: &str) -> String {
+    if let Some(url) = chatos_service_runtime::model_transport::ModelTransport::preset(provider)
+        .and_then(|p| p.default_url)
+    {
+        return url.into();
+    }
     match normalize_provider(provider).as_str() {
         "deepseek" => "https://api.deepseek.com".to_string(),
         "kimi" => "https://api.moonshot.ai/v1".to_string(),
@@ -98,38 +103,12 @@ pub fn reasoning_effort_for_provider(
         "deepseek" => match normalized.as_str() {
             "none" => Some("none".to_string()),
             "max" | "xhigh" => Some("max".to_string()),
-            "low" | "medium" | "high" | "auto" | "minimal" => Some("high".to_string()),
+            "low" | "minimal" => Some("low".to_string()),
+            "medium" | "high" | "auto" => Some("high".to_string()),
             _ => None,
         },
         "kimi" => None,
         _ => Some(normalized),
-    }
-}
-
-pub fn thinking_mode_for_provider(
-    provider: Option<&str>,
-    level: Option<&str>,
-) -> Option<&'static str> {
-    let provider = normalize_provider(provider.unwrap_or("gpt"));
-    let normalized = normalize_thinking_level(provider.as_str(), level)
-        .ok()
-        .flatten()?;
-    match provider.as_str() {
-        "deepseek" => {
-            if normalized == "none" {
-                Some("disabled")
-            } else {
-                Some("enabled")
-            }
-        }
-        "kimi" => {
-            if normalized == "none" {
-                Some("disabled")
-            } else {
-                None
-            }
-        }
-        _ => None,
     }
 }
 
@@ -138,7 +117,6 @@ mod tests {
     use super::{
         default_base_url_for_provider, effective_responses_support, normalize_provider,
         normalize_thinking_level, reasoning_effort_for_provider, supported_thinking_levels,
-        thinking_mode_for_provider,
     };
 
     #[test]
@@ -190,16 +168,8 @@ mod tests {
             Some("high")
         );
         assert_eq!(
-            thinking_mode_for_provider(Some("deepseek"), Some("none")),
-            Some("disabled")
-        );
-        assert_eq!(
             reasoning_effort_for_provider(Some("deepseek"), Some("none")).as_deref(),
             Some("none")
-        );
-        assert_eq!(
-            thinking_mode_for_provider(Some("deepseek"), Some("max")),
-            Some("enabled")
         );
     }
 
@@ -212,10 +182,6 @@ mod tests {
         assert_eq!(
             reasoning_effort_for_provider(Some("kimi"), Some("auto")),
             None
-        );
-        assert_eq!(
-            thinking_mode_for_provider(Some("kimi"), Some("none")),
-            Some("disabled")
         );
     }
 

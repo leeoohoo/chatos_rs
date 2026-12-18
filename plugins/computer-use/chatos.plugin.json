@@ -1,8 +1,8 @@
 {
   "schemaVersion": 3,
   "name": "open-computer-use",
-  "version": "0.8.17",
-  "description": "Visual-first macOS Computer Use MCP that observes real screenshots and sends real CoreGraphics input events.",
+  "version": "0.9.0",
+  "description": "Visual-first macOS Computer Use MCP that observes real screenshots and sends native input events.",
   "author": {
     "name": "Open Computer Use"
   },
@@ -33,7 +33,7 @@
   "interface": {
     "displayName": "Visual Computer Use",
     "shortDescription": "Control macOS from real screenshots",
-    "longDescription": "Uses real macOS screenshots as the UI source of truth, renders a visible virtual cursor, and sends real CoreGraphics mouse, keyboard, paste, and scroll events without reading DOM or Accessibility UI trees.",
+    "longDescription": "Uses real macOS screenshots as the UI source of truth, renders a visible virtual cursor, and sends native mouse, keyboard, and scroll events without reading DOM or Accessibility UI trees.",
     "developerName": "Open Computer Use",
     "category": "Developer Tools",
     "capabilities": [
@@ -43,6 +43,7 @@
     ],
     "defaultPrompt": [
       "Call observe_screen before acting and treat the latest screenshot as the UI source of truth",
+      "Use activate_application to bring the requested application forward instead of asking the user to switch it manually",
       "Call move_mouse and visually verify the virtual cursor hotspot before every click",
       "Verify the fresh screenshot returned after every action before continuing"
     ],
@@ -51,7 +52,7 @@
   },
   "dependencies": {
     "supportedPlatforms": [
-      "macos"
+      "macos-arm64"
     ]
   },
   "permissions": [
@@ -66,7 +67,7 @@
     {
       "permission": "computer.control",
       "required": true,
-      "reason": "Send user-requested mouse, keyboard, paste, and scroll events to macOS applications.",
+      "reason": "Send user-requested native mouse, keyboard, and scroll events to macOS or Windows applications.",
       "components": [
         "computer-use"
       ]

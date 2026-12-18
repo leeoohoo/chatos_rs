@@ -4,6 +4,10 @@ import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: AgentDirectChatViewModel
+    @State private var reviewingMemory = false
+    @State private var choosingProjects = false
+    private let ownerUserID: String
+    private let directTasks: [LocalAgentDirectTaskActivity]
 
     init(
         ownerUserID: String,
@@ -11,8 +15,11 @@ struct AgentDirectChatView: View {
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
-        projectsService: NativeLocalProjectsService
+        projectsService: NativeLocalProjectsService,
+        directTasks: [LocalAgentDirectTaskActivity] = []
     ) {
+        self.ownerUserID = ownerUserID
+        self.directTasks = directTasks.filter { $0.roomID == conversationID }
         _viewModel = StateObject(wrappedValue: AgentDirectChatViewModel(
             ownerUserID: ownerUserID,
             conversationID: conversationID,
@@ -33,9 +40,28 @@ struct AgentDirectChatView: View {
             } else {
                 transcript
             }
+            let displayedMessageIDs = Set(viewModel.messages.map(\.id))
+            ForEach(directTasks.filter { !$0.isTerminal && !displayedMessageIDs.contains($0.sourceMessageID) }) { task in
+                AgentDirectTaskActivityCard(task: task)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 4)
+            }
             if let errorMessage = viewModel.presentedErrorMessage {
                 Divider()
                 errorBanner(errorMessage)
+            } else if viewModel.isRetryingHistory {
+                Divider()
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在自动重试读取聊天历史")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
             if viewModel.isHumanDirect {
                 Divider()
@@ -44,6 +70,14 @@ struct AgentDirectChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await viewModel.activate() }
+        .task {
+            if !viewModel.selectedProjectIDs.isEmpty { await viewModel.refreshProjectOptions() }
+        }
+        .sheet(isPresented: $reviewingMemory) {
+            if let agentID = viewModel.conversation?.defaultAgentID {
+                AgentMemoryReviewSheet(tenantID: ownerUserID, agentID: agentID, projectID: nil)
+            }
+        }
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -91,6 +125,10 @@ struct AgentDirectChatView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
+                Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
+                    .accessibilityLabel("查看和管理 Agent 记忆")
+            }
             if viewModel.isRunningAgents {
                 ProgressView().controlSize(.small)
             }
@@ -106,6 +144,11 @@ struct AgentDirectChatView: View {
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingOlderMessages,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
+            rowState: .init(
+                profiles: viewModel.agents,
+                attachmentThumbnails: viewModel.attachmentThumbnailsByID,
+                teams: viewModel.teams, actionIDs: viewModel.proposalActionIDs
+            ),
             loadOlderItems: {
                 await viewModel.loadOlderMessages().map { "message:\($0)" }
             },
@@ -113,7 +156,14 @@ struct AgentDirectChatView: View {
                 Group {
                     switch item {
                     case let .message(message):
-                        messageRow(message)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            messageRow(message)
+                            ForEach(directTasks.filter { $0.sourceMessageID == message.id }) { task in
+                                AgentDirectTaskActivityCard(task: task)
+                                    .frame(maxWidth: 520)
+                                    .padding(.trailing, AgentAvatarMetrics.message + 12)
+                            }
+                        }
                     case let .agentProposal(proposal):
                         agentProposalCard(proposal)
                     case let .teamProposal(proposal):
@@ -127,7 +177,6 @@ struct AgentDirectChatView: View {
                 ContentUnavailableView {
                     Label("开始对话", systemImage: "bubble.left")
                 }
-                .padding(.top, 80)
             }
         )
     }
@@ -154,8 +203,19 @@ struct AgentDirectChatView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .foregroundStyle(.secondary)
+                if let projects = message.selectedProjects, !projects.isEmpty {
+                    Label(projects.map(\.name).joined(separator: "、"), systemImage: "folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if !message.content.isEmpty {
-                    MarkdownDocumentView(markdown: message.content, widthBehavior: .fitContent)
+                    MarkdownDocumentView(
+                        markdown: message.content,
+                        allowsTextSelection: true,
+                        widthBehavior: .fitContent
+                    )
+                        .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .background(messageBubbleBackground(isHuman: isHuman))
@@ -176,7 +236,7 @@ struct AgentDirectChatView: View {
                         messageID: message.id,
                         creatorName: displayName,
                         attachments: message.attachmentItems,
-                        dataByID: viewModel.attachmentDataByID,
+                        thumbnailsByID: viewModel.attachmentThumbnailsByID,
                         service: model.agentGroupChatService
                     )
                 }
@@ -335,6 +395,60 @@ struct AgentDirectChatView: View {
         return model.agentSkillLibrary.projectType(ownerUserID: owner, key: key)
     }
 
+    private var projectPicker: some View {
+        let names = viewModel.selectedProjectNames.joined(separator: "、")
+        let title = if viewModel.selectedProjectIDs.isEmpty {
+            String(localized: "关联项目")
+        } else if names.isEmpty {
+            String(localized: "已选项目")
+        } else {
+            names
+        }
+        return Button {
+            choosingProjects.toggle()
+        } label: {
+            Label(title, systemImage: "folder")
+                .lineLimit(1)
+                .frame(maxWidth: 150, alignment: .leading)
+        }
+        .help(title)
+        .popover(isPresented: $choosingProjects, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("为接下来的消息选择项目").font(.headline)
+                    Spacer()
+                    Button("清空") { viewModel.clearProjectSelection() }
+                        .disabled(viewModel.selectedProjectIDs.isEmpty)
+                }
+                Group {
+                    if viewModel.availableProjects.isEmpty {
+                        Text("没有可选项目").foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(viewModel.availableProjects) { project in
+                                    Toggle(
+                                        project.draft.name,
+                                        isOn: Binding(
+                                            get: { viewModel.selectedProjectIDs.contains(project.id) },
+                                            set: { _ in viewModel.toggleSelectedProject(project.id) }
+                                        )
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                // Keep the popover tall enough when projects arrive after it opens.
+                .frame(height: 260, alignment: .topLeading)
+            }
+            .padding(14)
+            .frame(width: 300)
+            .task { await viewModel.refreshProjectOptions() }
+        }
+    }
+
     private var composer: some View {
         AgentChatComposerView(
             state: viewModel.composerState,
@@ -343,7 +457,7 @@ struct AgentDirectChatView: View {
             mentionCandidates: [],
             onMentionSelected: { _ in },
             onSend: { Task { await viewModel.sendMessage() } },
-            leadingControl: { EmptyView() }
+            leadingControl: { projectPicker }
         )
         .padding(14)
     }

@@ -9,10 +9,13 @@ use chatos_cloud_agent_protocol::CloudAgentRunRecord;
 use tokio::sync::Mutex;
 
 use crate::{
-    validate_initial_cloud_agent_state, CloudAgentAtomicTransition, CloudAgentClaim,
-    CloudAgentClaimResult, CloudAgentOutboxIntent, CloudAgentOutboxPublishFailure,
+    apply_cloud_agent_transition, validate_initial_cloud_agent_state, CloudAgentAtomicTransition,
+    CloudAgentClaim, CloudAgentClaimResult, CloudAgentOutboxIntent, CloudAgentOutboxPublishFailure,
     CloudAgentPendingOutboxIntent, CloudAgentRunStore, CloudAgentStateRepository,
 };
+
+mod facade;
+pub use facade::CloudAgentStateStore;
 
 #[derive(Default)]
 struct InMemoryCloudAgentState {
@@ -404,51 +407,34 @@ impl CloudAgentRunStore for InMemoryCloudAgentRunStore {
     ) -> Result<bool, String> {
         transition.validate()?;
         let mut state = self.state.lock().await;
-        let claim = &transition.claim;
-        if state
+        let claim = transition.claim.clone();
+        let current_token = state
             .claims
             .get(claim.ordering.agent_run_id.as_str())
-            .is_none_or(|existing| existing.token != claim.claim_token)
-        {
+            .map(|existing| existing.token.clone());
+        if current_token.as_deref() != Some(claim.claim_token.as_str()) {
             return Ok(false);
         }
-        {
-            let Some(run) = state.runs.get_mut(claim.ordering.agent_run_id.as_str()) else {
-                return Ok(false);
-            };
-            if run.ordering != claim.ordering
-                || run.status != claim.expected_status
-                || run.phase != claim.expected_phase
-                || run.version != claim.expected_version
-            {
-                return Ok(false);
-            }
-            run.input = transition.next_input;
-            run.status = transition.next_status;
-            run.phase = transition.next_phase;
-            run.ordering.step_seq = transition.next_step_seq;
-            run.iteration = transition.next_iteration;
-            run.retry_count = transition.next_retry_count;
-            run.previous_response_id = transition.previous_response_id;
-            run.continuation_mode = transition.continuation_mode;
-            run.current_input_items_ref = transition.current_input_items_ref;
-            run.mcp_runtime_session_ref = transition.mcp_runtime_session_ref;
-            run.pending_batch_id = transition.pending_batch_id;
-            run.pending_tool_calls = transition.pending_tool_calls;
-            run.pending_tool_results = transition.pending_tool_results;
-            run.response_input_items = transition.response_input_items;
-            run.usage_accumulator = transition.usage_accumulator;
-            run.terminal_outcome = transition.terminal_outcome;
-            run.version = run.version.saturating_add(1);
-            run.updated_at = chrono::Utc::now();
-        }
-        for intent in transition.outbox {
+        let Some(run) = state.runs.get_mut(claim.ordering.agent_run_id.as_str()) else {
+            return Ok(false);
+        };
+        let Some(outbox) = apply_cloud_agent_transition(
+            run,
+            transition,
+            current_token.as_deref(),
+            chrono::Utc::now(),
+        )?
+        else {
+            return Ok(false);
+        };
+        let terminal = run.status.is_terminal();
+        for intent in outbox {
             state
                 .outbox
                 .entry(intent.event_id.clone())
                 .or_insert_with(|| InMemoryCloudAgentOutboxRecord::pending(intent));
         }
-        if transition.next_status.is_terminal() {
+        if terminal {
             let lane = state
                 .lanes
                 .get_mut(claim.ordering.ordering_lane_key.as_str())
@@ -539,232 +525,9 @@ impl CloudAgentStateRepository for InMemoryCloudAgentRunStore {
     }
 }
 
-#[derive(Clone)]
-pub enum CloudAgentStateStore {
-    Memory(InMemoryCloudAgentRunStore),
-    Repository(Arc<dyn CloudAgentStateRepository>),
-}
-
-impl CloudAgentStateStore {
-    pub fn memory() -> Self {
-        Self::Memory(InMemoryCloudAgentRunStore::new())
-    }
-
-    pub fn from_repository<S>(store: S) -> Self
-    where
-        S: CloudAgentStateRepository + 'static,
-    {
-        Self::Repository(Arc::new(store))
-    }
-
-    pub async fn allocate_lane_seq(&self, ordering_lane_key: &str) -> Result<u64, String> {
-        match self {
-            Self::Memory(store) => store.allocate_lane_seq(ordering_lane_key).await,
-            Self::Repository(store) => store.allocate_lane_seq(ordering_lane_key).await,
-        }
-    }
-
-    pub async fn insert_run(&self, record: CloudAgentRunRecord) -> Result<(), String> {
-        self.insert_run_with_outbox(record, Vec::new()).await
-    }
-
-    pub async fn insert_run_with_outbox(
-        &self,
-        record: CloudAgentRunRecord,
-        outbox: Vec<CloudAgentOutboxIntent>,
-    ) -> Result<(), String> {
-        match self {
-            Self::Memory(store) => store.insert_run_with_outbox(record, outbox).await,
-            Self::Repository(store) => store.insert_run_with_outbox(record, outbox).await,
-        }
-    }
-
-    pub async fn advance_lane_after_terminal(
-        &self,
-        ordering_lane_key: &str,
-        completed_lane_seq: u64,
-    ) -> Result<Option<u64>, String> {
-        match self {
-            Self::Memory(store) => {
-                store
-                    .advance_lane_after_terminal(ordering_lane_key, completed_lane_seq)
-                    .await
-            }
-            Self::Repository(store) => {
-                store
-                    .advance_lane_after_terminal(ordering_lane_key, completed_lane_seq)
-                    .await
-            }
-        }
-    }
-
-    pub async fn list_ready_outbox(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<CloudAgentOutboxIntent>, String> {
-        match self {
-            Self::Memory(store) => store.list_ready_outbox(limit).await,
-            Self::Repository(_) => Err(
-                "unclaimed Cloud Agent outbox inspection is only available for the in-memory store"
-                    .to_string(),
-            ),
-        }
-    }
-
-    pub(crate) async fn claim_ready_outbox_with_attempts(
-        &self,
-        limit: i64,
-        claim_token: &str,
-        claim_until: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<CloudAgentPendingOutboxIntent>, String> {
-        match self {
-            Self::Memory(store) => {
-                store
-                    .claim_ready_outbox_with_attempts(limit, claim_token, claim_until)
-                    .await
-            }
-            Self::Repository(store) => {
-                store
-                    .claim_ready_outbox_with_attempts(limit, claim_token, claim_until)
-                    .await
-            }
-        }
-    }
-
-    pub(crate) async fn mark_claimed_outbox_published(
-        &self,
-        event_id: &str,
-        claim_token: &str,
-    ) -> Result<bool, String> {
-        match self {
-            Self::Memory(store) => {
-                store
-                    .mark_claimed_outbox_published(event_id, claim_token)
-                    .await
-            }
-            Self::Repository(store) => {
-                store
-                    .mark_claimed_outbox_published(event_id, claim_token)
-                    .await
-            }
-        }
-    }
-
-    pub(crate) async fn mark_claimed_outbox_publish_failed(
-        &self,
-        event_id: &str,
-        claim_token: &str,
-        error: &str,
-        next_available_at: chrono::DateTime<chrono::Utc>,
-        max_attempts: u32,
-    ) -> Result<Option<CloudAgentOutboxPublishFailure>, String> {
-        match self {
-            Self::Memory(store) => {
-                store
-                    .mark_claimed_outbox_publish_failed(
-                        event_id,
-                        claim_token,
-                        error,
-                        next_available_at,
-                        max_attempts,
-                    )
-                    .await
-            }
-            Self::Repository(store) => {
-                store
-                    .mark_claimed_outbox_publish_failed(
-                        event_id,
-                        claim_token,
-                        error,
-                        next_available_at,
-                        max_attempts,
-                    )
-                    .await
-            }
-        }
-    }
-
-    pub async fn mark_outbox_published(&self, event_id: &str) -> Result<bool, String> {
-        match self {
-            Self::Memory(store) => store.mark_outbox_published(event_id).await,
-            Self::Repository(_) => Err(
-                "unclaimed Cloud Agent outbox acknowledgement is only available for the in-memory store"
-                    .to_string(),
-            ),
-        }
-    }
-
-    pub async fn mark_outbox_publish_failed(
-        &self,
-        event_id: &str,
-        error: &str,
-        next_available_at: chrono::DateTime<chrono::Utc>,
-        max_attempts: u32,
-    ) -> Result<Option<CloudAgentOutboxPublishFailure>, String> {
-        match self {
-            Self::Memory(store) => {
-                store
-                    .mark_outbox_publish_failed(event_id, error, next_available_at, max_attempts)
-                    .await
-            }
-            Self::Repository(store) => {
-                let _ = store;
-                Err(
-                    "unclaimed Cloud Agent outbox failure is only available for the in-memory store"
-                        .to_string(),
-                )
-            }
-        }
-    }
-}
-
 pub(super) fn bounded_outbox_publish_error(error: &str) -> String {
     const MAX_ERROR_CHARS: usize = 2_000;
     error.chars().take(MAX_ERROR_CHARS).collect()
-}
-
-#[async_trait]
-impl CloudAgentRunStore for CloudAgentStateStore {
-    async fn load_run(&self, agent_run_id: &str) -> Result<Option<CloudAgentRunRecord>, String> {
-        match self {
-            Self::Memory(store) => store.load_run(agent_run_id).await,
-            Self::Repository(store) => store.load_run(agent_run_id).await,
-        }
-    }
-
-    async fn acquire_short_claim(
-        &self,
-        claim: &CloudAgentClaim,
-    ) -> Result<CloudAgentClaimResult, String> {
-        match self {
-            Self::Memory(store) => store.acquire_short_claim(claim).await,
-            Self::Repository(store) => store.acquire_short_claim(claim).await,
-        }
-    }
-
-    async fn renew_short_claim(&self, claim: &CloudAgentClaim) -> Result<bool, String> {
-        match self {
-            Self::Memory(store) => store.renew_short_claim(claim).await,
-            Self::Repository(store) => store.renew_short_claim(claim).await,
-        }
-    }
-
-    async fn commit_transition(
-        &self,
-        transition: CloudAgentAtomicTransition,
-    ) -> Result<bool, String> {
-        match self {
-            Self::Memory(store) => store.commit_transition(transition).await,
-            Self::Repository(store) => store.commit_transition(transition).await,
-        }
-    }
-
-    async fn release_short_claim(&self, claim: &CloudAgentClaim) -> Result<(), String> {
-        match self {
-            Self::Memory(store) => store.release_short_claim(claim).await,
-            Self::Repository(store) => store.release_short_claim(claim).await,
-        }
-    }
 }
 
 #[cfg(test)]

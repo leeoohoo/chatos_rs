@@ -30,24 +30,24 @@ struct PluginApplicationsView: View {
                         systemImage: "arrow.clockwise",
                         action: model.refreshPluginApplications
                     )
-                    .disabled(model.isPluginApplicationsLoading)
+                    .disabled(model.resources.isPluginApplicationsLoading)
                 }
 
-                if model.isPluginApplicationsLoading && model.pluginApplications.isEmpty {
+                if model.resources.isPluginApplicationsLoading && model.resources.pluginApplications.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text(model.localized("正在读取插件应用…", english: "Loading plugin apps…"))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 220)
-                } else if let error = model.pluginApplicationsError,
-                          model.pluginApplications.isEmpty {
+                } else if let error = model.resources.pluginApplicationsError,
+                          model.resources.pluginApplications.isEmpty {
                     ContentUnavailableView(
                         model.localized("应用加载失败", english: "Applications Failed to Load"),
                         systemImage: "exclamationmark.triangle",
                         description: Text(error)
                     )
-                } else if model.pluginApplications.isEmpty {
+                } else if model.resources.pluginApplications.isEmpty {
                     ContentUnavailableView {
                         Label(
                             model.localized("还没有插件应用", english: "No Plugin Applications"),
@@ -66,7 +66,7 @@ struct PluginApplicationsView: View {
                     .frame(maxWidth: .infinity, minHeight: 320)
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(model.pluginApplications) { application in
+                        ForEach(model.resources.pluginApplications) { application in
                             applicationCard(application)
                         }
                     }
@@ -76,7 +76,7 @@ struct PluginApplicationsView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task {
-            if model.pluginApplications.isEmpty {
+            if model.resources.pluginApplications.isEmpty {
                 model.refreshPluginApplications()
             }
         }
@@ -135,16 +135,15 @@ struct PluginApplicationHostView: View {
     @EnvironmentObject private var model: AppModel
     let application: LocalConnectorPluginApplication
 
-    @State private var launch: LocalConnectorPluginApplicationLaunch?
-    @State private var errorMessage: String?
+    @StateObject private var viewModel: PluginApplicationHostViewModel
     @State private var reloadToken = 0
-    @State private var contextChosen = false
-    @State private var selectedProjectID: String?
-    @State private var launchContext: LocalConnectorPluginApplicationContext?
-    @State private var launchTask: Task<Void, Never>?
 
-    private var requiresContextSelection: Bool {
-        application.contextScope == "project" || application.contextScope == "workspace"
+    init(
+        application: LocalConnectorPluginApplication,
+        viewModel: PluginApplicationHostViewModel
+    ) {
+        self.application = application
+        _viewModel = StateObject(wrappedValue: viewModel)
     }
 
     var body: some View {
@@ -161,7 +160,8 @@ struct PluginApplicationHostView: View {
                 PluginApplicationIcon(application: application, size: 30)
                 Text(application.displayName)
                     .font(.system(size: 14, weight: .semibold))
-                if contextChosen, requiresContextSelection {
+                if viewModel.phase != .choosingContext,
+                   viewModel.requiresContextSelection {
                     Text(selectedProjectName ?? model.localized("公共项目", english: "Shared Project"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -169,17 +169,13 @@ struct PluginApplicationHostView: View {
                         .padding(.vertical, 4)
                         .background(.quaternary, in: Capsule())
                     Button(model.localized("切换", english: "Switch")) {
-                        launchTask?.cancel()
-                        launch = nil
-                        errorMessage = nil
-                        launchContext = nil
-                        contextChosen = false
+                        viewModel.chooseAnotherContext()
                     }
                     .buttonStyle(.borderless)
                     .font(.system(size: 11))
                 }
                 Spacer()
-                if launch != nil {
+                if viewModel.launch != nil {
                     Button {
                         reloadToken += 1
                     } label: {
@@ -195,15 +191,16 @@ struct PluginApplicationHostView: View {
             .overlay(alignment: .bottom) { Divider() }
 
             Group {
-                if requiresContextSelection && !contextChosen {
+                if viewModel.phase == .choosingContext {
                     contextPicker
-                } else if let launch {
+                } else if let launch = viewModel.launch {
                     RestrictedPluginWebView(
                         launch: launch,
-                        projectContext: launchContext,
-                        reloadToken: reloadToken
+                        projectContext: viewModel.bridgeContext,
+                        reloadToken: reloadToken,
+                        onDesignChat: openDesignChat
                     )
-                } else if let errorMessage {
+                } else if let errorMessage = viewModel.errorMessage {
                     ContentUnavailableView {
                         Label(
                             model.localized("应用无法打开", english: "Application Could Not Open"),
@@ -213,7 +210,7 @@ struct PluginApplicationHostView: View {
                         Text(errorMessage)
                     } actions: {
                         Button(model.localized("重试", english: "Try Again")) {
-                            start(context: launchContext)
+                            viewModel.retry()
                         }
                         Button(model.localized("返回应用列表", english: "Back to Applications")) {
                             close()
@@ -232,16 +229,46 @@ struct PluginApplicationHostView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: application.id) {
-            if !requiresContextSelection {
-                contextChosen = true
-                start(context: nil)
-            }
+            viewModel.activate()
         }
-        .onDisappear { launchTask?.cancel() }
+        .onDisappear { viewModel.deactivate() }
+    }
+
+    private func openDesignChat(
+        projectID: String,
+        selection: PluginDesignSelection,
+        label: String,
+        implement: Bool
+    ) async throws {
+        let owner = model.authenticatedUserID
+        let generation = model.workspaceAccountGeneration
+        let sessionID = try await model.ensureProjectConversation(projectID: projectID)
+        guard owner != nil, owner == model.authenticatedUserID,
+              generation == model.workspaceAccountGeneration,
+              viewModel.bridgeContext?.projectID == projectID,
+              model.selection == .pluginApplication(application.pluginID, application.componentKey) else {
+            throw CancellationError()
+        }
+        let conversation = model.conversation(for: sessionID)
+        let shortLabel = String(label.prefix(125))
+        conversation.selectedCapability = .plugin(
+            key: NativeDesignScoutIdentity.marketplaceKey,
+            componentKey: NativeDesignScoutIdentity.componentKey,
+            displayName: application.displayName + " · " + shortLabel
+        )
+        conversation.pluginDesignSelection = selection
+        if conversation.draft.isEmpty {
+            conversation.draft = implement
+                ? model.localized("请按已选中的设计「\(shortLabel)」实现。", english: "Implement the selected design “\(shortLabel)”.")
+                : model.localized("请修改已选中的设计「\(shortLabel)」。", english: "Edit the selected design “\(shortLabel)”.")
+        }
+        model.projectConversation = conversation
+        model.selection = .project(projectID)
+        model.projectTab = .messages
     }
 
     private var selectedProjectName: String? {
-        guard let selectedProjectID else { return nil }
+        guard let selectedProjectID = viewModel.selectedProjectID else { return nil }
         return model.workspaceProjects.first(where: { $0.id == selectedProjectID })?.name
     }
 
@@ -258,7 +285,7 @@ struct PluginApplicationHostView: View {
             }
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    if application.missingContext == "device" {
+                    if viewModel.allowsDeviceContext {
                         contextButton(
                             title: model.localized("公共项目", english: "Shared Project"),
                             subtitle: model.localized(
@@ -267,11 +294,7 @@ struct PluginApplicationHostView: View {
                             ),
                             systemImage: "person.crop.square"
                         ) {
-                            selectedProjectID = nil
-                            let context = LocalConnectorPluginApplicationContext.device
-                            launchContext = context
-                            contextChosen = true
-                            start(context: context)
+                            viewModel.selectDeviceContext()
                         }
                     }
                     ForEach(model.workspaceProjects) { project in
@@ -281,15 +304,7 @@ struct PluginApplicationHostView: View {
                                 ?? model.localized("ChatOS 项目", english: "ChatOS project"),
                             systemImage: "folder"
                         ) {
-                            selectedProjectID = project.id
-                            let context = LocalConnectorPluginApplicationContext(
-                                projectID: project.id,
-                                projectName: project.name,
-                                projectRoot: project.rootPath
-                            )
-                            launchContext = context
-                            contextChosen = true
-                            start(context: context)
+                            viewModel.selectProject(id: project.id)
                         }
                     }
                 }
@@ -326,24 +341,8 @@ struct PluginApplicationHostView: View {
         .buttonStyle(.plain)
     }
 
-    private func start(context: LocalConnectorPluginApplicationContext? = nil) {
-        launchTask?.cancel()
-        launch = nil
-        errorMessage = nil
-        launchTask = Task {
-            do {
-                let result = try await model.launchPluginApplication(application, context: context)
-                guard !Task.isCancelled else { return }
-                launch = result
-            } catch {
-                guard !Task.isCancelled else { return }
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
     private func close() {
-        launchTask?.cancel()
+        viewModel.deactivate()
         model.selection = .applications
     }
 }
@@ -351,15 +350,19 @@ struct PluginApplicationHostView: View {
 private struct PluginApplicationIcon: View {
     let application: LocalConnectorPluginApplication
     let size: CGFloat
+    @State private var icon: NSImage?
+
+    private static let maximumBytes = 5 * 1_024 * 1_024
+    private static let maximumSourcePixelCount = 16_000_000
+    private static let maximumDisplayPixelSize = 256
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .fill(application.brandColor.flatMap(Color.init(pluginHex:)) ?? Color.accentColor)
                 .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-            if let iconURL = application.iconURL,
-               let image = NSImage(contentsOf: iconURL) {
-                Image(nsImage: image)
+            if let icon {
+                Image(nsImage: icon)
                     .resizable()
                     .scaledToFit()
                     .padding(size * 0.16)
@@ -372,18 +375,33 @@ private struct PluginApplicationIcon: View {
             }
         }
         .frame(width: size, height: size)
+        .task(id: application.iconURL) {
+            icon = nil
+            guard let iconURL = application.iconURL, iconURL.isFileURL else { return }
+            let loaded = await AppLocalImageThumbnailCache.image(
+                for: iconURL,
+                maximumBytes: Self.maximumBytes,
+                maximumSourcePixelCount: Self.maximumSourcePixelCount,
+                maximumDisplayPixelSize: Self.maximumDisplayPixelSize
+            )
+            guard !Task.isCancelled else { return }
+            icon = loaded
+        }
     }
 }
 
 private struct RestrictedPluginWebView: NSViewRepresentable {
+    typealias DesignChatAction = @MainActor (String, PluginDesignSelection, String, Bool) async throws -> Void
     var launch: LocalConnectorPluginApplicationLaunch
-    var projectContext: LocalConnectorPluginApplicationContext?
+    var projectContext: PluginApplicationBridgeContext?
     var reloadToken: Int
+    var onDesignChat: DesignChatAction
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             launch: launch,
-            projectContext: projectContext
+            projectContext: projectContext,
+            onDesignChat: onDesignChat
         )
     }
 
@@ -407,12 +425,14 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.update(
             launch: launch,
-            projectContext: projectContext
+            projectContext: projectContext,
+            onDesignChat: onDesignChat
         )
         context.coordinator.load(launch.url, in: webView, reloadToken: reloadToken)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.invalidate()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.handlerName)
         webView.navigationDelegate = nil
     }
@@ -455,41 +475,84 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
         """#
 
         private(set) var launch: LocalConnectorPluginApplicationLaunch
-        private var projectContext: LocalConnectorPluginApplicationContext?
+        private var projectContext: PluginApplicationBridgeContext?
         var allowedURL: URL
         private var loadedURL: URL?
         private var loadedReloadToken: Int?
         private let adapterSessionID = UUID().uuidString.lowercased()
         private let hostSessionNonce = UUID().uuidString.lowercased() + UUID().uuidString.lowercased()
         private var webView: WKWebView?
+        private var onDesignChat: DesignChatAction
+        private var previewGrants: Set<URL> = []
+
+        private struct DesignCard: Decodable {
+            let selection: PluginDesignSelection
+            let mode: String
+        }
+
+        private struct ValidatedDesign: Decodable {
+            let title: String
+            let targetLabel: String?
+        }
 
         init(
             launch: LocalConnectorPluginApplicationLaunch,
-            projectContext: LocalConnectorPluginApplicationContext?
+            projectContext: PluginApplicationBridgeContext?,
+            onDesignChat: @escaping DesignChatAction
         ) {
             self.launch = launch
             self.projectContext = projectContext
+            self.onDesignChat = onDesignChat
             self.allowedURL = launch.url
         }
 
         func update(
             launch: LocalConnectorPluginApplicationLaunch,
-            projectContext: LocalConnectorPluginApplicationContext?
+            projectContext: PluginApplicationBridgeContext?,
+            onDesignChat: @escaping DesignChatAction
         ) {
+            if self.launch != launch { revokePreviews() }
             self.launch = launch
             self.projectContext = projectContext
+            self.onDesignChat = onDesignChat
             allowedURL = launch.url
         }
 
         func load(_ url: URL, in webView: WKWebView, reloadToken: Int) {
             guard loadedURL != url || loadedReloadToken != reloadToken else { return }
+            revokePreviews()
             loadedURL = url
             loadedReloadToken = reloadToken
             self.webView = webView
             if url.isFileURL {
                 webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
             } else {
-                webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+                if let authenticationToken = launch.authenticationToken {
+                    request.setValue(
+                        authenticationToken,
+                        forHTTPHeaderField: LocalConnectorPluginApplicationLaunch.authenticationHeaderName
+                    )
+                }
+                webView.load(request)
+            }
+        }
+
+        func invalidate() {
+            webView = nil
+            revokePreviews()
+        }
+
+        private func revokePreviews() {
+            let grants = previewGrants
+            let launch = launch
+            previewGrants.removeAll()
+            Task {
+                for grant in grants {
+                    if let data = try? JSONEncoder().encode(["url": grant.absoluteString]) {
+                        _ = try? await DesignScoutHostRequest.post("revoke-preview", body: data, launch: launch)
+                    }
+                }
             }
         }
 
@@ -547,6 +610,45 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
                     "projectName": projectContext?.projectName as Any,
                     "capabilities": launch.application.bridgeCapabilities,
                 ]
+            case "host.design.allowPreview":
+                guard let raw = payload["url"] as? String, let url = URL(string: raw),
+                      DesignScoutHostRequest.isPreviewGrant(url),
+                      !DesignScoutHostRequest.sameOrigin(url, launch.url), previewGrants.count < 20 else {
+                    throw ChatOSAPIError.invalidRequest("设计预览地址无效。")
+                }
+                let currentLaunch = launch
+                let currentReloadToken = loadedReloadToken
+                _ = try await DesignScoutHostRequest.post(
+                    "validate-preview", body: JSONEncoder().encode(["url": raw]), launch: currentLaunch
+                )
+                guard webView != nil, currentLaunch == launch, currentReloadToken == loadedReloadToken else {
+                    throw CancellationError()
+                }
+                previewGrants.insert(url)
+                return ["allowed": true]
+            case "host.design.closePreview":
+                if let raw = payload["origin"] as? String, let origin = URL(string: raw) {
+                    previewGrants = previewGrants.filter { !DesignScoutHostRequest.sameOrigin($0, origin) }
+                }
+                return ["closed": true]
+            case "host.design.chat":
+                let card = try JSONDecoder().decode(DesignCard.self, from: JSONSerialization.data(withJSONObject: payload))
+                guard let projectID = projectContext?.projectID, card.selection.isValid,
+                      card.mode == "edit" || (card.mode == "implement" && card.selection.version == "delivered") else {
+                    throw ChatOSAPIError.invalidRequest("请选中一个可用于该操作的项目设计。")
+                }
+                struct Request: Encodable { let selection: PluginDesignSelection }
+                let currentLaunch = launch
+                let currentReloadToken = loadedReloadToken
+                let data = try await DesignScoutHostRequest.post(
+                    "validate-selection", body: JSONEncoder().encode(Request(selection: card.selection)), launch: currentLaunch
+                )
+                guard webView != nil, currentLaunch == launch, currentReloadToken == loadedReloadToken,
+                      projectContext?.projectID == projectID else { throw CancellationError() }
+                let design = try JSONDecoder().decode(ValidatedDesign.self, from: data)
+                let label = [design.title, design.targetLabel].compactMap { $0 }.joined(separator: " · ")
+                try await onDesignChat(projectID, card.selection, label, card.mode == "implement")
+                return ["opened": true]
             default:
                 throw ChatOSAPIError.invalidRequest("宿主能力未实现")
             }
@@ -600,7 +702,16 @@ private struct RestrictedPluginWebView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(allows(destination) ? .allow : .cancel)
+            let allowed: Bool
+            if navigationAction.targetFrame?.isMainFrame == true {
+                allowed = allows(destination)
+            } else if navigationAction.targetFrame != nil {
+                allowed = destination.absoluteString == "about:blank"
+                    || previewGrants.contains { DesignScoutHostRequest.sameOrigin(destination, $0) }
+            } else {
+                allowed = false
+            }
+            decisionHandler(allowed ? .allow : .cancel)
         }
 
         private func allows(_ destination: URL) -> Bool {

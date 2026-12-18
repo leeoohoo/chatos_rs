@@ -2,21 +2,10 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::catalog::{
-    CHATOS_TASK_RUNNER_BASE_URL_CONFIG_KEY,
-    CONFIGURATION_CENTER_MCP_MANAGEMENT_BASE_URL_CONFIG_KEY,
-    CONFIGURATION_CENTER_MCP_MANAGEMENT_INTERNAL_API_SECRET_CONFIG_KEY,
     CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
     CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY,
     MEMORY_ENGINE_CONFIGURATION_CENTER_INTERNAL_API_SECRET_CONFIG_KEY,
 };
-
-#[derive(Debug, Deserialize)]
-struct TaskRunnerReplayResponse {
-    operation_id: String,
-    run_id: String,
-    event_enqueued: bool,
-    dead_letter_archived: bool,
-}
 
 #[derive(Debug, Deserialize)]
 struct MemoryEngineReplayResponse {
@@ -25,6 +14,7 @@ struct MemoryEngineReplayResponse {
     tenant_id: String,
     source_id: String,
     item_id: String,
+    project_partition_key: Option<String>,
     version: i64,
     event_type: Option<String>,
     event_enqueued: bool,
@@ -40,66 +30,6 @@ struct PluginManagementReplayResponse {
     dead_letter_archived: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct McpManagementArchiveResponse {
-    operation_id: String,
-    invocation_id: String,
-    dead_letter_archived: bool,
-}
-
-pub(super) async fn replay_task_runner(
-    state: &AppState,
-    values: &BTreeMap<String, Value>,
-    authorization: &str,
-    operation_id: &str,
-    item_id: &str,
-    reason: &str,
-) -> Result<QueueReplayResponse, String> {
-    let base_url = required_text(values, CHATOS_TASK_RUNNER_BASE_URL_CONFIG_KEY)?;
-    let response = state
-        .http_client()
-        .post(format!(
-            "{}/api/queue-operations/run-post-process/replay",
-            base_url.trim_end_matches('/')
-        ))
-        .header("authorization", authorization)
-        .json(&json!({
-            "operation_id": operation_id,
-            "run_id": item_id,
-            "reason": reason,
-        }))
-        .send()
-        .await
-        .map_err(|err| format!("Task Runner replay request failed: {err}"))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let detail = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "Task Runner rejected queue replay with {status}: {}",
-            detail.chars().take(500).collect::<String>()
-        ));
-    }
-    let task_replay = response
-        .json::<TaskRunnerReplayResponse>()
-        .await
-        .map_err(|err| format!("decode Task Runner replay response failed: {err}"))?;
-    if task_replay.operation_id != operation_id || task_replay.run_id != item_id {
-        return Err("Task Runner replay response identity mismatch".to_string());
-    }
-    Ok(QueueReplayResponse {
-        operation_id: operation_id.to_string(),
-        service: "task-runner".to_string(),
-        stream: "run_post_process".to_string(),
-        item_id: item_id.to_string(),
-        tenant_id: None,
-        source_id: None,
-        version: None,
-        event_type: None,
-        event_enqueued: task_replay.event_enqueued,
-        dead_letter_archived: task_replay.dead_letter_archived,
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn replay_memory_engine(
     state: &AppState,
@@ -109,12 +39,25 @@ pub(super) async fn replay_memory_engine(
     item_id: &str,
     tenant_id: Option<&str>,
     source_id: Option<&str>,
+    project_partition_key: Option<&str>,
     version: Option<i64>,
     event_type: Option<&str>,
     reason: &str,
 ) -> Result<QueueReplayResponse, String> {
     let tenant_id = required_identity_text(tenant_id, "tenant_id", 200)?;
     let source_id = required_identity_text(source_id, "source_id", 200)?;
+    let project_partition_key = project_partition_key
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if stream == "summary" && project_partition_key.is_none() {
+        return Err("summary replay requires project_partition_key".to_string());
+    }
+    if stream != "summary" && project_partition_key.is_some() {
+        return Err(format!(
+            "{stream} replay does not accept project_partition_key"
+        ));
+    }
     let version = version.filter(|value| *value > 0).ok_or_else(|| {
         "positive dead-letter version is required for Memory Engine replay".to_string()
     })?;
@@ -166,6 +109,7 @@ pub(super) async fn replay_memory_engine(
             "tenant_id": tenant_id,
             "source_id": source_id,
             "item_id": item_id,
+            "project_partition_key": project_partition_key,
             "version": version,
             "event_type": event_type,
             "reason": reason,
@@ -198,6 +142,7 @@ pub(super) async fn replay_memory_engine(
         || memory_replay.tenant_id != tenant_id
         || memory_replay.source_id != source_id
         || memory_replay.item_id != item_id
+        || memory_replay.project_partition_key != project_partition_key
         || memory_replay.version != version
         || memory_replay.event_type != event_type
     {
@@ -210,6 +155,7 @@ pub(super) async fn replay_memory_engine(
         item_id: item_id.to_string(),
         tenant_id: Some(tenant_id),
         source_id: Some(source_id),
+        project_partition_key,
         version: Some(version),
         event_type,
         event_enqueued: memory_replay.event_enqueued,
@@ -275,86 +221,10 @@ pub(super) async fn replay_plugin_management(
         item_id: marketplace_id.to_string(),
         tenant_id: None,
         source_id: None,
+        project_partition_key: None,
         version: Some(version),
         event_type: None,
         event_enqueued: true,
         dead_letter_archived: plugin_replay.dead_letter_archived,
-    })
-}
-
-pub(super) async fn archive_mcp_management(
-    state: &AppState,
-    values: &BTreeMap<String, Value>,
-    operation_id: &str,
-    invocation_id: &str,
-    reason: &str,
-) -> Result<QueueReplayResponse, String> {
-    let base_url = required_text(
-        values,
-        CONFIGURATION_CENTER_MCP_MANAGEMENT_BASE_URL_CONFIG_KEY,
-    )?;
-    if !base_url.trim().starts_with("https://") {
-        return Err(
-            "Configuration Center MCP Management Base URL must use https:// for mTLS".to_string(),
-        );
-    }
-    let secret = required_text(
-        values,
-        CONFIGURATION_CENTER_MCP_MANAGEMENT_INTERNAL_API_SECRET_CONFIG_KEY,
-    )?;
-    let token = chatos_service_runtime::issue_internal_service_token_with_trace_id(
-        secret.as_str(),
-        "configuration-center",
-        "mcp-management-service",
-        "queue.dead_letter.archive",
-        60,
-        operation_id,
-    )
-    .map_err(|err| format!("issue MCP Management archive token failed: {err}"))?;
-    let response = state
-        .mcp_management_http_client()
-        .post(format!(
-            "{}/api/internal/queue-operations/async-tool/archive",
-            base_url.trim_end_matches('/')
-        ))
-        .header("x-mcp-management-caller-service", "configuration-center")
-        .header("x-mcp-management-internal-token", token)
-        .json(&json!({
-            "operation_id": operation_id,
-            "invocation_id": invocation_id,
-            "reason": reason,
-        }))
-        .send()
-        .await
-        .map_err(|err| format!("MCP Management archive request failed: {err}"))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let detail = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "MCP Management rejected dead-letter archival with {status}: {}",
-            detail.chars().take(500).collect::<String>()
-        ));
-    }
-    let archive = response
-        .json::<McpManagementArchiveResponse>()
-        .await
-        .map_err(|err| format!("decode MCP Management archive response failed: {err}"))?;
-    if archive.operation_id != operation_id
-        || archive.invocation_id != invocation_id
-        || !archive.dead_letter_archived
-    {
-        return Err("MCP Management archive response identity mismatch".to_string());
-    }
-    Ok(QueueReplayResponse {
-        operation_id: operation_id.to_string(),
-        service: "mcp-management".to_string(),
-        stream: "async_tool".to_string(),
-        item_id: invocation_id.to_string(),
-        tenant_id: None,
-        source_id: None,
-        version: None,
-        event_type: None,
-        event_enqueued: false,
-        dead_letter_archived: true,
     })
 }

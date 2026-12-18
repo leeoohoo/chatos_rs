@@ -46,7 +46,7 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
         )
         XCTAssertEqual(
             AgentGroupChatError.storage("disk").localizedDescription,
-            "本地 Agent 群聊存储不可用：disk"
+            "Agent 群聊存储不可用：disk"
         )
 
         XCTAssertEqual(LocalAgentConversationKind.projectTeam.rawValue, "project_team")
@@ -204,17 +204,25 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
             executionPlan: .init(
                 requiresExecution: true,
                 builtinCapabilities: [.projectRead, .projectWrite],
-                plugins: [.init(pluginID: "plugin-1", displayName: "Plugin", reason: "Verify")],
+                plugins: [.init(pluginID: "plugin-1", componentKey: "main-mcp", displayName: "Plugin", reason: "Verify")],
                 selectionRevision: "revision-1",
                 selectedAtUnixMs: 90
             ),
+            acceptanceChecks: [.init(
+                position: 1,
+                criterion: "Round-trip passes",
+                status: .passed,
+                evidence: "Round-trip test passed",
+                updatedAtUnixMs: 200
+            )],
             createdAtUnixMs: 100,
             updatedAtUnixMs: 200
         )
         try assertRoundTrip(todo, expectedKeys: [
             "id", "ownerUserID", "agentID", "teamRoomID", "sourceRoomID", "sourceMessageID",
             "title", "detail", "priority", "sortOrder", "status", "blockedReason", "result",
-            "executionContract", "executionPlan", "createdAtUnixMs", "updatedAtUnixMs",
+            "executionContract", "executionPlan", "acceptanceChecks",
+            "createdAtUnixMs", "updatedAtUnixMs",
         ])
         let todoObject = try encodedObject(todo)
         XCTAssertEqual(
@@ -272,34 +280,15 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
         XCTAssertEqual(delivery.lane, .manager)
     }
 
-    func testRequirementSurveyWriteCapabilityAlwaysRequiresRead() throws {
+    func testTodoCapabilitiesAreDeduplicatedInStableOrder() throws {
         let plan = LocalAgentTodoExecutionPlan(
-            builtinCapabilities: [.requirementSurveyWrite]
+            builtinCapabilities: [.terminal, .projectRead, .terminal]
         )
         XCTAssertEqual(
             plan.builtinCapabilities,
-            [.requirementSurveyRead, .requirementSurveyWrite]
+            [.terminal, .projectRead]
         )
         XCTAssertNoThrow(try plan.validate())
-
-        let malformed = Data(#"""
-        {
-            "requiresExecution":true,
-            "builtinCapabilities":["requirement_survey_write"],
-            "plugins":[],
-            "selectionRevision":"local-v1",
-            "selectedAtUnixMs":0
-        }
-        """#.utf8)
-        let decoded = try JSONDecoder().decode(LocalAgentTodoExecutionPlan.self, from: malformed)
-        XCTAssertThrowsError(try decoded.validate()) { error in
-            XCTAssertEqual(
-                error.localizedDescription,
-                AgentGroupChatError.invalidField(
-                    "todoRequirementSurveyReadDependency"
-                ).localizedDescription
-            )
-        }
     }
 
     func testLegacyDefaultsRemainDecodable() throws {

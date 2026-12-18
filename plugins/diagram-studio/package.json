@@ -1,6 +1,6 @@
 {
   "name": "@chatos/diagram-studio",
-  "version": "0.4.4",
+  "version": "0.4.9",
   "description": "Apple-inspired workbench for technical diagrams and mind maps with complete PlantUML interoperability.",
   "license": "Apache-2.0",
   "type": "module",
@@ -14,6 +14,7 @@
     "assets/",
     "bin/",
     "dist/",
+    "!dist/chatos-artifacts/",
     "!dist/*.test.mjs",
     "!dist/test-helpers.mjs",
     "skills/",
@@ -31,12 +32,12 @@
     "mcp": "node dist/mcp-server.mjs mcp",
     "typecheck": "tsc --noEmit",
     "audit:skill-gates": "node ../../scripts/audit-plugin-skill-gates.mjs --manifest chatos.plugin.json --cwd . -- node bin/chatos-diagram-studio mcp",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=1 test/*.test.mjs",
     "prepack": "node ../../scripts/run-plugin-prepack.mjs build audit:skill-gates",
     "pack:verify": "npm run test && npm pack --dry-run"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
     "@xyflow/react": "12.9.3",
     "elkjs": "0.11.0",
     "express": "5.1.0",
@@ -54,6 +55,6 @@
     "@vitejs/plugin-react": "5.0.4",
     "esbuild": "0.25.10",
     "typescript": "5.9.2",
-    "vite": "7.1.7"
+    "vite": "7.3.6"
   }
 }

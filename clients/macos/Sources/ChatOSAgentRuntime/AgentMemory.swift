@@ -7,12 +7,19 @@ public struct AgentMemoryScope: Codable, Equatable, Sendable {
     public let sourceID: String
     public let threadID: String
     public let subjectID: String
+    public let agentName: String?
+    public let projectSubjectID: String?
+    public let projectAggregationSubjectID: String?
+    public let threadKind: String?
     public let runID: UUID
     public let runtimeScope: String
-    /// `nil` preserves the original story behavior (subject recall enabled).
-    /// Approval runs are isolated so prior approval content cannot influence a
-    /// later security decision, while their complete records are still stored.
+    /// Kept optional for checkpoint compatibility. All v2 Agent identities enable
+    /// typed Agent Memory and, when project-bound, typed Project Summary recall.
     public let includeSubjectMemory: Bool?
+
+    private static func isCanonicalAgentID(_ value: String) -> Bool {
+        !["main-chat", "main_chat", "task-execution", "task_execution"].contains(value)
+    }
 
     public init(tenantID: String, profile: String, projectID: UUID, runID: UUID, runtimeScope: String) throws {
         try self.init(
@@ -21,85 +28,116 @@ public struct AgentMemoryScope: Codable, Equatable, Sendable {
         )
     }
 
-    public init(tenantID: String, profile: String, projectID: String, runID: UUID, runtimeScope: String) throws {
+    public init(tenantID: String, profile: String, projectID: String?, runID: UUID, runtimeScope: String) throws {
         guard !tenantID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !projectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               ["approval", "story"].contains(profile), !runtimeScope.isEmpty else { throw AgentRuntimeError.scopeMismatch }
+        let projectID = projectID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard projectID?.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw AgentRuntimeError.scopeMismatch
+        }
         self.tenantID = tenantID
         self.sourceID = "chatos"
-        self.threadID = "client-agent:\(profile):\(projectID):\(runID)"
-        self.subjectID = "client-agent:\(profile):\(projectID)"
+        let agentID = profile == "approval"
+            ? "local_connector_command_approval_agent"
+            : "builtin-\(profile)-agent"
+        self.threadID = "client-agent:agent:\(agentID)"
+        self.subjectID = "agent:\(agentID)"
+        self.agentName = profile == "approval" ? "本地审批" : "剧情规划 Agent"
+        self.projectSubjectID = projectID.flatMap { $0.isEmpty ? nil : "project:\($0)" }
+        self.projectAggregationSubjectID = nil
+        self.threadKind = profile == "approval" ? "approval_agent" : "story_agent"
         self.runID = runID
         self.runtimeScope = runtimeScope
-        self.includeSubjectMemory = profile == "approval" ? false : nil
+        self.includeSubjectMemory = true
     }
 
-    /// Local chat Agent manager runs own one continuous Memory identity across private chats,
-    /// teams and separate wake-ups. Todo execution deliberately uses the Todo-scoped initializer
-    /// below so execution records never enter the Agent's long-lived communications thread.
+    /// One user-scoped Agent keeps one raw Thread across conversations and projects. The current
+    /// Project is recalled dynamically, and each record carries its Project identity so Memory
+    /// Engine can feed the matching Project Summary without binding the Thread to one Project.
     public init(
         tenantID: String,
         agentID: String,
+        agentName: String? = nil,
+        projectID: String?,
+        runID: UUID,
+        runtimeScope: String
+    ) throws {
+        let identifiers = [tenantID, agentID]
+        guard identifiers.allSatisfy({ value in
+            !value.isEmpty
+                && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
+                && value.rangeOfCharacter(from: .controlCharacters) == nil
+        }), projectID.map({ value in
+            !value.isEmpty
+                && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
+                && value.rangeOfCharacter(from: .controlCharacters) == nil
+        }) ?? true, Self.isCanonicalAgentID(agentID), agentName.map({ name in
+            !name.isEmpty
+                && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+                && name.rangeOfCharacter(from: .controlCharacters) == nil
+        }) ?? true, !runtimeScope.isEmpty else { throw AgentRuntimeError.scopeMismatch }
+        self.tenantID = tenantID
+        self.sourceID = "chatos"
+        self.threadID = "client-agent:agent:\(agentID)"
+        self.subjectID = "agent:\(agentID)"
+        self.agentName = agentName
+        self.projectSubjectID = projectID.map { "project:\($0)" }
+        self.projectAggregationSubjectID = nil
+        self.threadKind = "agent_conversation"
+        self.runID = runID
+        self.runtimeScope = runtimeScope
+        self.includeSubjectMemory = true
+    }
+
+    /// A Todo keeps an isolated raw Thread across retries while recalling and contributing to
+    /// the assignee Agent Memory and current Project Summary.
+    public init(
+        tenantID: String,
+        todoID: String,
+        agentID: String,
+        agentName: String? = nil,
         projectID: String,
         runID: UUID,
         runtimeScope: String
     ) throws {
-        let identifiers = [tenantID, agentID, projectID]
+        let identifiers = [tenantID, todoID, agentID, projectID]
         guard identifiers.allSatisfy({ value in
             !value.isEmpty
                 && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
                 && value.rangeOfCharacter(from: .controlCharacters) == nil
-        }), !runtimeScope.isEmpty else { throw AgentRuntimeError.scopeMismatch }
-        self.tenantID = tenantID
-        self.sourceID = "chatos"
-        self.threadID = "client-agent:manager:\(agentID)"
-        self.subjectID = "agent-manager:\(agentID)"
-        self.runID = runID
-        self.runtimeScope = runtimeScope
-        self.includeSubjectMemory = nil
-    }
-
-    /// A Todo owns an isolated Memory identity. It may continue across retries of that same Todo,
-    /// but it never recalls the assignee's manager subject or another Todo's execution history.
-    public init(
-        tenantID: String,
-        todoID: String,
-        runID: UUID,
-        runtimeScope: String
-    ) throws {
-        let identifiers = [tenantID, todoID]
-        guard identifiers.allSatisfy({ value in
-            !value.isEmpty
-                && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
-                && value.rangeOfCharacter(from: .controlCharacters) == nil
-        }), !runtimeScope.isEmpty else { throw AgentRuntimeError.scopeMismatch }
+        }), Self.isCanonicalAgentID(agentID), agentName.map({ name in
+            !name.isEmpty
+                && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+                && name.rangeOfCharacter(from: .controlCharacters) == nil
+        }) ?? true, !runtimeScope.isEmpty else { throw AgentRuntimeError.scopeMismatch }
         self.tenantID = tenantID
         self.sourceID = "chatos"
         self.threadID = "client-agent:todo:\(todoID)"
-        self.subjectID = "todo:\(todoID)"
+        self.subjectID = "agent:\(agentID)"
+        self.agentName = agentName
+        self.projectSubjectID = "project:\(projectID)"
+        self.projectAggregationSubjectID = "project:\(projectID)"
+        self.threadKind = "todo_execution"
         self.runID = runID
         self.runtimeScope = runtimeScope
-        self.includeSubjectMemory = false
+        self.includeSubjectMemory = true
     }
 
     public func recordID(at index: Int) -> String { "client-agent:\(runID):message:\(index)" }
 
     /// Returns whether an immutable record can be written through a Memory service bound to this
-    /// thread. Manager and Todo identities intentionally reuse one thread across separate runs,
-    /// so their durable outbox may contain records created by an earlier run. Run-scoped story
-    /// and approval services must continue to reject those foreign records.
+    /// thread. Agent and Todo identities intentionally reuse one thread across separate runs, so
+    /// their durable outbox may contain records created by an earlier run.
     public func acceptsRecord(id: String, index: Int) -> Bool {
         guard let location = recordLocation(for: id), location.index == index else { return false }
         return location.runID == runID || allowsCrossRunHistory
     }
 
-    /// Story and approval threads belong to one run. Manager and Todo threads are stable for their
-    /// respective identity, so compose may return records written by earlier runs of that same
-    /// manager or Todo. The legacy group-chat prefix remains accepted for bound pre-migration runs.
+    /// Agent and Todo threads are stable for their respective identity, so compose may return
+    /// records written by earlier runs of that same Agent or Todo.
     public var allowsCrossRunHistory: Bool {
-        threadID.hasPrefix("client-agent:manager:")
+        threadID.hasPrefix("client-agent:agent:")
             || threadID.hasPrefix("client-agent:todo:")
-            || threadID.hasPrefix("client-agent:group-chat:")
     }
 
     /// Parses only record IDs emitted by `recordID(at:)`. Memory Engine has already verified the
@@ -125,13 +163,97 @@ public struct AgentMemoryScope: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentMemoryToolExchange: Codable, Equatable, Sendable {
+    public let assistantRecordID: String
+    public let exchangeID: String
+    public let callID: String
+    public let resultOrdinal: Int
+    public let resultCount: Int
+
+    public init(
+        assistantRecordID: String,
+        exchangeID: String,
+        callID: String,
+        resultOrdinal: Int,
+        resultCount: Int
+    ) throws {
+        guard !assistantRecordID.isEmpty, !exchangeID.isEmpty, !callID.isEmpty,
+              resultOrdinal >= 0, resultCount > 0, resultOrdinal < resultCount else {
+            throw AgentContextError.invalidHistory
+        }
+        self.assistantRecordID = assistantRecordID
+        self.exchangeID = exchangeID
+        self.callID = callID
+        self.resultOrdinal = resultOrdinal
+        self.resultCount = resultCount
+    }
+}
+
 public struct AgentMemoryEntry: Sendable {
     public let id: String
     public let index: Int
     public let message: AgentMessage
     public let createdAt: Date
-    public init(id: String, index: Int, message: AgentMessage, createdAt: Date) {
+    public let conversationTurnID: String
+    public let toolExchange: AgentMemoryToolExchange?
+    public init(
+        id: String,
+        index: Int,
+        message: AgentMessage,
+        createdAt: Date,
+        conversationTurnID: String,
+        toolExchange: AgentMemoryToolExchange? = nil
+    ) {
         self.id = id; self.index = index; self.message = message; self.createdAt = createdAt
+        self.conversationTurnID = conversationTurnID
+        self.toolExchange = toolExchange
+    }
+}
+
+public struct AgentModelCapabilitySnapshot: Codable, Equatable, Sendable {
+    public let revision: String
+    public let contextWindowTokens: Int
+    public let outputReserveTokens: Int
+    public let protocolOverheadEstimatorID: String
+    public let tokenizerID: String?
+
+    public init(revision: String, contextWindowTokens: Int, outputReserveTokens: Int,
+                protocolOverheadEstimatorID: String, tokenizerID: String?) throws {
+        guard !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !protocolOverheadEstimatorID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              contextWindowTokens > 0,
+              outputReserveTokens > 0,
+              outputReserveTokens < contextWindowTokens else {
+            throw AgentRuntimeError.modelConfigurationUnavailable
+        }
+        self.revision = revision
+        self.contextWindowTokens = contextWindowTokens
+        self.outputReserveTokens = outputReserveTokens
+        self.protocolOverheadEstimatorID = protocolOverheadEstimatorID
+        self.tokenizerID = tokenizerID
+    }
+}
+
+public struct AgentMemoryComposeRequest: Equatable, Sendable {
+    public let modelCapability: AgentModelCapabilitySnapshot
+    public let queryText: String
+    public let currentTurnID: String
+    public let availableMemoryTokens: Int
+
+    public init(modelCapability: AgentModelCapabilitySnapshot, queryText: String,
+                currentTurnID: String, availableMemoryTokens: Int) throws {
+        guard !queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !currentTurnID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AgentContextError.invalidHistory
+        }
+        guard availableMemoryTokens > 0,
+              availableMemoryTokens <= modelCapability.contextWindowTokens - modelCapability.outputReserveTokens else {
+            throw AgentContextError.budgetExceeded
+        }
+        self.availableMemoryTokens = availableMemoryTokens
+        self.modelCapability = modelCapability
+        self.queryText = queryText
+        self.currentTurnID = currentTurnID
     }
 }
 
@@ -153,15 +275,39 @@ public struct AgentMemoryContextRecord: Equatable, Sendable {
 public struct AgentMemoryContext: Sendable {
     public let blocks: [AgentMemoryContextBlock]
     public let recentRecords: [AgentMemoryContextRecord]
-    public init(blocks: [AgentMemoryContextBlock], recentRecords: [AgentMemoryContextRecord]) {
-        self.blocks = blocks; self.recentRecords = recentRecords
+    /// Memory Engine sets this when it omitted older raw records from the already budgeted
+    /// projection. Callers may use this projection immediately and start compaction in background.
+    public let needsCompaction: Bool
+    public let budgetUsedTokens: Int?
+    public let pendingRecordCount: Int?
+    public init(
+        blocks: [AgentMemoryContextBlock],
+        recentRecords: [AgentMemoryContextRecord],
+        needsCompaction: Bool = false,
+        budgetUsedTokens: Int? = nil,
+        pendingRecordCount: Int? = nil
+    ) {
+        self.blocks = blocks
+        self.recentRecords = recentRecords
+        self.needsCompaction = needsCompaction
+        self.budgetUsedTokens = budgetUsedTokens
+        self.pendingRecordCount = pendingRecordCount
     }
 }
 
 public protocol AgentMemoryServicing: Sendable {
     func ensureThread() async throws
     func sync(_ entries: [AgentMemoryEntry], reconciling: Bool) async throws
-    func compose() async throws -> AgentMemoryContext
+    func compose(_ request: AgentMemoryComposeRequest) async throws -> AgentMemoryContext
+    /// Starts the active summary requested by a compose response with `needsCompaction=true`.
+    /// The server owns the background job after accepting it.
+    func compactSummary() async throws
+    func flushSummary() async throws
+}
+
+public extension AgentMemoryServicing {
+    func compactSummary() async throws { try await flushSummary() }
+    func flushSummary() async throws {}
 }
 
 /// The full audit transcript stays in AgentRunCheckpoint.messages, not in each model request.
@@ -169,27 +315,23 @@ public struct AgentMemoryCheckpoint: Codable, Equatable, Sendable {
     public let scope: AgentMemoryScope
     public let recordEpoch: Date
     public let pinnedMessageCount: Int
+    /// Frozen before the first model call. Optional only so legacy checkpoints remain decodable;
+    /// a legacy checkpoint that already called a model is rejected instead of adopting new limits.
+    public var modelCapability: AgentModelCapabilitySnapshot?
     public var syncedMessageCount = 0
     public var syncedDigest: String = ""
     public var threadCreated = false
     public var syncInFlightEnd: Int?
-    public init(scope: AgentMemoryScope, pinnedMessageCount: Int, recordEpoch: Date = Date()) {
-        self.scope = scope; self.pinnedMessageCount = pinnedMessageCount; self.recordEpoch = recordEpoch
-    }
-}
-
-public struct AgentContextPolicy: Codable, Equatable, Sendable {
-    /// The first request in a run/resume must fit this local safety budget.
-    /// Official OpenAI Responses owns subsequent in-run compaction.
-    public var windowTokens = 2_000_000
-    public var outputReserveTokens = 30_000
-    public init() {}
-    public var hardInputLimit: Int { windowTokens }
-    public func validate() throws {
-        guard (2_048...2_000_000).contains(windowTokens),
-              (256..<windowTokens).contains(outputReserveTokens) else {
-            throw AgentRuntimeError.invalidPolicy
-        }
+    public init(
+        scope: AgentMemoryScope,
+        pinnedMessageCount: Int,
+        recordEpoch: Date = Date(),
+        modelCapability: AgentModelCapabilitySnapshot? = nil
+    ) {
+        self.scope = scope
+        self.pinnedMessageCount = pinnedMessageCount
+        self.recordEpoch = recordEpoch
+        self.modelCapability = modelCapability
     }
 }
 
@@ -202,6 +344,18 @@ public enum AgentContextError: LocalizedError, Sendable {
         case .syncUncertain: "部分运行记录尚未确认写入，已暂停。请稍后恢复核对；不会自动重发并重置已有摘要。"
         case .budgetExceeded: "上下文仍超过设置的窗口预算，已暂停，未继续调用模型。"
         }
+    }
+}
+
+public struct AgentMemoryCompactionFailure: LocalizedError, Sendable {
+    public let reason: String
+
+    public init(reason: String) {
+        self.reason = reason
+    }
+
+    public var errorDescription: String? {
+        "Memory Engine 历史压缩暂时失败：\(reason)"
     }
 }
 

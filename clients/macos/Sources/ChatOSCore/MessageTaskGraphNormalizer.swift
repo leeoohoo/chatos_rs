@@ -22,9 +22,13 @@ public enum MessageTaskGraphNormalizer {
             rootTaskIDs: graph.rootTaskIDs,
             nodes: validNodes,
             edges: mode == .reduced ? MessageTaskGraphAlgorithms.transitiveReduction(edges) : edges,
+            goal: graph.goal,
+            decompositionRationale: graph.decompositionRationale,
+            finalDeliveryTaskID: graph.finalDeliveryTaskID,
             sourceSessionID: graph.sourceSessionID,
             sourceTurnID: graph.sourceTurnID,
-            sourceUserMessageID: graph.sourceUserMessageID
+            sourceUserMessageID: graph.sourceUserMessageID,
+            refreshPolicy: graph.refreshPolicy
         )
         if mode == .reduced {
             snapshot = collapseProjectTaskStages(snapshot)
@@ -139,9 +143,15 @@ public enum MessageTaskGraphNormalizer {
             rootTaskIDs: graph.rootTaskIDs.compactMap { representativeByTaskID[$0] },
             nodes: nodes,
             edges: edges,
+            goal: graph.goal,
+            decompositionRationale: graph.decompositionRationale,
+            finalDeliveryTaskID: graph.finalDeliveryTaskID.flatMap {
+                representativeByTaskID[$0] ?? $0
+            },
             sourceSessionID: graph.sourceSessionID,
             sourceTurnID: graph.sourceTurnID,
-            sourceUserMessageID: graph.sourceUserMessageID
+            sourceUserMessageID: graph.sourceUserMessageID,
+            refreshPolicy: graph.refreshPolicy
         )
     }
 

@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use serde_json::{json, Value};
+
+pub use chatos_local_agent_protocol::{
+    LOCAL_AGENT_CANCEL_TASK_TOOL_NAME as CANCEL_TASK_TOOL,
+    LOCAL_AGENT_CREATE_TASKS_TOOL_NAME as CREATE_TASKS_TOOL,
+    LOCAL_AGENT_CREATE_TASK_TOOL_NAME as CREATE_TASK_TOOL,
+    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME as DECIDE_TASK_ROUTE_TOOL,
+    LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME as GET_TASK_DEPENDENCY_GRAPH_TOOL,
+    LOCAL_AGENT_GET_TASK_TOOL_NAME as GET_TASK_TOOL,
+    LOCAL_AGENT_LIST_TASKS_TOOL_NAME as LIST_TASKS_TOOL,
+    LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME as RESOLVE_TASK_FOLLOWUP_TOOL,
+    LOCAL_AGENT_RETRY_TASK_TOOL_NAME as RETRY_TASK_TOOL,
+    LOCAL_AGENT_TASK_TOOL_NAMES as TASK_TOOL_NAMES,
+    LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME as WAIT_FOR_TASK_COMPLETION_TOOL,
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
+};
+pub const TASK_BUILTIN_KIND_VALUES: [&str; 8] = [
+    "AskUser",
+    "CodeMaintainerRead",
+    "CodeMaintainerWrite",
+    "TerminalController",
+    "RemoteConnectionController",
+    "RequirementSurveyRead",
+    "RequirementSurveyWrite",
+    "Notepad",
+];
+const TASK_SELECTABLE_BUILTIN_KIND_VALUES: [&str; 7] = [
+    "CodeMaintainerRead",
+    "CodeMaintainerWrite",
+    "TerminalController",
+    "RemoteConnectionController",
+    "RequirementSurveyRead",
+    "RequirementSurveyWrite",
+    "Notepad",
+];
+pub const TASK_READ_ONLY_TOOLS: [&str; 5] = [
+    SEARCH_TASK_PLUGINS_TOOL_NAME,
+    LIST_TASKS_TOOL,
+    GET_TASK_TOOL,
+    WAIT_FOR_TASK_COMPLETION_TOOL,
+    GET_TASK_DEPENDENCY_GRAPH_TOOL,
+];
+pub const TASK_APPROVAL_EXEMPT_TOOLS: [&str; 5] = [
+    CREATE_TASK_TOOL,
+    CREATE_TASKS_TOOL,
+    CANCEL_TASK_TOOL,
+    RETRY_TASK_TOOL,
+    RESOLVE_TASK_FOLLOWUP_TOOL,
+];
+
+pub fn task_model_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "name": LIST_TASKS_TOOL,
+            "description": "List durable tasks created from the current conversation/project. Use this before answering any question about current Task state instead of relying on conversation history or retained Memory. execution_status reports whether the worker finished; result_status is the dependency gate; effective_status is the state to use when deciding whether work succeeded or can unblock descendants. Results are newest-first, mark superseded historical Tasks, and never include another conversation or account.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["draft", "ready", "queued", "running", "succeeded", "failed", "blocked", "cancelled", "archived"]
+                    },
+                    "keyword": {"type": "string", "maxLength": 500},
+                    "tag": {"type": "string", "maxLength": 256},
+                    "scheduled_only": {"type": "boolean"},
+                    "parent_task_id": {"type": "string", "maxLength": 256},
+                    "source_run_id": {"type": "string", "maxLength": 256},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 100000, "default": 0}
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": GET_TASK_TOOL,
+            "description": "Get a durable task by task_id and resolve its complete replacement chain to the current leaf Task(s). Always use current_tasks for current state and effective_status for delivery/dependency decisions; execution_status=succeeded does not override result_status=failed or blocked. requested_task may be a cancelled or otherwise superseded historical Task.",
+            "parameters": {
+                "type": "object",
+                "properties": {"task_id": {"type": "string", "minLength": 1}},
+                "required": ["task_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": CREATE_TASK_TOOL,
+            "description": "Create one durable task for the current conversation/project. Provide the requirements, objective, and expected outputs. Acceptance criteria are optional and carry only exact quotes of explicitly requested checks. The Host binds all supplied requirements directly to the Task. Add prior context, attachments, or capability choices when the Task needs them. The Host derives the title and execution mode when omitted. Use this only when splitting would not enable useful concurrency, specialization, ownership, or independent acceptance.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_kind": {
+                        "type": "string",
+                        "enum": ["planning", "execution"],
+                        "description": "Choose planning if the Task will prepare a proposal. Execution is the default and also covers investigation, verification, and delivery work."
+                    },
+                    "after_plan_confirmation": {
+                        "type": "string",
+                        "enum": ["deliver_plan", "execute_plan"],
+                        "default": "deliver_plan",
+                        "description": "For task_kind=planning, use deliver_plan when the user's requested outcome is the plan itself; confirmation then closes the workflow without creating a delivery Task. Use execute_plan only when the user already requested implementation or another durable action after confirmation. Ignored for execution Tasks."
+                    },
+                    "use_confirmed_plan": use_confirmed_plan_schema(),
+                    "confirmed_plan_ref": confirmed_plan_ref_schema("Select the exact confirmed plan from this conversation when the user requests work from it."),
+                    "requirements": task_requirements_schema(),
+                    "title": {"type": "string", "minLength": 1, "description": "Optional display title. The Host uses the first line of the objective by default."},
+                    "objective": {"type": "string", "minLength": 1},
+                    "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes this Task must return."),
+                    "acceptance_criteria": task_acceptance_criteria_schema(),
+                    "final_response_max_chars": {"type":"integer", "minimum":1, "description":"Optional user-requested maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
+                    "description": task_description_schema(),
+                    "context_summary": task_context_summary_schema("Omit when no prior context is needed."),
+                    "attachment_refs": task_attachment_refs_schema(),
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "uniqueItems": true
+                    },
+                    "thinking_level": thinking_level_override_schema(),
+                    "requires_execution": {
+                        "type": "boolean",
+                        "description": "Optional explicit execution mode for specialized work. If omitted, execution mode follows the selected built-in capabilities. Read-only capabilities remain available without execution mode."
+                    },
+                    "verification_contract": verification_contract_schema(),
+                    "enabled_builtin_kinds": builtin_kind_selection_schema(),
+                    "plugin_hints": plugin_hints_schema(),
+                    "owned_paths": task_owned_paths_schema(),
+                    "prerequisite_task_ids": prerequisite_task_ids_schema(),
+                    "supersedes_task_ids": supersedes_task_ids_schema(),
+                    "schedule": task_schedule_schema()
+                },
+                "required": ["requirements", "objective", "expected_outputs"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": CREATE_TASKS_TOOL,
+            "description": "Create a durable local multi-Task graph for a compound outcome. Give each Task its own user-facing description and minimum self-contained context_summary. Select needed attachments through attachment_refs. Never forward the whole conversation, all Memory, base64, or secrets. Start every Task that can safely run now; independent Tasks must not wait for planning, reporting, persistence, or review work. Use prerequisite_refs only for a true hard gate whose concrete output is required before the dependent can begin. Use context_refs for useful related results that must never delay scheduling. Split auxiliary Solution/Notepad persistence, status writeback, archival, and summary work away from the core critical path. Each Task uses a unique client_ref and references may only name Tasks in this call.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "use_confirmed_plan": use_confirmed_plan_schema(),
+                    "confirmed_plan_ref": confirmed_plan_ref_schema("Default confirmed plan for Tasks that omit their own reference."),
+                    "requirements": task_requirements_schema(),
+                    "supersedes_task_ids": supersedes_task_ids_schema(),
+                    "graph_goal": {"type": "string", "minLength": 1, "maxLength": 8000},
+                    "decomposition_rationale": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 8000,
+                        "description": "Why these Tasks have distinct outputs or ownership and how the graph enables specialization, concurrency, dependencies, or independent acceptance."
+                    },
+                    "notification_policy": graph_notification_policy_schema(),
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 50,
+                        "description": "Describe the outputs for each Task and use explicit prerequisite_refs for dependent work.",
+                        "items": create_task_item_schema()
+                    }
+                },
+                "required": ["requirements", "graph_goal", "decomposition_rationale", "tasks"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": CANCEL_TASK_TOOL,
+            "description": "Cancel a pending or running task from the current conversation/project because it conflicts with the user's latest intent. Resolve specific Tasks together with resolve_task_followup when useful. A direct cancellation reconciles that Task's review.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "replacement_task_ids": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "uniqueItems": true,
+                        "description": "New Task ids that supersede this Task. Replacement cancellations are internal plan maintenance and do not publish a user-facing cancellation callback."
+                    }
+                },
+                "required": ["task_id", "reason"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": RETRY_TASK_TOOL,
+            "description": "Retry a failed or blocked Task using its stored capabilities and authorized paths. Read get_task for the current version and enabled_builtin_kinds, and explain the correction. If the Task needs a capability it lacks, create a replacement with that capability. Project writes require CodeMaintainerWrite, including writes through TerminalController. A Run with unconfirmed effects requires review before replay.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "minLength": 1},
+                    "expected_version": {"type": "integer", "minimum": 1},
+                    "correction": {"type": "string", "minLength": 1, "maxLength": 8000}
+                },
+                "required": ["task_id", "expected_version", "correction"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "type": "function",
+            "name": WAIT_FOR_TASK_COMPLETION_TOOL,
+            "description": "Use exactly once after tasks have been created or adjusted. This is a background handoff signal, not polling; immediately return a concise handoff summary because the final result is written back to this conversation.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+        }),
+        json!({
+            "type": "function",
+            "name": GET_TASK_DEPENDENCY_GRAPH_TOOL,
+            "description": "Get the complete local dependency graph containing one task from the current conversation/project. ready is true only when the requested Task itself can be materialized now. blocked_by uses each prerequisite's effective_status, including its result_status dependency gate rather than execution_status alone.",
+            "parameters": {
+                "type": "object",
+                "properties": {"task_id": {"type": "string", "minLength": 1}},
+                "required": ["task_id"],
+                "additionalProperties": false
+            }
+        }),
+        super::task_followup_tool::definition(),
+        json!({
+            "type": "function", "name": SEARCH_TASK_PLUGINS_TOOL_NAME,
+            "description": "Find selectable Task plugins by short keyword before dispatch or reporting one unavailable. For current web information search browser. Copy exact plugin_key/component_key pairs into plugin_hints. No plugin runs here.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "offset": {"type": "integer", "minimum": 0}
+                },
+                "required": ["query"], "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+fn task_contract_list_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "description": description
+    })
+}
+
+fn task_requirements_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+            "type": "object",
+            "properties": {
+                "requirement_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                "source_quote": {"type": "string", "minLength": 1, "maxLength": 4000},
+                "interpreted_requirement": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "The requested result in the Task planner’s own words."},
+                "requires_change": {"type": "boolean"}
+            },
+            "required": ["requirement_id", "source_quote", "interpreted_requirement", "requires_change"],
+            "additionalProperties": false
+        },
+        "description": "Describe the outcomes the user requested. The Host supplies the dispatching message identifier."
+    })
+}
+
+fn task_acceptance_criteria_schema() -> Value {
+    let mut schema = task_contract_list_schema(
+        "Optional criteria for the worker to consider when assessing its deliverables.",
+    );
+    schema["minItems"] = json!(0);
+    schema
+}
+
+fn verification_contract_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "subject_identity": {"type": "string", "minLength": 1, "maxLength": 512},
+            "workflow_entry": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "checks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "check_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                        "depends_on": {
+                            "type": "array",
+                            "maxItems": 49,
+                            "items": {"type": "string", "minLength": 1, "maxLength": 128},
+                            "uniqueItems": true
+                        }
+                    },
+                    "required": ["check_id", "depends_on"],
+                    "additionalProperties": false
+                }
+            },
+            "require_full_rerun": {"type": "boolean"}
+        },
+        "required": ["subject_identity", "workflow_entry", "checks", "require_full_rerun"],
+        "additionalProperties": false,
+        "description": "Optional frozen multi-check workflow. The project Skill, Plugin, or configuration supplies the authoritative workflow entry and check graph; do not invent a universal check list."
+    })
+}
+
+fn use_confirmed_plan_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Set to true when the user requests execution of the confirmed plan available to this turn. The Host binds its exact revision. Omit for independent work or when resuming after confirmation."
+    })
+}
+
+fn confirmed_plan_ref_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "plan_id": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1}
+        },
+        "required": ["plan_id", "revision"],
+        "additionalProperties": false
+    })
+}
+
+fn task_description_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "User-facing detail shown in Task Details and passed to the worker. Write it in the user's language. Explain what this Task will do, its scope and boundaries, meaningful steps or handoffs, and how the result will be delivered. Use a brief paragraph for simple work and short paragraphs or bullets for larger work. Use confirmed facts; avoid repeating the objective or acceptance criteria, inventing steps or requirements, and including credentials or raw internal context."
+    })
+}
+
+fn task_context_summary_schema(no_prior_context: &str) -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16000,
+        "description": format!("A minimal, self-contained compilation of the prior facts this Task needs, including concrete decisions, constraints, paths, URLs, verified results, and what each selected attachment contributes. Identify attachments in this summary by filename or content. Do not say 'see above', 'use previous chat', or 'read Memory'. Do not paste the whole conversation, raw logs, base64, passwords, tokens, API keys, Authorization headers, or other secret values. {no_prior_context}")
+    })
+}
+
+fn task_attachment_refs_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+            "type": "string",
+            "pattern": "^local-attachment:[A-Za-z0-9_.-]{1,200}$"
+        },
+        "description": "Select the opaque authorized_local_ref values this Task needs from the current task_context_compilation_contract catalog. Omit when no attachment is needed. The Host binds these attachments directly."
+    })
+}
+
+fn supersedes_task_ids_schema() -> Value {
+    json!({
+        "type": "array", "maxItems": 50, "uniqueItems": true,
+        "items": {"type": "string", "minLength": 1},
+        "description": "Ids of affected old Tasks selected with replace in the current task_followup_review, or terminal historical Tasks that corrected work supersedes. Do not call cancel_task first for a held replacement: creating this Task graph atomically cancels the held old Tasks, inserts the corrected work, and records the replacement chain. All ids must belong to this conversation. Omit for ordinary creation."
+    })
+}
+
+fn thinking_level_override_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["none", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "description": "Optional reasoning level override for this Task. Omit it to use the selected model configuration's default Thinking level. Use medium for implementation from an established diagnosis or checklist and for routine browser acceptance. Use high only when the Task must resolve substantial ambiguity, compare multiple plausible architectures or causes, or make a consequential synthesis; many steps, Plugin use, and broad regression coverage alone do not justify high."
+    })
+}
+
+fn builtin_kind_selection_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "string", "enum": TASK_SELECTABLE_BUILTIN_KIND_VALUES},
+        "uniqueItems": true,
+        "description": "Select only capabilities required by the requested deliverable. For read-only version or deployment diagnosis, use CodeMaintainerRead for project files and project_git_snapshot/project_git_diff for local Git evidence. Select the browser Plugin for page and network observation when needed. Select TerminalController only if the Task requires a command with no suitable scoped tool. Terminal work with shared project write access takes a project write lock. Never add a capability because it might be useful for scratch work or generic persistence. In particular, select Notepad only when the user explicitly requests a Notepad record or identifies an existing note as input. AskUser is added automatically when required by policy; CodeMaintainerWrite implies CodeMaintainerRead; RequirementSurveyWrite implies RequirementSurveyRead."
+    })
+}
+
+fn plugin_hints_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 16,
+        "items": {
+            "type": "object",
+            "properties": {
+                "plugin_key": {"type": "string", "minLength": 1},
+                "component_key": {"type": "string", "minLength": 1},
+                "reason": {"type": "string", "maxLength": 1000}
+            },
+            "required": ["plugin_key", "component_key"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn graph_notification_policy_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["progress_summary", "all_tasks", "milestones", "graph_summary"],
+        "default": "progress_summary",
+        "description": "Controls status notifications and the graph summary. Each Task delivers its full final response to the source conversation."
+    })
+}
+
+fn create_task_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "client_ref": {"type": "string", "minLength": 1},
+            "confirmed_plan_ref": confirmed_plan_ref_schema("Select the confirmed plan for this Task. Overrides the batch default."),
+            "title": {"type": "string", "minLength": 1},
+            "objective": {"type": "string", "minLength": 1},
+            "expected_outputs": task_contract_list_schema("Concrete artifacts, decisions, reports, or verified changes owned by this Task."),
+            "acceptance_criteria": task_acceptance_criteria_schema(),
+            "final_response_max_chars": {"type":"integer", "minimum":1, "description":"Optional user-requested maximum for the entire final user-facing response, counted in Unicode scalar values including whitespace, punctuation and Markdown. Set this when the user requires a bounded textual delivery; not a file-content limit."},
+            "description": task_description_schema(),
+            "context_summary": task_context_summary_schema("If no prior context is needed, state that explicitly."),
+            "attachment_refs": task_attachment_refs_schema(),
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "uniqueItems": true
+            },
+            "thinking_level": thinking_level_override_schema(),
+            "requires_execution": {"type": "boolean"},
+            "verification_contract": verification_contract_schema(),
+            "enabled_builtin_kinds": builtin_kind_selection_schema(),
+            "plugin_hints": plugin_hints_schema(),
+            "owned_paths": task_owned_paths_schema(),
+            "notification_milestone": notification_milestone_schema(),
+            "requirement_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "uniqueItems": true,
+                "description": "Optional identifiers of requirements covered by this Task."
+            },
+            "prerequisite_refs": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "uniqueItems": true,
+                "description": "Each prerequisite must complete before this Task starts. Use context_refs for relationships that can run independently."
+            },
+            "context_refs": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "uniqueItems": true,
+                "description": "Non-blocking context relationships to other client_ref values. They are preserved for explanation and graph display but never delay scheduling. Use this for auxiliary plan persistence, status writeback, archival, summaries, independent review, or any related work whose failure must not stop the core deliverable."
+            },
+            "prerequisite_task_ids": prerequisite_task_ids_schema(),
+            "schedule": task_schedule_schema()
+        },
+        "required": ["client_ref", "title", "objective", "context_summary", "expected_outputs", "requires_execution", "enabled_builtin_kinds"],
+        "additionalProperties": false
+    })
+}
+
+fn task_owned_paths_schema() -> Value {
+    json!({
+        "type": "array", "maxItems": 200,
+        "items": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "uniqueItems": true,
+        "description": "Normalized project-relative files or directories this Task may mutate through built-ins or Plugins. Independent writers must use disjoint paths; add a prerequisite when two Tasks may touch the same file. For CodeMaintainerWrite, an omitted or empty list claims the whole project. Plugin-only Tasks with no known project-file mutation may use an empty list and are isolated by Plugin runtime."
+    })
+}
+
+fn notification_milestone_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Under milestones policy, publish this Task's start and terminal result as an important user-visible milestone."
+    })
+}
+
+fn prerequisite_task_ids_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "string", "minLength": 1},
+        "uniqueItems": true,
+        "description": "Existing Task ids that must complete successfully before this Task runs. Use only ids returned by Task tools for the current user and project."
+    })
+}
+
+fn task_schedule_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "run_at": {"type": "string", "description": "RFC 3339 time at which this Task may start."}
+        },
+        "required": ["run_at"],
+        "additionalProperties": false,
+        "description": "Supply this only when the user requests a later start."
+    })
+}

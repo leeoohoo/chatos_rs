@@ -36,12 +36,15 @@ extension NativeLocalConnectorService {
     }
 
     func connectGateway() async throws {
-        shouldMaintainGatewayConnection = true
-        guard webSocket == nil,
-              reconnectTask == nil,
-              gatewayConnectionCleanupCount == 0 else {
+        guard Self.shouldOpenGatewayConnection(
+            hasSocket: webSocket != nil,
+            hasReconnectTask: reconnectTask != nil,
+            hasFailureHandler: gatewayConnectionFailureTask != nil,
+            cleanupInProgress: gatewayConnectionCleanupCount > 0
+        ) else {
             return
         }
+        shouldMaintainGatewayConnection = true
         do {
             try await openGatewayConnection()
         } catch {
@@ -49,6 +52,15 @@ extension NativeLocalConnectorService {
             scheduleGatewayReconnect()
             throw error
         }
+    }
+
+    static func shouldOpenGatewayConnection(
+        hasSocket: Bool,
+        hasReconnectTask: Bool,
+        hasFailureHandler: Bool,
+        cleanupInProgress: Bool
+    ) -> Bool {
+        !hasSocket && !hasReconnectTask && !hasFailureHandler && !cleanupInProgress
     }
 
     private func openGatewayConnection() async throws {
@@ -102,12 +114,7 @@ extension NativeLocalConnectorService {
                             lastGatewayPongAt = Date()
                             gatewayReconnectFailureCount = 0
                             Self.logger.info("Local Connector 网关长连接已建立")
-                            Task { [weak self] in
-                                _ = try? await self?.managedRuntimeConfig()
-                            }
-                            Task { [weak self] in
-                                try? await self?.publishPluginInstallationStatus()
-                            }
+                            startGatewayConnectedBootstrap(for: socket)
                         case "pong":
                             lastGatewayPongAt = Date()
                         case "error":
@@ -123,41 +130,8 @@ extension NativeLocalConnectorService {
                                     ?? envelope.code
                                     ?? "Local Connector 网关会话异常"
                             )
-                        case "terminal_exec_request",
-                             "terminal_session_create_request",
-                             "terminal_input",
-                             "terminal_command",
-                             "terminal_resize",
-                             "terminal_snapshot_request",
-                             "terminal_close",
-                             "remote_terminal_session_create_request",
-                             "remote_terminal_input",
-                             "remote_terminal_resize",
-                             "remote_terminal_snapshot_request",
-                             "remote_terminal_close":
-                            Task { [weak self] in
-                                await self?.handleTerminalRelayMessage(data, socket: socket)
-                            }
-                        case "mcp":
-                            Task { [weak self] in
-                                await self?.handleMCPRelayMessage(data, socket: socket)
-                            }
-                        case "plugin_prepare_request",
-                             "plugin_execute_request",
-                             "plugin_cancel_request":
-                            Task { [weak self] in
-                                await self?.handlePluginRelayMessage(data, socket: socket)
-                            }
-                        case "workspace_directory_list_request",
-                             "workspace_directory_create_request",
-                             "workspace_filesystem_request":
-                            Task { [weak self] in
-                                await self?.handleWorkspaceRelayMessage(data, socket: socket)
-                            }
                         case let messageType where Self.isCompanionRelayMessageType(messageType):
-                            Task { [weak self] in
-                                await self?.handleCompanionRelayMessage(data, socket: socket)
-                            }
+                            await enqueueCompanionRelayMessage(data, socket: socket)
                         default:
                             break
                         }
@@ -169,7 +143,7 @@ extension NativeLocalConnectorService {
                 }
             }
         } catch {
-            await handleGatewayConnectionFailure(socket: socket, error: error)
+            scheduleGatewayConnectionFailure(socket: socket, error: error)
         }
     }
 
@@ -183,7 +157,7 @@ extension NativeLocalConnectorService {
             } catch is CancellationError {
                 return
             } catch {
-                await handleGatewayConnectionFailure(socket: socket, error: error)
+                scheduleGatewayConnectionFailure(socket: socket, error: error)
                 return
             }
             guard webSocket === socket else { return }
@@ -193,7 +167,7 @@ extension NativeLocalConnectorService {
                 missedAcknowledgements += 1
             }
             if missedAcknowledgements >= 3 {
-                await handleGatewayConnectionFailure(
+                scheduleGatewayConnectionFailure(
                     socket: socket,
                     error: URLError(.timedOut)
                 )
@@ -202,20 +176,67 @@ extension NativeLocalConnectorService {
         }
     }
 
-    private func handleGatewayConnectionFailure(
+    /// Failure recovery runs outside the socket reader and heartbeat tasks. Closing a
+    /// connection intentionally cancels both of those tasks; doing the ticket exchange from
+    /// either one caused the replacement request to inherit cancellation and fail immediately.
+    private func scheduleGatewayConnectionFailure(
         socket: URLSessionWebSocketTask,
         error: any Error
+    ) {
+        guard Self.shouldStartGatewayConnectionFailureHandling(
+            socketMatches: webSocket === socket,
+            hasActiveHandler: gatewayConnectionFailureTask != nil,
+            cleanupInProgress: gatewayConnectionCleanupCount > 0
+        ) else { return }
+        gatewayConnectionFailureGeneration &+= 1
+        let generation = gatewayConnectionFailureGeneration
+        gatewayConnectionFailureTask = Task { [weak self] in
+            await self?.handleGatewayConnectionFailure(
+                socket: socket,
+                error: error,
+                generation: generation
+            )
+            await self?.finishGatewayConnectionFailureHandling(generation: generation)
+        }
+    }
+
+    private func finishGatewayConnectionFailureHandling(generation: UInt64) {
+        guard gatewayConnectionFailureGeneration == generation else { return }
+        gatewayConnectionFailureTask = nil
+        scheduleGatewayReconnect()
+    }
+
+    static func shouldStartGatewayConnectionFailureHandling(
+        socketMatches: Bool,
+        hasActiveHandler: Bool,
+        cleanupInProgress: Bool
+    ) -> Bool {
+        socketMatches && !hasActiveHandler && !cleanupInProgress
+    }
+
+    private func handleGatewayConnectionFailure(
+        socket: URLSessionWebSocketTask,
+        error: any Error,
+        generation: UInt64
     ) async {
-        guard webSocket === socket else { return }
+        guard Self.gatewayConnectionFailureIsCurrent(
+            expectedGeneration: generation,
+            currentGeneration: gatewayConnectionFailureGeneration,
+            isCancelled: Task.isCancelled,
+            socketMatches: webSocket === socket
+        ) else { return }
+        let statusCode = (socket.response as? HTTPURLResponse)?.statusCode ?? 0
         let authenticationExpired = NativeConnectorGateway.isConnectorAuthenticationRejected(
-            statusCode: (socket.response as? HTTPURLResponse)?.statusCode ?? 0,
+            statusCode: statusCode,
             token: (try? accessToken()) ?? nil
         )
         if authenticationExpired {
             shouldMaintainGatewayConnection = false
             invalidateManagedRuntimeConfig()
         }
-        Self.logger.error("网关长连接中断：\(error.localizedDescription, privacy: .public)")
+        Self.logger.error(
+            "网关长连接中断（HTTP \(statusCode, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+        )
         recordGatewayReconnectFailure()
         // A transient gateway outage must not destroy prepared Plugin MCP
         // processes. Their adapter session IDs remain valid locally and can be
@@ -223,14 +244,24 @@ extension NativeLocalConnectorService {
         await closeGatewayConnection(
             terminatePluginSessions: Self.transientGatewayFailureTerminatesPluginSessions
         )
+        guard Self.gatewayConnectionFailureIsCurrent(
+            expectedGeneration: generation,
+            currentGeneration: gatewayConnectionFailureGeneration,
+            isCancelled: Task.isCancelled,
+            socketMatches: webSocket == nil
+        ) else { return }
         if authenticationExpired {
-            await refreshConnectorCredentialAfterRejection()
+            await refreshConnectorCredentialAfterRejection(generation: generation)
         } else {
             scheduleGatewayReconnect()
         }
     }
 
-    private func refreshConnectorCredentialAfterRejection() async {
+    private func refreshConnectorCredentialAfterRejection(generation: UInt64) async {
+        // Status polling may call connectGateway while this actor is suspended in the
+        // ticket exchange. Keep the old credential disabled until the replacement has
+        // been verified and durably stored.
+        shouldMaintainGatewayConnection = false
         let now = Date()
         guard Self.shouldAttemptConnectorCredentialRefresh(
             lastAttempt: lastConnectorCredentialRefreshAttemptAt,
@@ -247,29 +278,136 @@ extension NativeLocalConnectorService {
             return
         }
         do {
+            try requireCurrentGatewayConnectionFailure(generation: generation)
             let ticket = try await ticketProvider.issueLocalConnectorPairingTicket()
+            try requireCurrentGatewayConnectionFailure(generation: generation)
             let login = try await gateway.exchange(ticket: ticket, deviceName: deviceName)
+            try requireCurrentGatewayConnectionFailure(generation: generation)
             guard login.user.id == expectedOwnerUserID else {
                 throw NativeConnectorError.server(
                     status: 409,
                     message: "当前登录账号与已配对设备账号不一致"
                 )
             }
+            // Status polling can re-enter the actor while the ticket exchange is in flight.
+            // Remove any old-token socket it managed to start before publishing the new token.
+            shouldMaintainGatewayConnection = false
+            if webSocket != nil {
+                await closeGatewayConnection(terminatePluginSessions: false)
+            }
+            try requireCurrentGatewayConnectionFailure(generation: generation)
             try secretStore.save(Data(login.token.utf8), account: Self.accessTokenAccount)
             cachedAccessToken = login.token
             hasLoadedAccessToken = true
             state.user = login.user.domainModel
             try stateStore.save(state)
+            scheduleConnectorCredentialRenewal(for: login.token)
             shouldMaintainGatewayConnection = true
             gatewayReconnectFailureCount = 0
             Self.logger.info("Connector 凭证已自动续签，正在恢复网关长连接")
             scheduleGatewayReconnect()
+        } catch is CancellationError {
+            return
         } catch {
             shouldMaintainGatewayConnection = false
             Self.logger.error(
                 "Connector 凭证自动续签失败：\(error.localizedDescription, privacy: .public)"
             )
         }
+    }
+
+    func scheduleConnectorCredentialRenewal(
+        for token: String,
+        now: Date = Date()
+    ) {
+        connectorCredentialRenewalTask?.cancel()
+        let delay = Self.connectorCredentialRenewalDelay(token: token, now: now)
+        connectorCredentialRenewalTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.renewConnectorCredentialProactively()
+        }
+    }
+
+    private func renewConnectorCredentialProactively() async {
+        // Clear the current task before pairing so the successful pairing can install the next
+        // renewal timer without cancelling the task that is performing the renewal.
+        connectorCredentialRenewalTask = nil
+        guard state.gatewayConnectionEnabled != false,
+              state.user?.id.gatewayTrimmedNonEmpty != nil else { return }
+        do {
+            _ = try await pairWithCurrentChatOSSession(deviceName: state.deviceName)
+            Self.logger.info("Connector 凭证已在过期前主动续签")
+        } catch is CancellationError {
+            return
+        } catch {
+            Self.logger.error(
+                "Connector 凭证主动续签失败，将稍后重试：\(error.localizedDescription, privacy: .public)"
+            )
+            scheduleConnectorCredentialRenewalRetry()
+        }
+    }
+
+    private func scheduleConnectorCredentialRenewalRetry() {
+        connectorCredentialRenewalTask?.cancel()
+        connectorCredentialRenewalTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.renewConnectorCredentialProactively()
+        }
+    }
+
+    static func connectorCredentialRenewalDelay(
+        token: String,
+        now: Date
+    ) -> TimeInterval {
+        struct Claims: Decodable {
+            let iat: TimeInterval
+            let exp: TimeInterval
+        }
+
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return 60 * 60 }
+        var payload = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        payload.append(String(repeating: "=", count: (4 - payload.count % 4) % 4))
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONDecoder().decode(Claims.self, from: data),
+              claims.exp > claims.iat else {
+            return 60 * 60
+        }
+        let issuedLifetime = claims.exp - claims.iat
+        let renewalAt = claims.iat + issuedLifetime / 2
+        return max(0, renewalAt - now.timeIntervalSince1970)
+    }
+
+    private func requireCurrentGatewayConnectionFailure(generation: UInt64) throws {
+        guard Self.gatewayConnectionFailureIsCurrent(
+            expectedGeneration: generation,
+            currentGeneration: gatewayConnectionFailureGeneration,
+            isCancelled: Task.isCancelled,
+            socketMatches: true
+        ) else {
+            throw CancellationError()
+        }
+    }
+
+    static func gatewayConnectionFailureIsCurrent(
+        expectedGeneration: UInt64,
+        currentGeneration: UInt64,
+        isCancelled: Bool,
+        socketMatches: Bool
+    ) -> Bool {
+        !isCancelled && expectedGeneration == currentGeneration && socketMatches
     }
 
     static let transientGatewayFailureTerminatesPluginSessions = false
@@ -286,17 +424,38 @@ extension NativeLocalConnectorService {
     }
 
     func scheduleGatewayReconnect() {
-        guard shouldMaintainGatewayConnection,
-              !isSystemSleeping,
-              state.deviceID != nil,
-              webSocket == nil,
-              gatewayConnectionCleanupCount == 0,
-              reconnectTask == nil else {
+        guard Self.shouldScheduleGatewayReconnect(
+            shouldMaintain: shouldMaintainGatewayConnection,
+            isSystemSleeping: isSystemSleeping,
+            hasDevice: state.deviceID != nil,
+            hasSocket: webSocket != nil,
+            cleanupInProgress: gatewayConnectionCleanupCount > 0,
+            hasFailureHandler: gatewayConnectionFailureTask != nil,
+            hasReconnectTask: reconnectTask != nil
+        ) else {
             return
         }
         reconnectTask = Task { [weak self] in
             await self?.runGatewayReconnectLoop()
         }
+    }
+
+    static func shouldScheduleGatewayReconnect(
+        shouldMaintain: Bool,
+        isSystemSleeping: Bool,
+        hasDevice: Bool,
+        hasSocket: Bool,
+        cleanupInProgress: Bool,
+        hasFailureHandler: Bool,
+        hasReconnectTask: Bool
+    ) -> Bool {
+        shouldMaintain
+            && !isSystemSleeping
+            && hasDevice
+            && !hasSocket
+            && !cleanupInProgress
+            && !hasFailureHandler
+            && !hasReconnectTask
     }
 
     private func runGatewayReconnectLoop() async {
@@ -357,23 +516,132 @@ extension NativeLocalConnectorService {
         gatewayReconnectFailureCount = min(gatewayReconnectFailureCount + 1, 6)
     }
 
-    func publishPluginInstallationStatus() async throws {
-        let token = try requireAccessToken()
-        let sources = try await gateway.pluginSources(token: token)
+    private func startGatewayConnectedBootstrap(for socket: URLSessionWebSocketTask) {
+        gatewayConnectedBootstrapGeneration &+= 1
+        let generation = gatewayConnectedBootstrapGeneration
+        gatewayConnectedBootstrapTask?.cancel()
+        gatewayConnectedBootstrapTask = Task { [weak self] in
+            await self?.runGatewayConnectedBootstrap(for: socket, generation: generation)
+            await self?.finishGatewayConnectedBootstrap(generation: generation)
+        }
+    }
+
+    private func runGatewayConnectedBootstrap(
+        for socket: URLSessionWebSocketTask,
+        generation: UInt64
+    ) async {
+        guard isGatewayConnectedBootstrapCurrent(socket: socket, generation: generation) else {
+            return
+        }
+        async let runtimeConfig: Void = refreshManagedRuntimeConfig(
+            for: socket,
+            generation: generation
+        )
+        async let pluginStatus: Void = refreshPluginInstallationStatus(
+            for: socket,
+            generation: generation
+        )
+        _ = await (runtimeConfig, pluginStatus)
+    }
+
+    private func refreshManagedRuntimeConfig(
+        for socket: URLSessionWebSocketTask,
+        generation: UInt64
+    ) async {
+        guard isGatewayConnectedBootstrapCurrent(socket: socket, generation: generation) else {
+            return
+        }
+        _ = try? await managedRuntimeConfig()
+    }
+
+    private func refreshPluginInstallationStatus(
+        for socket: URLSessionWebSocketTask,
+        generation: UInt64
+    ) async {
+        guard isGatewayConnectedBootstrapCurrent(socket: socket, generation: generation) else {
+            return
+        }
+        try? await publishPluginInstallationStatus(
+            expectedSocket: socket,
+            bootstrapGeneration: generation
+        )
+    }
+
+    private func finishGatewayConnectedBootstrap(generation: UInt64) {
+        guard gatewayConnectedBootstrapGeneration == generation else { return }
+        gatewayConnectedBootstrapTask = nil
+    }
+
+    private func isGatewayConnectedBootstrapCurrent(
+        socket: URLSessionWebSocketTask,
+        generation: UInt64
+    ) -> Bool {
+        Self.gatewayConnectedBootstrapIsCurrent(
+            expectedGeneration: generation,
+            currentGeneration: gatewayConnectedBootstrapGeneration,
+            isCancelled: Task.isCancelled,
+            socketMatches: webSocket === socket,
+            gatewayConnected: gatewayConnected
+        )
+    }
+
+    static func gatewayConnectedBootstrapIsCurrent(
+        expectedGeneration: UInt64,
+        currentGeneration: UInt64,
+        isCancelled: Bool,
+        socketMatches: Bool,
+        gatewayConnected: Bool
+    ) -> Bool {
+        !isCancelled
+            && expectedGeneration == currentGeneration
+            && socketMatches
+            && gatewayConnected
+    }
+
+    func publishPluginInstallationStatus(
+        expectedSocket: URLSessionWebSocketTask? = nil,
+        bootstrapGeneration: UInt64? = nil
+    ) async throws {
+        if let expectedSocket {
+            guard bootstrapGeneration.map({ generation in
+                isGatewayConnectedBootstrapCurrent(
+                    socket: expectedSocket,
+                    generation: generation
+                )
+            }) ?? (webSocket === expectedSocket) else {
+                throw CancellationError()
+            }
+        }
+        let sources = try await pluginSources()
+        try Task.checkCancellation()
+        if let expectedSocket {
+            guard bootstrapGeneration.map({ generation in
+                isGatewayConnectedBootstrapCurrent(
+                    socket: expectedSocket,
+                    generation: generation
+                )
+            }) ?? (webSocket === expectedSocket) else {
+                throw CancellationError()
+            }
+        }
         if reconcileInstalledPluginIdentities(with: sources.items) {
             try stateStore.save(state)
         }
-        try await sendPluginInstallationStatus()
+        try await sendPluginInstallationStatus(expectedSocket: expectedSocket)
     }
 
-    func sendPluginInstallationStatus() async throws {
-        guard let socket = webSocket,
+    func sendPluginInstallationStatus(
+        expectedSocket: URLSessionWebSocketTask? = nil
+    ) async throws {
+        guard let socket = expectedSocket ?? webSocket,
+              webSocket === socket,
               let ownerUserID = state.user?.id,
               let deviceID = state.deviceID else {
             return
         }
         let records = state.installedPluginRecords ?? [:]
         let items = records.values
+            .filter { $0.source == nil }
             .sorted { $0.pluginID < $1.pluginID }
             .compactMap { record in
                 try? NativePluginInstallationStatusBuilder.makeItem(
@@ -393,6 +661,8 @@ extension NativeLocalConnectorService {
         guard let text = String(data: data, encoding: .utf8) else {
             throw NativeConnectorError.invalidResponse("无法编码 Plugin 安装状态")
         }
+        try Task.checkCancellation()
+        guard webSocket === socket, gatewayConnected else { return }
         try await socket.send(.string(text))
     }
 
@@ -405,9 +675,16 @@ extension NativeLocalConnectorService {
     }
 
     func stopGatewayConnection() async {
+        cancelGatewayConnectionFailureHandling()
         reconnectTask?.cancel()
         reconnectTask = nil
         await closeGatewayConnection(terminatePluginSessions: true)
+    }
+
+    func cancelGatewayConnectionFailureHandling() {
+        gatewayConnectionFailureGeneration &+= 1
+        gatewayConnectionFailureTask?.cancel()
+        gatewayConnectionFailureTask = nil
     }
 
     func closeGatewayConnection(terminatePluginSessions: Bool) async {
@@ -433,6 +710,13 @@ extension NativeLocalConnectorService {
         }
         receiveTask?.cancel()
         heartbeatTask?.cancel()
+        gatewayConnectedBootstrapGeneration &+= 1
+        gatewayConnectedBootstrapTask?.cancel()
+        gatewayConnectedBootstrapTask = nil
+        let relayTasks = companionRelayTasks.values
+        companionRelayTasks.removeAll(keepingCapacity: true)
+        relayTasks.forEach { $0.cancel() }
+        await companionAgentDrainCoordinator.cancelAll()
         receiveTask = nil
         heartbeatTask = nil
         webSocket?.cancel(with: .goingAway, reason: nil)
@@ -441,7 +725,6 @@ extension NativeLocalConnectorService {
         lastGatewayPongAt = nil
         if terminatePluginSessions {
             await pluginRuntimeStore.terminateAll()
-            pluginSkillRuntimeSessions.removeAll()
         }
     }
 }

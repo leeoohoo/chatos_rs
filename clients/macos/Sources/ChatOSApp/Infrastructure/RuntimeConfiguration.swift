@@ -1,4 +1,4 @@
-import ChatOSAPI
+import ChatOSConnector
 import Foundation
 
 enum RuntimeConfiguration {
@@ -18,6 +18,36 @@ enum RuntimeConfiguration {
     }
 
     static var localConnectorCloudBaseURL: URL { deployment.connectorBaseURL }
+
+    static var localAgentMaximumConcurrentWorkItems: Int {
+        clientResourceBudget.localAgentHostWorkItems
+    }
+
+    static var localAgentHostSchedulerMaximumConcurrentWorkItems: Int {
+        clientResourceBudget.maximumLocalAgentHostWorkItems
+    }
+
+    static var swiftAgentMaximumConcurrentRuns: Int {
+        clientResourceBudget.swiftAgentRuns
+    }
+
+    static var clientResourceBudget: NativeClientResourceBudget {
+        let configuredHost = nonEmptyEnvironmentValue("CHATOS_LOCAL_AGENT_MAX_CONCURRENCY")
+            .flatMap(Int.init)
+            ?? (Bundle.main.object(
+                forInfoDictionaryKey: "ChatOSLocalAgentMaxConcurrency"
+            ) as? NSNumber)?.intValue
+        let configuredTotal = nonEmptyEnvironmentValue("CHATOS_BACKGROUND_JOB_BUDGET")
+            .flatMap(Int.init)
+            ?? (Bundle.main.object(
+                forInfoDictionaryKey: "ChatOSBackgroundJobBudget"
+            ) as? NSNumber)?.intValue
+        return NativeClientResourceBudgetPolicy.recommended(
+            logicalProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
+            configuredTotalLogicalJobs: configuredTotal,
+            configuredHostWorkItems: configuredHost
+        )
+    }
 
     static var nativeConnectorStateURL: URL {
         let root = FileManager.default.urls(
@@ -40,13 +70,56 @@ enum RuntimeConfiguration {
             .appendingPathComponent("state.json", isDirectory: false)
     }
 
+    static var localAgentHostConfiguration: NativeLocalAgentHostConfiguration? {
+        let executable: URL
+        let isolatedProjectTerminals: Bool
+        if let configured = nonEmptyEnvironmentValue("CHATOS_LOCAL_AGENT_HOST_PATH") {
+            executable = URL(fileURLWithPath: configured)
+            isolatedProjectTerminals = false
+        } else if let bundled = Bundle.main.url(forAuxiliaryExecutable: "chatos_local_agent_host") {
+            executable = bundled
+            // The bundled executor denies writes from read-only terminals to the source project.
+            isolatedProjectTerminals = FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
+        } else {
+            return nil
+        }
+        let database = nativeConnectorStateURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("LocalAgent", isDirectory: true)
+            .appendingPathComponent("local-agent.sqlite3", isDirectory: false)
+        return .init(
+            executableURL: executable,
+            databaseURL: database,
+            memoryBaseURL: memoryBaseURL,
+            memorySourceID: nonEmptyEnvironmentValue("CHATOS_MEMORY_SOURCE_ID") ?? "chatos",
+            maximumConcurrentWorkItems: localAgentHostSchedulerMaximumConcurrentWorkItems,
+            initialConcurrentWorkItems: localAgentMaximumConcurrentWorkItems,
+            isolatedProjectTerminals: isolatedProjectTerminals
+        )
+    }
+
+    private static var memoryBaseURL: URL {
+        if let configured = nonEmptyEnvironmentValue("CHATOS_MEMORY_BASE_URL"),
+           let url = validHTTPURL(configured) {
+            return url
+        }
+        var components = URLComponents(
+            url: apiBaseURL,
+            resolvingAgainstBaseURL: false
+        )!
+        components.path = apiBaseURL.path.trimmingCharacters(
+            in: CharacterSet(charactersIn: "/")
+        ).isEmpty
+            ? "/api/memory"
+            : "/\(apiBaseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/memory"
+        components.query = nil
+        components.fragment = nil
+        return components.url!
+    }
+
     static var contactConversationID: String {
         nonEmptyEnvironmentValue("CHATOS_CONTACT_CONVERSATION_ID")
             ?? "conversation-contact"
-    }
-
-    static func attachmentURL(for value: String?) -> URL? {
-        ChatOSAttachmentURLResolver.resolve(value, apiBaseURL: apiBaseURL)
     }
 
     private static func nonEmptyEnvironmentValue(_ key: String) -> String? {
@@ -74,13 +147,13 @@ enum RuntimeConfiguration {
         if requestedProfile == "production" {
             return .init(
                 identifier: "production",
-                apiBaseURL: URL(string: "https://gateway.jgoool.com/api/chatos")!,
+                apiBaseURL: URL(string: "https://gateway.jgoool.com")!,
                 connectorBaseURL: URL(string: "https://connector.jgoool.com")!
             )
         }
         return .init(
             identifier: "local",
-            apiBaseURL: URL(string: "http://127.0.0.1:9080/api/chatos")!,
+            apiBaseURL: URL(string: "http://127.0.0.1:9080")!,
             connectorBaseURL: URL(string: "http://127.0.0.1:9080/api/connector")!
         )
     }

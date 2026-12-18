@@ -80,6 +80,7 @@ enum AgentGroupChatSchema {
             root_message_id TEXT NOT NULL,
             hop_count INTEGER NOT NULL CHECK(hop_count >= 0),
             created_at_unix_ms INTEGER NOT NULL,
+            project_selection_json TEXT,
             PRIMARY KEY(owner_user_id, id),
             FOREIGN KEY(owner_user_id, room_id)
                 REFERENCES project_agent_rooms(owner_user_id, id),
@@ -167,6 +168,7 @@ enum AgentGroupChatSchema {
             updated_at_unix_ms INTEGER NOT NULL,
             execution_plan_json TEXT NOT NULL,
             execution_contract_json TEXT NOT NULL DEFAULT '{}',
+            acceptance_checks_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY(owner_user_id, id),
             UNIQUE(owner_user_id, agent_id, request_key),
             FOREIGN KEY(owner_user_id, agent_id)
@@ -218,32 +220,7 @@ enum AgentGroupChatSchema {
                 REFERENCES local_agent_todos(owner_user_id, id) ON DELETE CASCADE
         );
 
-        CREATE TABLE IF NOT EXISTS local_agent_todo_event_recipients (
-            owner_user_id TEXT NOT NULL,
-            event_key TEXT NOT NULL,
-            todo_id TEXT NOT NULL,
-            event_kind TEXT NOT NULL CHECK(event_kind IN (
-                'ready', 'blocked', 'completed', 'cancelled'
-            )),
-            recipient_agent_id TEXT NOT NULL,
-            delivery_id TEXT NOT NULL,
-            message_id TEXT NOT NULL,
-            created_at_unix_ms INTEGER NOT NULL,
-            PRIMARY KEY(owner_user_id, event_key, recipient_agent_id),
-            UNIQUE(owner_user_id, delivery_id),
-            FOREIGN KEY(owner_user_id, todo_id)
-                REFERENCES local_agent_todos(owner_user_id, id) ON DELETE CASCADE,
-            FOREIGN KEY(owner_user_id, recipient_agent_id)
-                REFERENCES local_agent_profiles(owner_user_id, id),
-            FOREIGN KEY(owner_user_id, delivery_id)
-                REFERENCES project_agent_deliveries(owner_user_id, id),
-            FOREIGN KEY(owner_user_id, message_id)
-                REFERENCES project_agent_messages(owner_user_id, id)
-        );
-        CREATE INDEX IF NOT EXISTS local_agent_todo_event_recipients_todo
-            ON local_agent_todo_event_recipients(
-                owner_user_id, todo_id, created_at_unix_ms, recipient_agent_id
-            );
+        \(AgentGroupChatMigrations.todoEventRecipientsDefinition)
 
         CREATE TABLE IF NOT EXISTS local_agent_todo_dependencies (
             owner_user_id TEXT NOT NULL,
@@ -293,10 +270,10 @@ enum AgentGroupChatSchema {
         CREATE INDEX IF NOT EXISTS project_agent_deliveries_agent_queue
             ON project_agent_deliveries(owner_user_id, target_agent_id, status, created_at_unix_ms, id);
         CREATE UNIQUE INDEX IF NOT EXISTS one_running_manager_delivery_per_agent
-            ON project_agent_deliveries(owner_user_id, target_agent_id)
+            ON project_agent_deliveries(owner_user_id, room_id, target_agent_id)
             WHERE status = 'running' AND trigger_kind != 'todo';
         CREATE UNIQUE INDEX IF NOT EXISTS one_running_executor_delivery_per_agent
-            ON project_agent_deliveries(owner_user_id, target_agent_id)
+            ON project_agent_deliveries(owner_user_id, room_id, target_agent_id)
             WHERE status = 'running' AND trigger_kind = 'todo';
 
         CREATE TABLE IF NOT EXISTS local_agent_creation_proposals (
@@ -416,70 +393,9 @@ enum AgentGroupChatSchema {
         CREATE INDEX IF NOT EXISTS local_project_creation_proposals_pending
             ON local_project_creation_proposals(owner_user_id, room_id, status, created_at_unix_ms, id);
 
-        CREATE TABLE IF NOT EXISTS local_agent_team_assets (
-            owner_user_id TEXT NOT NULL,
-            id TEXT NOT NULL,
-            team_room_id TEXT NOT NULL,
-            category TEXT NOT NULL CHECK(category IN (
-                'overview', 'current_progress', 'tech_stack', 'architecture',
-                'conventions', 'decision', 'reference'
-            )),
-            title TEXT NOT NULL,
-            markdown TEXT NOT NULL,
-            revision INTEGER NOT NULL CHECK(revision > 0),
-            status TEXT NOT NULL CHECK(status IN ('active', 'archived')),
-            created_by_agent_id TEXT,
-            updated_by_agent_id TEXT,
-            created_at_unix_ms INTEGER NOT NULL,
-            updated_at_unix_ms INTEGER NOT NULL,
-            PRIMARY KEY(owner_user_id, id),
-            FOREIGN KEY(owner_user_id, team_room_id)
-                REFERENCES project_agent_rooms(owner_user_id, id),
-            FOREIGN KEY(owner_user_id, created_by_agent_id)
-                REFERENCES local_agent_profiles(owner_user_id, id),
-            FOREIGN KEY(owner_user_id, updated_by_agent_id)
-                REFERENCES local_agent_profiles(owner_user_id, id)
-        );
-        CREATE INDEX IF NOT EXISTS local_agent_team_assets_team
-            ON local_agent_team_assets(owner_user_id, team_room_id, status, category, updated_at_unix_ms);
+        \(AgentGroupChatMigrations.teamAssetsDefinition)
+        \(AgentGroupChatMigrations.teamAssetReviewsDefinition)
 
-        CREATE TABLE IF NOT EXISTS local_agent_team_asset_revisions (
-            owner_user_id TEXT NOT NULL,
-            asset_id TEXT NOT NULL,
-            revision INTEGER NOT NULL CHECK(revision > 0),
-            title TEXT NOT NULL,
-            markdown TEXT NOT NULL,
-            editor_agent_id TEXT,
-            created_at_unix_ms INTEGER NOT NULL,
-            PRIMARY KEY(owner_user_id, asset_id, revision),
-            FOREIGN KEY(owner_user_id, asset_id)
-                REFERENCES local_agent_team_assets(owner_user_id, id) ON DELETE CASCADE,
-            FOREIGN KEY(owner_user_id, editor_agent_id)
-                REFERENCES local_agent_profiles(owner_user_id, id)
-        );
-
-        CREATE TABLE IF NOT EXISTS local_agent_requirement_surveys (
-            owner_user_id TEXT NOT NULL,
-            id TEXT NOT NULL,
-            project_id TEXT NOT NULL,
-            creator_agent_id TEXT NOT NULL,
-            source_delivery_id TEXT NOT NULL,
-            request_key TEXT NOT NULL,
-            draft_json TEXT NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('pending', 'submitted')),
-            submission_json TEXT,
-            resolution_json TEXT,
-            created_at_unix_ms INTEGER NOT NULL,
-            submitted_at_unix_ms INTEGER,
-            resolved_at_unix_ms INTEGER,
-            PRIMARY KEY(owner_user_id, id),
-            UNIQUE(
-                owner_user_id, project_id, creator_agent_id,
-                source_delivery_id, request_key
-            ),
-            CHECK(length(creator_agent_id) > 0),
-            CHECK(length(source_delivery_id) > 0)
-        );
         CREATE TABLE IF NOT EXISTS local_agent_todo_asset_snapshots (
             owner_user_id TEXT NOT NULL,
             todo_id TEXT NOT NULL,
@@ -533,6 +449,10 @@ enum AgentGroupChatSchema {
         );
         CREATE INDEX IF NOT EXISTS local_agent_group_chat_runs_status
             ON local_agent_group_chat_runs(owner_user_id, status, updated_at_unix_ms);
+        CREATE INDEX IF NOT EXISTS local_agent_group_chat_runs_agent_recency
+            ON local_agent_group_chat_runs(
+                owner_user_id, agent_id, updated_at_unix_ms DESC, id DESC
+            );
 
         CREATE TABLE IF NOT EXISTS local_agent_group_chat_schema_migrations (
             version INTEGER PRIMARY KEY NOT NULL

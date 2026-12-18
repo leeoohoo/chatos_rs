@@ -1,5 +1,4 @@
 import ChatOSAgentRuntime
-import CryptoKit
 import Foundation
 import XCTest
 @testable import ChatOSConnector
@@ -28,7 +27,10 @@ final class NativeApprovalAgentTests: XCTestCase {
         let calls = await model.calls
         XCTAssertEqual(calls, 11)
         let toolNames = await model.toolNames
-        XCTAssertEqual(Set(toolNames), Set(["read_file_raw", "read_file_range", "list_dir", "search_text", "approval_decision"]))
+        XCTAssertEqual(Set(toolNames), Set([
+            "read_file_raw", "read_file_range", "list_dir", "search_text",
+            "approval_decision", "tool_result_read",
+        ]))
     }
 
     func testMemoryProviderReceivesApprovalMessagesToolCallsAndResults() async throws {
@@ -53,6 +55,10 @@ final class NativeApprovalAgentTests: XCTestCase {
         XCTAssertEqual(messages.map(\.role), [.system, .user, .assistant, .tool, .assistant, .tool])
         XCTAssertTrue(messages.first?.content.contains("managed approval prompt") == true)
         XCTAssertTrue(messages.first?.content.contains("# Command approval") == true)
+        XCTAssertTrue(messages.first?.content.contains("EVIDENCE_COMPLETE") == true)
+        XCTAssertTrue(messages[1].content.contains("AI 自动审批"))
+        XCTAssertTrue(messages[1].content.contains("检查示例文件内容"))
+        XCTAssertTrue(messages[1].content.contains("不要仅为了让用户重复确认") == true)
         XCTAssertEqual(messages[2].toolCalls.first?.id, "read-1")
         XCTAssertEqual(messages[3].toolCallID, "read-1")
         XCTAssertEqual(messages[4].toolCalls.first?.id, "decision")
@@ -95,98 +101,64 @@ final class NativeApprovalAgentTests: XCTestCase {
         }
     }
 
-    func testManagedPromptSelectsModelVendorAndValidatesChecksum() throws {
-        let content = "managed approval prompt"
-        let bundle = promptBundle(content: content, vendor: "gpt")
-        let resolved = try NativeApprovalAgent.resolveManagedSystemPrompt(
-            model: model(provider: "openai", promptVendor: nil),
-            bundle: bundle,
-            capability: capability(),
-            ownerUserID: "owner-1"
+    func testDirectoryToolStopsAtTwoHundredEntries() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("approval-bounded-list-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<201 {
+            try Data().write(to: root.appendingPathComponent("file-\(index).txt"))
+        }
+
+        let result = NativeApprovalAgentTools().execute(
+            name: "list_dir",
+            arguments: ["path": "."],
+            projectRoot: root
         )
-        XCTAssertEqual(resolved, content)
+
+        XCTAssertEqual(result.split(separator: "\n").count, 201)
+        XCTAssertTrue(result.contains("目录内容已截断"))
     }
 
-    func testManagedPromptRejectsInvalidChecksumAndUnsupportedVendor() throws {
-        var invalid = promptBundle(content: "managed approval prompt", vendor: "gpt")
-        invalid.prompts[0].checksum = "sha256:\(String(repeating: "0", count: 64))"
-        XCTAssertThrowsError(try NativeApprovalAgent.resolveManagedSystemPrompt(
-            model: model(provider: "gpt", promptVendor: nil),
-            bundle: invalid,
-            capability: capability(),
-            ownerUserID: "owner-1"
-        ))
-        XCTAssertThrowsError(try NativeApprovalAgent.resolveManagedSystemPrompt(
-            model: model(provider: "minimax", promptVendor: nil),
-            bundle: promptBundle(content: "managed approval prompt", vendor: "gpt"),
-            capability: capability(),
-            ownerUserID: "owner-1"
-        ))
-    }
-
-    func testManagedPromptRejectsInvalidCapabilityPolicy() throws {
-        let bundle = promptBundle(content: "managed approval prompt", vendor: "gpt")
-        var invalid = capability()
-        invalid.agentEnabled = false
-        XCTAssertThrowsError(try NativeApprovalAgent.resolveManagedSystemPrompt(
-            model: model(provider: "gpt", promptVendor: nil),
-            bundle: bundle,
-            capability: invalid,
-            ownerUserID: "owner-1"
-        ))
-        XCTAssertThrowsError(try NativeApprovalAgent.resolveManagedSystemPrompt(
-            model: model(provider: "gpt", promptVendor: nil),
-            bundle: bundle,
-            capability: capability(),
-            ownerUserID: "another-owner"
-        ))
-    }
-
-    private func model(provider: String, promptVendor: String?) -> GatewayModelConfigDTO {
-        .init(
-            id: "model-1", sourceProviderID: nil, name: "Approval", provider: provider,
-            promptVendor: promptVendor, model: "model", apiKey: "key",
-            baseURL: "https://example.com/v1", taskUsageScenario: nil,
-            taskThinkingLevel: nil, temperature: 0, maxOutputTokens: 1_200,
-            enabled: true, taskEnabled: true, hasAPIKey: true, supportsImages: false,
-            supportsReasoning: true, supportsResponses: true
-        )
-    }
-
-    private func promptBundle(content: String, vendor: String) -> GatewayAgentPromptBundleDTO {
-        let checksum = SHA256.hash(data: Data(content.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return .init(
-            bundleVersion: 1,
-            updatedAt: "2026-09-21T00:00:00Z",
-            prompts: [.init(
-                agentKey: NativeApprovalAgent.agentKey,
-                vendor: vendor,
-                content: content,
-                revision: 1,
-                checksum: "sha256:\(checksum)",
-                publishedAt: "2026-09-21T00:00:00Z"
-            )]
-        )
-    }
-
-    private func capability() -> GatewayAgentCapabilityDTO {
-        .init(
-            agentKey: NativeApprovalAgent.agentKey,
+    func testLocalModelConfigurationValidatesPersistedSnapshot() throws {
+        let snapshot = LocalAgentModelConfigSnapshot(
             ownerUserID: "owner-1",
-            policyRevision: "policy-1",
-            agentEnabled: true
+            modelConfigRef: "model-1",
+            modelConfigRevision: "revision-1",
+            modelCapabilityRevision: "capability-v1",
+            contextWindowTokens: 200_000,
+            outputReserveTokens: 30_000,
+            protocolOverheadEstimatorID: "responses-json-v1",
+            credentialRef: "env:MODEL_1",
+            baseURL: "https://example.com/v1",
+            model: "approval-model",
+            provider: "openai",
+            supportsResponses: true,
+            temperature: 0.2,
+            maxOutputTokens: 1_500
         )
+
+        let configuration = try NativeApprovalAgentModelConfiguration(
+            snapshot: snapshot,
+            apiKey: "local-secret"
+        )
+
+        XCTAssertEqual(configuration.configID, "model-1")
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://example.com/v1")
+        XCTAssertEqual(configuration.model, "approval-model")
+        XCTAssertEqual(configuration.apiKey, "local-secret")
+        XCTAssertEqual(configuration.temperature, 0.2)
+        XCTAssertEqual(configuration.maxOutputTokens, 1_500)
     }
 
     private func request(_ root: URL) -> NativeApprovalAgentRequest {
         .init(command: "read", arguments: ["sample.txt"], cwd: ".", source: "test", projectRoot: root,
-              riskLevel: "low", riskReason: nil, requestedPermissionsDescription: nil)
+              riskLevel: "low", riskReason: nil, purpose: "检查示例文件内容",
+              requestedPermissionsDescription: nil)
     }
 }
 
-private actor ApprovalTestModel: AgentModelClient {
+private actor ApprovalTestModel: MemoryCapableTestModel {
     let finishAt: Int
     let fail: Bool
     let invalidDecision: Bool
@@ -217,7 +189,8 @@ private actor ApprovalTestMemory: AgentMemoryServicing {
         self.entries.append(contentsOf: entries)
     }
 
-    func compose() -> AgentMemoryContext {
+    func compose(_ request: AgentMemoryComposeRequest) -> AgentMemoryContext {
+        _ = request
         composeCalls += 1
         return .init(
             blocks: [],

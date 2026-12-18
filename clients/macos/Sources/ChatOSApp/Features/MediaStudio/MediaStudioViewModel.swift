@@ -1,13 +1,12 @@
-import AppKit
 import ChatOSAPI
 import ChatOSCore
 import Combine
 import Foundation
-import UniformTypeIdentifiers
 
 @MainActor
 final class MediaStudioViewModel: ObservableObject {
     enum Section: String, CaseIterable, Identifiable {
+        case workflow
         case image
         case video
         case story
@@ -16,21 +15,8 @@ final class MediaStudioViewModel: ObservableObject {
         var id: Self { self }
     }
 
-    struct HistoryItem: Identifiable, Equatable, Sendable {
-        var id: String
-        var prompt: String
-        var modelName: String
-        var createdAt: Date
-        var images: [GeneratedMediaAsset]
-    }
-
-    struct VideoHistoryItem: Identifiable, Equatable, Sendable {
-        var id: String
-        var prompt: String
-        var modelName: String
-        var createdAt: Date
-        var fileURL: URL
-    }
+    typealias HistoryItem = MediaStudioImageHistoryItem
+    typealias VideoHistoryItem = MediaStudioVideoHistoryItem
 
     enum VideoCanvasState: Equatable {
         case progress(VideoGenerationProgress)
@@ -41,12 +27,22 @@ final class MediaStudioViewModel: ObservableObject {
 
     var videoCanvasState: VideoCanvasState {
         if isGeneratingVideo { return .progress(videoProgress ?? .init(status: "submitting")) }
-        if videoProgress?.status == "failed" { return .failed }
+        if let status = videoProgress?.status,
+           ["failed", "submission_uncertain", "cancellation_requested"].contains(status) {
+            return .failed
+        }
         if let latest = videoHistory.first { return .result(latest) }
         return .empty
     }
 
-    @Published var section: Section = .image
+    enum WorkflowNodeState: Equatable {
+        case running(String?)
+        case completed(MediaStudioWorkflowNodeResult)
+        case failed(String)
+        case blocked(MediaStudioWorkflowOutputs)
+    }
+
+    @Published var section: Section = .workflow
     @Published var prompt = ""
     @Published var selectedModelID: String?
     @Published var size = "1024x1024"
@@ -58,76 +54,184 @@ final class MediaStudioViewModel: ObservableObject {
     @Published var videoSize = "1280x720"
     @Published var videoRatio = "16:9"
     @Published var videoSeconds = 4
-    @Published private(set) var inputImages: [ImageGenerationInputImage] = []
-    @Published private(set) var videoInputImage: ImageGenerationInputImage?
-    @Published private(set) var videoReferenceAudio: VideoGenerationInputAudio?
+    @Published var inputImages: [ImageGenerationInputImage] = []
+    @Published var videoInputImage: ImageGenerationInputImage?
+    @Published var videoReferenceAudio: VideoGenerationInputAudio?
     @Published private(set) var models: [MediaGenerationModel] = []
+    @Published private(set) var imageModels: [MediaGenerationModel] = []
+    var textModels: [MediaGenerationModel] { models.filter(\.supportsChat) }
     @Published private(set) var videoModels: [MediaGenerationModel] = []
-    @Published private(set) var history: [HistoryItem] = []
-    @Published private(set) var videoHistory: [VideoHistoryItem] = []
+    @Published var history: [HistoryItem] = []
+    @Published var videoHistory: [VideoHistoryItem] = []
     @Published private(set) var isLoadingModels = false
     @Published private(set) var isGenerating = false
     @Published private(set) var isGeneratingVideo = false
+    @Published private(set) var isRecoveringVideoJob = false
     @Published private(set) var videoProgress: VideoGenerationProgress?
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var historyErrorMessage: String?
-    @Published private(set) var isLoadingHistory = false
-    @Published private(set) var isLoadingVideoInputImage = false
-    @Published private(set) var isLoadingVideoReferenceAudio = false
-    @Published private(set) var isLoadingInputImages = false
+    @Published var errorMessage: String?
+    @Published var historyErrorMessage: String?
+    @Published var historyTrashItems: [String: MediaStudioHistoryTrashItem] = [:]
+    @Published var isLoadingHistoryTrash = false
+    @Published var isUpdatingHistoryTrash = false
+    @Published var historyTrashFailedCount = 0
+    @Published var isLoadingHistory = false
+    @Published var isLoadingMoreHistory = false
+    @Published var hasMoreHistory = false
+    @Published var isLoadingVideoInputImage = false
+    @Published var isLoadingVideoReferenceAudio = false
+    @Published var isLoadingInputImages = false
+    @Published var workflows: [MediaStudioWorkflow] = []
+    @Published var selectedWorkflowID: UUID?
+    @Published var workflowDraft: MediaStudioWorkflow?
+    @Published var selectedWorkflowNodeID: UUID?
+    @Published var isLoadingWorkflows = false
+    @Published var isSavingWorkflow = false
+    @Published var isRunningWorkflow = false
+    @Published var workflowNodeStates: [UUID: WorkflowNodeState] = [:]
+    @Published var workflowSavedAt: Date?
 
     private let service: any MediaGenerationServicing
+    private let imageGenerationUseCase: MediaStudioImageGenerationUseCase
+    private let videoJobService: MediaStudioVideoJobService
+    let videoJobMaintenance: MediaStudioVideoJobMaintenance
+    private let modelCatalogUseCase: MediaStudioModelCatalogUseCase
+    let historyStore: MediaStudioHistoryStore
+    let historyUseCase: MediaStudioHistoryUseCase
+    let imageReferenceUseCase: MediaStudioImageReferenceUseCase
+    private let imageReferenceImporter: any MediaStudioImageReferenceImporting
+    let inputArtifacts: MediaStudioInputArtifactStore
+    let workflowStore: MediaStudioWorkflowStore
+    let workflowRunner: MediaStudioWorkflowRunner?
     let stories: StoryStudioViewModel
     private var hasLoaded = false
+    var hasLoadedHistory = false
     private var videoGenerationTask: Task<Void, Never>?
     private var imageGenerationTask: Task<Void, Never>?
-    private var historyLoadTask: Task<Void, Never>?
-    private let historyStore: MediaStudioHistoryStore
-    private var ownerID: String?
-    private var sessionID = UUID()
-    private var videoOperationID = UUID()
-    private var videoInputSelectionID = UUID()
-    private var videoInputTask: Task<Void, Never>?
-    private var videoAudioSelectionID = UUID()
-    private var videoAudioTask: Task<Void, Never>?
-    private var inputImagesTask: Task<Void, Never>?
-    private var inputImagesSelectionID = UUID()
-    private let imageTransport: any HTTPTransport
+    var historyLoadTask: Task<Void, Never>?
+    var historyTrashLoadTask: Task<Void, Never>?
+    var hasLoadedHistoryTrash = false
+    var historyCursor: MediaStudioHistoryCursor?
+    var unreadableHistoryCount = 0
+    var historyLoadState = MediaStudioHistoryLoadState()
+    private var modelsLoadTask: Task<Void, Never>?
+    private var modelCatalogState = MediaStudioModelCatalogState()
+    private(set) var ownerID: String?
+    private(set) var sessionID = UUID()
+    private var imageGenerationState = MediaStudioImageGenerationState()
+    private var videoGenerationState = MediaStudioVideoGenerationState()
+    private var hasAttemptedVideoRecovery = false
+    private var hasAttemptedVideoJobMaintenance = false
+    private var videoJobMaintenanceTask: Task<Void, Never>?
+    var videoInputSelectionID = UUID()
+    var videoInputTask: Task<Void, Never>?
+    var videoAudioSelectionID = UUID()
+    var videoAudioTask: Task<Void, Never>?
+    var inputImagesTask: Task<Void, Never>?
+    var imageReferenceState = MediaStudioImageReferenceState()
+    var workflowPersistenceTask: Task<Void, Never>?
+    var workflowPersistenceGeneration: UInt64 = 0
+    var workflowRunTask: Task<Void, Never>?
+    var draftImageReferences: [MediaStudioWorkflowImageReference] = []
+    var hasLoadedWorkflows = false
 
-    init(service: any MediaGenerationServicing, historyStore: MediaStudioHistoryStore = MediaStudioHistoryStore(), imageTransport: any HTTPTransport = URLSessionHTTPTransport(), storyPlanner: (any StoryPlanningServicing)? = nil) {
+    init(
+        service: any MediaGenerationServicing,
+        historyStore: MediaStudioHistoryStore = MediaStudioHistoryStore(),
+        videoJobStore: MediaStudioVideoJobStore = MediaStudioVideoJobStore(),
+        imageTransport: any HTTPTransport = URLSessionHTTPTransport(),
+        storyPlanner: (any StoryPlanningServicing)? = nil,
+        textGenerator: (any MediaStudioTextGenerating)? = nil,
+        workflowStore: MediaStudioWorkflowStore = MediaStudioWorkflowStore()
+    ) {
+        let inputArtifacts = MediaStudioInputArtifactStore()
+        let storyStore = StoryProjectStore()
+        let imageGenerationUseCase = MediaStudioImageGenerationUseCase(
+            generator: service,
+            history: historyStore
+        )
+        let videoJobService = MediaStudioVideoJobService(
+            generator: service,
+            history: historyStore,
+            store: videoJobStore
+        )
         self.service = service
-        self.stories = StoryStudioViewModel(media: service, planner: storyPlanner)
+        self.inputArtifacts = inputArtifacts
+        self.imageGenerationUseCase = imageGenerationUseCase
+        self.videoJobService = videoJobService
+        self.workflowStore = workflowStore
+        self.workflowRunner = textGenerator.map {
+            MediaStudioWorkflowRunner(
+                textGenerator: $0,
+                imageGenerator: imageGenerationUseCase,
+                videoGenerator: videoJobService,
+                store: workflowStore
+            )
+        }
+        self.videoJobMaintenance = MediaStudioVideoJobMaintenance(
+            jobs: videoJobStore,
+            history: historyStore,
+            stories: storyStore
+        )
+        self.modelCatalogUseCase = MediaStudioModelCatalogUseCase(provider: service)
         self.historyStore = historyStore
-        self.imageTransport = imageTransport
+        self.historyUseCase = MediaStudioHistoryUseCase(history: historyStore)
+        let imageReferenceImporter = MediaStudioImageReferenceImporter(
+            transport: imageTransport,
+            artifacts: inputArtifacts
+        )
+        self.imageReferenceImporter = imageReferenceImporter
+        self.imageReferenceUseCase = MediaStudioImageReferenceUseCase(
+            importer: imageReferenceImporter
+        )
+        self.stories = StoryStudioViewModel(
+            media: service,
+            planner: storyPlanner,
+            store: storyStore,
+            videoJobStore: videoJobStore
+        )
+    }
+
+    deinit {
+        modelsLoadTask?.cancel()
+        historyLoadTask?.cancel()
+        historyTrashLoadTask?.cancel()
+        imageGenerationTask?.cancel()
+        videoGenerationTask?.cancel()
+        videoJobMaintenanceTask?.cancel()
+        inputImagesTask?.cancel()
+        videoInputTask?.cancel()
+        videoAudioTask?.cancel()
+        workflowPersistenceTask?.cancel()
+        workflowRunTask?.cancel()
+        inputArtifacts.removeAll()
+    }
+
+    /// Authentication only establishes ownership. Catalogs and disk history are
+    /// loaded by the visible workspace, not by the account bootstrap path.
+    func bindAccount(userID: String) {
+        guard ownerID != userID else { return }
+        // A newly constructed studio is already in its signed-out baseline. Avoid
+        // publishing dozens of redundant resets during authentication bootstrap;
+        // besides unnecessary UI churn, Release Combine has crashed while lazily
+        // installing the nested StoryStudio publisher on that first no-op reset.
+        if ownerID != nil {
+            resetForSignedOut()
+        }
+        ownerID = userID
     }
 
     func activate(userID: String) {
-        guard ownerID != userID else { return }
-        resetForSignedOut()
-        ownerID = userID
-        stories.activate(userID: userID)
-        isLoadingHistory = true
-        let session = sessionID
-        historyLoadTask = Task {
-            do {
-                let snapshot = try await historyStore.load(owner: userID)
-                guard sessionID == session else { return }
-                history = snapshot.images
-                videoHistory = snapshot.videos
-                if snapshot.unreadableCount > 0 {
-                    historyErrorMessage = "有 \(snapshot.unreadableCount) 条记录无法读取，原文件已保留。"
-                }
-            } catch {
-                guard sessionID == session else { return }
-                historyErrorMessage = "读取创作记录失败：\(error.localizedDescription)"
-            }
-            isLoadingHistory = false
-        }
+        bindAccount(userID: userID)
+        // The visible workspace owns lazy loading. Bind from the authenticated session passed
+        // by the view so its first mount cannot race AppModel's separate authentication sink.
+        loadIfNeeded()
+        maintainVideoJobsIfNeeded()
+        if !isLoadingHistory { recoverVideoJobIfNeeded() }
     }
 
     var selectedModel: MediaGenerationModel? {
         guard let selectedModelID else { return nil }
-        return models.first(where: { $0.id == selectedModelID })
+        return imageModels.first(where: { $0.id == selectedModelID })
     }
 
     var inputImage: ImageGenerationInputImage? { inputImages.first }
@@ -135,7 +239,7 @@ final class MediaStudioViewModel: ObservableObject {
     var canGenerate: Bool {
         !isGenerating && !isLoadingInputImages
             && ownerID != nil && !isLoadingHistory
-            && selectedModelID != nil
+            && selectedModel != nil
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -146,6 +250,7 @@ final class MediaStudioViewModel: ObservableObject {
 
     var canGenerateVideo: Bool {
         !isGeneratingVideo
+            && !isRecoveringVideoJob
             && !isLoadingVideoInputImage
             && !isLoadingVideoReferenceAudio
             && ownerID != nil && !isLoadingHistory
@@ -153,22 +258,41 @@ final class MediaStudioViewModel: ObservableObject {
             && !videoPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var videoProfile: VideoGenerationProfile {
-        VideoGenerationProfile(modelName: selectedVideoModel?.modelName ?? "")
-    }
-
-    private func normalizeVideoOptions() {
-        if !videoProfile.sizes.contains(videoSize) { videoSize = videoProfile.sizes[0] }
-        if !videoProfile.durations.contains(videoSeconds) { videoSeconds = videoProfile.durations[0] }
-    }
-
     func loadIfNeeded() {
+        guard ownerID != nil else { return }
+        loadHistoryIfNeeded()
+        loadSelectedSectionIfNeeded()
         guard !hasLoaded else { return }
         hasLoaded = true
         loadModels()
     }
 
+    func loadSelectedSectionIfNeeded() {
+        guard let ownerID else { return }
+        switch section {
+        case .story:
+            stories.activate(userID: ownerID)
+        case .history:
+            loadHistoryTrashIfNeeded()
+            stories.activate(userID: ownerID)
+        case .workflow:
+            loadWorkflowsIfNeeded()
+        case .image, .video:
+            break
+        }
+    }
+
+    var canUpdateHistoryTrash: Bool {
+        hasLoadedHistoryTrash && !isUpdatingHistoryTrash && !isLoadingHistory
+    }
+
+    var canPurgeHistoryTrash: Bool {
+        canUpdateHistoryTrash && !isRunningWorkflow && !isLoadingInputImages && !isLoadingVideoInputImage
+            && !isGeneratingVideo && !isRecoveringVideoJob
+    }
+
     func reloadModels() {
+        guard ownerID != nil else { return }
         hasLoaded = true
         loadModels()
     }
@@ -176,6 +300,10 @@ final class MediaStudioViewModel: ObservableObject {
     func generate() {
         guard canGenerate, let selectedModelID, let ownerID else { return }
         let session = sessionID
+        let token = imageGenerationState.begin(
+            ownerUserID: ownerID,
+            accountSessionID: session
+        )
         let submittedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = ImageGenerationRequest(
             modelConfigID: selectedModelID, prompt: submittedPrompt,
@@ -184,44 +312,68 @@ final class MediaStudioViewModel: ObservableObject {
         )
         isGenerating = true
         errorMessage = nil
-        imageGenerationTask = Task {
+        let useCase = imageGenerationUseCase
+        imageGenerationTask?.cancel()
+        imageGenerationTask = Task { [weak self] in
+            let outcome: Result<MediaStudioImageGenerationOutcome, Error>
             do {
-                let result = try await service.generateImage(request)
-                guard sessionID == session else { return }
-                do {
-                    let item = try await historyStore.saveImage(result, prompt: submittedPrompt, owner: ownerID)
-                    guard sessionID == session else { return }
-                    history.insert(item, at: 0)
-                } catch {
-                    guard sessionID == session else { return }
-                    // Keep the generated result visible even when the disk/download fails.
-                    history.insert(
-                        HistoryItem(
-                            id: result.id,
-                            prompt: submittedPrompt,
-                            modelName: result.modelName,
-                            createdAt: ISO8601DateFormatter().date(from: result.createdAt) ?? Date(),
-                            images: result.images
-                        ),
-                        at: 0
-                    )
-                    historyErrorMessage = "图片已生成，但未能保存到本机：\(error.localizedDescription)"
-                    errorMessage = historyErrorMessage
-                }
+                outcome = .success(try await useCase.generate(request: request, owner: ownerID))
             } catch {
-                guard sessionID == session else { return }
-                errorMessage = error.localizedDescription
+                outcome = .failure(error)
             }
-            isGenerating = false
-            imageGenerationTask = nil
+            guard !Task.isCancelled else { return }
+            self?.finishImageGeneration(
+                outcome,
+                prompt: submittedPrompt,
+                token: token
+            )
         }
+    }
+
+    private func finishImageGeneration(
+        _ result: Result<MediaStudioImageGenerationOutcome, Error>,
+        prompt: String,
+        token: MediaStudioImageGenerationToken
+    ) {
+        guard imageGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ) else { return }
+        switch result {
+        case let .success(outcome):
+            switch outcome {
+            case let .saved(item):
+                history.insert(item, at: 0)
+            case let .generatedWithoutPersistence(result, message):
+                // Keep the generated result visible even when the disk/download fails.
+                history.insert(
+                    HistoryItem(
+                        id: result.id,
+                        prompt: prompt,
+                        modelName: result.modelName,
+                        createdAt: ISO8601DateFormatter().date(from: result.createdAt) ?? Date(),
+                        images: result.images
+                    ),
+                    at: 0
+                )
+                historyErrorMessage = "图片已生成，但未能保存到本机：\(message)"
+                errorMessage = historyErrorMessage
+            }
+        case let .failure(error):
+            errorMessage = error.localizedDescription
+        }
+        guard imageGenerationState.finish(token) else { return }
+        isGenerating = false
+        imageGenerationTask = nil
     }
 
     func generateVideo() {
         guard canGenerateVideo, let selectedVideoModelID, let ownerID else { return }
-        let session = sessionID
-        videoOperationID = UUID()
-        let operation = videoOperationID
+        let token = videoGenerationState.begin(
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        )
         let submittedPrompt = videoPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = VideoGenerationRequest(
             modelConfigID: selectedVideoModelID, prompt: submittedPrompt,
@@ -231,244 +383,237 @@ final class MediaStudioViewModel: ObservableObject {
         isGeneratingVideo = true
         videoProgress = .init(status: "submitting")
         errorMessage = nil
+        let jobService = videoJobService
+        let sessionEpoch = sessionID
         videoGenerationTask?.cancel()
         videoGenerationTask = Task { [weak self] in
-            guard let self else { return }
+            let outcome: Result<MediaStudioVideoGenerationOutcome, Error>
             do {
-                let result = try await service.generateVideo(request) { [weak self] progress in
+                outcome = .success(try await jobService.submit(
+                    request: request,
+                    owner: ownerID,
+                    sessionEpoch: sessionEpoch
+                ) { [weak self] progress in
                     await MainActor.run {
-                        guard self?.sessionID == session, self?.videoOperationID == operation else { return }
-                        self?.videoProgress = progress
+                        self?.applyVideoProgress(progress, token: token)
+                    }
+                })
+            } catch is CancellationError {
+                guard !Task.isCancelled else { return }
+                self?.finishCancelledVideoGeneration(token: token)
+                return
+            } catch {
+                outcome = .failure(error)
+            }
+            self?.finishVideoGeneration(outcome, token: token)
+        }
+    }
+
+    func recoverVideoJobIfNeeded() {
+        guard !hasAttemptedVideoRecovery,
+              let ownerID,
+              videoGenerationTask == nil else { return }
+        hasAttemptedVideoRecovery = true
+        let token = videoGenerationState.begin(
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        )
+        let sessionEpoch = sessionID
+        let jobService = videoJobService
+        isRecoveringVideoJob = true
+        videoGenerationTask = Task { [weak self] in
+            do {
+                let result = try await jobService.recover(
+                    owner: ownerID,
+                    sessionEpoch: sessionEpoch
+                ) { [weak self] progress in
+                    await MainActor.run {
+                        self?.applyVideoProgress(progress, token: token)
                     }
                 }
-                guard sessionID == session, videoOperationID == operation else { return }
-                videoProgress = .init(status: "saving")
-                let item = try await historyStore.saveVideo(result, prompt: submittedPrompt, owner: ownerID)
-                guard sessionID == session, videoOperationID == operation else { return }
-                videoHistory.insert(item, at: 0)
-                videoProgress = .init(status: "completed", percent: 100)
-            } catch is CancellationError {
-                guard sessionID == session, videoOperationID == operation else { return }
-                videoProgress = nil
-            } catch {
-                guard sessionID == session, videoOperationID == operation else { return }
-                if videoProgress?.status == "saving" {
-                    historyErrorMessage = "视频已生成，但未能保存到本机：\(error.localizedDescription)"
-                    errorMessage = historyErrorMessage
-                } else {
-                    errorMessage = error.localizedDescription
+                switch result {
+                case .none:
+                    self?.finishEmptyVideoRecovery(token: token)
+                case let .needsReview(progress, message):
+                    self?.finishVideoRecoveryReview(
+                        progress: progress,
+                        message: message,
+                        token: token
+                    )
+                case let .finished(outcome):
+                    self?.finishVideoGeneration(.success(outcome), token: token)
                 }
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.finishVideoGeneration(.failure(error), token: token)
+            }
+        }
+    }
+
+    private func maintainVideoJobsIfNeeded() {
+        guard !hasAttemptedVideoJobMaintenance, let ownerID else { return }
+        hasAttemptedVideoJobMaintenance = true
+        let maintenance = videoJobMaintenance
+        videoJobMaintenanceTask = Task {
+            _ = try? await maintenance.run(owner: ownerID)
+        }
+    }
+
+    private func finishEmptyVideoRecovery(token: MediaStudioVideoGenerationToken) {
+        guard videoGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ), videoGenerationState.finish(token) else { return }
+        isGeneratingVideo = false
+        isRecoveringVideoJob = false
+        videoProgress = nil
+        videoGenerationTask = nil
+    }
+
+    private func finishVideoRecoveryReview(
+        progress: VideoGenerationProgress,
+        message: String,
+        token: MediaStudioVideoGenerationToken
+    ) {
+        guard videoGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ), videoGenerationState.finish(token) else { return }
+        isGeneratingVideo = false
+        isRecoveringVideoJob = false
+        videoProgress = progress
+        errorMessage = message
+        videoGenerationTask = nil
+    }
+
+    private func applyVideoProgress(
+        _ progress: VideoGenerationProgress,
+        token: MediaStudioVideoGenerationToken
+    ) {
+        guard videoGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ) else { return }
+        isRecoveringVideoJob = false
+        isGeneratingVideo = true
+        videoProgress = progress
+    }
+
+    private func finishVideoGeneration(
+        _ result: Result<MediaStudioVideoGenerationOutcome, Error>,
+        token: MediaStudioVideoGenerationToken
+    ) {
+        guard videoGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ) else { return }
+        switch result {
+        case let .success(outcome):
+            switch outcome {
+            case let .saved(item):
+                if historyTrashItems[item.id] == nil {
+                    videoHistory.insert(item, at: 0)
+                }
+                videoProgress = .init(status: "completed", percent: 100)
+            case let .generatedWithoutPersistence(message):
+                historyErrorMessage = "视频已生成，但未能保存到本机：\(message)"
+                errorMessage = historyErrorMessage
                 videoProgress = .init(status: "failed")
             }
-            isGeneratingVideo = false
-            videoGenerationTask = nil
+        case let .failure(error):
+            errorMessage = error.localizedDescription
+            if let jobError = error as? MediaStudioVideoJobServiceError,
+               jobError == .unresolvedSubmission {
+                videoProgress = .init(status: "submission_uncertain")
+            } else {
+                videoProgress = .init(status: "failed")
+            }
         }
+        guard videoGenerationState.finish(token) else { return }
+        isGeneratingVideo = false
+        isRecoveringVideoJob = false
+        videoGenerationTask = nil
+    }
+
+    private func finishCancelledVideoGeneration(token: MediaStudioVideoGenerationToken) {
+        guard videoGenerationState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ) else { return }
+        guard videoGenerationState.finish(token) else { return }
+        videoProgress = nil
+        isGeneratingVideo = false
+        isRecoveringVideoJob = false
+        videoGenerationTask = nil
     }
 
     func cancelVideoGeneration() {
-        videoOperationID = UUID()
+        videoGenerationState.reset()
         videoGenerationTask?.cancel()
         videoGenerationTask = nil
         isGeneratingVideo = false
+        isRecoveringVideoJob = false
         videoProgress = nil
     }
 
-    func selectInputImage(from url: URL) {
-        addInputImages(from: [url])
-    }
-
-    func addInputImages(from urls: [URL]) {
-        guard ownerID != nil, !urls.isEmpty else { return }
-        guard inputImages.count + urls.count <= 8 else {
-            errorMessage = MediaStudioInputImageError.tooManyReferences.localizedDescription
-            return
-        }
-        inputImagesTask?.cancel()
-        inputImagesSelectionID = UUID()
-        let selection = inputImagesSelectionID
+    func dismissError() {
         errorMessage = nil
-        let session = sessionID
-        isLoadingInputImages = true
-        inputImagesTask = Task {
-            do {
-                let images = try await Task.detached(priority: .userInitiated) {
-                    try urls.map { try Self.loadInputImage(from: $0) }
-                }.value
-                guard sessionID == session, inputImagesSelectionID == selection else { return }
-                var merged = inputImages
-                for image in images where !merged.contains(image) { merged.append(image) }
-                guard merged.count <= 8 else { throw MediaStudioInputImageError.tooManyReferences }
-                inputImages = merged
-            } catch {
-                guard sessionID == session, inputImagesSelectionID == selection else { return }
-                errorMessage = error.localizedDescription
-            }
-            guard sessionID == session, inputImagesSelectionID == selection else { return }
-            isLoadingInputImages = false
-            inputImagesTask = nil
-        }
-    }
-
-    func addGeneratedImagesAsReferences(_ assets: [GeneratedMediaAsset]) {
-        guard ownerID != nil, !assets.isEmpty,
-              assets.allSatisfy({ asset in history.contains { $0.images.contains(asset) } }) else { return }
-        guard inputImages.count + assets.count <= 8 else {
-            errorMessage = MediaStudioInputImageError.tooManyReferences.localizedDescription
-            return
-        }
-        inputImagesTask?.cancel()
-        inputImagesSelectionID = UUID()
-        let selection = inputImagesSelectionID
-        let session = sessionID
-        let transport = imageTransport
-        errorMessage = nil
-        isLoadingInputImages = true
-        inputImagesTask = Task {
-            do {
-                var loaded: [ImageGenerationInputImage] = []
-                for asset in assets {
-                    try Task.checkCancellation()
-                    let data = try await MediaStudioImageLoader.data(for: asset, transport: transport)
-                    let input = try await Task.detached(priority: .userInitiated) {
-                        try Self.makeInputImage(
-                            data: data,
-                            name: "generated-\(asset.id).\(Self.fileExtension(for: asset.mimeType))",
-                            mimeType: asset.mimeType
-                        )
-                    }.value
-                    loaded.append(input)
-                }
-                guard sessionID == session, inputImagesSelectionID == selection else { return }
-                var merged = inputImages
-                for image in loaded where !merged.contains(image) { merged.append(image) }
-                guard merged.count <= 8 else { throw MediaStudioInputImageError.tooManyReferences }
-                inputImages = merged
-            } catch {
-                guard sessionID == session, inputImagesSelectionID == selection else { return }
-                errorMessage = error.localizedDescription
-            }
-            guard sessionID == session, inputImagesSelectionID == selection else { return }
-            isLoadingInputImages = false
-            inputImagesTask = nil
-        }
-    }
-
-    func removeInputImage() {
-        inputImages = []
-    }
-
-    func removeInputImage(at index: Int) {
-        guard inputImages.indices.contains(index), !isGenerating else { return }
-        inputImages.remove(at: index)
-    }
-
-    func selectVideoInputImage(from url: URL) {
-        loadVideoInputImage {
-            try await Task.detached(priority: .userInitiated) {
-                try Self.loadInputImage(from: url)
-            }.value
-        }
-    }
-
-    func useGeneratedImageForVideo(_ asset: GeneratedMediaAsset) {
-        // A dismissed picker from a previous account must not import that account's media.
-        guard ownerID != nil, history.contains(where: { $0.images.contains(asset) }) else { return }
-        section = .video
-        let transport = imageTransport
-        loadVideoInputImage {
-            let data = try await MediaStudioImageLoader.data(for: asset, transport: transport)
-            return try await Task.detached(priority: .userInitiated) {
-                try Self.makeInputImage(
-                    data: data,
-                    name: "generated-\(asset.id).\(Self.fileExtension(for: asset.mimeType))",
-                    mimeType: asset.mimeType
-                )
-            }.value
-        }
-    }
-
-    private func loadVideoInputImage(_ load: @escaping @Sendable () async throws -> ImageGenerationInputImage) {
-        videoInputTask?.cancel()
-        videoInputSelectionID = UUID()
-        let selection = videoInputSelectionID
-        errorMessage = nil
-        isLoadingVideoInputImage = true
-        let session = sessionID
-        videoInputTask = Task {
-            do {
-                let image = try await load()
-                guard sessionID == session, videoInputSelectionID == selection else { return }
-                videoInputImage = image
-            } catch {
-                guard sessionID == session, videoInputSelectionID == selection else { return }
-                errorMessage = error.localizedDescription
-            }
-            isLoadingVideoInputImage = false
-            videoInputTask = nil
-        }
-    }
-
-    func removeVideoInputImage() {
-        videoInputSelectionID = UUID()
-        videoInputTask?.cancel()
-        videoInputTask = nil
-        isLoadingVideoInputImage = false
-        videoInputImage = nil
-    }
-
-    func selectVideoReferenceAudio(from url: URL) {
-        videoAudioTask?.cancel()
-        videoAudioSelectionID = UUID()
-        let selection = videoAudioSelectionID
-        let session = sessionID
-        errorMessage = nil
-        isLoadingVideoReferenceAudio = true
-        videoAudioTask = Task {
-            do {
-                let audio = try await Task.detached(priority: .userInitiated) {
-                    try Self.loadReferenceAudio(from: url)
-                }.value
-                guard sessionID == session, videoAudioSelectionID == selection else { return }
-                videoReferenceAudio = audio
-            } catch {
-                guard sessionID == session, videoAudioSelectionID == selection else { return }
-                errorMessage = error.localizedDescription
-            }
-            guard sessionID == session, videoAudioSelectionID == selection else { return }
-            isLoadingVideoReferenceAudio = false
-            videoAudioTask = nil
-        }
-    }
-
-    func removeVideoReferenceAudio() {
-        videoAudioSelectionID = UUID()
-        videoAudioTask?.cancel()
-        videoAudioTask = nil
-        isLoadingVideoReferenceAudio = false
-        videoReferenceAudio = nil
-    }
-
-    func reportInputImageError(_ error: Error) {
-        errorMessage = error.localizedDescription
     }
 
     func resetForSignedOut() {
-        stories.reset()
+        if stories.owner != nil {
+            stories.reset()
+        }
         sessionID = UUID()
+        imageGenerationState.reset()
+        videoGenerationState.reset()
+        discardWorkflowDraft()
         ownerID = nil
         imageGenerationTask?.cancel()
         imageGenerationTask = nil
-        inputImagesSelectionID = UUID()
+        imageReferenceState.reset()
         inputImagesTask?.cancel()
         inputImagesTask = nil
         isLoadingInputImages = false
         historyLoadTask?.cancel()
         historyLoadTask = nil
+        historyLoadState.reset()
         isLoadingHistory = false
+        isLoadingMoreHistory = false
+        hasMoreHistory = false
+        historyCursor = nil
+        unreadableHistoryCount = 0
         historyErrorMessage = nil
+        historyTrashLoadTask?.cancel()
+        historyTrashLoadTask = nil
+        hasLoadedHistoryTrash = false
+        historyTrashItems = [:]
+        isLoadingHistoryTrash = false
+        isUpdatingHistoryTrash = false
+        historyTrashFailedCount = 0
+        modelCatalogState.reset()
+        modelsLoadTask?.cancel()
+        modelsLoadTask = nil
         videoGenerationTask?.cancel()
         videoGenerationTask = nil
+        videoJobMaintenanceTask?.cancel()
+        videoJobMaintenanceTask = nil
+        workflowPersistenceTask?.cancel()
+        workflowPersistenceTask = nil
+        workflowPersistenceGeneration &+= 1
+        workflowRunTask?.cancel()
+        workflowRunTask = nil
         hasLoaded = false
+        hasLoadedHistory = false
+        hasLoadedWorkflows = false
+        hasAttemptedVideoRecovery = false
+        hasAttemptedVideoJobMaintenance = false
         prompt = ""
         selectedModelID = nil
         inputImages = []
@@ -477,153 +622,75 @@ final class MediaStudioViewModel: ObservableObject {
         removeVideoInputImage()
         removeVideoReferenceAudio()
         models = []
+        imageModels = []
         videoModels = []
         history = []
         videoHistory = []
+        workflows = []
+        selectedWorkflowID = nil
+        selectedWorkflowNodeID = nil
+        isLoadingWorkflows = false
+        isSavingWorkflow = false
+        isRunningWorkflow = false
+        workflowNodeStates = [:]
+        workflowSavedAt = nil
         isLoadingModels = false
         isGenerating = false
         isGeneratingVideo = false
+        isRecoveringVideoJob = false
         videoProgress = nil
         errorMessage = nil
+        inputArtifacts.removeAll()
     }
 
     private func loadModels() {
-        let session = sessionID
+        guard let ownerID else { return }
+        let token = modelCatalogState.begin(
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        )
+        modelsLoadTask?.cancel()
+        let useCase = modelCatalogUseCase
         isLoadingModels = true
         errorMessage = nil
-        Task {
+        modelsLoadTask = Task { [weak self] in
+            let result: Result<MediaStudioModelCatalog, Error>
             do {
-                let next = try await service.fetchModels()
-                guard sessionID == session else { return }
-                models = next
-                videoModels = next.filter {
-                    $0.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        .caseInsensitiveCompare("MiniMax-H3") == .orderedSame
-                }
-                if !next.contains(where: { $0.id == selectedModelID }) {
-                    selectedModelID = next.first?.id
-                }
-                if !videoModels.contains(where: { $0.id == selectedVideoModelID }) {
-                    selectedVideoModelID = videoModels.first?.id
-                }
-                normalizeVideoOptions()
+                result = .success(try await useCase.load())
             } catch {
-                guard sessionID == session else { return }
-                errorMessage = error.localizedDescription
+                result = .failure(error)
             }
-            isLoadingModels = false
+            guard !Task.isCancelled else { return }
+            self?.finishModelCatalogLoad(result, token: token)
         }
     }
 
-    nonisolated private static func loadInputImage(from url: URL) throws -> ImageGenerationInputImage {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
-        guard values.isRegularFile == true,
-              values.contentType?.conforms(to: .image) == true else {
-            throw MediaStudioInputImageError.notAnImage
+    private func finishModelCatalogLoad(
+        _ result: Result<MediaStudioModelCatalog, Error>,
+        token: MediaStudioModelCatalogToken
+    ) {
+        guard modelCatalogState.accepts(
+            token,
+            ownerUserID: ownerID,
+            accountSessionID: sessionID
+        ) else { return }
+        switch result {
+        case let .success(catalog):
+            models = catalog.allModels
+            imageModels = catalog.imageModels
+            videoModels = catalog.videoModels
+            if !imageModels.contains(where: { $0.id == selectedModelID }) {
+                selectedModelID = imageModels.first?.id
+            }
+            if !videoModels.contains(where: { $0.id == selectedVideoModelID }) {
+                selectedVideoModelID = videoModels.first?.id
+            }
+            normalizeVideoOptions()
+        case let .failure(error):
+            errorMessage = error.localizedDescription
         }
-        if let fileSize = values.fileSize, fileSize > 20 * 1024 * 1024 {
-            throw MediaStudioInputImageError.tooLarge
-        }
-
-        let sourceData = try Data(contentsOf: url, options: [.mappedIfSafe])
-        return try makeInputImage(
-            data: sourceData,
-            name: url.lastPathComponent,
-            mimeType: values.contentType?.preferredMIMEType
-        )
-    }
-
-    nonisolated private static func loadReferenceAudio(from url: URL) throws -> VideoGenerationInputAudio {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
-        let supportedMIMETypes = [
-            "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/vnd.wave",
-            "audio/mp4", "audio/x-m4a", "audio/aac",
-        ]
-        guard values.isRegularFile == true,
-              let mimeType = values.contentType?.preferredMIMEType,
-              supportedMIMETypes.contains(mimeType.lowercased()) else {
-            throw MediaStudioReferenceAudioError.unsupported
-        }
-        if let fileSize = values.fileSize, fileSize > 20 * 1024 * 1024 {
-            throw MediaStudioReferenceAudioError.tooLarge
-        }
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-        guard !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
-            throw MediaStudioReferenceAudioError.tooLarge
-        }
-        return .init(
-            name: url.lastPathComponent, mimeType: mimeType,
-            base64Data: data.base64EncodedString()
-        )
-    }
-
-    nonisolated private static func makeInputImage(
-        data: Data,
-        name: String,
-        mimeType: String? = nil
-    ) throws -> ImageGenerationInputImage {
-        guard let image = NSImage(data: data), image.isValid else {
-            throw MediaStudioInputImageError.cannotDecode
-        }
-        guard data.count <= 20 * 1024 * 1024 else {
-            throw MediaStudioInputImageError.tooLarge
-        }
-        return ImageGenerationInputImage(
-            name: name,
-            mimeType: normalizedImageMIMEType(mimeType),
-            base64Data: data.base64EncodedString()
-        )
-    }
-
-    nonisolated private static func normalizedImageMIMEType(_ value: String?) -> String {
-        guard let value, let type = UTType(mimeType: value), type.conforms(to: .image) else {
-            return "image/png"
-        }
-        return type.preferredMIMEType ?? value
-    }
-
-    nonisolated private static func fileExtension(for mimeType: String) -> String {
-        UTType(mimeType: mimeType)?.preferredFilenameExtension ?? "png"
-    }
-
-}
-
-private enum MediaStudioInputImageError: LocalizedError {
-    case notAnImage
-    case cannotDecode
-    case tooLarge
-    case tooManyReferences
-
-    var errorDescription: String? {
-        switch self {
-        case .notAnImage:
-            "请选择有效的图片文件。"
-        case .cannotDecode:
-            "无法读取这张图片，请换一张后重试。"
-        case .tooLarge:
-            "参考图不能超过 20 MB。"
-        case .tooManyReferences:
-            "一次最多选择 8 张参考图。"
-        }
-    }
-}
-
-private enum MediaStudioReferenceAudioError: LocalizedError {
-    case unsupported
-    case tooLarge
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupported:
-            "请选择 MP3、WAV、M4A 或 AAC 音频文件。"
-        case .tooLarge:
-            "参考音频不能超过 20 MB。"
-        }
+        guard modelCatalogState.finish(token) else { return }
+        isLoadingModels = false
+        modelsLoadTask = nil
     }
 }

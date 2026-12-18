@@ -4,74 +4,124 @@ import Testing
 @testable import ChatOSConnector
 
 struct NativeConnectorStateStoreTests {
-    @Test
-    func pluginUpdateStateUsesInstalledReleaseVersionAndArtifact() {
-        let installed = NativeInstalledPluginRecord(
-            pluginID: "plugin-a",
-            releaseID: "release-1",
-            version: "0.1.2",
-            artifactSHA256: String(repeating: "a", count: 64),
-            installationPath: "/tmp/plugin-a/0.1.2",
-            installedAt: "2026-09-04T00:00:00Z"
-        )
-        #expect(!NativeLocalConnectorService.pluginUpdateAvailable(
-            installed: installed,
-            release: .init(
-                id: "release-1",
-                version: "0.1.2",
-                artifactSHA256: String(repeating: "a", count: 64),
-                npmPackage: nil
+    @Test("corrupt connector state aborts startup before plugin cleanup")
+    func corruptStateDoesNotBecomeEmptyState() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateURL = directory.appendingPathComponent("state.json")
+        let corruptState = Data("{not-json".utf8)
+        let orphan = directory.appendingPathComponent("Plugins/orphan", isDirectory: true)
+        try FileManager.default.createDirectory(at: orphan, withIntermediateDirectories: true)
+        try corruptState.write(to: stateURL)
+
+        #expect(throws: DecodingError.self) {
+            try NativeLocalConnectorService(
+                configuration: .init(
+                    gatewayBaseURL: URL(string: "https://connector.example.test")!,
+                    stateURL: stateURL
+                ),
+                ticketProvider: ConnectorStateRejectingTicketProvider()
             )
-        ))
-        #expect(!NativeLocalConnectorService.pluginUpdateAvailable(
-            installed: installed,
-            release: .init(
-                id: "release-republished",
-                version: "0.1.2",
-                artifactSHA256: String(repeating: "a", count: 64),
-                npmPackage: nil
-            )
-        ))
-        #expect(NativeLocalConnectorService.pluginUpdateAvailable(
-            installed: installed,
-            release: .init(
-                id: "release-2",
-                version: "0.1.3",
-                artifactSHA256: String(repeating: "b", count: 64),
-                npmPackage: nil
-            )
-        ))
-        #expect(!NativeLocalConnectorService.pluginUpdateAvailable(
-            installed: installed,
-            release: .init(
-                id: "release-missing-version",
-                version: nil,
-                artifactSHA256: String(repeating: "b", count: 64),
-                npmPackage: nil
-            )
-        ))
+        }
+        #expect(try Data(contentsOf: stateURL) == corruptState)
+        #expect(FileManager.default.fileExists(atPath: orphan.path))
     }
 
-    @Test
-    func webDesignStudioUpdateFrom0100To0110IsAvailable() {
-        let installed = NativeInstalledPluginRecord(
-            pluginID: "14993149-32e7-40a8-b166-dc7639edebfc",
-            releaseID: "9a8dbb08-bb45-434e-a59e-40550867e7fb",
-            version: "0.10.0",
-            artifactSHA256: "e22f2a4e5b14d3e434fa4b01541d74dbcef31de0fc2586083962549467c0e20a",
-            installationPath: "/tmp/chatos-web-design-studio/0.10.0",
-            installedAt: "2026-09-07T00:00:00Z"
+    @Test("offline Plugin catalog keeps installed Marketplace records visible")
+    func offlinePluginCatalogRetainsMarketplaceInstallations() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let installation = directory
+            .appendingPathComponent("Plugins/marketplace/1.2.3", isDirectory: true)
+        try FileManager.default.createDirectory(at: installation, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("""
+        {
+          "schemaVersion": 3,
+          "name": "offline-marketplace",
+          "version": "1.2.3",
+          "description": "Installed Marketplace fixture.",
+          "interface": {"displayName": "Offline Marketplace"},
+          "mcpServers": {},
+          "skills": []
+        }
+        """.utf8).write(to: installation.appendingPathComponent("chatos.plugin.json"))
+
+        let stateURL = directory.appendingPathComponent("state.json")
+        let record = try nativePluginTestRecord(
+            installationURL: installation,
+            pluginID: "marketplace-plugin",
+            releaseID: "marketplace-release",
+            version: "1.2.3"
+        )
+        var state = NativeConnectorPersistentState.empty
+        state.installedPluginIDs = [record.pluginID]
+        state.installedPluginRecords = [record.pluginID: record]
+        try NativeConnectorStateStore(stateURL: stateURL).save(state)
+        let service = try NativeLocalConnectorService(
+            configuration: .init(
+                gatewayBaseURL: URL(string: "https://connector.example.test")!,
+                stateURL: stateURL
+            ),
+            ticketProvider: ConnectorStateRejectingTicketProvider()
         )
 
-        #expect(NativeLocalConnectorService.pluginUpdateAvailable(
-            installed: installed,
-            release: .init(
-                id: "c8a8a26c-4605-4477-acb0-9a84a04b3098",
-                version: "0.11.0",
-                artifactSHA256: "75de6a325efb6bc1c3034ba9e207461d7dcfb6945498fa3c08d27e82d4a673c3",
-                npmPackage: nil
-            )
-        ))
+        let plugins = try await service.fetchPlugins(refresh: false)
+
+        let plugin = try #require(plugins.first)
+        #expect(plugins.count == 1)
+        #expect(plugin.pluginID == record.pluginID)
+        #expect(plugin.displayName == "Offline Marketplace")
+        #expect(plugin.description == "Installed Marketplace fixture.")
+        #expect(plugin.installedVersion == "1.2.3")
+        #expect(plugin.installed)
+        #expect(plugin.source == .marketplace)
+        #expect(plugin.installationIssue == nil)
+    }
+
+    @Test("explicit Plugin refresh surfaces Marketplace failures instead of pretending it succeeded")
+    func explicitPluginRefreshSurfacesMarketplaceFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installation = directory
+            .appendingPathComponent("Plugins/marketplace/1.2.3", isDirectory: true)
+        try FileManager.default.createDirectory(at: installation, withIntermediateDirectories: true)
+        try Data("""
+        {
+          "schemaVersion": 3,
+          "name": "offline-marketplace",
+          "version": "1.2.3",
+          "description": "Installed Marketplace fixture.",
+          "interface": {"displayName": "Offline Marketplace"},
+          "mcpServers": {},
+          "skills": []
+        }
+        """.utf8).write(to: installation.appendingPathComponent("chatos.plugin.json"))
+
+        let stateURL = directory.appendingPathComponent("state.json")
+        let record = try nativePluginTestRecord(
+            installationURL: installation,
+            pluginID: "marketplace-plugin",
+            releaseID: "marketplace-release",
+            version: "1.2.3"
+        )
+        var state = NativeConnectorPersistentState.empty
+        state.installedPluginIDs = [record.pluginID]
+        state.installedPluginRecords = [record.pluginID: record]
+        try NativeConnectorStateStore(stateURL: stateURL).save(state)
+        let service = try NativeLocalConnectorService(
+            configuration: .init(
+                gatewayBaseURL: URL(string: "https://connector.example.test")!,
+                stateURL: stateURL
+            ),
+            ticketProvider: ConnectorStateRejectingTicketProvider()
+        )
+
+        await #expect(throws: (any Error).self) {
+            _ = try await service.fetchPlugins(refresh: true)
+        }
     }
 
     @Test
@@ -116,6 +166,11 @@ struct NativeConnectorStateStoreTests {
             ),
         ]
         state.pluginPreferences = ["plugin-a": false]
+        state.localAgentCapabilityRevisionsByModelConfigID = [
+            "model-gpt": "managed-prompt-revision-7",
+        ]
+        state.localAgentPromptBundleVersion = 7
+        state.localAgentTaskSkillChecksum = "sha256:task-skill-7"
         state.workspaces = [
             .init(id: "workspace-1", alias: "Project", absoluteRoot: "/tmp/project", fingerprint: "abc")
         ]
@@ -138,6 +193,12 @@ struct NativeConnectorStateStoreTests {
         #expect(restored.installedPluginRecords?["plugin-a"]?.version == "1.2.3")
         #expect(restored.installedPluginRecords?["plugin-a"]?.pluginKey == "plugin-a@official")
         #expect(restored.pluginPreferences["plugin-a"] == false)
+        #expect(
+            restored.localAgentCapabilityRevisionsByModelConfigID?["model-gpt"]
+                == "managed-prompt-revision-7"
+        )
+        #expect(restored.localAgentPromptBundleVersion == 7)
+        #expect(restored.localAgentTaskSkillChecksum == "sha256:task-skill-7")
         #expect(restored.workspaces.first?.absoluteRoot == "/tmp/project")
     }
 
@@ -153,13 +214,13 @@ struct NativeConnectorStateStoreTests {
         state.deviceID = "device-local"
         try NativeConnectorStateStore(stateURL: stateURL).save(state)
 
-        let service = NativeLocalConnectorService(
+        let service = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "https://connector.jgoool.com")!,
                 stateURL: stateURL,
                 deploymentIdentifier: "production"
             ),
-            ticketProvider: RejectingTicketProvider()
+            ticketProvider: ConnectorStateRejectingTicketProvider()
         )
 
         let matches = await service.pairingMatchesCurrentDeployment
@@ -179,13 +240,13 @@ struct NativeConnectorStateStoreTests {
         state.user = .init(id: "alice", username: "alice", displayName: "Alice", role: "user")
         try NativeConnectorStateStore(stateURL: stateURL).save(state)
 
-        let service = NativeLocalConnectorService(
+        let service = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "https://connector.jgoool.com")!,
                 stateURL: stateURL,
                 deploymentIdentifier: "production"
             ),
-            ticketProvider: RejectingTicketProvider()
+            ticketProvider: ConnectorStateRejectingTicketProvider()
         )
 
         #expect(await service.canReuseExistingPairing(ownerUserID: "alice"))
@@ -394,10 +455,44 @@ struct NativeConnectorStateStoreTests {
         #expect(state.pluginPreferences["legacy-id"] == nil)
         #expect(state.pluginPreferences["current-id"] == true)
     }
+
+    @Test
+    func activityHistoryRoundTripsIndependentlyFromConnectorState() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NativeConnectorActivityHistoryStore(
+            historyURL: directory.appendingPathComponent("activity-history.json")
+        )
+        let history = NativeConnectorActivityHistory(
+            approvals: [.init(
+                id: "approval-1", command: "pwd", cwd: "/tmp", source: "test",
+                mode: .requestApproval, decision: "accept", risk: "low",
+                reason: nil, createdAt: "2026-10-19T00:00:00Z"
+            )],
+            commands: [.init(
+                id: "command-1", source: "test", workspaceAlias: "Project", cwd: "/tmp",
+                display: "pwd", status: "completed", exitCode: 0, stdoutPreview: "/tmp",
+                stderrPreview: nil, error: nil, startedAt: "2026-10-19T00:00:00Z"
+            )]
+        )
+
+        try await store.save(history)
+
+        #expect(try store.load() == history)
+    }
 }
 
-private struct RejectingTicketProvider: LocalConnectorPairingTicketProviding {
+struct ConnectorStateRejectingTicketProvider: LocalConnectorPairingTicketProviding {
     func issueLocalConnectorPairingTicket() async throws -> String {
         throw URLError(.notConnectedToInternet)
+    }
+}
+
+actor ApprovalDecisionRecorder {
+    var decision: NativeApprovalDecision?
+
+    func record(_ decision: NativeApprovalDecision) {
+        self.decision = decision
     }
 }

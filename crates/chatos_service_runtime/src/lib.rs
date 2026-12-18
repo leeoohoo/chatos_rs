@@ -13,10 +13,15 @@ mod http_error;
 mod identity;
 mod internal_audit;
 mod internal_token;
+pub mod model_capability;
+pub mod model_transport;
+pub mod model_workload;
+mod network;
 #[cfg(feature = "axum-support")]
 mod request_id;
 mod runtime;
 mod security;
+mod user_service_auth;
 mod utils;
 
 pub use config::{DiscoveryMode, RuntimeConfig};
@@ -39,6 +44,7 @@ pub use internal_token::{
     issue_internal_service_token_with_trace_id_for_owner, verify_internal_service_token,
     InternalServiceTokenClaims,
 };
+pub use network::is_public_ip;
 #[cfg(feature = "axum-support")]
 pub use request_id::{
     request_id_from_headers, request_id_middleware, resolve_request_id, RequestId,
@@ -46,8 +52,12 @@ pub use request_id::{
 };
 pub use runtime::{
     apply_config_center_env, register_current_service, resolve_service_base_url,
-    resolve_service_url, ChatosServiceRuntime,
+    ChatosServiceRuntime,
 };
 pub use security::{is_production_environment, validate_production_secret};
+pub use user_service_auth::{
+    request_user_service_json, UserServiceAuthUser, UserServiceLoginRequest,
+    UserServiceLoginResponse, UserServiceVerifiedPrincipal, UserServiceVerifyResponse,
+};
 
 pub const DEFAULT_MEMORY_ENGINE_OPERATOR_TOKEN: &str = "chatos-memory-engine-dev-operator-token";

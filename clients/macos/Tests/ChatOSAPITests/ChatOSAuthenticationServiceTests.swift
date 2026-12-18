@@ -4,12 +4,42 @@ import XCTest
 @testable import ChatOSAPI
 
 final class ChatOSAuthenticationServiceTests: XCTestCase {
+    func testWeChatDesktopLoginIssuesCodeThenPersistsAuthenticatedToken() async throws {
+        let transport = QueueTransport(responses: [
+            HTTPResponse(
+                statusCode: 200,
+                headers: [:],
+                body: Data(#"{"ticket_id":"ticket-1","poll_secret":"poll-1","expires_at_unix":4102444800,"qr_code_data_url":"data:image/png;base64,cXI="}"#.utf8)
+            ),
+            HTTPResponse(
+                statusCode: 200,
+                headers: [:],
+                body: Data(#"{"status":"authenticated","token":"wechat-token","user":{"id":"user-1","username":"person@example.com","display_name":"Person","role":"user","principal_type":"human_user"}}"#.utf8)
+            ),
+        ])
+        let store = MemoryCredentialStore()
+        let service = makeService(transport: transport, store: store)
+
+        let ticket = try await service.beginWeChatDesktopLogin(deviceName: "Li's Mac")
+        let session = try await service.pollWeChatDesktopLogin(ticket)
+
+        XCTAssertEqual(ticket.codeImageData, Data("qr".utf8))
+        XCTAssertEqual(session?.user.displayName, "Person")
+        let storedToken = try await store.loadAccessToken()
+        XCTAssertEqual(storedToken, "wechat-token")
+        let requests = await transport.requests()
+        XCTAssertEqual(requests.map(\.url.path), [
+            "/api/user/auth/wechat/desktop-login/tickets",
+            "/api/user/auth/wechat/desktop-login/tickets/ticket-1/result",
+        ])
+    }
+
     func testLoginPersistsTokenAndMapsUser() async throws {
         let transport = QueueTransport(responses: [
             HTTPResponse(
                 statusCode: 200,
                 headers: [:],
-                body: Data(#"{"access_token":"token-new","user":{"id":"user-1","username":"person@example.com","display_name":"Person","role":"user"}}"#.utf8)
+                body: Data(#"{"token":"token-new","user":{"id":"user-1","username":"person@example.com","display_name":"Person","role":"user"}}"#.utf8)
             ),
         ])
         let store = MemoryCredentialStore()
@@ -27,7 +57,7 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
 
         let requests = await transport.requests()
         let request = try XCTUnwrap(requests.first)
-        XCTAssertEqual(request.url.path, "/api/chatos/auth/login")
+        XCTAssertEqual(request.url.path, "/api/user/auth/login")
         let body = try XCTUnwrap(request.body)
         let payload = try XCTUnwrap(
             JSONSerialization.jsonObject(with: body) as? [String: String]
@@ -54,7 +84,43 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
         XCTAssertEqual(storedToken, "token-refreshed")
         let requests = await transport.requests()
         let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.url.path, "/api/user/auth/me")
         XCTAssertEqual(request.headers["Authorization"], "Bearer token-old")
+    }
+
+    func testRestoreRenewsExpiredAccessTokenWithoutRequiringLogin() async throws {
+        let transport = QueueTransport(responses: [
+            HTTPResponse(
+                statusCode: 401,
+                headers: ["content-type": "application/json"],
+                body: Data(#"{"error":"invalid or expired token"}"#.utf8)
+            ),
+            HTTPResponse(
+                statusCode: 200,
+                headers: ["content-type": "application/json"],
+                body: Data(#"{"token":"token-renewed"}"#.utf8)
+            ),
+            HTTPResponse(
+                statusCode: 200,
+                headers: ["content-type": "application/json"],
+                body: Data(#"{"user":{"id":"user-2","username":"restored@example.com","display_name":null,"role":"admin"}}"#.utf8)
+            ),
+        ])
+        let store = MemoryCredentialStore(token: "token-expired")
+        let service = makeService(transport: transport, store: store)
+
+        let session = try await service.restoreSession()
+
+        XCTAssertEqual(session?.user.id, "user-2")
+        let storedToken = try await store.loadAccessToken()
+        XCTAssertEqual(storedToken, "token-renewed")
+        let requests = await transport.requests()
+        XCTAssertEqual(requests.map(\.url.path), [
+            "/api/user/auth/me",
+            "/api/user/auth/refresh",
+            "/api/user/auth/me",
+        ])
+        XCTAssertEqual(requests.last?.headers["Authorization"], "Bearer token-renewed")
     }
 
     func testSendRegistrationCodeUsesEmailAndInviteCode() async throws {
@@ -76,7 +142,7 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
         XCTAssertEqual(delivery.resendAfterSeconds, 60)
         let requests = await transport.requests()
         let request = try XCTUnwrap(requests.first)
-        XCTAssertEqual(request.url.path, "/api/chatos/auth/register/send-code")
+        XCTAssertEqual(request.url.path, "/api/user/auth/register/send-code")
         let payload = try XCTUnwrap(
             JSONSerialization.jsonObject(with: try XCTUnwrap(request.body)) as? [String: String]
         )
@@ -89,7 +155,7 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
             HTTPResponse(
                 statusCode: 200,
                 headers: [:],
-                body: Data(#"{"access_token":"registered-token","user":{"id":"user-new","username":"new@example.com","display_name":null,"role":"user"}}"#.utf8)
+                body: Data(#"{"token":"registered-token","user":{"id":"user-new","username":"new@example.com","display_name":null,"role":"user"}}"#.utf8)
             ),
         ])
         let store = MemoryCredentialStore()
@@ -107,7 +173,7 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
         XCTAssertEqual(storedToken, "registered-token")
         let requests = await transport.requests()
         let request = try XCTUnwrap(requests.first)
-        XCTAssertEqual(request.url.path, "/api/chatos/auth/register")
+        XCTAssertEqual(request.url.path, "/api/user/auth/register")
         let payload = try XCTUnwrap(
             JSONSerialization.jsonObject(with: try XCTUnwrap(request.body)) as? [String: String]
         )
@@ -120,6 +186,7 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
     func testUnauthorizedRestoreClearsCredential() async throws {
         let transport = QueueTransport(responses: [
             HTTPResponse(statusCode: 401, headers: [:], body: Data()),
+            HTTPResponse(statusCode: 401, headers: [:], body: Data()),
         ])
         let store = MemoryCredentialStore(token: "expired-token")
         let service = makeService(transport: transport, store: store)
@@ -129,6 +196,24 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
         XCTAssertNil(session)
         let storedToken = try await store.loadAccessToken()
         XCTAssertNil(storedToken)
+    }
+
+    func testLoginAcceptsLegacyAccessTokenFieldDuringRollingUpgrade() async throws {
+        let transport = QueueTransport(responses: [
+            HTTPResponse(
+                statusCode: 200,
+                headers: [:],
+                body: Data(#"{"access_token":"legacy-token","user":{"id":"user-legacy","username":"legacy@example.com","display_name":null,"role":"user"}}"#.utf8)
+            ),
+        ])
+        let store = MemoryCredentialStore()
+        let service = makeService(transport: transport, store: store)
+
+        let session = try await service.login(username: "legacy@example.com", password: "secret")
+        let storedToken = try await store.loadAccessToken()
+
+        XCTAssertEqual(session.user.id, "user-legacy")
+        XCTAssertEqual(storedToken, "legacy-token")
     }
 
     func testLogoutClearsCredential() async throws {
@@ -141,12 +226,36 @@ final class ChatOSAuthenticationServiceTests: XCTestCase {
         XCTAssertNil(storedToken)
     }
 
+    func testPairingTicketUsesUserServiceRoute() async throws {
+        let transport = QueueTransport(responses: [
+            HTTPResponse(
+                statusCode: 200,
+                headers: [:],
+                body: Data(#"{"ticket":"pairing-ticket"}"#.utf8)
+            ),
+        ])
+        let client = ChatOSAPIClient(
+            configuration: .init(baseURL: URL(string: "https://example.com")!),
+            accessToken: "token",
+            transport: transport
+        )
+        let provider = ChatOSLocalConnectorPairingTicketProvider(client: client)
+
+        let ticket = try await provider.issueLocalConnectorPairingTicket()
+
+        XCTAssertEqual(ticket, "pairing-ticket")
+        let requests = await transport.requests()
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.url.path, "/api/user/auth/local-connector-ticket")
+        XCTAssertEqual(request.headers["Authorization"], "Bearer token")
+    }
+
     private func makeService(
         transport: QueueTransport,
         store: MemoryCredentialStore
     ) -> ChatOSAuthenticationService {
         let client = ChatOSAPIClient(
-            configuration: .init(baseURL: URL(string: "https://example.com/api/chatos")!),
+            configuration: .init(baseURL: URL(string: "https://example.com")!),
             credentialStore: store,
             transport: transport
         )

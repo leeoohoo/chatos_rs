@@ -2,20 +2,16 @@ import ChatOSCore
 import SwiftUI
 
 struct AskUserPromptCardView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(\.chatLanguage) private var language
     @ObservedObject var conversation: ConversationSessionViewModel
     let prompt: AskUserPrompt
 
-    @State private var values: [String: String]
-    @State private var selection: Set<String>
+    @State private var formState: AskUserPromptFormState
 
     init(conversation: ConversationSessionViewModel, prompt: AskUserPrompt) {
         self.conversation = conversation
         self.prompt = prompt
-        _values = State(initialValue: Dictionary(
-            uniqueKeysWithValues: prompt.fields.map { ($0.key, $0.defaultValue) }
-        ))
-        _selection = State(initialValue: Set(prompt.choice?.defaultSelection ?? []))
+        _formState = State(initialValue: AskUserPromptFormState(prompt: prompt))
     }
 
     var body: some View {
@@ -28,9 +24,7 @@ struct AskUserPromptCardView: View {
         }
         .onChange(of: prompt.status) {
             guard !prompt.status.isPending else { return }
-            for field in prompt.fields where field.isSecret {
-                values[field.key] = ""
-            }
+            formState.clearSecretValues(fields: prompt.fields)
         }
     }
 
@@ -46,7 +40,19 @@ struct AskUserPromptCardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !prompt.fields.isEmpty {
+            if hasUnsupportedSensitiveFields {
+                Label(
+                    language.localized(
+                        "此请求包含密码、令牌或其他凭据。为防止凭据进入 Local Agent IPC 或数据库，客户端不会显示或提交这些字段。请取消请求，在目标页面中自行完成登录后，让任务继续。",
+                        english: "This request contains a password, token, or other credential. To keep credentials out of Local Agent IPC and its database, these fields cannot be displayed or submitted. Cancel the request, authenticate directly in the target UI, then continue the task."
+                    ),
+                    systemImage: "lock.shield.fill"
+                )
+                .appFont(.caption)
+                .foregroundStyle(.orange)
+            }
+
+            if !safeFields.isEmpty {
                 fieldsForm
             }
 
@@ -82,15 +88,15 @@ struct AskUserPromptCardView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(prompt.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? model.localized("需要你的输入", english: "Your input is needed")
+                     ? language.localized("需要你的输入", english: "Your input is needed")
                      : prompt.title)
                     .appFont(.headline)
-                Text(model.localized("任务正在等待你的答复", english: "The task is waiting for your response"))
+                Text(language.localized("任务正在等待你的答复", english: "The task is waiting for your response"))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            StatusCapsule(title: model.localized("待处理", english: "Pending"), color: AppPalette.ai)
+            StatusCapsule(title: language.localized("待处理", english: "Pending"), color: AppPalette.ai)
         }
     }
 
@@ -100,7 +106,7 @@ struct AskUserPromptCardView: View {
             alignment: .leading,
             spacing: 14
         ) {
-            ForEach(prompt.fields) { field in
+            ForEach(safeFields) { field in
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 3) {
                         Text(field.label).appFont(.subheadline.weight(.medium))
@@ -127,7 +133,7 @@ struct AskUserPromptCardView: View {
                 .askUserInputStyle()
         } else if field.isMultiline {
             ZStack(alignment: .topLeading) {
-                if values[field.key, default: ""].isEmpty,
+                if formState.values[field.key, default: ""].isEmpty,
                    let placeholder = field.placeholder,
                    !placeholder.isEmpty {
                     Text(placeholder)
@@ -153,8 +159,8 @@ struct AskUserPromptCardView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Text(choice.allowsMultiple
-                     ? model.localized("请选择（可多选）", english: "Select one or more")
-                     : model.localized("请选择", english: "Select one"))
+                     ? language.localized("请选择（可多选）", english: "Select one or more")
+                     : language.localized("请选择", english: "Select one"))
                     .appFont(.subheadline.weight(.medium))
                 if choice.minimumSelectionCount > 0 {
                     Text(selectionHint(choice))
@@ -175,7 +181,7 @@ struct AskUserPromptCardView: View {
     }
 
     private func choiceButton(_ option: AskUserChoiceOption, choice: AskUserChoice) -> some View {
-        let selected = selection.contains(option.value)
+        let selected = formState.selection.contains(option.value)
         return Button {
             toggle(option.value, in: choice)
         } label: {
@@ -214,26 +220,28 @@ struct AskUserPromptCardView: View {
 
     private var actions: some View {
         HStack(spacing: 10) {
-            if prompt.allowsCancel {
-                Button(model.localized("取消请求", english: "Cancel Request")) {
+            if prompt.allowsCancel || hasUnsupportedSensitiveFields {
+                Button(language.localized("取消请求", english: "Cancel Request")) {
                     conversation.cancelAskUserPrompt(prompt)
                 }
                 .buttonStyle(.bordered)
                 .disabled(isSubmitting)
             }
             Spacer()
-            Button {
-                conversation.submitAskUserPrompt(prompt, submission: submission)
-            } label: {
-                if isSubmitting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label(model.localized("确认提交", english: "Submit"), systemImage: "checkmark")
+            if !hasUnsupportedSensitiveFields {
+                Button {
+                    conversation.submitAskUserPrompt(prompt, submission: submission)
+                } label: {
+                    if isSubmitting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(language.localized("确认提交", english: "Submit"), systemImage: "checkmark")
+                    }
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(AppPalette.ai)
+                .disabled(!isValid || isSubmitting)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(AppPalette.ai)
-            .disabled(!isValid || isSubmitting)
         }
     }
 
@@ -244,7 +252,7 @@ struct AskUserPromptCardView: View {
                 .appFont(.system(size: 16, weight: .semibold))
             VStack(alignment: .leading, spacing: 2) {
                 Text(prompt.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? model.localized("交互请求", english: "Interactive Request")
+                     ? language.localized("交互请求", english: "Interactive Request")
                      : prompt.title)
                     .appFont(.subheadline.weight(.medium))
                 Text(resolvedTitle)
@@ -264,62 +272,44 @@ struct AskUserPromptCardView: View {
     }
 
     private var submission: AskUserSubmission {
-        let choiceSelection: AskUserSelection?
-        if let choice = prompt.choice {
-            let ordered = choice.options.map(\.value).filter(selection.contains)
-            choiceSelection = choice.allowsMultiple
-                ? .multiple(ordered)
-                : .single(ordered.first ?? "")
-        } else {
-            choiceSelection = nil
-        }
-        return AskUserSubmission(values: values, selection: choiceSelection)
+        formState.submission(for: prompt)
     }
 
     private var isValid: Bool {
-        for field in prompt.fields where field.isRequired {
-            if values[field.key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return false
-            }
-        }
-        if let choice = prompt.choice {
-            let count = selection.count
-            if count < choice.minimumSelectionCount || count > choice.maximumSelectionCount {
-                return false
-            }
-        }
-        return true
+        formState.isValid(for: prompt)
     }
 
     private var isSubmitting: Bool {
         conversation.isSubmitting(promptID: prompt.id)
     }
 
+    private var safeFields: [AskUserField] {
+        prompt.fields.filter { !$0.isSensitiveCredentialField }
+    }
+
+    private var hasUnsupportedSensitiveFields: Bool {
+        safeFields.count != prompt.fields.count
+    }
+
     private func binding(for key: String) -> Binding<String> {
         Binding(
-            get: { values[key, default: ""] },
-            set: { values[key] = $0 }
+            get: { formState.values[key, default: ""] },
+            set: { formState.values[key] = $0 }
         )
     }
 
     private func toggle(_ value: String, in choice: AskUserChoice) {
-        if !choice.allowsMultiple {
-            selection = [value]
-        } else if selection.contains(value) {
-            selection.remove(value)
-        } else if selection.count < choice.maximumSelectionCount {
-            selection.insert(value)
-        }
+        formState.toggleSelection(value, in: choice)
     }
 
     private func selectionHint(_ choice: AskUserChoice) -> String {
         if choice.minimumSelectionCount == choice.maximumSelectionCount {
-            return model.localized(
+            return language.localized(
                 "选择 \(choice.minimumSelectionCount) 项",
                 english: "Select \(choice.minimumSelectionCount)"
             )
         }
-        return model.localized(
+        return language.localized(
             "选择 \(choice.minimumSelectionCount)–\(choice.maximumSelectionCount) 项",
             english: "Select \(choice.minimumSelectionCount)–\(choice.maximumSelectionCount)"
         )
@@ -327,11 +317,11 @@ struct AskUserPromptCardView: View {
 
     private var resolvedTitle: String {
         switch prompt.status {
-        case .ok: model.localized("已提交，任务将继续执行", english: "Submitted. The task will continue.")
-        case .canceled: model.localized("已取消", english: "Canceled")
-        case .timeout: model.localized("已超时", english: "Timed out")
-        case .failed: model.localized("处理失败", english: "Failed")
-        case .pending: model.localized("待处理", english: "Pending")
+        case .ok: language.localized("已提交，任务将继续执行", english: "Submitted. The task will continue.")
+        case .canceled: language.localized("已取消", english: "Canceled")
+        case .timeout: language.localized("已超时", english: "Timed out")
+        case .failed: language.localized("处理失败", english: "Failed")
+        case .pending: language.localized("待处理", english: "Pending")
         }
     }
 

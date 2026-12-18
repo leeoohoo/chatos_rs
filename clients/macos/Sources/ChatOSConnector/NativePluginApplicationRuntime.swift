@@ -1,13 +1,17 @@
 import ChatOSProcessRuntime
 import ChatOSCore
+import ChatOSNetworking
+import CryptoKit
 import Darwin
 import Foundation
+import Security
 
 actor NativePluginApplicationRuntime {
     private struct RunningApplication {
         var processID: pid_t
         var baseURL: URL
         var healthPath: String
+        var authenticationToken: String
         var releaseID: String
         var artifactSHA256: String
         var standardOutput: Pipe
@@ -29,8 +33,8 @@ actor NativePluginApplicationRuntime {
         )
     }
 
-    nonisolated func terminateAllSynchronously() {
-        processRegistry.terminateAllSynchronously()
+    nonisolated func terminateAllSynchronously(graceMilliseconds: Int = 2_000) {
+        processRegistry.terminateAllSynchronously(graceMilliseconds: graceMilliseconds)
     }
 
     func launch(
@@ -54,14 +58,19 @@ actor NativePluginApplicationRuntime {
            current.releaseID == record.releaseID,
            current.artifactSHA256 == record.artifactSHA256,
            Self.isProcessRunning(current.processID),
-           await isHealthy(baseURL: current.baseURL, healthPath: current.healthPath) {
+           await isHealthy(
+               baseURL: current.baseURL,
+               healthPath: current.healthPath,
+               authenticationToken: current.authenticationToken
+           ) {
             return .init(
                 application: application,
                 url: current.baseURL,
                 websiteDataStoreID: websiteDataStoreID,
                 releaseID: record.releaseID,
                 version: record.version,
-                artifactSHA256: record.artifactSHA256
+                artifactSHA256: record.artifactSHA256,
+                authenticationToken: current.authenticationToken
             )
         }
         await stop(key: key)
@@ -73,6 +82,10 @@ actor NativePluginApplicationRuntime {
         }
 
         guard let runtime = contribution.runtime else {
+            try NativePluginInstallationIntegrity.verify(
+                record: record,
+                installationURL: installationURL
+            )
             let sourceURL = try safeInstalledFile(
                 contribution.source.path,
                 installationURL: installationURL,
@@ -87,7 +100,7 @@ actor NativePluginApplicationRuntime {
                 artifactSHA256: record.artifactSHA256
             )
         }
-        guard runtime.type == "local_http" else {
+        guard runtime.type == NativePluginApplicationHostContract.runtimeType else {
             throw NativeConnectorError.pluginInstallation("Plugin UI runtime 类型不受支持")
         }
         guard manifest.permissions.contains(where: {
@@ -104,6 +117,7 @@ actor NativePluginApplicationRuntime {
         let port = try availableLoopbackPort()
         let baseURL = URL(string: "http://127.0.0.1:\(port)/")!
         let healthPath = try validatedHealthPath(runtime.healthPath)
+        let authenticationToken = try Self.secureRandomToken()
         let timeoutMilliseconds = min(120_000, max(100, runtime.launchTimeoutMs ?? 15_000))
 
         let dataURL = resolvedContext.dataURL
@@ -113,49 +127,65 @@ actor NativePluginApplicationRuntime {
         }
 
         let output = Pipe()
-        let error = Pipe()
-        output.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
-        error.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
-        var overrides = [
-            "CHATOS_PLUGIN_ROOT": installationURL.path,
-            "CHATOS_PLUGIN_DATA_DIR": dataURL.path,
-            "CHATOS_PLUGIN_CACHE_DIR": cacheURL.path,
-            "CHATOS_PLUGIN_APP_HOST": "127.0.0.1",
-            "CHATOS_PLUGIN_APP_PORT": String(port),
-            "CHATOS_PLUGIN_ID": record.pluginID,
-            "CHATOS_PLUGIN_COMPONENT_KEY": contribution.componentKey,
-            "CHATOS_PLUGIN_RELEASE_ID": record.releaseID,
-            "CHATOS_PLUGIN_VERSION": record.version,
-            "CHATOS_PLUGIN_ARTIFACT_SHA256": record.artifactSHA256,
-        ]
-        overrides.merge(resolvedContext.environment, uniquingKeysWith: { _, runtime in runtime })
-        let environment = NativePluginProcessEnvironment.make(overrides: overrides)
-        let arguments = [executableURL.path] + runtime.args
+        let standardError = Pipe()
+        NativeProcessPipeReader.install(on: output.fileHandleForReading)
+        NativeProcessPipeReader.install(on: standardError.fileHandleForReading)
+        var overrides = resolvedContext.environment
+        overrides.merge(
+            NativePluginApplicationHostContract.environment(
+                record: record,
+                componentKey: contribution.componentKey,
+                installationURL: installationURL,
+                dataURL: dataURL,
+                cacheURL: cacheURL,
+                port: port,
+                healthPath: healthPath,
+                authenticationToken: authenticationToken
+            ),
+            // CHATOS_PLUGIN_* application values are Host-owned. A manifest
+            // context must not replace the assigned loopback endpoint or its
+            // sandbox compatibility policy.
+            uniquingKeysWith: { _, host in host }
+        )
+        let process = try NativePluginProcessLauncher.prepare(.init(
+            record: record,
+            executableURL: executableURL,
+            arguments: runtime.args,
+            environment: overrides,
+            installationURL: installationURL,
+            writableDirectories: [dataURL, cacheURL],
+            writablePaths: NativePluginApplicationHostContract.writableSidecarURLs(
+                dataURL: dataURL,
+                cacheURL: cacheURL
+            ),
+            workspaceRoot: hostContext.workspaceRoot,
+            permissionSnapshot: Set(manifest.permissions.map(\.permission)),
+            networkAccess: .loopbackServer
+        ))
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
             throw NativeConnectorError.pluginInstallation("Plugin 应用后端启动失败：无法打开标准输入")
         }
         defer { close(nullInput) }
         var processID: pid_t = 0
-        let spawnResult = Self.withCStringArray(arguments) { argv in
-            Self.withCStringArray(environment.map { "\($0.key)=\($0.value)" }) { envp in
+        let spawnResult = Self.withCStringArray(process.arguments) { argv in
+            Self.withCStringArray(process.environment.map { "\($0.key)=\($0.value)" }) { envp in
                 chatos_spawn_process_group(
-                    executableURL.path,
+                    process.executableURL.path,
                     argv,
                     envp,
                     installationURL.path,
                     nullInput,
                     output.fileHandleForWriting.fileDescriptor,
-                    error.fileHandleForWriting.fileDescriptor,
+                    standardError.fileHandleForWriting.fileDescriptor,
                     &processID
                 )
             }
         }
         output.fileHandleForWriting.closeFile()
-        error.fileHandleForWriting.closeFile()
+        standardError.fileHandleForWriting.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            output.fileHandleForReading.readabilityHandler = nil
-            error.fileHandleForReading.readabilityHandler = nil
+            Self.closeReadPipes(output: output, error: standardError)
             throw NativeConnectorError.pluginInstallation(
                 "Plugin 应用后端启动失败：\(String(cString: strerror(spawnResult)))"
             )
@@ -167,6 +197,7 @@ actor NativePluginApplicationRuntime {
             _ = chatos_signal_process_group(launchedProcessID, SIGKILL)
             var exitCode: Int32 = 0
             _ = chatos_reap_process(launchedProcessID, &exitCode)
+            Self.closeReadPipes(output: output, error: standardError)
             throw NativeConnectorError.pluginInstallation(
                 "Plugin 应用后端启动失败：无法登记进程所有权"
             )
@@ -183,10 +214,11 @@ actor NativePluginApplicationRuntime {
             processID: launchedProcessID,
             baseURL: baseURL,
             healthPath: healthPath,
+            authenticationToken: authenticationToken,
             releaseID: record.releaseID,
             artifactSHA256: record.artifactSHA256,
             standardOutput: output,
-            standardError: error,
+            standardError: standardError,
             exitSource: exitSource
         )
         exitSource.resume()
@@ -195,6 +227,7 @@ actor NativePluginApplicationRuntime {
                 processID: launchedProcessID,
                 baseURL: baseURL,
                 healthPath: healthPath,
+                authenticationToken: authenticationToken,
                 timeoutMilliseconds: timeoutMilliseconds
             )
         } catch {
@@ -207,7 +240,8 @@ actor NativePluginApplicationRuntime {
             websiteDataStoreID: websiteDataStoreID,
             releaseID: record.releaseID,
             version: record.version,
-            artifactSHA256: record.artifactSHA256
+            artifactSHA256: record.artifactSHA256,
+            authenticationToken: authenticationToken
         )
     }
 
@@ -227,25 +261,24 @@ actor NativePluginApplicationRuntime {
     private func stop(key: String) async {
         guard let instance = running.removeValue(forKey: key) else { return }
         instance.exitSource.cancel()
-        instance.standardOutput.fileHandleForReading.readabilityHandler = nil
-        instance.standardError.fileHandleForReading.readabilityHandler = nil
+        Self.closeReadPipes(
+            output: instance.standardOutput,
+            error: instance.standardError
+        )
+        let exitSignal = NativeProcessExitSignal.reap(processID: instance.processID)
         _ = chatos_signal_process_group(instance.processID, SIGTERM)
-        let deadline = ContinuousClock.now + .seconds(2)
-        var reaped = false
-        while ContinuousClock.now < deadline {
-            var exitCode: Int32 = 0
-            var didExit: Int32 = 0
-            _ = chatos_try_reap_process(instance.processID, &exitCode, &didExit)
-            reaped = didExit != 0
-            if reaped, kill(-instance.processID, 0) != 0 { break }
-            try? await Task.sleep(for: .milliseconds(50))
+        let exitCode = await exitSignal.waitAsync(timeout: 2)
+        if exitCode != nil,
+           kill(-instance.processID, 0) == 0 {
+            // The group leader is gone but a descendant is still cleaning up.
+            // Give it one short grace window without waking every 50ms.
+            try? await Task.sleep(for: .milliseconds(250))
         }
         if kill(-instance.processID, 0) == 0 {
             _ = chatos_signal_process_group(instance.processID, SIGKILL)
         }
-        if !reaped {
-            var exitCode: Int32 = 0
-            _ = chatos_reap_process(instance.processID, &exitCode)
+        if exitCode == nil {
+            _ = await exitSignal.waitAsync(timeout: 2)
         }
         processRegistry.unregister(pid: instance.processID)
     }
@@ -254,6 +287,7 @@ actor NativePluginApplicationRuntime {
         processID: pid_t,
         baseURL: URL,
         healthPath: String,
+        authenticationToken: String,
         timeoutMilliseconds: UInt64
     ) async throws {
         let clock = ContinuousClock()
@@ -262,7 +296,11 @@ actor NativePluginApplicationRuntime {
             guard Self.isProcessRunning(processID) else {
                 throw NativeConnectorError.pluginInstallation("Plugin 应用后端在启动阶段退出")
             }
-            if await isHealthy(baseURL: baseURL, healthPath: healthPath) { return }
+            if await isHealthy(
+                baseURL: baseURL,
+                healthPath: healthPath,
+                authenticationToken: authenticationToken
+            ) { return }
             try await Task.sleep(for: .milliseconds(80))
         }
         throw NativeConnectorError.pluginInstallation("等待 Plugin 应用后端就绪超时")
@@ -272,8 +310,10 @@ actor NativePluginApplicationRuntime {
         guard let instance = running[key], instance.processID == processID else { return }
         running.removeValue(forKey: key)
         instance.exitSource.cancel()
-        instance.standardOutput.fileHandleForReading.readabilityHandler = nil
-        instance.standardError.fileHandleForReading.readabilityHandler = nil
+        Self.closeReadPipes(
+            output: instance.standardOutput,
+            error: instance.standardError
+        )
         var exitCode: Int32 = 0
         _ = chatos_reap_process(processID, &exitCode)
         processRegistry.unregister(pid: processID)
@@ -281,6 +321,13 @@ actor NativePluginApplicationRuntime {
 
     private static func isProcessRunning(_ processID: pid_t) -> Bool {
         kill(processID, 0) == 0 || errno == EPERM
+    }
+
+    private static func closeReadPipes(output: Pipe, error: Pipe) {
+        output.fileHandleForReading.readabilityHandler = nil
+        error.fileHandleForReading.readabilityHandler = nil
+        try? output.fileHandleForReading.close()
+        try? error.fileHandleForReading.close()
     }
 
     private static func withCStringArray<Result>(
@@ -292,17 +339,61 @@ actor NativePluginApplicationRuntime {
         return try body(pointers + [nil])
     }
 
-    private func isHealthy(baseURL: URL, healthPath: String) async -> Bool {
-        guard let url = URL(string: healthPath, relativeTo: baseURL)?.absoluteURL else { return false }
+    private func isHealthy(
+        baseURL: URL,
+        healthPath: String,
+        authenticationToken: String
+    ) async -> Bool {
+        guard let url = URL(string: healthPath, relativeTo: baseURL)?.absoluteURL,
+              let challenge = try? Self.secureRandomToken() else { return false }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 0.7
+        request.setValue(
+            challenge,
+            forHTTPHeaderField: LocalConnectorPluginApplicationLaunch.healthChallengeHeaderName
+        )
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            return (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } == true
+            let (_, response) = try await BoundedURLSessionDataLoader.load(
+                request: request,
+                maximumBytes: 64 * 1_024
+            )
+            guard let response = response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode),
+                  let proof = response.value(
+                      forHTTPHeaderField: LocalConnectorPluginApplicationLaunch.healthProofHeaderName
+                  ),
+                  let proofData = Self.decodeBase64URL(proof) else { return false }
+            return HMAC<SHA256>.isValidAuthenticationCode(
+                proofData,
+                authenticating: Data(challenge.utf8),
+                using: SymmetricKey(data: Data(authenticationToken.utf8))
+            )
         } catch {
             return false
         }
+    }
+
+    private static func secureRandomToken() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = bytes.withUnsafeMutableBytes { buffer in
+            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
+        }
+        guard status == errSecSuccess else {
+            throw NativeConnectorError.pluginInstallation("无法生成 Plugin 应用启动凭据")
+        }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func decodeBase64URL(_ value: String) -> Data? {
+        var encoded = value
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+        return Data(base64Encoded: encoded)
     }
 
     private func validatedHealthPath(_ value: String?) throws -> String {
@@ -320,7 +411,10 @@ actor NativePluginApplicationRuntime {
             throw NativeConnectorError.pluginInstallation("Plugin 应用可执行文件名无效")
         }
         let packageJSONURL = installationURL.appendingPathComponent("package.json")
-        let data = try Data(contentsOf: packageJSONURL, options: .mappedIfSafe)
+        let data = try NativeBoundedFileReader.read(
+            packageJSONURL,
+            maximumBytes: 1 * 1_024 * 1_024
+        )
         guard let package = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let packageName = package["name"] as? String else {
             throw NativeConnectorError.pluginInstallation("Plugin package.json 无效")

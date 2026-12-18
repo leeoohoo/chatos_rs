@@ -12,6 +12,10 @@ extension ProjectAgentGroupChatView {
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingOlderMessages,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
+            rowState: .init(
+                profiles: viewModel.agents,
+                attachmentThumbnails: viewModel.attachmentThumbnailsByID
+            ),
             loadOlderItems: { await viewModel.loadOlderMessages() },
             rowContent: { message in messageRow(message) },
             emptyContent: {
@@ -20,9 +24,9 @@ extension ProjectAgentGroupChatView {
                     systemImage: "bubble.left.and.bubble.right",
                     description: Text("创建 Agent 后，通过 @ 提及开始协作。")
                 )
-                .padding(.top, 70)
             }
         )
+        .id(viewModel.room?.id)
         .background(AppPalette.canvas)
     }
 
@@ -51,7 +55,12 @@ extension ProjectAgentGroupChatView {
 
                 VStack(alignment: .leading, spacing: 9) {
                     if !message.content.isEmpty {
-                        MarkdownDocumentView(markdown: message.content, widthBehavior: .fitContent)
+                        MarkdownDocumentView(
+                            markdown: message.content,
+                            allowsTextSelection: true,
+                            widthBehavior: .fitContent
+                        )
+                        .projectFileLinks(projectIDs: [viewModel.projectID])
                     }
                     if !message.attachmentItems.isEmpty {
                         AgentMessageAttachmentChips(
@@ -60,7 +69,7 @@ extension ProjectAgentGroupChatView {
                             messageID: message.id,
                             creatorName: displayName,
                             attachments: message.attachmentItems,
-                            dataByID: viewModel.attachmentDataByID,
+                            thumbnailsByID: viewModel.attachmentThumbnailsByID,
                             service: model.agentGroupChatService
                         )
                     }
@@ -86,7 +95,6 @@ extension ProjectAgentGroupChatView {
                             lineWidth: 1
                         )
                 }
-                .shadow(color: .black.opacity(isHuman ? 0 : 0.025), radius: 5, y: 2)
             }
             .frame(maxWidth: isHuman ? 720 : 820, alignment: isHuman ? .trailing : .leading)
 
@@ -129,6 +137,7 @@ extension ProjectAgentGroupChatView {
             state: viewModel.composerState,
             isRunningAgents: viewModel.isRunningAgents,
             isSending: viewModel.isSending,
+            hasProjectManager: viewModel.room?.projectManagerAgentID != nil,
             mentionCandidates: mentionCandidates,
             onToggleMention: { viewModel.toggleMention(agentID: $0) },
             onMentionSelected: { viewModel.selectMention(agentID: $0) },
@@ -152,6 +161,7 @@ private struct AgentGroupChatComposerSection: View {
     @ObservedObject var state: AgentChatComposerState
     let isRunningAgents: Bool
     let isSending: Bool
+    let hasProjectManager: Bool
     let mentionCandidates: [AgentChatMentionCandidate]
     let onToggleMention: (String) -> Void
     let onMentionSelected: (String) -> Void
@@ -162,7 +172,7 @@ private struct AgentGroupChatComposerSection: View {
             if isRunningAgents {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("本地 Agent 正在处理群聊…")
+                    Text("Agent 正在处理群聊…")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -171,13 +181,7 @@ private struct AgentGroupChatComposerSection: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(state.selectedMentionAgentIDs.sorted(), id: \.self) { id in
-                            Button {
-                                onToggleMention(id)
-                            } label: {
-                                Text("@\(name(for: id))  ×")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            selectedMentionChip(id: id)
                         }
                     }
                 }
@@ -185,7 +189,9 @@ private struct AgentGroupChatComposerSection: View {
             AgentChatComposerView(
                 state: state,
                 isSending: isSending,
-                placeholder: "输入消息；不选择 @ 时交给默认 Agent，也可粘贴图片、文档和长文本…",
+                placeholder: hasProjectManager
+                    ? "输入消息；不选择 @ 时交给项目经理，也可粘贴图片、文档和长文本…"
+                    : "尚未指定项目经理，可用 @ 唤醒指定成员…",
                 mentionCandidates: availableMentionCandidates,
                 onMentionSelected: onMentionSelected,
                 onSend: onSend
@@ -210,7 +216,9 @@ private struct AgentGroupChatComposerSection: View {
                 }
                 .menuStyle(.borderlessButton)
                 .disabled(mentionCandidates.isEmpty)
-                .help("选择要 @ 的 Agent；不选择时交给默认 Agent")
+                .help(hasProjectManager
+                      ? String(localized: "选择要 @ 的 Agent；不选择时交给项目经理")
+                      : String(localized: "选择要 @ 的 Agent"))
             }
         }
         .padding(.horizontal, 18)
@@ -222,6 +230,34 @@ private struct AgentGroupChatComposerSection: View {
 
     private var availableMentionCandidates: [AgentChatMentionCandidate] {
         mentionCandidates.filter { !state.selectedMentionAgentIDs.contains($0.id) }
+    }
+
+    private func selectedMentionChip(id: String) -> some View {
+        let agentName = name(for: id)
+        return HStack(spacing: 4) {
+            Text("@\(agentName)")
+                .appFont(.caption)
+                .foregroundStyle(AppPalette.ai)
+            Button {
+                onToggleMention(id)
+            } label: {
+                Image(systemName: "xmark")
+                    .appFont(.caption2.weight(.semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(AppPalette.ai)
+            .help("移除 @\(agentName)")
+            .accessibilityLabel("移除 @\(agentName)")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .padding(.vertical, 3)
+        .background(AppPalette.aiSoft, in: Capsule())
+        .overlay {
+            Capsule().stroke(AppPalette.ai.opacity(0.18), lineWidth: 1)
+        }
     }
 
     private func name(for id: String) -> String {

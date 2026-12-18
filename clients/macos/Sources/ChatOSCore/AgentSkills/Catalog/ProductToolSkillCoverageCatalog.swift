@@ -5,12 +5,13 @@ public enum ProductToolProviderID {
     public static let commandApproval = "chatos.auxiliary.command-approval"
     public static let capabilityBroker = "chatos.local.capability-broker"
     public static let localAgentChat = "chatos.local.agent-chat"
+    public static let mainChatTask = "chatos.local.main-chat-task"
+    public static let requirementSurvey = "chatos.local.requirement-survey"
     public static let localProjectTeam = "chatos.local.project-team"
     public static let projectRead = "chatos.builtin.project-read"
     public static let projectWrite = "chatos.builtin.project-write"
     public static let remoteConnection = "chatos.builtin.remote-connection"
     public static let terminal = "chatos.builtin.terminal"
-    public static let requirementSurvey = "chatos.builtin.requirement-survey"
 }
 
 public enum ProductToolSkillBindingID {
@@ -25,6 +26,9 @@ public enum ProductToolSkillBindingID {
     public static let todoExecution = "agent-chat.todo-execution"
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
+    public static let taskOrchestration = "main-chat.task-orchestration"
+    public static let directProjectTask = "agent-chat.direct-project-task"
+    public static let requirementDiscovery = "project.requirement-discovery"
     public static let projectTeamCatalog = "project-team.catalog"
     public static let projectTeamProposal = "project-team.proposal"
     public static let projectRead = "project-files.read"
@@ -33,11 +37,6 @@ public enum ProductToolSkillBindingID {
     public static let terminalCommandExecution = "terminal.command-execution"
     public static let terminalProcessObservation = "terminal.process-observation"
     public static let terminalProcessControl = "terminal.process-control"
-    public static let requirementSurveyControlPlane = "requirement-survey.control-plane"
-    public static let requirementSurveyCreate = "requirement-survey.create"
-    public static let requirementSurveyReadResults = "requirement-survey.read-results"
-    public static let requirementSurveyResolve = "requirement-survey.resolve"
-    public static let requirementSurveyReviewExecution = "requirement-survey.review-execution"
 }
 
 public extension ToolSkillCoverageCatalog {
@@ -69,7 +68,8 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.capabilityBroker,
                     providerID: ProductToolProviderID.capabilityBroker,
                     toolNames: [
-                        "capability_search", "capability_describe", "capability_skill_activate",
+                        "capability_search", "capability_describe", "agent_skill_activate",
+                        "agent_skill_read_resource", "capability_skill_activate",
                         "capability_skill_read_resource", "capability_invoke",
                     ],
                     routerSkillName: "chatos-capability-discovery",
@@ -81,30 +81,58 @@ public extension ToolSkillCoverageCatalog {
                     providerID: ProductToolProviderID.remoteConnection,
                     toolNames: [
                         "test_connection", "run_command", "list_directory", "read_file",
-                        "download_file", "upload_file",
+                        "download_file", "upload_file", "upload_project_file",
                     ],
                     routerSkillName: "chatos-remote-connection",
                     specialistSkillName: "chatos-remote-connection",
                     activationPolicy: .runBound
                 ),
                 .init(
+                    id: ProductToolSkillBindingID.taskOrchestration,
+                    providerID: ProductToolProviderID.mainChatTask,
+                    toolNames: [
+                        "list_tasks", "get_task", "create_task",
+                        "create_tasks_with_prerequisites", "cancel_task",
+                        "retry_task",
+                        "wait_for_task_completion", "get_task_dependency_graph",
+                        "resolve_task_followup",
+                    ],
+                    routerSkillName: "chatos-async-task-orchestration",
+                    specialistSkillName: "chatos-async-task-orchestration",
+                    activationPolicy: .onDemand
+                ),
+                .init(
+                    id: ProductToolSkillBindingID.directProjectTask,
+                    providerID: ProductToolProviderID.localAgentChat,
+                    toolNames: ["agent_project_start_task"],
+                    routerSkillName: "chatos-async-task-orchestration",
+                    specialistSkillName: "chatos-async-task-orchestration",
+                    activationPolicy: .onDemand
+                ),
+                .init(
                     id: ProductToolSkillBindingID.agentSkillControlPlane,
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
-                        "agent_skill_activate", "agent_skill_list_resources",
-                        "agent_skill_read_resource",
+                        "agent_skill_activate", "agent_skill_read_resource",
                     ],
                     routerSkillName: "chatos-skill-runtime",
                     specialistSkillName: "chatos-skill-runtime",
                     activationPolicy: .controlPlane
                 ),
                 .init(
+                    id: ProductToolSkillBindingID.requirementDiscovery,
+                    providerID: ProductToolProviderID.requirementSurvey,
+                    toolNames: ["requirement_survey_create", "requirement_plan_save"],
+                    routerSkillName: "chatos-requirement-discovery",
+                    specialistSkillName: "chatos-requirement-discovery",
+                    activationPolicy: .onDemand
+                ),
+                .init(
                     id: ProductToolSkillBindingID.relayContext,
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
-                        "relay_bootstrap", "agent_workspace_snapshot", "chat_get_trigger",
-                        "chat_list_members", "chat_read_unread", "chat_read_all_unread",
-                        "chat_read_messages", "chat_read_attachment",
+                        "agent_workspace_snapshot", "chat_read_all_unread",
+                        "chat_read_attachment", "chat_read_inbox", "chat_read_messages",
                     ],
                     routerSkillName: "chatos-relay-context",
                     specialistSkillName: "chatos-relay-context",
@@ -114,9 +142,8 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.collaborationMessaging,
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
-                        "chat_inbox_send", "chat_document_create", "chat_mark_read",
-                        "chat_direct_open", "chat_direct_send", "chat_team_send",
-                        "chat_send_message", "chat_heartbeat_complete", "agent_cycle_complete",
+                        "chat_document_create", "chat_send_message",
+                        "chat_heartbeat_complete", "agent_cycle_complete",
                     ],
                     routerSkillName: "chatos-collaboration-messaging",
                     specialistSkillName: "chatos-collaboration-messaging",
@@ -127,7 +154,7 @@ public extension ToolSkillCoverageCatalog {
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
                         "agent_propose_member", "agent_propose_existing_member",
-                        "agent_propose_member_removal",
+                        "agent_propose_member_removal", "agent_delete",
                     ],
                     routerSkillName: "chatos-agent-staffing",
                     specialistSkillName: "chatos-agent-staffing"
@@ -148,7 +175,7 @@ public extension ToolSkillCoverageCatalog {
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
                         "todo_get_context", "todo_progress_append", "todo_read_progress",
-                        "todo_complete", "todo_block",
+                        "todo_acceptance_update", "todo_complete", "todo_block",
                     ],
                     routerSkillName: "chatos-todo-execution",
                     specialistSkillName: "chatos-todo-execution",
@@ -160,6 +187,7 @@ public extension ToolSkillCoverageCatalog {
                     toolNames: [
                         "team_asset_list", "team_asset_get", "team_asset_create",
                         "team_asset_update", "team_asset_archive",
+                        "team_asset_review_list", "team_asset_review_resolve",
                     ],
                     routerSkillName: "chatos-team-knowledge",
                     specialistSkillName: "chatos-team-knowledge"
@@ -195,6 +223,7 @@ public extension ToolSkillCoverageCatalog {
                     toolNames: [
                         "read_file_raw", "read_file_range", "list_dir", "search_text",
                         "read_file", "search_files", "open_file_in_pet",
+                        "project_git_snapshot", "project_git_diff",
                     ],
                     routerSkillName: "chatos-project-files",
                     specialistSkillName: "chatos-project-read"
@@ -232,44 +261,6 @@ public extension ToolSkillCoverageCatalog {
                     toolNames: ["process_write", "process_kill", "process"],
                     routerSkillName: "chatos-terminal",
                     specialistSkillName: "chatos-terminal-process-control"
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.requirementSurveyControlPlane,
-                    providerID: ProductToolProviderID.requirementSurvey,
-                    toolNames: [
-                        "skill_activate", "skill_list_resources", "skill_read_resource",
-                    ],
-                    routerSkillName: "requirement-survey",
-                    specialistSkillName: "requirement-survey",
-                    activationPolicy: .controlPlane
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.requirementSurveyCreate,
-                    providerID: ProductToolProviderID.requirementSurvey,
-                    toolNames: ["requirement_survey_create"],
-                    routerSkillName: "requirement-survey",
-                    specialistSkillName: "requirement-survey-create"
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.requirementSurveyReadResults,
-                    providerID: ProductToolProviderID.requirementSurvey,
-                    toolNames: ["requirement_survey_list", "requirement_survey_get"],
-                    routerSkillName: "requirement-survey",
-                    specialistSkillName: "requirement-survey-read-results"
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.requirementSurveyResolve,
-                    providerID: ProductToolProviderID.requirementSurvey,
-                    toolNames: ["requirement_survey_resolve"],
-                    routerSkillName: "requirement-survey",
-                    specialistSkillName: "requirement-survey-resolve"
-                ),
-                .init(
-                    id: ProductToolSkillBindingID.requirementSurveyReviewExecution,
-                    providerID: ProductToolProviderID.requirementSurvey,
-                    toolNames: ["requirement_survey_project_tasks"],
-                    routerSkillName: "requirement-survey",
-                    specialistSkillName: "requirement-survey-review-execution"
                 ),
             ])
         } catch {

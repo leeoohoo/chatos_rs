@@ -41,6 +41,10 @@ public struct ConversationRealtimeSignal: Sendable, Equatable {
     public var timestamp: String
     public var askUserPromptUpdate: AskUserPromptRealtimeUpdate?
     public var processUpdate: ConversationRealtimeProcessUpdate?
+    /// A committed Local Agent invalidation. Empty selects the recent and loaded Turns.
+    public var localHistoryTurnIDs: Set<String>?
+    /// Source Turns of Task Runs on this event page, independent of chat revisions.
+    public var taskGraphTurnIDs: Set<String>
 
     public init(
         eventID: String,
@@ -51,7 +55,9 @@ public struct ConversationRealtimeSignal: Sendable, Equatable {
         eventName: String,
         timestamp: String,
         askUserPromptUpdate: AskUserPromptRealtimeUpdate? = nil,
-        processUpdate: ConversationRealtimeProcessUpdate? = nil
+        processUpdate: ConversationRealtimeProcessUpdate? = nil,
+        localHistoryTurnIDs: Set<String>? = nil,
+        taskGraphTurnIDs: Set<String> = []
     ) {
         self.eventID = eventID
         self.eventSequence = eventSequence
@@ -62,6 +68,8 @@ public struct ConversationRealtimeSignal: Sendable, Equatable {
         self.timestamp = timestamp
         self.askUserPromptUpdate = askUserPromptUpdate
         self.processUpdate = processUpdate
+        self.localHistoryTurnIDs = localHistoryTurnIDs
+        self.taskGraphTurnIDs = taskGraphTurnIDs
     }
 }
 

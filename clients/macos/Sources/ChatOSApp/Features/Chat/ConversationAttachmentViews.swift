@@ -42,23 +42,34 @@ struct ComposerAttachmentChip: View {
 
     @ViewBuilder
     private var thumbnail: some View {
-        if attachment.kind == .image,
-           let image = NSImage(data: attachment.data) {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+        if attachment.kind == .image {
+            AppAsyncDataImage(
+                data: attachment.data,
+                identity: "composer-chip|\(attachment.id)",
+                maximumDisplayPixelSize: 96
+            ) { image in
+                image
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } placeholder: {
+                attachmentPlaceholder
+            }
         } else {
-            Image(systemName: attachmentIcon(
-                kind: attachment.kind,
-                mimeType: attachment.mimeType,
-                origin: attachment.origin
-            ))
-            .foregroundStyle(AppPalette.ai)
-            .frame(width: 32, height: 32)
-            .background(AppPalette.ai.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+            attachmentPlaceholder
         }
+    }
+
+    private var attachmentPlaceholder: some View {
+        Image(systemName: attachmentIcon(
+            kind: attachment.kind,
+            mimeType: attachment.mimeType,
+            origin: attachment.origin
+        ))
+        .foregroundStyle(AppPalette.ai)
+        .frame(width: 32, height: 32)
+        .background(AppPalette.ai.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var detailText: String {
@@ -71,6 +82,7 @@ struct ComposerAttachmentChip: View {
 }
 
 struct MessageAttachmentChips: View {
+    @Environment(WorkspaceResourceStore.self) private var resources
     let attachments: [ConversationAttachmentReference]
     @State private var previewedImage: ConversationAttachmentReference?
 
@@ -78,11 +90,10 @@ struct MessageAttachmentChips: View {
         AttachmentFlowLayout(spacing: 7) {
             ForEach(attachments) { attachment in
                 if attachment.kind == .image,
-                   RuntimeConfiguration.attachmentURL(
-                    for: attachment.viewURL ?? attachment.url
-                   ) != nil {
+                   attachment.localURL?.isFileURL == true {
                     MessageInlineImage(
                         attachment: attachment,
+                        ownerUserID: resources.account?.ownerUserID,
                         onPreview: { previewedImage = attachment }
                     )
                 } else {
@@ -91,55 +102,39 @@ struct MessageAttachmentChips: View {
             }
         }
         .sheet(item: $previewedImage) { attachment in
-            MessageRemoteImagePreview(attachment: attachment)
+            MessageLocalImagePreview(
+                attachment: attachment,
+                ownerUserID: resources.account?.ownerUserID
+            )
         }
     }
 }
 
 private struct MessageInlineImage: View {
     let attachment: ConversationAttachmentReference
+    let ownerUserID: String?
     let onPreview: () -> Void
 
     var body: some View {
         Button(action: onPreview) {
-            AsyncImage(url: RuntimeConfiguration.attachmentURL(
-                for: attachment.viewURL ?? attachment.url
-            )) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                case .failure:
-                    imagePlaceholder(systemImage: "exclamationmark.triangle")
-                case .empty:
-                    ZStack {
-                        imagePlaceholder(systemImage: "photo")
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                @unknown default:
-                    imagePlaceholder(systemImage: "photo")
+            LocalAttachmentImage(
+                url: attachment.localURL,
+                sha256: attachment.sha256,
+                expectedBytes: attachment.size,
+                ownerUserID: ownerUserID
+            )
+                .frame(width: 360, height: 220)
+                .background(AppPalette.inputSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(AppPalette.border, lineWidth: 1)
                 }
-            }
-            .frame(width: 360, height: 220)
-            .background(AppPalette.inputSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(AppPalette.border, lineWidth: 1)
-            }
         }
         .buttonStyle(.plain)
         .help("点击查看大图：\(attachment.name)")
     }
 
-    private func imagePlaceholder(systemImage: String) -> some View {
-        Image(systemName: systemImage)
-            .appFont(.system(size: 24))
-            .foregroundStyle(.secondary)
-            .frame(width: 220, height: 140)
-    }
 }
 
 private struct MessageFileAttachmentChip: View {
@@ -171,8 +166,9 @@ private struct MessageFileAttachmentChip: View {
     }
 }
 
-private struct MessageRemoteImagePreview: View {
+private struct MessageLocalImagePreview: View {
     let attachment: ConversationAttachmentReference
+    let ownerUserID: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -186,32 +182,71 @@ private struct MessageRemoteImagePreview: View {
             }
             .padding(16)
             Divider()
-            AsyncImage(url: RuntimeConfiguration.attachmentURL(
-                for: attachment.viewURL ?? attachment.url
-            )) { phase in
-                switch phase {
-                case let .success(image):
-                    ScrollView([.horizontal, .vertical]) {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .padding(20)
-                    }
-                case let .failure(error):
-                    ContentUnavailableView(
-                        "图片加载失败",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(error.localizedDescription)
-                    )
-                case .empty:
-                    ProgressView("正在加载图片…")
-                @unknown default:
-                    EmptyView()
-                }
+            ScrollView([.horizontal, .vertical]) {
+                LocalAttachmentImage(
+                    url: attachment.localURL,
+                    sha256: attachment.sha256,
+                    expectedBytes: attachment.size,
+                    ownerUserID: ownerUserID
+                )
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 760, idealWidth: 920, minHeight: 560, idealHeight: 720)
+    }
+}
+
+private struct LocalAttachmentImage: View {
+    let url: URL?
+    let sha256: String?
+    let expectedBytes: Int
+    let ownerUserID: String?
+    @State private var image: NSImage?
+    @State private var loadFailed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else if loadFailed {
+                ContentUnavailableView(
+                    "图片加载失败",
+                    systemImage: "exclamationmark.triangle"
+                )
+            } else {
+                ZStack {
+                    Image(systemName: "photo")
+                        .appFont(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+        }
+        .task(id: url) {
+            image = nil
+            loadFailed = false
+            guard let url, url.isFileURL, let ownerUserID else {
+                loadFailed = true
+                return
+            }
+            do {
+                let decoded = try await ConversationAttachmentImageLoader.load(
+                    url: url,
+                    sha256: sha256,
+                    expectedBytes: expectedBytes,
+                    ownerUserID: ownerUserID
+                )
+                guard !Task.isCancelled else { return }
+                image = decoded.makeNSImage()
+            } catch {
+                if !Task.isCancelled { loadFailed = true }
+            }
+        }
     }
 }
 
@@ -243,13 +278,17 @@ struct ComposerAttachmentPreview: View {
 
     @ViewBuilder
     private var preview: some View {
-        if attachment.kind == .image,
-           let image = NSImage(data: attachment.data) {
+        if attachment.kind == .image {
             ScrollView([.horizontal, .vertical]) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(20)
+                AppAsyncDataImage(
+                    data: attachment.data,
+                    identity: "composer-preview|\(attachment.id)",
+                    maximumDisplayPixelSize: 2_048
+                ) { image in
+                    image.resizable().scaledToFit().padding(20)
+                } placeholder: {
+                    ProgressView().padding(20)
+                }
             }
         } else if isTextLike(attachment.mimeType),
                   let text = String(data: attachment.data, encoding: .utf8) {

@@ -7,25 +7,6 @@ use super::*;
 #[cfg(test)]
 use chatos_mcp::system_mcp_descriptor_by_resource_id;
 
-pub(super) async fn remove_retired_system_mcps(store: &AppStore) -> Result<(), String> {
-    let active_resource_ids = system_mcp_catalog()
-        .iter()
-        .map(|descriptor| descriptor.resource_id.to_string())
-        .collect::<Vec<_>>();
-    store
-        .remove_system_seed_mcps_except(active_resource_ids.as_slice())
-        .await?;
-    store.delete_retired_task_manager_mcp().await?;
-    for resource_id in [
-        "system_mcp_sandbox_images",
-        "system_mcp_project_environment",
-        "system_mcp_project_runtime_environment",
-    ] {
-        store.delete_mcp(resource_id).await?;
-    }
-    Ok(())
-}
-
 pub(super) async fn seed_system_mcps(store: &AppStore, admin_user_id: &str) -> Result<(), String> {
     for descriptor in system_mcp_catalog() {
         seed_system_mcp(store, admin_user_id, descriptor).await?;
@@ -87,9 +68,8 @@ pub(super) fn system_mcp_record(
     let mut extra: BTreeMap<String, Value> = [("provider_skills".to_string(), provider_skills)]
         .into_iter()
         .collect();
-    if let SystemMcpToolCatalog::Static(tools) = system_mcp_tool_catalog(descriptor.key)? {
-        extra.insert("tool_catalog".to_string(), Value::Array(tools));
-    }
+    let SystemMcpToolCatalog::Static(tools) = system_mcp_tool_catalog(descriptor.key)?;
+    extra.insert("tool_catalog".to_string(), Value::Array(tools));
     Ok(McpRecord {
         id: descriptor.resource_id.to_string(),
         owner_user_id: admin_user_id.to_string(),
@@ -160,6 +140,14 @@ pub(super) fn builtin_kinds() -> Vec<BuiltinMcpKind> {
     system_mcp_catalog()
         .iter()
         .filter_map(|descriptor| descriptor.embedded_kind)
+        .collect()
+}
+
+#[cfg(test)]
+pub(super) fn active_system_mcp_resource_ids() -> Vec<&'static str> {
+    system_mcp_catalog()
+        .iter()
+        .map(|descriptor| descriptor.resource_id)
         .collect()
 }
 

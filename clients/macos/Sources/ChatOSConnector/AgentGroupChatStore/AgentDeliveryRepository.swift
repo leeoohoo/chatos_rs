@@ -2,6 +2,76 @@ import ChatOSCore
 import SQLite3
 
 enum AgentDeliveryRepository {
+    static func insert(
+        _ handle: OpaquePointer?,
+        deliveries: [ProjectAgentDelivery],
+        preparedStatement: () -> Void
+    ) throws {
+        guard !deliveries.isEmpty else { return }
+        let placeholders = Array(
+            repeating: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            count: deliveries.count
+        ).joined(separator: ",")
+        let values = deliveries.flatMap { delivery in
+            [
+                AgentGroupChatDatabase.Value.text(delivery.ownerUserID),
+                .text(delivery.id),
+                .text(delivery.roomID),
+                .text(delivery.messageID),
+                .text(delivery.rootMessageID),
+                .text(delivery.targetAgentID),
+                .text(delivery.triggerKind.rawValue),
+                .text(delivery.status.rawValue),
+                .integer(Int64(delivery.attempt)),
+                .integer(Int64(delivery.hopCount)),
+                .text(delivery.deduplicationKey),
+                .optionalText(delivery.responseMessageID),
+                .optionalText(delivery.lastError),
+                delivery.claimedAtUnixMs.map(AgentGroupChatDatabase.Value.integer) ?? .null,
+                delivery.completedAtUnixMs.map(AgentGroupChatDatabase.Value.integer) ?? .null,
+                .integer(delivery.createdAtUnixMs),
+            ]
+        }
+        preparedStatement()
+        try AgentGroupChatDatabase.execute(
+            handle,
+            """
+            INSERT INTO project_agent_deliveries (
+                owner_user_id, id, room_id, message_id, root_message_id,
+                target_agent_id, trigger_kind, status, attempt, hop_count,
+                deduplication_key, response_message_id, last_error,
+                claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
+            ) VALUES \(placeholders)
+            """,
+            values
+        )
+    }
+
+    static func reactivateFailed(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        deliveryIDs: [String],
+        preparedStatement: () -> Void
+    ) throws -> Int {
+        guard !deliveryIDs.isEmpty else { return 0 }
+        let placeholders = Array(repeating: "?", count: deliveryIDs.count)
+            .joined(separator: ",")
+        let values = [.text(ownerUserID)]
+            + deliveryIDs.map(AgentGroupChatDatabase.Value.text)
+        preparedStatement()
+        try AgentGroupChatDatabase.execute(
+            handle,
+            """
+            UPDATE project_agent_deliveries
+            SET status = 'pending', response_message_id = NULL, last_error = NULL,
+                claimed_at_unix_ms = NULL, completed_at_unix_ms = NULL
+            WHERE owner_user_id = ? AND id IN (\(placeholders)) AND status = 'failed'
+            """,
+            values
+        )
+        return Int(sqlite3_changes(handle))
+    }
+
     static func delivery(
         _ handle: OpaquePointer?,
         ownerUserID: String,
@@ -13,6 +83,28 @@ enum AgentDeliveryRepository {
             handle,
             "SELECT \(columns) FROM project_agent_deliveries WHERE owner_user_id = ? AND id = ?",
             [.text(ownerUserID), .text(deliveryID)],
+            row: AgentGroupChatRowMapper.delivery
+        ).first
+    }
+
+    static func latestTodoDelivery(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        todoID: String,
+        preparedStatement: () -> Void
+    ) throws -> ProjectAgentDelivery? {
+        let baseKey = "todo:\(todoID)"
+        preparedStatement()
+        return try AgentGroupChatDatabase.query(
+            handle,
+            """
+            SELECT \(columns) FROM project_agent_deliveries
+            WHERE owner_user_id = ? AND trigger_kind = 'todo'
+              AND (deduplication_key = ? OR deduplication_key LIKE ?)
+            ORDER BY created_at_unix_ms DESC, id DESC
+            LIMIT 1
+            """,
+            [.text(ownerUserID), .text(baseKey), .text("\(baseKey):attempt:%")],
             row: AgentGroupChatRowMapper.delivery
         ).first
     }
@@ -49,6 +141,25 @@ enum AgentDeliveryRepository {
         )
     }
 
+    static func deliveries(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        deduplicationKeys: [String],
+        preparedStatement: () -> Void
+    ) throws -> [ProjectAgentDelivery] {
+        let keys = Array(Set(deduplicationKeys)).sorted()
+        guard !keys.isEmpty else { return [] }
+        let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
+        let values = [.text(ownerUserID)] + keys.map(AgentGroupChatDatabase.Value.text)
+        preparedStatement()
+        return try AgentGroupChatDatabase.query(
+            handle,
+            "SELECT \(columns) FROM project_agent_deliveries WHERE owner_user_id = ? AND deduplication_key IN (\(placeholders))",
+            values,
+            row: AgentGroupChatRowMapper.delivery
+        )
+    }
+
     static func nextPendingDeliveryID(
         _ handle: OpaquePointer?,
         ownerUserID: String,
@@ -72,7 +183,8 @@ enum AgentDeliveryRepository {
                   AND active.target_agent_id = d.target_agent_id
                   AND active.status = 'running'
                   AND (
-                    (d.trigger_kind = 'todo' AND active.trigger_kind = 'todo')
+                    (d.trigger_kind = 'todo' AND active.trigger_kind = 'todo'
+                     AND active.room_id = d.room_id)
                     OR
                     (d.trigger_kind != 'todo' AND active.trigger_kind != 'todo')
                   )
@@ -98,6 +210,40 @@ enum AgentDeliveryRepository {
         }.first
     }
 
+    static func completeObservedManagerWakes(
+        _ handle: OpaquePointer?, ownerUserID: String, agentID: String,
+        cursors: [ProjectAgentReadCursor], nowUnixMs: Int64, preparedStatement: () -> Void
+    ) throws {
+        guard !cursors.isEmpty else { return }
+        let placeholders = Array(repeating: "(?, ?, ?)", count: cursors.count).joined(separator: ",")
+        let values = cursors.flatMap { cursor in
+            [AgentGroupChatDatabase.Value.text(cursor.roomID), .integer(cursor.messageCreatedAtUnixMs), .text(cursor.messageID)]
+        }
+        preparedStatement()
+        try AgentGroupChatDatabase.execute(handle, """
+            WITH read_through(room_id, created_at, message_id) AS (VALUES \(placeholders))
+            UPDATE project_agent_deliveries
+            SET status = 'completed', completed_at_unix_ms = ?
+            WHERE owner_user_id = ? AND target_agent_id = ?
+              AND status = 'pending' AND trigger_kind IN ('mention', 'default_agent', 'agent_mention')
+              AND NOT EXISTS (
+                SELECT 1 FROM local_agent_group_chat_runs run
+                WHERE run.owner_user_id = project_agent_deliveries.owner_user_id
+                  AND run.delivery_id = project_agent_deliveries.id
+              )
+              AND EXISTS (
+                SELECT 1 FROM read_through boundary
+                JOIN project_agent_messages source
+                  ON source.owner_user_id = project_agent_deliveries.owner_user_id
+                 AND source.room_id = boundary.room_id
+                 AND source.id = project_agent_deliveries.message_id
+                WHERE source.project_selection_json IS NULL
+                  AND (source.created_at_unix_ms < boundary.created_at
+                   OR (source.created_at_unix_ms = boundary.created_at AND source.id <= boundary.message_id))
+              )
+            """, values + [.integer(nowUnixMs), .text(ownerUserID), .text(agentID)])
+    }
+
     static func outstandingCount(
         _ handle: OpaquePointer?,
         ownerUserID: String,
@@ -115,6 +261,63 @@ enum AgentDeliveryRepository {
             """,
             [.text(ownerUserID), .text(targetAgentID)]
         )
+    }
+
+    static func hasOutstandingDeliveries(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        lane: LocalAgentRunLane?,
+        preparedStatement: () -> Void
+    ) throws -> Bool {
+        preparedStatement()
+        return try AgentGroupChatDatabase.scalarInt64(
+            handle,
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM project_agent_deliveries
+                WHERE owner_user_id = ? AND status IN ('pending', 'running')
+                  AND (? IS NULL OR CASE WHEN trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
+                LIMIT 1
+            )
+            """,
+            [.text(ownerUserID), .optionalText(lane?.rawValue), .optionalText(lane?.rawValue)]
+        ) == 1
+    }
+
+    static func hasPendingDeliveries(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        roomID: String?,
+        lane: LocalAgentRunLane?,
+        preparedStatement: () -> Void
+    ) throws -> Bool {
+        var sql = """
+            SELECT EXISTS(
+                SELECT 1 FROM project_agent_deliveries d
+                JOIN project_agent_rooms r
+                  ON r.owner_user_id = d.owner_user_id AND r.id = d.room_id
+                JOIN project_agent_room_members m
+                  ON m.owner_user_id = d.owner_user_id
+                 AND m.room_id = d.room_id AND m.agent_id = d.target_agent_id
+                WHERE d.owner_user_id = ? AND d.status = 'pending'
+                  AND r.status = 'active' AND m.status = 'active'
+            """
+        var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID)]
+        if let roomID {
+            sql += " AND d.room_id = ?"
+            values.append(.text(roomID))
+        }
+        if let lane {
+            switch lane {
+            case .manager:
+                sql += " AND d.trigger_kind != 'todo'"
+            case .executor:
+                sql += " AND d.trigger_kind = 'todo'"
+            }
+        }
+        sql += " LIMIT 1)"
+        preparedStatement()
+        return try AgentGroupChatDatabase.scalarInt64(handle, sql, values) == 1
     }
 
     static func countForRootMessage(
@@ -149,6 +352,25 @@ enum AgentDeliveryRepository {
             ORDER BY created_at_unix_ms, id
             """,
             [.text(ownerUserID), .text(roomID)]
+        ) { string($0, 0) }
+    }
+
+    static func outstandingDeliveryIDs(
+        _ handle: OpaquePointer?,
+        ownerUserID: String,
+        agentID: String,
+        preparedStatement: () -> Void
+    ) throws -> [String] {
+        preparedStatement()
+        return try AgentGroupChatDatabase.query(
+            handle,
+            """
+            SELECT id FROM project_agent_deliveries
+            WHERE owner_user_id = ? AND target_agent_id = ?
+              AND status IN ('pending', 'running')
+            ORDER BY created_at_unix_ms, id
+            """,
+            [.text(ownerUserID), .text(agentID)]
         ) { string($0, 0) }
     }
 

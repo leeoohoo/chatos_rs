@@ -1,9 +1,11 @@
+import ChatOSCodeReadWorkerProtocol
+import Darwin
 import Foundation
 
 enum NativePluginArtifactRegistrar {
     private static let maximumArtifactsPerCall = 64
     private static let maximumArtifactBytes = 64 * 1_024 * 1_024
-    private static let managedDirectory = "chatos-plugin-artifacts"
+    private static let managedDirectory = ChatOSCodeReadWorkerProtocol.pluginDeliveryDirectory
 
     private struct Candidate {
         var producerArtifactID: String
@@ -31,7 +33,9 @@ enum NativePluginArtifactRegistrar {
             return result
         }
         guard permissionSnapshot.contains("artifact.create") else {
-            throw NativePluginRuntimeError.permissionDenied("Plugin 未获准注册本地产物")
+            throw NativePluginRuntimeError.permissionDenied(
+                "Plugin 未获准注册本地产物：缺少 artifact.create 权限。请更新或重新安装声明该权限的 Plugin。"
+            )
         }
         guard let workspaceID, let workspaceRootURL else {
             throw NativePluginRuntimeError.permissionDenied("Plugin 注册项目产物需要项目工作区")
@@ -45,7 +49,19 @@ enum NativePluginArtifactRegistrar {
         let candidates = try rawCandidates.map {
             try parseCandidate($0, artifactRoot: artifactRoot)
         }
+        guard !candidates.isEmpty else { return result }
+        let managedRoot = try createManagedDirectory(root: workspaceRoot, components: [managedDirectory])
+        // Keep generated files out of Git without changing the project's own ignore rules.
+        try? Data("*\n".utf8).write(
+            to: managedRoot.appendingPathComponent(".gitignore"), options: .withoutOverwriting
+        )
+        let staging = try createManagedDirectory(
+            root: managedRoot,
+            components: [ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingDirectory]
+        )
         var authoritative: [NativeJSONValue] = []
+        var deliveryLinks: [String] = []
+        var deliveryDescriptors: [NativeJSONValue] = []
         var createdDirectories: [URL] = []
         do {
             for candidate in candidates {
@@ -55,19 +71,21 @@ enum NativePluginArtifactRegistrar {
                     throw NativePluginRuntimeError.invalidRequest("Plugin Artifact 会话标识无效")
                 }
                 let parent = try createManagedDirectory(
-                    root: workspaceRoot,
-                    components: [managedDirectory, sessionDirectory, artifactID]
+                    root: managedRoot,
+                    components: [sessionDirectory, artifactID]
                 )
                 createdDirectories.append(parent)
                 let destination = parent.appendingPathComponent(candidate.displayName, isDirectory: false)
-                try candidate.data.write(to: destination, options: .withoutOverwriting)
-                let copied = try Data(contentsOf: destination, options: .mappedIfSafe)
-                guard copied.count == candidate.sizeBytes,
-                      NativePluginHash.sha256(copied) == candidate.sha256 else {
-                    throw NativePluginRuntimeError.invalidMCPResponse("Plugin Artifact 持久化校验失败")
-                }
+                try publish(candidate, staging: staging, destination: destination)
                 let relativePath = [managedDirectory, sessionDirectory, artifactID, candidate.displayName]
                     .joined(separator: "/")
+                let deliveryMarkdown = "[\(markdownLabel(candidate.displayName))](\(markdownTarget(relativePath)))"
+                deliveryLinks.append("- \(deliveryMarkdown)")
+                deliveryDescriptors.append(.object([
+                    "display_name": .string(candidate.displayName),
+                    "workspace_relative_path": .string(relativePath),
+                    "markdown": .string(deliveryMarkdown),
+                ]))
                 let descriptor: NativeJSONValue = .object([
                     "artifact_id": .string(artifactID),
                     "owner": .object([
@@ -104,34 +122,122 @@ enum NativePluginArtifactRegistrar {
         }
         metadata["chatos/artifacts"] = .array(authoritative)
         resultObject["_meta"] = .object(metadata)
+        if !deliveryLinks.isEmpty {
+            var content = resultObject["content"]?.jsonArray ?? []
+            let deliveryText = "ChatOS managed delivery links follow. In the final response, use the exact "
+                + "Markdown target below; do not replace it with the producer relativePath, "
+                + "a basename, an absolute path, or a file:// URL.\n"
+                + deliveryLinks.joined(separator: "\n")
+            // Put delivery evidence first. Tool results can be truncated for model context, and
+            // artifact-producing tools often return a large structured payload before the Host
+            // augments it. Appending the only authoritative link made a successful registration
+            // look absent to the executor even though it was present in the persisted result.
+            content.insert(.object([
+                "type": .string("text"),
+                "text": .string(deliveryText),
+            ]), at: 0)
+            resultObject["content"] = .array(content)
+            if var structured = resultObject["structuredContent"]?.jsonObject {
+                structured["chatos_managed_delivery"] = .object([
+                    "instruction": .string(
+                        "Use one of these exact Markdown values in the final response. "
+                            + "These are Host-registered downloadable project artifacts."
+                    ),
+                    "links": .array(deliveryDescriptors),
+                ])
+                resultObject["structuredContent"] = .object(structured)
+            }
+        }
         return .object(resultObject)
+    }
+
+    private static func publish(_ candidate: Candidate, staging: URL, destination: URL) throws {
+        let temporary = staging.appendingPathComponent(".chatos-artifact-copy-\(UUID().uuidString.lowercased()).tmp")
+        let descriptor = Darwin.open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        var published = false
+        defer {
+            if !published { _ = Darwin.unlink(temporary.path) }
+            _ = Darwin.close(descriptor)
+        }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        try handle.write(contentsOf: candidate.data)
+        try handle.synchronize()
+        let copied = try NativeBoundedFileReader.read(temporary, maximumBytes: max(candidate.sizeBytes, 1))
+        guard copied.count == candidate.sizeBytes, NativePluginHash.sha256(copied) == candidate.sha256 else {
+            throw NativePluginRuntimeError.invalidMCPResponse("Plugin Artifact 持久化校验失败")
+        }
+        guard Darwin.renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        published = true
+    }
+
+    private static func markdownLabel(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    private static func markdownTarget(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     private static func parseCandidate(
         _ value: NativeJSONValue,
         artifactRoot: URL
     ) throws -> Candidate {
-        guard let object = value.jsonObject,
-              object.count == 6,
+        guard let object = value.jsonObject else {
+            throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 描述无效")
+        }
+        let baseKeys: Set<String> = [
+            "producer_artifact_id", "relative_path", "display_name", "media_type",
+        ]
+        let legacyBaseKeys: Set<String> = [
+            "producer_artifact_id", "relative_path", "display_name", "mime_type",
+        ]
+        let integrityKeys: Set<String> = ["size_bytes", "sha256"]
+        let keys = Set(object.keys)
+        guard keys == baseKeys
+                || keys == baseKeys.union(integrityKeys)
+                || keys == legacyBaseKeys
+                || keys == legacyBaseKeys.union(integrityKeys),
               let producerArtifactID = object["producer_artifact_id"]?.jsonString,
               let relativePath = object["relative_path"]?.jsonString,
               let displayName = object["display_name"]?.jsonString,
-              let mediaType = object["media_type"]?.jsonString,
-              let sizeNumber = object["size_bytes"]?.jsonNumber,
-              let sha256 = object["sha256"]?.jsonString else {
+              let mediaType = object["media_type"]?.jsonString
+                ?? object["mime_type"]?.jsonString else {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 描述无效")
         }
         guard producerArtifactID == producerArtifactID.trimmingCharacters(in: .whitespacesAndNewlines),
               !producerArtifactID.isEmpty,
               producerArtifactID.utf8.count <= 256,
-              !producerArtifactID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              sizeNumber.isFinite,
-              sizeNumber.rounded() == sizeNumber,
-              sizeNumber >= 0,
-              sizeNumber <= Double(maximumArtifactBytes),
-              sha256.count == 64,
-              sha256.allSatisfy({ $0.isNumber || ("a"..."f").contains(String($0)) }) else {
+              !producerArtifactID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 标识或大小无效")
+        }
+        let declaredIntegrity: (sizeBytes: Int, sha256: String)?
+        if keys.contains("size_bytes") {
+            guard let sizeNumber = object["size_bytes"]?.jsonNumber,
+                  let sha256 = object["sha256"]?.jsonString,
+                  sizeNumber.isFinite,
+                  sizeNumber.rounded() == sizeNumber,
+                  sizeNumber >= 0,
+                  sizeNumber <= Double(maximumArtifactBytes),
+                  sha256.count == 64,
+                  sha256.allSatisfy({ $0.isNumber || ("a"..."f").contains(String($0)) }) else {
+                throw NativePluginRuntimeError.invalidMCPResponse(
+                    "Plugin MCP Artifact 标识或大小无效"
+                )
+            }
+            declaredIntegrity = (Int(sizeNumber), sha256)
+        } else {
+            declaredIntegrity = nil
         }
         let components = try safeRelativeComponents(relativePath)
         guard displayName == displayName.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -143,7 +249,7 @@ enum NativePluginArtifactRegistrar {
               mediaType == mediaType.trimmingCharacters(in: .whitespacesAndNewlines),
               !mediaType.isEmpty,
               mediaType.utf8.count <= 256,
-              mediaTypeForPath(displayName) == mediaType else {
+              mediaTypesForPath(displayName).contains(mediaType) else {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 文件名或 MIME 类型无效")
         }
         var source = artifactRoot
@@ -159,12 +265,20 @@ enum NativePluginArtifactRegistrar {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 路径越界")
         }
         let values = try canonicalSource.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        let sizeBytes = Int(sizeNumber)
-        guard values.isRegularFile == true, values.fileSize == sizeBytes else {
+        guard values.isRegularFile == true,
+              let sizeBytes = values.fileSize,
+              sizeBytes >= 0,
+              sizeBytes <= maximumArtifactBytes else {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact 不是有效文件或大小不匹配")
         }
-        let data = try Data(contentsOf: canonicalSource, options: .mappedIfSafe)
-        guard data.count == sizeBytes, NativePluginHash.sha256(data) == sha256 else {
+        let data = try NativeBoundedFileReader.read(
+            canonicalSource,
+            maximumBytes: max(sizeBytes, 1)
+        )
+        let sha256 = NativePluginHash.sha256(data)
+        guard data.count == sizeBytes,
+              declaredIntegrity?.sizeBytes == nil || declaredIntegrity?.sizeBytes == sizeBytes,
+              declaredIntegrity?.sha256 == nil || declaredIntegrity?.sha256 == sha256 else {
             throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP Artifact SHA-256 不匹配")
         }
         return Candidate(
@@ -226,19 +340,27 @@ enum NativePluginArtifactRegistrar {
         return target.path == root.path || target.path.hasPrefix(rootPath)
     }
 
-    private static func mediaTypeForPath(_ path: String) -> String? {
+    private static func mediaTypesForPath(_ path: String) -> Set<String> {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
-        case "png": "image/png"
-        case "jpg", "jpeg": "image/jpeg"
-        case "pdf": "application/pdf"
-        case "json", "har": "application/json"
-        case "txt": "text/plain"
-        case "csv": "text/csv"
-        case "zip": "application/zip"
-        case "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        case "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        case "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        default: nil
+        case "png": ["image/png"]
+        case "jpg", "jpeg": ["image/jpeg"]
+        case "pdf": ["application/pdf"]
+        case "json": [
+            "application/json",
+            "application/vnd.chatos.diagram+json",
+            "application/vnd.chatos.solution-workspace+json",
+        ]
+        case "har": ["application/json"]
+        case "svg": ["image/svg+xml"]
+        case "puml": ["text/vnd.plantuml"]
+        case "md": ["text/markdown"]
+        case "txt": ["text/plain"]
+        case "csv": ["text/csv"]
+        case "zip": ["application/zip"]
+        case "docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+        case "xlsx": ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
+        case "pptx": ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
+        default: []
         }
     }
 }

@@ -5,9 +5,14 @@ struct LocalConnectorApprovalsView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var viewModel: LocalConnectorControlCenterViewModel
     @State private var proposedElevatedMode: LocalConnectorApprovalMode?
+    @State private var historyPage = 0
+    @State private var historyPageSize = 10
 
     var body: some View {
         SettingsGroupedPage {
+            if let error = viewModel.approvalLoadError {
+                approvalLoadErrorBanner(error)
+            }
             policyCard
             pendingCard
             historyCard
@@ -31,6 +36,30 @@ struct LocalConnectorApprovalsView: View {
             }
         } message: {
             Text(approvalConfirmationMessage)
+        }
+        .onChange(of: approvalHistory.count) { _, _ in
+            clampHistoryPage()
+        }
+    }
+
+    private func approvalLoadErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .appFont(.callout)
+                .textSelection(.enabled)
+            Spacer(minLength: 12)
+            Button(model.localized("重试", english: "Retry")) {
+                viewModel.loadApprovals()
+            }
+            .disabled(viewModel.isLoadingApprovals)
+        }
+        .padding(12)
+        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(.orange.opacity(0.25), lineWidth: 1)
         }
     }
 
@@ -61,6 +90,7 @@ struct LocalConnectorApprovalsView: View {
                 Text(model.localized("完全控制", english: "Full Control")).tag(LocalConnectorApprovalMode.fullControl)
             }
             .pickerStyle(.segmented)
+            .disabled(viewModel.isPerformingAction)
             Text(approvalModeDescription)
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
@@ -108,31 +138,70 @@ struct LocalConnectorApprovalsView: View {
                     .appFont(.caption2)
                     .foregroundStyle(.tertiary)
             }
-            Text(approval.command)
-                .appFont(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
+            if let purpose = approval.purpose?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !purpose.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(model.localized("运行目的", english: "Purpose"), systemImage: "target")
+                        .appFont(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(purpose)
+                        .appFont(.callout.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            DisclosureGroup(model.localized("命令详情", english: "Command details")) {
+                Text(approval.command)
+                    .appFont(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(.top, 4)
+            }
+            .appFont(.caption)
             Text(approval.cwd)
                 .appFont(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             if let reason = approval.reason, !reason.isEmpty {
-                Text(reason)
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(
+                        reason.hasPrefix("AI 自动审批已转人工：")
+                            ? model.localized("AI 转人工原因", english: "Why AI Escalated")
+                            : model.localized("审批说明", english: "Approval Note"),
+                        systemImage: "info.circle"
+                    )
+                    .appFont(.caption.weight(.semibold))
+                    Text(reason)
+                        .appFont(.caption)
+                }
+                .foregroundStyle(.secondary)
+            }
+            if let error = viewModel.approvalError(for: approval.id) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
                     .appFont(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.orange)
             }
             HStack {
-                Button(model.localized("拒绝", english: "Decline"), role: .destructive) {
-                    viewModel.resolveApproval(id: approval.id, decision: "decline")
+                if viewModel.isResolvingApproval(approval.id) {
+                    ProgressView().controlSize(.small)
+                }
+                if approval.allows(.decline) {
+                    Button(model.localized("拒绝", english: "Decline"), role: .destructive) {
+                        viewModel.resolveApproval(approval, decision: .decline)
+                    }
                 }
                 Spacer()
-                Button(model.localized("仅本次允许", english: "Allow Once")) {
-                    viewModel.resolveApproval(id: approval.id, decision: "accept")
+                if approval.allows(.accept) {
+                    Button(model.localized("仅本次允许", english: "Allow Once")) {
+                        viewModel.resolveApproval(approval, decision: .accept)
+                    }
                 }
-                Button(model.localized("本会话允许", english: "Allow for Session")) {
-                    viewModel.resolveApproval(id: approval.id, decision: "acceptForSession")
+                if approval.allows(.acceptForSession) {
+                    Button(model.localized("本会话允许", english: "Allow for Session")) {
+                        viewModel.resolveApproval(approval, decision: .acceptForSession)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
+            .disabled(viewModel.isResolvingApproval(approval.id))
         }
         .padding(.vertical, 10)
     }
@@ -146,21 +215,27 @@ struct LocalConnectorApprovalsView: View {
             ),
             systemImage: "clock.arrow.circlepath"
         ) {
-            let history = Array((viewModel.approvalSettings?.history ?? []).prefix(30))
+            let history = approvalHistory
             if history.isEmpty {
                 Text(model.localized("还没有审批记录。", english: "No approval history yet."))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(history) { entry in
+                    ForEach(pagedApprovalHistory) { entry in
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: decisionIcon(entry.decision))
                                 .foregroundStyle(decisionColor(entry.decision))
                                 .frame(width: 18)
                             VStack(alignment: .leading, spacing: 4) {
+                                if let purpose = entry.purpose?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !purpose.isEmpty {
+                                    Text(purpose)
+                                        .appFont(.callout.weight(.semibold))
+                                        .lineLimit(2)
+                                }
                                 Text(entry.command)
-                                    .appFont(.system(.callout, design: .monospaced))
+                                    .appFont(.system(.caption, design: .monospaced))
                                     .lineLimit(2)
                                 Text("\(entry.source) · \(entry.createdAt)")
                                     .appFont(.caption2)
@@ -172,11 +247,37 @@ struct LocalConnectorApprovalsView: View {
                                 .foregroundStyle(decisionColor(entry.decision))
                         }
                         .padding(.vertical, 8)
-                        if entry.id != history.last?.id { Divider() }
+                        if entry.id != pagedApprovalHistory.last?.id { Divider() }
+                    }
+                    if history.count > historyPageSize {
+                        Divider()
+                            .padding(.vertical, 8)
+                        AgentListPaginationBar(
+                            totalCount: history.count,
+                            page: $historyPage,
+                            pageSize: $historyPageSize,
+                            pageSizeOptions: [10, 20, 50]
+                        )
                     }
                 }
             }
         }
+    }
+
+    private var approvalHistory: [LocalConnectorApprovalHistoryEntry] {
+        viewModel.approvalSettings?.history ?? []
+    }
+
+    private var pagedApprovalHistory: [LocalConnectorApprovalHistoryEntry] {
+        approvalHistory.agentPage(index: historyPage, size: historyPageSize)
+    }
+
+    private func clampHistoryPage() {
+        let pageCount = max(
+            1,
+            Int(ceil(Double(approvalHistory.count) / Double(max(1, historyPageSize))))
+        )
+        historyPage = min(max(0, historyPage), pageCount - 1)
     }
 
     private var approvalModeDescription: String {
@@ -222,7 +323,7 @@ struct LocalConnectorApprovalsView: View {
         default:
             model.localized(
                 "此操作会改变本机任务的默认审批策略。",
-                english: "This changes the default approval policy for local tasks."
+                english: "This changes the default approval policy for tasks."
             )
         }
     }

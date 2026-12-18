@@ -1,3 +1,4 @@
+import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
@@ -24,39 +25,86 @@ public struct LocalAgentTodoBuiltinAuthorizationDescriptor: Sendable, Equatable,
 }
 
 public enum LocalAgentTodoAuthorizationCatalog {
+    struct TaskToolSkillAuthorization {
+        let capability: LocalAgentTodoBuiltinCapability
+        let binding: ToolSkillBinding
+        let effect: AgentToolDefinition.Effect
+    }
+
     public static func descriptor(
         for capability: LocalAgentTodoBuiltinCapability
     ) -> LocalAgentTodoBuiltinAuthorizationDescriptor {
-        let definitions: [NativeJSONValue]
+        let toolNames: [String]
         let displayName: String
         let detail: String
         switch capability {
         case .projectRead:
-            definitions = NativeMCPCodeReadTools.toolDefinitions
+            toolNames = (NativeMCPCodeReadTools.toolDefinitions
+                + NativeMCPProjectGitReadTools.toolDefinitions).compactMap {
+                $0.jsonObject?["name"]?.jsonString
+            }
             displayName = "项目读取"
-            detail = "仅在当前任务绑定的项目目录内读取、列目录和搜索。"
+            detail = "仅在当前任务绑定的项目目录内读取、列目录、搜索和检查受限 Git 状态或差异。"
         case .projectWrite:
-            definitions = NativeMCPCodeWriteStore.toolDefinitions
+            toolNames = NativeMCPCodeWriteStore.toolDefinitions.compactMap {
+                $0.jsonObject?["name"]?.jsonString
+            }
             displayName = "项目写入"
             detail = "通过暂存与提交会话修改当前项目；提交仍受运行时审批约束。"
         case .terminal:
-            definitions = NativeMCPTerminalStore.toolDefinitions
+            toolNames = NativeMCPTerminalStore.toolDefinitions.compactMap {
+                $0.jsonObject?["name"]?.jsonString
+            }
             displayName = "项目终端"
             detail = "在当前任务绑定的项目目录内执行和管理命令进程。"
         case .requirementSurveyRead:
-            definitions = NativeMCPRequirementSurveyTools.readToolDefinitions
+            toolNames = [LocalAgentChatToolProvider.todoGetContextToolName]
             displayName = "需求调研读取"
-            detail = "读取当前任务绑定项目的调研、Human 答案、方案、执行计划和项目任务状态。"
+            detail = "读取当前团队 Todo 绑定的调研答案与方案上下文。"
         case .requirementSurveyWrite:
-            definitions = NativeMCPRequirementSurveyTools.writeToolDefinitions
-            displayName = "需求调研创建与方案"
-            detail = "创建调研单或写入正式方案；选择后程序会同时授权需求调研读取。"
+            toolNames = ["requirement_survey_create", "requirement_plan_save"]
+            displayName = "需求调研"
+            detail = "在正式需求调研中心创建问卷，并在提交后保存版本化方案。"
         }
         return .init(
             capability: capability,
             displayName: displayName,
             detail: detail,
-            toolNames: definitions.compactMap { $0.jsonObject?["name"]?.jsonString }
+            toolNames: toolNames
         )
+    }
+
+    /// Resolves execution permission and Skill coverage from the same capability catalog.
+    /// A model-visible native Task tool must never be authorized without its Skill binding.
+    static func taskToolSkillAuthorization(
+        for toolName: String
+    ) -> TaskToolSkillAuthorization? {
+        let capabilities = LocalAgentTodoBuiltinCapability.allCases.filter {
+            descriptor(for: $0).toolNames.contains(toolName)
+        }
+        guard capabilities.count == 1, let capability = capabilities.first else { return nil }
+        let providerID: String
+        let effect: AgentToolDefinition.Effect
+        switch capability {
+        case .projectRead:
+            providerID = ProductToolProviderID.projectRead
+            effect = .readOnly
+        case .projectWrite:
+            providerID = ProductToolProviderID.projectWrite
+            effect = .write
+        case .terminal:
+            providerID = ProductToolProviderID.terminal
+            effect = .terminal
+        case .requirementSurveyWrite:
+            providerID = ProductToolProviderID.requirementSurvey
+            effect = .write
+        case .requirementSurveyRead:
+            return nil
+        }
+        let bindings = ToolSkillCoverageCatalog.product.bindings.filter {
+            $0.providerID == providerID && $0.toolNames.contains(toolName)
+        }
+        guard bindings.count == 1, let binding = bindings.first else { return nil }
+        return .init(capability: capability, binding: binding, effect: effect)
     }
 }

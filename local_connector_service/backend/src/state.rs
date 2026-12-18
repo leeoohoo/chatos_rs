@@ -8,6 +8,7 @@ use chatos_agent::ManagedRuntimeConfigBundle;
 use chatos_config_sdk::ConfigClient;
 use chatos_service_runtime::{build_http_client, HttpClientTimeouts};
 use futures::StreamExt;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::config::AppConfig;
@@ -26,6 +27,7 @@ use chatos_plugin_management_sdk::{PluginManagementClient, PluginManagementClien
 
 const LOCAL_CONNECTOR_CONFIG_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 const RELAY_PENDING_REAPER_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_PLUGIN_ARTIFACT_DOWNLOADS: usize = 8;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -33,6 +35,7 @@ pub struct AppState {
     pub relay: ConnectorRelay,
     pub store: ConnectorStore,
     pub plugin_management_client: PluginManagementClient,
+    pub(crate) plugin_artifact_download_slots: Arc<Semaphore>,
     local_connector_config_center_client: ConfigClient,
     user_service_http: reqwest::Client,
     pub(crate) managed_requirements_signer: Option<Arc<ManagedRequirementsSigner>>,
@@ -71,7 +74,6 @@ impl AppState {
             config.valkey_url.as_str(),
             config.valkey_key_prefix.as_str(),
             config.device_presence_ttl,
-            config.terminal_subscriber_ttl,
         )
         .await?;
         let plugin_management_config =
@@ -80,7 +82,7 @@ impl AppState {
                 .map_err(|err| format!("load plugin management client config failed: {err}"))?;
         let plugin_management_client = PluginManagementClient::new(plugin_management_config)
             .map_err(|err| format!("initialize plugin management client failed: {err}"))?;
-        chatos_agent::require_task_runner_runtime_settings(&local_connector_snapshot)?;
+        chatos_agent::require_local_task_execution_settings(&local_connector_snapshot)?;
         chatos_agent::resolve_native_agent_runtime_settings(&local_connector_snapshot)?;
         let user_service_http =
             build_http_client(HttpClientTimeouts::new(config.user_service_request_timeout))
@@ -112,12 +114,6 @@ impl AppState {
         );
         tracing::info!(
             max_pending_requests_per_device = relay_runtime_limits.max_pending_requests_per_device,
-            terminal_max_event_bytes = relay_runtime_limits.terminal_max_event_bytes,
-            terminal_event_channel_capacity = relay_runtime_limits.terminal_event_channel_capacity,
-            terminal_max_active_sessions = relay_runtime_limits.terminal_max_active_sessions,
-            terminal_new_session_soft_limit = relay_runtime_limits.terminal_new_session_soft_limit,
-            terminal_max_subscribers_per_session =
-                relay_runtime_limits.terminal_max_subscribers_per_session,
             "local connector relay runtime limits are loaded from configuration center"
         );
         let relay = ConnectorRelay::new_distributed(
@@ -126,10 +122,8 @@ impl AppState {
             instance_id.clone(),
             valkey.clone(),
             config.relay_correlation_grace_ttl,
-            config.relay_delivery_ack_timeout,
         );
         relay.start_pending_reaper(RELAY_PENDING_REAPER_INTERVAL);
-        relay.set_platform_pressure_level(pressure.snapshot().level);
         spawn_local_connector_runtime_config_watcher(
             local_connector_config_center_client.clone(),
             relay.clone(),
@@ -149,6 +143,9 @@ impl AppState {
             relay,
             store,
             plugin_management_client,
+            plugin_artifact_download_slots: Arc::new(Semaphore::new(
+                MAX_CONCURRENT_PLUGIN_ARTIFACT_DOWNLOADS,
+            )),
             local_connector_config_center_client,
             user_service_http,
             managed_requirements_signer,
@@ -179,8 +176,8 @@ impl AppState {
             .active_signer()
             .ok_or_else(|| "active relay signer is unavailable".to_string())?;
         validate_active_relay_signer_trust(&active_relay_signer, &remote_control_trust)?;
-        let task_runner_runtime_settings =
-            chatos_agent::require_task_runner_runtime_settings(&local_connector_snapshot)?;
+        let local_task_execution_settings =
+            chatos_agent::require_local_task_execution_settings(&local_connector_snapshot)?;
         let native_agent_runtime_settings =
             chatos_agent::resolve_native_agent_runtime_settings(&local_connector_snapshot)?;
         Ok(ManagedRuntimeConfigBundle {
@@ -191,7 +188,7 @@ impl AppState {
             stale: false,
             source: Some("configuration_center".to_string()),
             native_agent_runtime_settings,
-            task_runner_runtime_settings,
+            local_task_execution_settings,
             remote_control_trust,
         })
     }
@@ -342,12 +339,6 @@ fn apply_local_connector_runtime_snapshot(
         trusted_key_count = remote_control_trust.trusted_relay_public_keys.len(),
         signature_max_skew_seconds = remote_control_trust.signature_max_skew_seconds,
         max_pending_requests_per_device = relay_runtime_limits.max_pending_requests_per_device,
-        terminal_max_event_bytes = relay_runtime_limits.terminal_max_event_bytes,
-        terminal_event_channel_capacity = relay_runtime_limits.terminal_event_channel_capacity,
-        terminal_max_active_sessions = relay_runtime_limits.terminal_max_active_sessions,
-        terminal_new_session_soft_limit = relay_runtime_limits.terminal_new_session_soft_limit,
-        terminal_max_subscribers_per_session =
-            relay_runtime_limits.terminal_max_subscribers_per_session,
         "applied refreshed Local Connector relay runtime config from configuration center"
     );
     Ok(())

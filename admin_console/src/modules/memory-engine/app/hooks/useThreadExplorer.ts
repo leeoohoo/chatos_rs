@@ -52,6 +52,13 @@ type SummaryListCursor = {
   id: string;
 };
 
+export type ThreadRecordScope = {
+  projectId?: string;
+  projectIdMissing?: boolean;
+  conversationId?: string;
+  conversationIdMissing?: boolean;
+};
+
 export function buildThreadFilters(values: ThreadFilterFormValues): ThreadQuery {
   return {
     source_id: textOrUndefined(values.source_id),
@@ -73,6 +80,7 @@ export function buildThreadFilters(values: ThreadFilterFormValues): ThreadQuery 
 
 type ThreadExplorerOptions = {
   onError?: (message: string) => void;
+  autoLoad?: boolean;
 };
 
 export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) {
@@ -93,9 +101,11 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
   const [threadRecordPageSize, setThreadRecordPageSize] = useState(DEFAULT_RECORD_PAGE_SIZE);
   const [threadRecordTotal, setThreadRecordTotal] = useState(0);
   const [threadRecordHasMore, setThreadRecordHasMore] = useState(false);
+  const [threadRecordScope, setThreadRecordScope] = useState<ThreadRecordScope>({});
   const [threadRecordPageCursors, setThreadRecordPageCursors] =
     useState<Array<RecordListCursor | null>>([null]);
   const [threadSummaries, setThreadSummaries] = useState<EngineSummary[]>([]);
+  const [threadSummariesLoaded, setThreadSummariesLoaded] = useState(false);
   const [threadSummaryPage, setThreadSummaryPage] = useState(1);
   const [threadSummaryPageSize, setThreadSummaryPageSize] = useState(10);
   const [threadSummaryHasMore, setThreadSummaryHasMore] = useState(false);
@@ -110,6 +120,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
   const threadRecordsRequestIdRef = useRef(0);
   const threadDetailRequestIdRef = useRef(0);
   const selectedThreadKeyRef = useRef(selectedThreadKey);
+  const threadRecordScopeRef = useRef<ThreadRecordScope>({});
   const detailTabRef = useRef(detailTab);
 
   useEffect(() => {
@@ -124,15 +135,42 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     options?.onError?.(message);
   };
 
+  const clearThreadDetails = () => {
+    threadRecordsRequestIdRef.current += 1;
+    threadDetailRequestIdRef.current += 1;
+    selectedThreadKeyRef.current = '';
+    threadRecordScopeRef.current = {};
+    setSelectedThread(null);
+    setThreadRecords([]);
+    setThreadRecordsLoading(false);
+    setThreadRecordPage(1);
+    setThreadRecordTotal(0);
+    setThreadRecordHasMore(false);
+    setThreadRecordScope({});
+    setThreadRecordPageCursors([null]);
+    setThreadSummaries([]);
+    setThreadSummariesLoaded(false);
+    setThreadDetailLoading(false);
+    setThreadSummaryPage(1);
+    setThreadSummaryHasMore(false);
+    setThreadSummaryPageCursors([null]);
+    setSubjectMemories([]);
+  };
+
   const fetchThreadRecordsPage = async (
     thread: EngineThread,
     requestedPage: number,
     requestedPageSize: number,
     cursor: RecordListCursor | null,
+    recordScope: ThreadRecordScope = threadRecordScopeRef.current,
   ) => {
     const recordQueryBase: ThreadRecordsQuery = {
       tenant_id: thread.tenant_id,
       source_id: thread.source_id,
+      project_id: recordScope.projectId,
+      project_id_missing: recordScope.projectIdMissing,
+      conversation_id: recordScope.conversationId,
+      conversation_id_missing: recordScope.conversationIdMissing,
       order: 'asc',
     };
     const pageSize = Math.max(1, requestedPageSize);
@@ -207,6 +245,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     try {
       if (tabKey === 'summaries') {
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         const page = pagination?.page ?? threadSummaryPage;
         const pageSize = Math.max(1, pagination?.pageSize ?? threadSummaryPageSize);
         const cursor = pagination && 'cursor' in pagination
@@ -215,6 +254,8 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         const summaryQuery: ThreadSummariesQuery = {
           tenant_id: thread.tenant_id,
           source_id: thread.source_id,
+          project_id: threadRecordScopeRef.current.projectId,
+          project_id_missing: threadRecordScopeRef.current.projectIdMissing,
           limit: pageSize,
           offset: 0,
           ...(cursor
@@ -234,6 +275,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
           return;
         }
         setThreadSummaries(summaries.items);
+        setThreadSummariesLoaded(true);
         setThreadSummaryPage(page);
         setThreadSummaryPageSize(pageSize);
         setThreadSummaryHasMore(summaries.has_more);
@@ -276,14 +318,22 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
 
   const loadThreadDetails = async (
     thread: EngineThread,
-    options?: { page?: number; pageSize?: number; resetPage?: boolean },
+    options?: {
+      page?: number;
+      pageSize?: number;
+      resetPage?: boolean;
+      recordScope?: ThreadRecordScope;
+    },
   ) => {
     const requestId = threadRecordsRequestIdRef.current + 1;
     threadRecordsRequestIdRef.current = requestId;
     setThreadRecordsLoading(true);
     try {
       const nextThreadKey = threadScopeKey(thread) ?? '';
-      const resetPage = options?.resetPage ?? nextThreadKey !== selectedThreadKey;
+      const nextRecordScope = options?.recordScope ?? {};
+      const scopeChanged =
+        JSON.stringify(nextRecordScope) !== JSON.stringify(threadRecordScopeRef.current);
+      const resetPage = options?.resetPage ?? (nextThreadKey !== selectedThreadKey || scopeChanged);
       const requestedPageSize = options?.pageSize ?? threadRecordPageSize;
       const requestedPage = options?.page ?? (resetPage ? 1 : threadRecordPage);
       const cursor = resetPage
@@ -297,19 +347,23 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         requestedPage,
         requestedPageSize,
         cursor,
+        nextRecordScope,
       );
       if (threadRecordsRequestIdRef.current !== requestId) {
         return;
       }
       selectedThreadKeyRef.current = nextThreadKey;
       setSelectedThread(thread);
+      threadRecordScopeRef.current = nextRecordScope;
+      setThreadRecordScope(nextRecordScope);
       setThreadRecords(recordResult.records);
       setThreadRecordTotal(recordResult.total);
       setThreadRecordHasMore(recordResult.hasMore);
       setThreadRecordPage(recordResult.page);
       setThreadRecordPageSize(recordResult.pageSize);
-      if (nextThreadKey !== selectedThreadKey) {
+      if (nextThreadKey !== selectedThreadKey || scopeChanged) {
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         setThreadSummaryPage(1);
         setThreadSummaryHasMore(false);
         setThreadSummaryPageCursors([null]);
@@ -370,9 +424,12 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         setThreadRecords([]);
         setThreadRecordTotal(0);
         setThreadRecordHasMore(false);
+        setThreadRecordScope({});
+        threadRecordScopeRef.current = {};
         setThreadRecordPageCursors([null]);
         setThreadRecordPage(1);
         setThreadSummaries([]);
+        setThreadSummariesLoaded(false);
         setThreadSummaryPage(1);
         setThreadSummaryHasMore(false);
         setThreadSummaryPageCursors([null]);
@@ -401,7 +458,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
   };
 
   useEffect(() => {
-    if (tab === 'data' && threads.length === 0 && !threadsLoading) {
+    if (tab === 'data' && options?.autoLoad !== false && threads.length === 0 && !threadsLoading) {
       void loadThreads();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -432,6 +489,23 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         reportError(`应用线程筛选失败：${text}`);
       }
     }
+  };
+
+  const applyThreadFilters = async (nextFilters: ThreadQuery) => {
+    const normalizedFilters: ThreadQuery = {
+      ...DEFAULT_THREAD_FILTERS,
+      ...nextFilters,
+      limit: Math.max(1, nextFilters.limit ?? DEFAULT_THREAD_FILTERS.limit ?? 100),
+      offset: 0,
+    };
+    threadFilterForm.setFieldsValue(normalizedFilters);
+    setThreadFilters(normalizedFilters);
+    setThreadPageCursors([null]);
+    await loadThreads(normalizedFilters, {
+      page: 1,
+      pageSize: normalizedFilters.limit,
+      cursor: null,
+    });
   };
 
   const handleResetThreadFilters = async () => {
@@ -622,6 +696,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     threadRecordPage,
     threadRecordPageSize,
     threadRecordTotal,
+    threadRecordScope,
     threadRecordMaxReachablePage: Math.max(
       threadRecordPageCursors.length,
       threadRecordPage === threadRecordPageCursors.length && threadRecordHasMore
@@ -629,6 +704,7 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
         : threadRecordPage,
     ),
     threadSummaries,
+    threadSummariesLoaded,
     threadSummaryPage,
     threadSummaryPageSize,
     threadSummaryHasMore,
@@ -642,8 +718,10 @@ export function useThreadExplorer(tab: TabKey, options?: ThreadExplorerOptions) 
     detailTab,
     setDetailTab,
     threadFilterForm,
+    clearThreadDetails,
     loadThreadDetails,
     loadThreads,
+    applyThreadFilters,
     handleApplyThreadFilters,
     handleResetThreadFilters,
     handleThreadPageChange,

@@ -1,0 +1,111 @@
+{
+  "protocol_version": 53,
+  "command_id": "contract-task-run-evidence-1",
+  "ok": true,
+  "result": {
+    "type": "task_run_evidence",
+    "evidence": {
+      "task_id": "task-2",
+      "run_id": "run-task-2",
+      "process_entries": [
+        {
+          "id": "event-2-2",
+          "kind": "checkpoint",
+          "created_at_unix_ms": 2000,
+          "heading": null,
+          "content": null
+        },
+        {
+          "id": "event-4-0",
+          "kind": "replace",
+          "created_at_unix_ms": 4000,
+          "heading": null,
+          "content": "当前进展"
+        },
+        {
+          "id": "event-4-1",
+          "kind": "inspection_requested",
+          "created_at_unix_ms": 4000,
+          "heading": null,
+          "content": null
+        },
+        {
+          "id": "event-5-0",
+          "kind": "append",
+          "created_at_unix_ms": 5000,
+          "heading": "测试",
+          "content": "测试中"
+        }
+      ],
+      "acceptance": {
+        "checks": [
+          {
+            "criterion_index": 0,
+            "status": "passed",
+            "evidence": "编译完成",
+            "criterion": "构建项目"
+          },
+          {
+            "criterion_index": 1,
+            "status": "not_applicable",
+            "evidence": "没有部署目标",
+            "criterion": "部署服务"
+          },
+          {
+            "criterion_index": 2,
+            "status": "in_progress",
+            "evidence": "正在收集日志",
+            "criterion": "检查日志"
+          }
+        ],
+        "passed": 1,
+        "applicable": 2
+      },
+      "capability_usage": {
+        "version": 1,
+        "plugins": [
+          {
+            "id": "plugin-document",
+            "key": "document",
+            "component_key": "document-mcp",
+            "display_name": "Document",
+            "call_count": 1,
+            "status": "used"
+          },
+          {
+            "id": "unused-tool",
+            "key": "unused-tool",
+            "component_key": null,
+            "display_name": "Unused Tool",
+            "call_count": 0,
+            "status": "available"
+          }
+        ],
+        "tools": [
+          {
+            "name": "list_dir",
+            "display_name": "List Dir",
+            "route": "platform",
+            "plugin_id": null,
+            "plugin_name": null,
+            "status": "running",
+            "call_count": 1,
+            "latest_at_unix_ms": 6000
+          },
+          {
+            "name": "capability_invoke",
+            "display_name": "Document Create",
+            "route": "plugin",
+            "plugin_id": "plugin-document",
+            "plugin_name": "Document",
+            "status": "succeeded",
+            "call_count": 1,
+            "latest_at_unix_ms": 1000
+          }
+        ]
+      },
+      "review_error": null
+    }
+  },
+  "error": null
+}

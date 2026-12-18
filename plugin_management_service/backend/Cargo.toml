@@ -8,7 +8,7 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8", features = ["json", "multipart"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
+axum-server = { version = "0.8", features = ["tls-rustls"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 chatos_agent = { path = "../../agent", default-features = false }
@@ -17,16 +17,13 @@ chatos_config_sdk = { path = "../../crates/chatos_config_sdk" }
 chatos_mcp = { path = "../../mcp" }
 chatos_mcp_runtime = { path = "../../crates/chatos_mcp_runtime" }
 chatos_plugin_management_sdk = { path = "../../crates/chatos_plugin_management_sdk" }
-chatos_queue_observability = { path = "../../crates/chatos_queue_observability" }
 chatos_service_runtime = { path = "../../crates/chatos_service_runtime", features = ["axum-support"] }
+chatos_internal_tls = { path = "../../crates/chatos_internal_tls" }
 chatos_postgres = { path = "../../crates/chatos_postgres" }
 futures-util = "0.3"
 flate2 = "1"
-lapin = "2.5"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "json", "migrate"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "chrono", "json", "migrate"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pemfile = "2"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -35,8 +32,12 @@ sha2 = "0.11"
 tar = "0.4"
 hex = "0.4"
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 tower-http = { version = "0.7", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
+
+[dev-dependencies]
+chatos_internal_tls = { path = "../../crates/chatos_internal_tls", features = ["test-support"] }

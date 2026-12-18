@@ -37,62 +37,6 @@ struct NativeRelayRequest: Decodable, Sendable {
     }
 }
 
-struct NativeTerminalRelayBody: Decodable, Sendable {
-    var command: String
-    var args: [String]
-    var cwd: String?
-    var timeoutMilliseconds: Int?
-    var source: String?
-
-    enum CodingKeys: String, CodingKey {
-        case command, args, cwd, source
-        case timeoutMilliseconds = "timeout_ms"
-    }
-}
-
-struct NativeTerminalSessionCreateRelayBody: Decodable, Sendable {
-    var terminalSessionID: String
-    var cwd: String?
-    var columns: Int?
-    var rows: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case cwd, rows
-        case terminalSessionID = "terminal_session_id"
-        case columns = "cols"
-    }
-}
-
-struct NativeTerminalControlRelayBody: Decodable, Sendable {
-    var terminalSessionID: String
-    var data: String?
-    var command: String?
-    var columns: Int?
-    var rows: Int?
-    var lines: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case data, command, rows, lines
-        case terminalSessionID = "terminal_session_id"
-        case columns = "cols"
-    }
-}
-
-struct NativeRemoteTerminalSessionCreateRelayBody: Decodable, Sendable {
-    var terminalSessionID: String
-    var connection: NativeJSONValue
-    var verificationCode: String?
-    var columns: Int?
-    var rows: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case connection, rows
-        case terminalSessionID = "terminal_session_id"
-        case verificationCode = "verification_code"
-        case columns = "cols"
-    }
-}
-
 struct NativeRelayResponse: Encodable, Sendable {
     var type: String
     var requestID: String
@@ -103,6 +47,14 @@ struct NativeRelayResponse: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case type, status, headers, body
         case requestID = "request_id"
+    }
+}
+
+enum NativeRelayTransportError: LocalizedError {
+    case invalidResponse
+
+    var errorDescription: String? {
+        "无法编码设备协同 Relay 响应"
     }
 }
 
@@ -142,16 +94,20 @@ enum NativeJSONValue: Codable, Sendable, Equatable {
 
     var canonicalJSONString: String {
         switch self {
-        case .null: "null"
-        case let .bool(value): value ? "true" : "false"
+        case .null: return "null"
+        case let .bool(value): return value ? "true" : "false"
         case let .number(value):
-            value.rounded() == value ? String(Int64(value)) : String(value)
+            guard value.isFinite else { return "null" }
+            return value.rounded() == value
+                && value.magnitude <= 9_007_199_254_740_991
+                ? String(format: "%.0f", value)
+                : String(value)
         case let .string(value):
-            Self.canonicalJSONString(value)
+            return Self.canonicalJSONString(value)
         case let .array(values):
-            "[" + values.map(\.canonicalJSONString).joined(separator: ",") + "]"
+            return "[" + values.map(\.canonicalJSONString).joined(separator: ",") + "]"
         case let .object(values):
-            "{" + values.keys.sorted().map { key in
+            return "{" + values.keys.sorted().map { key in
                 let encodedKey = Self.canonicalJSONString(key)
                 return encodedKey + ":" + (values[key]?.canonicalJSONString ?? "null")
             }.joined(separator: ",") + "}"

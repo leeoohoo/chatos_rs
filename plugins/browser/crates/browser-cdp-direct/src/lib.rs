@@ -149,6 +149,10 @@ impl BrowserBackend for DirectCdpBackend {
             .user_data_dir(&profile_dir)
             .launch_timeout(Duration::from_secs(20))
             .request_timeout(Duration::from_secs(15));
+        // Chromium cannot initialize a nested Seatbelt sandbox inside the host boundary.
+        if disable_nested_browser_sandbox(std::env::var("CHATOS_PLUGIN_SANDBOX").ok().as_deref()) {
+            builder = builder.no_sandbox();
+        }
         builder = if request.headless {
             builder.new_headless_mode()
         } else {
@@ -681,8 +685,15 @@ impl BrowserBackend for DirectCdpBackend {
             worker.task.abort();
         }
         if let Some(browser) = browser.as_mut() {
-            let _ = browser.close().await;
-            let _ = browser.wait().await;
+            // Chrome may exit before acknowledging Browser.close on the CDP socket.
+            // Reap our managed child within the MCP close deadline even in that case.
+            let _ = tokio::time::timeout(Duration::from_secs(2), browser.close()).await;
+            if tokio::time::timeout(Duration::from_secs(5), browser.wait())
+                .await
+                .is_err()
+            {
+                let _ = browser.kill().await;
+            }
         }
         if let Some(handler_task) = handler_task {
             handler_task.abort();
@@ -694,6 +705,10 @@ impl BrowserBackend for DirectCdpBackend {
         }
         Ok(())
     }
+}
+
+fn disable_nested_browser_sandbox(host_sandbox: Option<&str>) -> bool {
+    cfg!(target_os = "macos") && host_sandbox == Some("macos-seatbelt")
 }
 
 include!("lib_part01.rs");

@@ -3,9 +3,9 @@
 
 use tracing::info;
 
-use crate::db::Db;
 use crate::models::{RunSubjectMemoryJobRequest, RunSubjectMemoryJobResponse};
 use crate::repositories::summaries;
+use crate::{config::AppConfig, db::Db};
 
 use super::super::super::selectors::{select_rollup_batch, select_summary_batch};
 use super::super::super::settings::build_settings_with_policy;
@@ -21,41 +21,26 @@ pub(crate) struct SubjectMemoryPreparation {
 }
 
 pub(crate) async fn prepare_subject_memory_job(
+    config: &AppConfig,
     db: &Db,
     req: &RunSubjectMemoryJobRequest,
 ) -> Result<SubjectMemoryPreparation, String> {
-    let settings = build_settings_with_policy(db, req).await?;
-    let pending_summaries = if let Some(scope_key) = req
+    let settings = build_settings_with_policy(config, req).await?;
+    let scope_key = req
         .scope_key
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        summaries::list_summaries_by_thread_label_for_subject_memory_scope(
-            db,
-            req.tenant_id.as_str(),
-            req.source_id.as_str(),
-            req.source_thread_label.as_str(),
-            settings.source_summary_type.as_str(),
-            scope_key,
-            DEFAULT_MAX_SOURCE_SUMMARIES,
-        )
-        .await?
-    } else {
-        summaries::list_summaries_by_thread_label(
-            db,
-            req.tenant_id.as_str(),
-            req.source_id.as_str(),
-            req.source_thread_label.as_str(),
-            Some(settings.source_summary_type.as_str()),
-            Some("done"),
-            None,
-            Some(0),
-            DEFAULT_MAX_SOURCE_SUMMARIES,
-            0,
-        )
-        .await?
-    }
+        .filter(|value| !value.is_empty());
+    let pending_summaries = summaries::list_summaries_by_thread_label_for_subject_memory(
+        db,
+        req.tenant_id.as_str(),
+        req.source_id.as_str(),
+        req.source_thread_label.as_str(),
+        settings.source_summary_type.as_str(),
+        scope_key,
+        DEFAULT_MAX_SOURCE_SUMMARIES,
+    )
+    .await?
     .into_iter()
     .map(|item| PendingSourceSummary {
         id: item.id,
@@ -65,6 +50,7 @@ pub(crate) async fn prepare_subject_memory_job(
         summary_type: item.summary_type,
         level: item.level,
         summary_text: item.summary_text,
+        structured_payload: item.structured_payload,
         created_at: item.created_at,
         metadata: item.metadata,
     })
@@ -72,8 +58,8 @@ pub(crate) async fn prepare_subject_memory_job(
     let input_count = pending_summaries.len();
     let summary_selection = select_summary_batch(
         pending_summaries.as_slice(),
-        settings.token_limit,
-        settings.count_limit,
+        settings.source_batch_token_limit,
+        req.memory_type == "project_summary",
     );
     let rollup_selection = select_rollup_batch(
         db,
@@ -82,10 +68,7 @@ pub(crate) async fn prepare_subject_memory_job(
         req.subject_id.as_str(),
         settings.relation_subject_id.as_str(),
         req.memory_type.as_str(),
-        settings.token_limit,
-        settings.count_limit,
-        settings.keep_level0_count,
-        settings.max_level,
+        settings.source_batch_token_limit,
     )
     .await?;
 

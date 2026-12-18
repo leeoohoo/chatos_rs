@@ -29,6 +29,14 @@ actor LocalAgentRunReferenceVault {
         let messageID: String
     }
 
+    struct HistoryCursor: Codable, Sendable {
+        let roomID: String?
+        let query: String?
+        let includeUnassigned: Bool
+        let messageID: String
+        let createdAtUnixMs: Int64
+    }
+
     struct TodoAuthority: Codable, Sendable {
         let todoID: String
         let agentID: String
@@ -52,13 +60,20 @@ actor LocalAgentRunReferenceVault {
         let revision: Int
     }
 
-    struct RequirementSurveyAuthority: Codable, Sendable {
-        let surveyID: String
-        let projectID: String
+    struct TeamAssetReviewAuthority: Codable, Sendable {
+        let reviewID: String
+        let teamRoomID: String
     }
 
     private struct StringAuthority: Codable, Sendable {
         let value: String
+    }
+
+    private struct PluginAuthority: Codable, Sendable {
+        let pluginID: String
+        let componentKey: String
+
+        var key: String { "\(pluginID):\(componentKey)" }
     }
 
     private struct SealedReference<Value: Codable & Sendable>: Codable, Sendable {
@@ -92,7 +107,7 @@ actor LocalAgentRunReferenceVault {
     private var plugins: [String: LocalAgentTodoPluginOption] = [:]
     private var attachments: [String: AttachmentAuthority] = [:]
     private var teamAssets: [String: TeamAssetAuthority] = [:]
-    private var requirementSurveys: [String: RequirementSurveyAuthority] = [:]
+    private var teamAssetReviews: [String: TeamAssetReviewAuthority] = [:]
     private var documents: [String: DocumentAuthority] = [:]
     private var createdDocumentBytes = 0
     private var sendReceipts: [String: SendReceipt] = [:]
@@ -110,7 +125,7 @@ actor LocalAgentRunReferenceVault {
         self.documentDraftDirectoryURL = documentDraftDirectoryURL
         self.communicationPolicy = communicationPolicy
         self.pluginOptionsByID = pluginOptions.reduce(into: [:]) { result, option in
-            result[option.pluginID] = option
+            result["\(option.pluginID):\(option.componentKey)"] = option
         }
         var keyMaterial = Data("chatos-local-agent-run-reference-v1".utf8)
         for value in [
@@ -173,6 +188,14 @@ actor LocalAgentRunReferenceVault {
             kind: "conversation",
             as: StringAuthority.self
         )?.value
+    }
+
+    func historyCursorReference(_ cursor: HistoryCursor) -> String {
+        sealedReference(prefix: "history_", kind: "history", authority: cursor)
+    }
+
+    func historyCursor(reference: String) -> HistoryCursor? {
+        openedReference(reference, prefix: "history_", kind: "history", as: HistoryCursor.self)
     }
 
     func todoReference(todoID: String, agentID: String, teamRoomID: String) -> String {
@@ -284,13 +307,15 @@ actor LocalAgentRunReferenceVault {
     }
 
     func pluginReference(option: LocalAgentTodoPluginOption) -> String {
-        if let existing = plugins.first(where: { $0.value.pluginID == option.pluginID })?.key {
+        if let existing = plugins.first(where: {
+            $0.value.pluginID == option.pluginID && $0.value.componentKey == option.componentKey
+        })?.key {
             return existing
         }
         let reference = sealedReference(
             prefix: "plugin_",
             kind: "plugin",
-            authority: StringAuthority(value: option.pluginID)
+            authority: PluginAuthority(pluginID: option.pluginID, componentKey: option.componentKey)
         )
         plugins[reference] = option
         return reference
@@ -298,13 +323,13 @@ actor LocalAgentRunReferenceVault {
 
     func plugin(reference: String) -> LocalAgentTodoPluginOption? {
         if let option = plugins[reference] { return option }
-        guard let pluginID = openedReference(
+        guard let authority = openedReference(
             reference,
             prefix: "plugin_",
             kind: "plugin",
-            as: StringAuthority.self
-        )?.value else { return nil }
-        return pluginOptionsByID[pluginID]
+            as: PluginAuthority.self
+        ) else { return nil }
+        return pluginOptionsByID[authority.key]
     }
 
     func attachmentReference(roomID: String, messageID: String, attachmentID: String) -> String {
@@ -365,29 +390,26 @@ actor LocalAgentRunReferenceVault {
         )
     }
 
-    func requirementSurveyReference(surveyID: String, projectID: String) -> String {
-        if let existing = requirementSurveys.first(where: {
-            $0.value.surveyID == surveyID && $0.value.projectID == projectID
+    func teamAssetReviewReference(reviewID: String, teamRoomID: String) -> String {
+        if let existing = teamAssetReviews.first(where: {
+            $0.value.reviewID == reviewID && $0.value.teamRoomID == teamRoomID
         })?.key { return existing }
-        let authority = RequirementSurveyAuthority(
-            surveyID: surveyID,
-            projectID: projectID
-        )
+        let authority = TeamAssetReviewAuthority(reviewID: reviewID, teamRoomID: teamRoomID)
         let reference = sealedReference(
-            prefix: "requirement_survey_",
-            kind: "requirement_survey",
+            prefix: "team_asset_review_",
+            kind: "team_asset_review",
             authority: authority
         )
-        requirementSurveys[reference] = authority
+        teamAssetReviews[reference] = authority
         return reference
     }
 
-    func requirementSurveyAuthority(reference: String) -> RequirementSurveyAuthority? {
-        requirementSurveys[reference] ?? openedReference(
+    func teamAssetReviewAuthority(reference: String) -> TeamAssetReviewAuthority? {
+        teamAssetReviews[reference] ?? openedReference(
             reference,
-            prefix: "requirement_survey_",
-            kind: "requirement_survey",
-            as: RequirementSurveyAuthority.self
+            prefix: "team_asset_review_",
+            kind: "team_asset_review",
+            as: TeamAssetReviewAuthority.self
         )
     }
 
@@ -446,7 +468,11 @@ actor LocalAgentRunReferenceVault {
                   authority.reservedByCallID == nil || authority.reservedByCallID == callID else {
                 return .invalid(index: index)
             }
-            guard let data = try? Data(contentsOf: authority.localFileURL, options: [.mappedIfSafe]),
+            guard authority.size > 0,
+                  let data = try? NativeBoundedFileReader.read(
+                      authority.localFileURL,
+                      maximumBytes: authority.size
+                  ),
                   data.count == authority.size,
                   Self.sha256(data) == authority.sha256 else {
                 return .integrityChanged(index: index)
@@ -506,7 +532,7 @@ actor LocalAgentRunReferenceVault {
         let payload = SealedReference(version: 1, kind: kind, authority: authority)
         guard let plaintext = try? encoder.encode(payload),
               let combined = try? AES.GCM.seal(plaintext, using: referenceKey).combined else {
-            preconditionFailure("Unable to create an opaque local Agent reference")
+            preconditionFailure("Unable to create an opaque Agent reference")
         }
         return prefix + Self.base64URL(combined)
     }

@@ -1,3 +1,4 @@
+import ChatOSCore
 import Foundation
 import Testing
 @testable import ChatOSConnector
@@ -13,9 +14,15 @@ struct NativeConnectorGatewayDTOTests {
                 "maximum_request_retries": 3,
                 "request_timeout_seconds": 240,
                 "run_timeout_seconds": 8000,
-                "maximum_no_progress_rounds": 9,
-                "context_window_tokens": 1500000,
-                "output_reserve_tokens": 40000
+                "maximum_no_progress_rounds": 9
+              },
+              "local_task_execution_settings": {
+                "max_iterations": 640,
+                "review_read_only_iterations": 8,
+                "review_missing_read_failures": 2,
+                "review_repeat_interval_iterations": 8,
+                "prompt_cache_enabled": true,
+                "prompt_cache_retention_enabled": true
               },
               "remote_control_trust": {
                 "require_signed_messages": true,
@@ -33,8 +40,7 @@ struct NativeConnectorGatewayDTOTests {
         #expect(settings.requestTimeoutSeconds == 240)
         #expect(settings.runTimeoutSeconds == 8_000)
         #expect(settings.maximumNoProgressRounds == 9)
-        #expect(settings.contextWindowTokens == 1_500_000)
-        #expect(settings.outputReserveTokens == 40_000)
+        #expect(decoded.localTaskExecutionSettings?.maxIterations == 640)
     }
 
     @Test
@@ -89,6 +95,7 @@ struct NativeConnectorGatewayDTOTests {
                   "id": "release-1",
                   "version": "0.3.42",
                   "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "supported_platforms": ["macos-arm64"],
                   "npm_package": {
                     "name": "open-computer-use",
                     "version": "0.3.42",
@@ -109,6 +116,7 @@ struct NativeConnectorGatewayDTOTests {
         #expect(source.catalog.interface?.developerName == "OpenAI")
         #expect(source.release.version == "0.3.42")
         #expect(source.release.artifactSHA256?.count == 64)
+        #expect(source.release.supportedPlatforms == ["macos-arm64"])
         #expect(source.release.npmPackage?.name == "open-computer-use")
         #expect(source.release.npmPackage?.integrity == "sha512-YWJj")
         #expect(source.preference?.enabled == true)
@@ -171,6 +179,44 @@ struct NativeConnectorGatewayDTOTests {
         #expect(settings.modelRequestMaxRetries == 4)
         #expect(settings.memorySummaryModelConfigID == "memory-model")
         #expect(settings.memorySummaryThinkingLevel == "low")
+    }
+
+    @Test
+    func chatProviderIsIndependentOfPromptTemplate() throws {
+        let draft = LocalConnectorModelProviderDraft(
+            name: "Chat", promptVendor: "gpt", baseURL: "https://example.test/v1",
+            apiKey: "test", provider: "kimi_chat", enabled: true,
+            supportsImages: false, supportsReasoning: true
+        )
+        let request = GatewayModelProviderMutationRequest(draft: draft, includeEmptyAPIKey: true)
+        #expect(request.provider == "kimi_chat")
+        #expect(request.promptVendor == "gpt")
+        #expect(!request.supportsResponses)
+    }
+
+    @Test
+    func legacyProviderMutationKeepsResponsesProtocol() throws {
+        let draft = LocalConnectorModelProviderDraft(
+            name: "Gateway",
+            promptVendor: "deepseek",
+            baseURL: "https://gateway.example/v1",
+            apiKey: "secret",
+            enabled: true,
+            supportsImages: true,
+            supportsReasoning: true
+        )
+        let request = GatewayModelProviderMutationRequest(
+            draft: draft,
+            includeEmptyAPIKey: true
+        )
+        let data = try JSONEncoder().encode(request)
+        let payload = try #require(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+
+        #expect(payload["provider"] as? String == "gpt")
+        #expect(payload["prompt_vendor"] as? String == "deepseek")
+        #expect(payload["supports_responses"] as? Bool == true)
     }
 
     @Test

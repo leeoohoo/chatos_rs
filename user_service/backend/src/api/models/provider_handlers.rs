@@ -12,7 +12,10 @@ use crate::state::AppState;
 use crate::store::now_rfc3339;
 
 use super::super::{bad_request, internal_error, not_found, ApiResult, ApiStatusResult};
-use super::access::{ensure_owner_user_exists, ensure_provider_access, resolve_target_user_id};
+use super::access::{
+    ensure_create_id_owner, ensure_owner_user_exists, ensure_provider_access,
+    resolve_target_user_id,
+};
 use super::contracts::{ModelConfigGetQuery, UserScopeQuery};
 use super::model_values::model_provider_public_value;
 use super::normalization::{
@@ -30,15 +33,15 @@ pub(in crate::api) async fn list_model_providers(
     Query(query): Query<UserScopeQuery>,
 ) -> ApiResult<Vec<serde_json::Value>> {
     let owner_user_id = resolve_target_user_id(&principal, query.user_id.as_deref())?;
-    let items = if principal.is_super_admin() && owner_user_id.is_none() {
-        state.store.list_user_model_providers(None).await
-    } else {
-        state
-            .store
-            .list_user_model_providers(owner_user_id.as_deref())
-            .await
-    }
-    .map_err(internal_error)?;
+    let items = state
+        .store
+        .list_public_user_model_providers(
+            owner_user_id.as_deref(),
+            query.limit.unwrap_or(500),
+            query.offset.unwrap_or(0),
+        )
+        .await
+        .map_err(internal_error)?;
 
     Ok(Json(
         items
@@ -67,7 +70,11 @@ pub(in crate::api) async fn create_model_provider(
     if api_key.is_none() {
         return Err(bad_request("api_key is required"));
     }
-    let base_url = normalize_optional_string(input.base_url);
+    let (base_url, supports_responses) = super::normalization::connection_options(
+        &provider,
+        normalize_optional_string(input.base_url),
+        input.supports_responses,
+    )?;
     let now = now_rfc3339();
     let id = input.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let existing = state
@@ -75,6 +82,10 @@ pub(in crate::api) async fn create_model_provider(
         .find_user_model_provider_by_id(id.as_str())
         .await
         .map_err(internal_error)?;
+    ensure_create_id_owner(
+        owner_user_id.as_str(),
+        existing.as_ref().map(|item| item.owner_user_id.as_str()),
+    )?;
     let record = UserModelProviderRecord {
         id,
         owner_user_id,
@@ -87,7 +98,7 @@ pub(in crate::api) async fn create_model_provider(
         enabled: input.enabled.unwrap_or(true),
         supports_images: input.supports_images.unwrap_or(false),
         supports_reasoning: input.supports_reasoning.unwrap_or(false),
-        supports_responses: input.supports_responses.unwrap_or(false),
+        supports_responses,
         last_sync_status: existing
             .as_ref()
             .and_then(|item| item.last_sync_status.clone()),
@@ -152,33 +163,7 @@ pub(in crate::api) async fn update_model_provider(
     Extension(principal): Extension<CurrentPrincipal>,
     Json(input): Json<UpdateUserModelProviderRequest>,
 ) -> ApiResult<serde_json::Value> {
-    let Some(mut record) = state
-        .store
-        .find_user_model_provider_by_id(id.as_str())
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(not_found("model provider not found"));
-    };
-    if !is_supported_provider(record.provider.as_str()) {
-        return Err(not_found("model provider not found"));
-    }
-    ensure_provider_access(&principal, &record)?;
-    let previous = record.clone();
-    apply_model_provider_update(&mut record, input)?;
-    record.updated_at = now_rfc3339();
-    let saved = state
-        .store
-        .save_user_model_provider(&record)
-        .await
-        .map_err(internal_error)?;
-    let sync_warnings =
-        sync_imported_models_from_provider_state(&state, &saved, Some(&previous)).await?;
-    Ok(Json(model_provider_public_value(
-        saved,
-        false,
-        Some(sync_warnings),
-    )))
+    update_model_provider_record(&state, id.as_str(), &principal, input, false).await
 }
 
 pub(in crate::api) async fn refresh_model_provider_models(
@@ -187,9 +172,19 @@ pub(in crate::api) async fn refresh_model_provider_models(
     Extension(principal): Extension<CurrentPrincipal>,
     Json(input): Json<UpdateUserModelProviderRequest>,
 ) -> ApiResult<serde_json::Value> {
+    update_model_provider_record(&state, id.as_str(), &principal, input, true).await
+}
+
+async fn update_model_provider_record(
+    state: &AppState,
+    id: &str,
+    principal: &CurrentPrincipal,
+    input: UpdateUserModelProviderRequest,
+    refresh_models: bool,
+) -> ApiResult<serde_json::Value> {
     let Some(mut record) = state
         .store
-        .find_user_model_provider_by_id(id.as_str())
+        .find_user_model_provider_by_id(id)
         .await
         .map_err(internal_error)?
     else {
@@ -198,7 +193,7 @@ pub(in crate::api) async fn refresh_model_provider_models(
     if !is_supported_provider(record.provider.as_str()) {
         return Err(not_found("model provider not found"));
     }
-    ensure_provider_access(&principal, &record)?;
+    ensure_provider_access(principal, &record)?;
     let previous = record.clone();
     apply_model_provider_update(&mut record, input)?;
     record.updated_at = now_rfc3339();
@@ -208,9 +203,15 @@ pub(in crate::api) async fn refresh_model_provider_models(
         .await
         .map_err(internal_error)?;
     let mut sync_warnings =
-        sync_imported_models_from_provider_state(&state, &saved, Some(&previous)).await?;
-    let (provider, refresh_warnings) = refresh_provider_models_from_record(&state, saved).await?;
-    sync_warnings.extend(refresh_warnings);
+        sync_imported_models_from_provider_state(state, &saved, Some(&previous)).await?;
+    let provider = if refresh_models {
+        let (provider, refresh_warnings) =
+            refresh_provider_models_from_record(state, saved).await?;
+        sync_warnings.extend(refresh_warnings);
+        provider
+    } else {
+        saved
+    };
     Ok(Json(model_provider_public_value(
         provider,
         false,

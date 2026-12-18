@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::sync::Arc;
+#[path = "memory_cloud_agent_terminal.rs"]
+mod terminal;
+
+pub(crate) use terminal::finalize_terminal;
+#[cfg(test)]
+use terminal::is_thread_summary_resume_kind;
 
 use chatos_agent::{AgentIdentity, MemoryEngineAgent};
 use chatos_cloud_agent_protocol::CloudAgentRunRecord;
@@ -15,9 +20,10 @@ use crate::db::Db;
 use crate::services::ai_pipeline::cloud_agent::{
     CloudSummaryPipelineSpec, CloudSummaryPipelineState,
 };
-use crate::state::AppState;
 
 pub(crate) const MEMORY_CLOUD_AGENT_DEFERRED: &str = "memory_cloud_agent_deferred";
+pub(crate) const THREAD_SUMMARY_JOB_RESUME_KIND: &str = "thread_summary_job";
+pub(crate) const THREAD_RESUMMARIZE_JOB_RESUME_KIND: &str = "thread_resummarize_job";
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn generate_or_defer(
@@ -30,7 +36,7 @@ pub(crate) async fn generate_or_defer(
     owner_entity_type: &str,
     owner_entity_id: &str,
     spec: CloudSummaryPipelineSpec,
-    terminal_context: Value,
+    mut terminal_context: Value,
 ) -> Result<crate::services::ai_pipeline::SummaryBuildResult, String> {
     let agent_run_id = format!(
         "memory_agent:{}:{}",
@@ -56,11 +62,24 @@ pub(crate) async fn generate_or_defer(
             agent.job_type()
         ));
     }
+    let payload_contract = prepare_generation_from_terminal_context(
+        db,
+        &mut terminal_context,
+        &runtime,
+        &spec,
+        owner_entity_id,
+    )
+    .await?;
     let input = crate::cloud_agent_queue::MemoryCloudAgentInput {
-        pipeline: CloudSummaryPipelineState::new(CloudSummaryPipelineSpec {
-            summary_prompt: Some(runtime.prompt),
-            ..spec
-        })?,
+        pipeline: CloudSummaryPipelineState::new(
+            CloudSummaryPipelineSpec {
+                managed_prompt: Some(runtime.prompt),
+                token_limit: runtime.budget.input_limit()?,
+                ..spec
+            },
+            payload_contract,
+            runtime.budget,
+        )?,
         terminal_context,
     };
     let input = serde_json::to_value(input).map_err(|error| error.to_string())?;
@@ -103,7 +122,230 @@ pub(crate) async fn generate_or_defer(
     }
 }
 
-async fn refresh_subject_scope_slot(
+async fn prepare_generation_from_terminal_context(
+    db: &Db,
+    terminal_context: &mut Value,
+    runtime: &crate::services::control_plane::ManagedMemoryAgentRuntime,
+    spec: &CloudSummaryPipelineSpec,
+    job_run_id: &str,
+) -> Result<crate::models::structured_payload::MemoryPayloadContract, String> {
+    let Some(descriptor) = terminal_context.get("generation").cloned() else {
+        return Err("Memory generation descriptor is required before model execution".to_string());
+    };
+    let field = |name: &str| {
+        descriptor
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("Memory generation descriptor.{name} is required"))
+    };
+    let generation_step_key = field("generation_step_key")?;
+    let generation_kind = field("generation_kind")?;
+    let generation_profile = field("generation_profile")?;
+    let pipeline_revision = field("pipeline_revision")?;
+    if pipeline_revision != spec.pipeline_revision {
+        return Err(format!(
+            "Memory generation pipeline revision mismatch: descriptor={pipeline_revision}, loaded={}",
+            spec.pipeline_revision
+        ));
+    }
+    let input_digest = field("input_digest")?;
+    let input_manifest = descriptor
+        .get("input_manifest")
+        .ok_or_else(|| "Memory generation descriptor.input_manifest is required".to_string())?;
+    let policy_snapshot = descriptor
+        .get("policy_snapshot")
+        .ok_or_else(|| "Memory generation descriptor.policy_snapshot is required".to_string())?;
+    let policy_checksum = crate::services::generation_identity::sha256_json(policy_snapshot)?;
+    let pipeline_checksum =
+        crate::services::generation_identity::sha256_json(&serde_json::json!({
+            "pipeline_revision": spec.pipeline_revision,
+            "system_prompt": crate::ai::SUMMARY_SYSTEM_PROMPT,
+            "leaf_directive": spec.leaf_directive,
+            "merge_directive": spec.merge_directive,
+        }))?;
+    let config_snapshot = serde_json::json!({
+        "generation_profile": generation_profile,
+        "prompt_revision": runtime.prompt_revision,
+        "prompt_checksum": runtime.prompt_checksum,
+        "pipeline_revision": pipeline_revision,
+        "pipeline_checksum": pipeline_checksum,
+        "model_provider": runtime.model_provider,
+        "model_id": runtime.model_id,
+        "model_config_id": runtime.model_config_id,
+        "model_budget": runtime.budget,
+        "tokenizer_id": crate::services::generation_identity::TOKENIZER_ID,
+        "policy_checksum": policy_checksum,
+        "policy_snapshot": policy_snapshot,
+    });
+    let generation = crate::repositories::generation_commits::prepare_generation(
+        db,
+        crate::repositories::generation_commits::PrepareGeneration {
+            tenant_id: terminal_context
+                .get("tenant_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Memory generation tenant_id is required".to_string())?,
+            source_id: terminal_context
+                .get("source_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Memory generation source_id is required".to_string())?,
+            job_run_id,
+            generation_step_key,
+            generation_kind,
+            input_digest,
+            input_manifest,
+            config_snapshot: &config_snapshot,
+            project_partition_key: descriptor
+                .get("project_partition_key")
+                .and_then(Value::as_str),
+        },
+    )
+    .await?;
+    terminal_context["generation_id"] = serde_json::json!(generation.generation_id);
+    let payload_scope = terminal_context
+        .get("payload_scope")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Memory generation payload_scope is required".to_string())?;
+    let scope_field = |name: &str| {
+        payload_scope
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("Memory generation payload_scope.{name} is required"))
+    };
+    let inputs = input_manifest
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Memory generation input_manifest.inputs is required".to_string())?;
+    let source_refs = inputs
+        .iter()
+        .map(|input| {
+            input
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| "Memory generation input id is invalid".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let scope_kind = scope_field("kind")?;
+    let subject_id = scope_field("subject_id")?;
+    let project_partition_key = payload_scope
+        .get("project_partition_key")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut supersession_candidates = Vec::new();
+    collect_matching_scope_fact_ids(
+        input_manifest,
+        scope_kind.as_str(),
+        subject_id.as_str(),
+        project_partition_key.as_deref(),
+        &mut supersession_candidates,
+    );
+    supersession_candidates.sort();
+    supersession_candidates.dedup();
+    let contract = crate::models::structured_payload::MemoryPayloadContract {
+        generation_id: generation.generation_id,
+        scope_kind,
+        subject_id,
+        project_partition_key,
+        source_refs,
+        supersession_candidates,
+        allow_empty_facts: generation_kind == "thread_summary"
+            && generation_step_key.starts_with("thread-l0:"),
+        omit_current_goal: inputs
+            .iter()
+            .filter_map(|input| input.get("structured_payload"))
+            .any(crate::models::structured_payload::has_expiring_facts),
+    };
+    contract.validate()?;
+    Ok(contract)
+}
+
+fn collect_matching_scope_fact_ids(
+    value: &Value,
+    scope_kind: &str,
+    subject_id: &str,
+    project_partition_key: Option<&str>,
+    result: &mut Vec<String>,
+) {
+    match value {
+        Value::Object(object) => {
+            if object.get("schema_version").and_then(Value::as_str)
+                == Some(crate::models::structured_payload::MEMORY_PAYLOAD_SCHEMA)
+                && payload_scope_matches(
+                    object.get("scope"),
+                    scope_kind,
+                    subject_id,
+                    project_partition_key,
+                )
+            {
+                for collection in [
+                    "completed",
+                    "decisions",
+                    "open_items",
+                    "blockers",
+                    "artifacts",
+                    "constraints",
+                    "stable_preferences",
+                    "uncertainties",
+                ] {
+                    if let Some(facts) = object.get(collection).and_then(Value::as_array) {
+                        result.extend(facts.iter().filter_map(|fact| {
+                            fact.get("fact_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        }));
+                    }
+                }
+                return;
+            }
+            for value in object.values() {
+                collect_matching_scope_fact_ids(
+                    value,
+                    scope_kind,
+                    subject_id,
+                    project_partition_key,
+                    result,
+                );
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_matching_scope_fact_ids(
+                    value,
+                    scope_kind,
+                    subject_id,
+                    project_partition_key,
+                    result,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn payload_scope_matches(
+    scope: Option<&Value>,
+    scope_kind: &str,
+    subject_id: &str,
+    project_partition_key: Option<&str>,
+) -> bool {
+    let Some(scope) = scope.and_then(Value::as_object) else {
+        return false;
+    };
+    let payload_partition = match scope.get("project_partition_key") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        _ => return false,
+    };
+    scope.get("kind").and_then(Value::as_str) == Some(scope_kind)
+        && scope.get("subject_id").and_then(Value::as_str) == Some(subject_id)
+        && payload_partition == project_partition_key
+}
+
+pub(crate) async fn refresh_subject_scope_slot(
     config: &AppConfig,
     db: &Db,
     terminal_context: &Value,
@@ -138,7 +380,7 @@ async fn refresh_subject_scope_slot(
     .await?;
     if !refreshed {
         return Err(
-            "subject memory scope ownership was lost before Cloud Agent creation".to_string(),
+            "subject memory scope ownership was lost before Cloud Agent execution".to_string(),
         );
     }
     Ok(())
@@ -207,6 +449,10 @@ fn completed_result_or_deferred(
             .and_then(Value::as_str)
             .ok_or_else(|| "Memory Cloud Agent result text is missing".to_string())?
             .to_string(),
+        structured_payload: build
+            .get("structured_payload")
+            .cloned()
+            .ok_or_else(|| "Memory Cloud Agent result structured_payload is missing".to_string())?,
         chunk_count: build
             .get("chunk_count")
             .and_then(Value::as_u64)
@@ -220,272 +466,67 @@ fn completed_result_or_deferred(
     })
 }
 
-pub(crate) async fn finalize_terminal(
-    state: &Arc<AppState>,
-    run: &CloudAgentRunRecord,
-) -> Result<(), String> {
-    let terminal_context = run
-        .terminal_outcome
-        .as_ref()
-        .and_then(|value| value.get("terminal_context"))
-        .cloned()
-        .or_else(|| run.input.get("terminal_context").cloned())
-        .unwrap_or_default();
-    if terminal_context.is_null() {
-        return Err("Memory Cloud Agent terminal context is missing".to_string());
-    }
-    let resume_kind = terminal_context
-        .get("resume_kind")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Memory Cloud Agent resume_kind is missing".to_string())?;
-    let tenant_id = terminal_context
-        .get("tenant_id")
-        .and_then(Value::as_str)
-        .unwrap_or(run.owner_user_id.as_str());
-    let source_id = terminal_context
-        .get("source_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let thread_id = terminal_context
-        .get("thread_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if run.status != chatos_cloud_agent_protocol::CloudAgentRunStatus::Succeeded {
-        let error = run
-            .terminal_outcome
-            .as_ref()
-            .and_then(|value| value.get("error"))
-            .and_then(Value::as_str)
-            .unwrap_or("Memory Cloud Agent failed")
-            .to_string();
-        if is_thread_summary_resume_kind(resume_kind) {
-            let job_run_id = terminal_context
-                .get("job_run_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Memory summary terminal context has no job_run_id".to_string())?;
-            let dispatch_error = error.clone();
-            crate::services::summary::fail_cloud_summary_job(
-                &state.pool,
-                tenant_id,
-                source_id,
-                thread_id,
-                job_run_id,
-                error,
-            )
-            .await?;
-            crate::summary_queue::dead_letter_current_summary_dispatch(
-                state,
-                tenant_id,
-                source_id,
-                thread_id,
-                dispatch_error.as_str(),
-            )
-            .await?;
-        } else {
-            finalize_failed_domain_job(state, &terminal_context, error).await?;
-        }
-        release_subject_scope_slot(state, &terminal_context).await?;
-        return Ok(());
-    }
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
 
-    match resume_kind {
-        "queue" | "summary_direct" | "scheduler" | "thread_direct" => {
-            let job_run_id = terminal_context
-                .get("job_run_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Memory summary terminal context has no job_run_id".to_string())?;
-            let result = crate::services::summary::resume_cloud_summary_job(
-                &state.config,
-                &state.pool,
-                tenant_id,
-                source_id,
-                thread_id,
-                job_run_id,
-            )
-            .await;
-            match result {
-                Ok(_) => settle_summary_dispatch(state, tenant_id, source_id, thread_id).await,
-                Err(error) if error == MEMORY_CLOUD_AGENT_DEFERRED => Ok(()),
-                Err(error) => Err(error),
-            }
-        }
-        "thread_repair_direct" => {
-            let result = crate::services::summary::resume_thread_repair_summary(
-                &state.config,
-                &state.pool,
-                tenant_id,
-                source_id,
-                thread_id,
-                terminal_context
-                    .get("job_run_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )
-            .await;
-            match result {
-                Ok(_) => Ok(()),
-                Err(error) if error == MEMORY_CLOUD_AGENT_DEFERRED => Ok(()),
-                Err(error) => Err(error),
-            }
-        }
-        "subject_memory_job" => {
-            let request = serde_json::from_value::<crate::models::RunSubjectMemoryJobRequest>(
-                terminal_context
-                    .get("request")
-                    .cloned()
-                    .ok_or_else(|| "subject memory terminal request is missing".to_string())?,
-            )
-            .map_err(|error| format!("decode subject memory resume request failed: {error}"))?;
-            let job_run_id = terminal_context
-                .get("job_run_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "subject memory terminal job_run_id is missing".to_string())?;
-            let from_scope_runner = terminal_context
-                .get("from_scope_runner")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let result = crate::services::subject_memory::resume_subject_memory_job(
-                &state.config,
-                &state.pool,
-                request,
-                from_scope_runner,
-                job_run_id,
-                terminal_context
-                    .get("scope_lock_owner")
-                    .and_then(Value::as_str),
-            )
-            .await;
-            match result {
-                Ok(_) => release_subject_scope_slot(state, &terminal_context).await,
-                Err(error) if error == MEMORY_CLOUD_AGENT_DEFERRED => Ok(()),
-                Err(error) => Err(error),
-            }
-        }
-        "rollup_job" => {
-            let job_run_id = terminal_context
-                .get("job_run_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "rollup terminal job_run_id is missing".to_string())?;
-            let policy =
-                crate::repositories::control_plane::get_effective_job_policy(&state.pool, "rollup")
-                    .await?;
-            let settings =
-                crate::services::control_plane::build_rollup_settings_from_policy(&policy);
-            let Some(mut prepared) = crate::services::summary::prepare_thread_rollup(
-                &state.pool,
-                tenant_id,
-                source_id,
-                thread_id,
-                &settings,
-            )
-            .await?
-            else {
-                return Ok(());
-            };
-            prepared.cloud_job_run_id = Some(job_run_id.to_string());
-            let result = crate::services::summary::run_prepared_thread_rollup(
-                &state.config,
-                &state.pool,
-                tenant_id,
-                source_id,
-                thread_id,
-                prepared,
-                &settings,
-                "queue",
-            )
-            .await;
-            match result {
-                Ok(_) => Ok(()),
-                Err(error) if error == MEMORY_CLOUD_AGENT_DEFERRED => Ok(()),
-                Err(error) => Err(error),
-            }
-        }
-        other => Err(format!(
-            "unsupported Memory Cloud Agent resume_kind: {other}"
-        )),
-    }
-}
-
-fn is_thread_summary_resume_kind(resume_kind: &str) -> bool {
-    matches!(
-        resume_kind,
-        "queue" | "summary_direct" | "scheduler" | "thread_direct"
-    )
-}
-
-async fn settle_summary_dispatch(
-    state: &Arc<AppState>,
-    tenant_id: &str,
-    source_id: &str,
-    thread_id: &str,
-) -> Result<(), String> {
-    if let Some(event) = crate::repositories::threads::get_summary_dispatch_state(
-        &state.pool,
-        tenant_id,
-        source_id,
-        thread_id,
-    )
-    .await?
-    {
-        crate::repositories::threads::mark_summary_dispatch_consumed(&state.pool, &event).await?;
-    }
-    Ok(())
-}
-
-async fn finalize_failed_domain_job(
-    state: &Arc<AppState>,
-    terminal_context: &Value,
-    error: String,
-) -> Result<(), String> {
-    let Some(job_run_id) = terminal_context.get("job_run_id").and_then(Value::as_str) else {
-        return Ok(());
+    use super::{
+        collect_matching_scope_fact_ids, is_thread_summary_resume_kind,
+        THREAD_SUMMARY_JOB_RESUME_KIND,
     };
-    crate::repositories::control_plane::finish_job_run(
-        &state.pool,
-        job_run_id,
-        crate::models::FinishEngineJobRunRequest {
-            status: "failed".to_string(),
-            input_count: 0,
-            output_count: 0,
-            processed_count: 0,
-            success_count: 0,
-            error_count: 1,
-            metadata: Some(json!({"cloud_agent_terminal_failure": true})),
-            error_message: Some(error),
-        },
-    )
-    .await
-    .map(|_| ())
-}
 
-async fn release_subject_scope_slot(
-    state: &Arc<AppState>,
-    terminal_context: &Value,
-) -> Result<(), String> {
-    let Some(lock_owner) = terminal_context
-        .get("scope_lock_owner")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(());
-    };
-    let request = terminal_context
-        .get("request")
-        .cloned()
-        .ok_or_else(|| "subject memory terminal request is missing".to_string())?;
-    let request = serde_json::from_value::<crate::models::RunSubjectMemoryJobRequest>(request)
-        .map_err(|error| format!("decode subject memory terminal request failed: {error}"))?;
-    let scope_key = terminal_context
-        .get("scope_key")
-        .and_then(Value::as_str)
-        .or(request.scope_key.as_deref())
-        .ok_or_else(|| "subject memory terminal scope_key is missing".to_string())?;
-    crate::repositories::subject_memory_scopes::release_subject_memory_scope_slot(
-        &state.pool,
-        request.tenant_id.as_str(),
-        request.source_id.as_str(),
-        scope_key,
-        lock_owner,
-    )
-    .await
+    #[test]
+    fn thread_summary_resume_route_is_not_a_scheduler_trigger() {
+        assert!(is_thread_summary_resume_kind(
+            THREAD_SUMMARY_JOB_RESUME_KIND
+        ));
+        assert!(!is_thread_summary_resume_kind("database_worker"));
+        assert!(!is_thread_summary_resume_kind("scheduler"));
+        assert!(!is_thread_summary_resume_kind("thread_direct"));
+    }
+
+    #[test]
+    fn supersession_candidates_are_restricted_to_the_output_scope() {
+        let input = json!({
+            "inputs": [{
+                "fact_id": "untrusted-recursive-id",
+                "structured_payload": {
+                    "schema_version": "memory_payload_v1",
+                    "scope": {
+                        "kind": "thread",
+                        "subject_id": "agent:test",
+                        "project_partition_key": "project:alpha"
+                    },
+                    "completed": [{"fact_id": "thread-fact"}],
+                    "decisions": [], "open_items": [], "blockers": [],
+                    "artifacts": [], "constraints": [],
+                    "stable_preferences": [], "uncertainties": []
+                }
+            }, {
+                "structured_payload": {
+                    "schema_version": "memory_payload_v1",
+                    "scope": {
+                        "kind": "project",
+                        "subject_id": "project:alpha",
+                        "project_partition_key": "project:alpha"
+                    },
+                    "completed": [],
+                    "decisions": [{"fact_id": "project-fact"}],
+                    "open_items": [], "blockers": [], "artifacts": [],
+                    "constraints": [], "stable_preferences": [], "uncertainties": []
+                }
+            }]
+        });
+        let mut candidates = Vec::new();
+
+        collect_matching_scope_fact_ids(
+            &input,
+            "project",
+            "project:alpha",
+            Some("project:alpha"),
+            &mut candidates,
+        );
+
+        assert_eq!(candidates, vec!["project-fact"]);
+    }
 }

@@ -18,6 +18,13 @@ mod tests {
     }
 
     #[test]
+    fn following_observed_links_does_not_require_an_extra_interaction_leaf() {
+        assert_eq!(browser_skill_for_tool("browser_click"), "browser-navigation");
+        assert_eq!(browser_skill_for_tool("browser_fill_form"), "browser-interaction");
+        assert_eq!(browser_skill_for_tool("browser_snapshot"), "browser-observation-verification");
+    }
+
+    #[test]
     fn every_tool_has_policy_metadata() {
         for tool in tool_catalog() {
             assert!(tool.pointer("/_meta/chatos~1requiredPermissions").is_some());
@@ -46,6 +53,44 @@ mod tests {
     }
 
     #[test]
+    fn package_manifest_declares_every_tool_permission_for_the_browser_component() {
+        let manifest: Value = serde_json::from_str(include_str!("../../../npm/chatos.plugin.json"))
+            .expect("browser package manifest");
+        let permissions = manifest["permissions"].as_array().unwrap();
+        for tool in tool_catalog() {
+            for permission in tool["_meta"]["chatos/requiredPermissions"].as_array().unwrap() {
+                assert!(permissions.iter().any(|declaration| {
+                    declaration["permission"] == *permission
+                        && declaration["components"].as_array().unwrap()
+                            .contains(&json!("browser-cdp-mcp"))
+                }), "{} requires undeclared permission {permission}", tool["name"]);
+            }
+        }
+        assert!(permissions.iter().any(|declaration| {
+            declaration["permission"] == "artifact.create" && declaration["required"] == true
+        }));
+    }
+
+    #[test]
+    fn artifact_producing_tools_require_host_artifact_registration_permission() {
+        let catalog = tool_catalog();
+        for name in ["browser_screenshot", "browser_downloads", "browser_har_stop"] {
+            let tool = catalog
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let permissions = tool
+                .pointer("/_meta/chatos~1requiredPermissions")
+                .and_then(Value::as_array)
+                .unwrap();
+            assert!(
+                permissions.contains(&json!("artifact.create")),
+                "{name} must require artifact.create before returning a managed artifact"
+            );
+        }
+    }
+
+    #[test]
     fn browser_session_id_is_not_exposed_in_tool_schemas() {
         for tool in tool_catalog() {
             assert!(
@@ -66,6 +111,33 @@ mod tests {
                 tool["name"]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn invalid_navigation_is_rejected_before_session_or_backend_work() {
+        let runtime = Arc::new(BrowserRuntime::new(vec![], std::env::temp_dir()));
+        for (arguments, expected) in [
+            (json!({}), "url must be a non-empty string"),
+            (json!({"url": 12}), "url must be a non-empty string"),
+            (json!({"url": ""}), "url must be a non-empty string"),
+            (json!({"url": "  "}), "url must be a non-empty string"),
+            (json!({"url": "https://example.test", "tab_id": false}), "tab_id must be a non-empty string"),
+            (json!({"url": "https://example.test", "timeout_ms": "100"}), "timeout_ms must be an integer"),
+            (json!({"url": "https://example.test", "timeout_ms": 0}), "timeout_ms must be an integer"),
+            (json!([]), "arguments must be a JSON object"),
+        ] {
+            for bound in [None, Some("bound-session".to_string())] {
+                let response = dispatch(runtime.clone(), Arc::new(Mutex::new(bound)), json!(1), "tools/call",
+                    json!({"name": "browser_navigate", "arguments": arguments})).await;
+                assert_eq!(response.pointer("/result/isError"), Some(&json!(true)));
+                let text = response.pointer("/result/content/0/text").and_then(Value::as_str).unwrap();
+                assert!(text.contains(expected), "{text}");
+                assert!(!text.contains("session not found"), "must not reach backend");
+            }
+        }
+        let response = dispatch(runtime, Arc::new(Mutex::new(None)), json!(1), "tools/call",
+            json!({"name": "browser_navigate", "arguments": {"url": "https://example.test"}})).await;
+        assert!(response.pointer("/result/content/0/text").and_then(Value::as_str).unwrap().contains("call browser_session_open first"));
     }
 
     #[tokio::test]
@@ -167,5 +239,57 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0]["producer_artifact_id"], "artifact_local");
         assert!(candidates[0].get("absolute_path").is_none());
+    }
+
+    #[test]
+    fn screenshot_response_keeps_artifact_registration_and_adds_model_image() {
+        let result = json!({
+            "artifact_id": "artifact_local",
+            "relative_path": "artifact_local-screenshot.png",
+            "display_name": "screenshot.png",
+            "media_type": "image/png",
+            "size_bytes": 8,
+            "sha256": "abc123"
+        });
+        let image = json!({
+            "type": "image",
+            "data": "iVBORw0KGgo=",
+            "mimeType": "image/png"
+        });
+
+        let response = tool_success_response(result, Some(image), MAX_TOOL_RESULT_CHARS);
+
+        assert_eq!(response["content"][1]["type"], "image");
+        assert_eq!(response["content"][1]["mimeType"], "image/png");
+        assert_eq!(response["content"][1]["data"], "iVBORw0KGgo=");
+        assert!(response["content"][1].get("image_url").is_none());
+        assert_eq!(
+            response["_meta"]["chatos/artifacts"][0]["producer_artifact_id"],
+            "artifact_local"
+        );
+        assert_eq!(response["structuredContent"]["display_name"], "screenshot.png");
+    }
+
+    #[test]
+    fn ordinary_artifact_response_does_not_add_model_image() {
+        let response = tool_success_response(
+            json!({
+                "artifact_id": "artifact_download",
+                "relative_path": "artifact_download-download.zip",
+                "display_name": "download.zip",
+                "media_type": "application/zip",
+                "size_bytes": 12,
+                "sha256": "def456"
+            }),
+            None,
+            MAX_TOOL_RESULT_CHARS,
+        );
+
+        assert_eq!(response["content"].as_array().unwrap().len(), 1);
+        assert_eq!(response["content"][0]["type"], "text");
+        assert_eq!(
+            response["_meta"]["chatos/artifacts"][0]["producer_artifact_id"],
+            "artifact_download"
+        );
     }
 }

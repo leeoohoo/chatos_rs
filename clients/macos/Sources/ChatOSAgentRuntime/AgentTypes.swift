@@ -28,6 +28,25 @@ public struct AgentMessageAttachment: Codable, Equatable, Sendable {
 }
 
 public struct AgentMessage: Codable, Equatable, Sendable {
+    /// Mirror Rust memory_response_output. Opaque native state and compacted
+    /// input are local to the task, never a second copy of the transcript.
+    public static func memoryResponseOutput(_ data: Data) throws -> Data {
+        guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw AgentRuntimeError.invalidResponse
+        }
+        let visible = items.compactMap { item -> [String: Any]? in
+            let kind = item["type"] as? String
+            if kind == "chatos_compacted_input" || (kind == "reasoning" && item["chatos_native"] != nil) {
+                return nil
+            }
+            var copy = item
+            copy.removeValue(forKey: "chatos_native")
+            copy.removeValue(forKey: "_meta")
+            return copy
+        }
+        return try JSONSerialization.data(withJSONObject: visible, options: [.sortedKeys])
+    }
+
     public enum Role: String, Codable, Sendable { case system, user, assistant, tool }
     public var role: Role
     public var content: String
@@ -84,7 +103,7 @@ public struct AgentUsage: Codable, Equatable, Sendable {
     }
 }
 
-public struct AgentToolDefinition: Sendable {
+public struct AgentToolDefinition: Codable, Equatable, Sendable {
     public enum Effect: String, Codable, Sendable { case readOnly, write, billable, terminal }
     public var name: String
     public var description: String
@@ -97,7 +116,7 @@ public struct AgentToolDefinition: Sendable {
     /// binding identity; they do not own Skill prose, paths, or activation policy.
     public var skillBindingID: String?
     /// Immutable Plugin-declared `_meta.chatos/skillGate` JSON. This metadata is retained for
-    /// local runtime enforcement and is never serialized into the model tool schema.
+    /// runtime enforcement and is never serialized into the model tool schema.
     public var pluginSkillGate: Data?
     public init(
         name: String,
@@ -118,10 +137,28 @@ public struct AgentToolDefinition: Sendable {
     }
 }
 
+/// Local runtime state carried beside tool results, never inside model-visible tool text.
+public struct AgentToolVisibility: Codable, Equatable, Sendable {
+    public var names: [String]
+    public var skillRef: String?
+    public var openedNames: [String]
+    public var hasSkillResources: Bool
+    public var requiredName: String?
+
+    public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
+        self.names = names
+        self.skillRef = skillRef
+        self.openedNames = openedNames
+        self.hasSkillResources = hasSkillResources
+    }
+}
+
 public struct AgentToolOutcome: Codable, Equatable, Sendable {
     public var content: String
     public var madeProgress: Bool
     public var isError: Bool
+    public var toolVisibility: AgentToolVisibility?
+    public var hasSkillResources: Bool?
     public init(_ content: String, madeProgress: Bool = true, isError: Bool = false) {
         self.content = content; self.madeProgress = madeProgress; self.isError = isError
     }
@@ -136,13 +173,11 @@ public struct AgentRunPolicy: Codable, Equatable, Sendable {
     public var runTimeoutSeconds = 7_200
     public var maximumRequestRetries = 2
     public var maximumNoProgressRounds = 8
-    public var context: AgentContextPolicy? = nil
     public init() {}
     public func validate() throws {
         guard (1...10_000).contains(maximumModelCalls), (5...1_800).contains(requestTimeoutSeconds),
               (10...86_400).contains(runTimeoutSeconds), (0...10).contains(maximumRequestRetries),
               (1...100).contains(maximumNoProgressRounds) else { throw AgentRuntimeError.invalidPolicy }
-        try (context ?? AgentContextPolicy()).validate()
     }
 }
 
@@ -206,10 +241,23 @@ public struct AgentSettingsStore: Sendable {
         return value
     }
     public func saveManaged(_ value: AgentRuntimePreferences) throws {
+        _ = try saveManagedIfChanged(value)
+    }
+    @discardableResult
+    public func saveManagedIfChanged(_ value: AgentRuntimePreferences) throws -> Bool {
         try value.validate()
         let defaults = suiteName.flatMap(UserDefaults.init(suiteName:)) ?? .standard
-        defaults.set(try JSONEncoder().encode(value), forKey: managedKey)
+        let existingValue = defaults.data(forKey: managedKey).flatMap {
+            try? JSONDecoder().decode(AgentRuntimePreferences.self, from: $0)
+        }
+        let managedValueChanged = existingValue != value
+        let hasLegacyValue = defaults.object(forKey: key) != nil
+        guard managedValueChanged || hasLegacyValue else { return false }
+        if managedValueChanged {
+            defaults.set(try JSONEncoder().encode(value), forKey: managedKey)
+        }
         defaults.removeObject(forKey: key)
+        return true
     }
     public func save(_ value: AgentRuntimePreferences) throws {
         try value.validate()
@@ -248,6 +296,9 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var scope: String
     public var messages: [AgentMessage]
     public var pendingCalls: [AgentToolCall] = []
+    public var toolVisibility: AgentToolVisibility?
+    public var pendingToolNames: [String]?
+    public var hasPagedToolResults: Bool?
     public var inFlightCallID: String?
     public var receipts: [String: AgentToolOutcome] = [:]
     public var callFingerprints: [String: String] = [:]
@@ -259,6 +310,12 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var result: String?
     public var completionResult: String?
     public var stopReason: String?
+    public var contextFailure: ContextFailure?
+    public var waitingForUser: Bool?
+
+    public enum ContextFailure: String, Codable, Sendable {
+        case transientConnection, transientCompose, requiredTool, other
+    }
     public var memory: AgentMemoryCheckpoint?
     public var usage: AgentUsage?
     public var instructionBundles: [AgentInstructionBundleCheckpoint]?
@@ -280,7 +337,7 @@ public struct AgentRunEvent: Codable, Identifiable, Equatable, Sendable {
 
 /// Transient transport progress. Only the fully validated message returned by `stream` may be
 /// written to a checkpoint or used to execute tools.
-public enum AgentModelStreamEvent: Equatable, Sendable {
+public enum AgentModelStreamEvent: Codable, Equatable, Sendable {
     /// Raw transport activity. Emitted for every received body chunk, including reasoning or
     /// provider-specific SSE events that do not map to a semantic delta.
     case activity(bytes: Int)
@@ -292,6 +349,10 @@ public enum AgentModelStreamEvent: Equatable, Sendable {
 
 public protocol AgentModelClient: Sendable {
     var usesServerSideCompaction: Bool { get }
+    var usesRuntimeCompaction: Bool { get }
+    var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { get }
+    var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { get }
+    func validateWorkerTransportAuthorization() async throws
     func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage
     func stream(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
                 onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void) async throws -> AgentMessage
@@ -299,6 +360,10 @@ public protocol AgentModelClient: Sendable {
 
 public extension AgentModelClient {
     var usesServerSideCompaction: Bool { false }
+    var usesRuntimeCompaction: Bool { false }
+    var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { nil }
+    var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { nil }
+    func validateWorkerTransportAuthorization() async throws {}
 
     func stream(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
                 onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void) async throws -> AgentMessage {
@@ -340,13 +405,13 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
         case .responsesStreamUnexpectedContentType:
             "模型端点没有返回 OpenAI Responses 规范的 SSE 数据流，本轮已停止。"
         case .responsesStreamMissingCompletion:
-            "OpenAI Responses 数据流在 response.completed 之前结束，本轮未执行任何工具。"
+            "OpenAI Responses 数据流在 response.completed 之前结束，该次模型响应中的工具调用未执行。"
         case .responsesIncomplete(let reason):
-            "OpenAI Responses 明确返回 response.incomplete（原因：\(reason)），本轮未执行任何工具。"
+            "OpenAI Responses 明确返回 response.incomplete（原因：\(reason)），该次模型响应中的工具调用未执行。"
         case .responsesFailed(let code):
-            "OpenAI Responses 明确返回 response.failed（代码：\(code)），本轮未执行任何工具。"
+            "OpenAI Responses 明确返回 response.failed（代码：\(code)），该次模型响应中的工具调用未执行。"
         case .responsesStreamError(let code):
-            "OpenAI Responses 数据流返回 error 事件（代码：\(code)），本轮未执行任何工具。"
+            "OpenAI Responses 数据流返回 error 事件（代码：\(code)），该次模型响应中的工具调用未执行。"
         case .invalidResponsesEnvelope:
             "模型返回的 OpenAI Responses 终态缺少必需字段，本轮已按协议错误停止。"
         case .invalidResponsesFunctionCall:
@@ -356,9 +421,21 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
         }
     }
     public static func isTransient(_ error: Error) -> Bool {
+        if let remote = error as? AgentRemoteCallbackError { return remote.transient }
         if case .timeout = error as? AgentRuntimeError { return true }
         if case .provider(let code) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
         if case .providerDetail(let code, _) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
+        if let error = error as? AgentRuntimeError {
+            switch error {
+            case .responsesFailed(let code), .responsesStreamError(let code):
+                return [
+                    "server_error", "internal_server_error", "engine_overloaded_error",
+                    "server_is_overloaded", "rate_limit_exceeded", "temporarily_unavailable",
+                ].contains(code.lowercased())
+            default:
+                break
+            }
+        }
         guard let error = error as? URLError else { return false }
         return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet].contains(error.code)
     }

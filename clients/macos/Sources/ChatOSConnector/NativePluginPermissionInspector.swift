@@ -1,7 +1,25 @@
 import ChatOSCore
+import ChatOSProcessRuntime
+import Darwin
+import Dispatch
 import Foundation
 
 enum NativePluginPermissionInspector {
+    private static let blockingWorkQueue = DispatchQueue(
+        label: "com.chatos.plugin-permission.blocking-work",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    static func diagnosticDirectory(record: NativeInstalledPluginRecord) -> URL {
+        let identity = NativePluginHash.sha256(Data(
+            "\(record.pluginID):\(record.releaseID):\(record.artifactSHA256)".utf8
+        ))
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("ChatOSPluginDiagnostics", isDirectory: true)
+            .appendingPathComponent(identity, isDirectory: true)
+    }
+
     static func permissions(
         record: NativeInstalledPluginRecord,
         manifest: NativePluginManifest
@@ -26,7 +44,12 @@ enum NativePluginPermissionInspector {
     ) async throws -> Bool {
         guard isSystemPermission(permissionID) else { return false }
         guard manifest.name == "open-computer-use" else { return false }
-        _ = try await runLauncher(record: record, command: "doctor", timeout: 35)
+        _ = try await runLauncher(
+            record: record,
+            manifest: manifest,
+            command: "doctor",
+            timeout: 35
+        )
         return true
     }
 
@@ -38,6 +61,7 @@ enum NativePluginPermissionInspector {
               launcherSupportsPermissionCheck(record: record),
               let data = try? await runLauncher(
                 record: record,
+                manifest: manifest,
                 command: "check-permissions",
                 timeout: 15
               ),
@@ -111,26 +135,53 @@ enum NativePluginPermissionInspector {
         )
     }
 
-    private static func runLauncher(
+    static func runLauncher(
         record: NativeInstalledPluginRecord,
+        manifest: NativePluginManifest,
         command: String,
         timeout: TimeInterval
     ) async throws -> Data {
-        let installationPath = record.installationPath
-        return try await Task.detached(priority: .userInitiated) {
-            try runLauncherBlocking(
-                installationPath: installationPath,
-                command: command,
-                timeout: timeout
-            )
-        }.value
+        let controller = NativePluginPermissionProcessController()
+        return try await withTaskCancellationHandler {
+            do {
+                let data: Data = try await withCheckedThrowingContinuation { continuation in
+                    blockingWorkQueue.async {
+                        do {
+                            try controller.throwIfCancelled()
+                            continuation.resume(returning: try runLauncherBlocking(
+                                record: record,
+                                manifest: manifest,
+                                command: command,
+                                timeout: timeout,
+                                controller: controller
+                            ))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                return data
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                throw error
+            }
+        } onCancel: {
+            controller.cancel()
+        }
     }
 
-    private static func runLauncherBlocking(
-        installationPath: String,
+    static func runLauncherBlocking(
+        record: NativeInstalledPluginRecord,
+        manifest: NativePluginManifest,
         command: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        diagnosticDirectory: URL? = nil,
+        spawnObserver: ((pid_t) -> Void)? = nil,
+        controller: NativePluginPermissionProcessController = .init()
     ) throws -> Data {
+        try controller.throwIfCancelled()
+        let installationPath = record.installationPath
         let launcher = URL(fileURLWithPath: installationPath, isDirectory: true)
             .appendingPathComponent("bin/open-computer-use")
         let values = try launcher.resourceValues(forKeys: [
@@ -141,38 +192,131 @@ enum NativePluginPermissionInspector {
               values.isExecutable == true else {
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测入口不可用")
         }
-        let process = Process()
-        process.executableURL = launcher
-        process.arguments = [command]
-        process.currentDirectoryURL = URL(fileURLWithPath: installationPath, isDirectory: true)
-        process.environment = NativePluginProcessEnvironment.make()
         let output = Pipe()
         let errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        try process.run()
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
+        let outputCapture = NativeBoundedProcessOutput(maximumBytes: 1_024 * 1_024)
+        let errorCapture = NativeBoundedProcessOutput(maximumBytes: 64 * 1_024)
+        NativeProcessPipeReader.install(
+            on: output.fileHandleForReading,
+            onData: outputCapture.append
+        )
+        NativeProcessPipeReader.install(
+            on: errors.fileHandleForReading,
+            onData: errorCapture.append
+        )
+        let nullInput = open("/dev/null", O_RDONLY)
+        guard nullInput >= 0 else {
+            throw NativeConnectorError.pluginInstallation("Plugin 权限检测无法打开标准输入")
         }
-        if process.isRunning {
-            process.terminate()
+        defer { close(nullInput) }
+        let diagnosticURL = diagnosticDirectory ?? Self.diagnosticDirectory(record: record)
+        try FileManager.default.createDirectory(at: diagnosticURL, withIntermediateDirectories: true)
+        let process = try NativePluginProcessLauncher.prepare(.init(
+            record: record,
+            executableURL: launcher,
+            arguments: [command],
+            environment: [
+                "CHATOS_PLUGIN_DATA_DIR": diagnosticURL.path,
+                // NativePluginProcessEnvironment deliberately ignores a bare TMPDIR override.
+                // Bind the diagnostics directory as the isolated cache root so standard
+                // temporary-directory APIs (including Node's os.tmpdir()) resolve to a path
+                // that is writable inside the Plugin sandbox.
+                "CHATOS_PLUGIN_CACHE_DIR": diagnosticURL.path,
+                "VISUAL_COMPUTER_USE_MANAGED_APP_ROOT": diagnosticURL
+                    .appendingPathComponent("managed-app", isDirectory: true).path,
+                "OPEN_COMPUTER_USE_MANAGED_APP_ROOT": diagnosticURL
+                    .appendingPathComponent("managed-app", isDirectory: true).path,
+            ],
+            installationURL: URL(fileURLWithPath: installationPath, isDirectory: true),
+            writableDirectories: [diagnosticURL],
+            executableDirectories: [diagnosticURL.appendingPathComponent(
+                "managed-app",
+                isDirectory: true
+            )],
+            workspaceRoot: nil,
+            permissionSnapshot: Set(manifest.permissions.map(\.permission)),
+            networkAccess: .disabled
+        ))
+        var processID: pid_t = 0
+        let spawnResult = withCStringArray(process.arguments) { argv in
+            withCStringArray(process.environment.map { "\($0.key)=\($0.value)" }) { envp in
+                chatos_spawn_process_group(
+                    process.executableURL.path,
+                    argv,
+                    envp,
+                    installationPath,
+                    nullInput,
+                    output.fileHandleForWriting.fileDescriptor,
+                    errors.fileHandleForWriting.fileDescriptor,
+                    &processID
+                )
+            }
+        }
+        output.fileHandleForWriting.closeFile()
+        errors.fileHandleForWriting.closeFile()
+        guard spawnResult == 0, processID > 0 else {
+            output.fileHandleForReading.readabilityHandler = nil
+            errors.fileHandleForReading.readabilityHandler = nil
+            throw NativeConnectorError.pluginInstallation(
+                "Plugin 权限检测启动失败：\(String(cString: strerror(spawnResult)))"
+            )
+        }
+        let registration = controller.register(processID)
+        defer { controller.clear(processID, registration: registration) }
+        spawnObserver?(processID)
+        let exitSignal = NativeProcessExitSignal.reap(processID: processID)
+        var exitCode = exitSignal.wait(timeout: timeout)
+        let timedOut = exitCode == nil
+        if timedOut {
+            _ = chatos_signal_process_group(processID, SIGTERM)
+            exitCode = exitSignal.wait(timeout: 0.75)
+            if exitCode == nil {
+                _ = chatos_signal_process_group(processID, SIGKILL)
+                exitCode = exitSignal.wait(timeout: 2)
+            }
+        }
+        // A diagnostic command must never leave background descendants behind.
+        // This is harmless when its process group no longer exists.
+        _ = chatos_signal_process_group(processID, SIGKILL)
+        guard let exitCode else {
+            output.fileHandleForReading.readabilityHandler = nil
+            errors.fileHandleForReading.readabilityHandler = nil
+            try? output.fileHandleForReading.close()
+            try? errors.fileHandleForReading.close()
+            throw NativeConnectorError.pluginInstallation("Plugin 权限检测进程无法终止")
+        }
+        output.fileHandleForReading.readabilityHandler = nil
+        errors.fileHandleForReading.readabilityHandler = nil
+        outputCapture.append(output.fileHandleForReading.readDataToEndOfFile())
+        errorCapture.append(errors.fileHandleForReading.readDataToEndOfFile())
+        let outputSnapshot = outputCapture.snapshot
+        let errorSnapshot = errorCapture.snapshot
+        if controller.isCancelled { throw CancellationError() }
+        if timedOut {
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测超时")
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        guard data.count <= 1_024 * 1_024 else {
+        guard !outputSnapshot.discarded else {
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测响应过大")
         }
-        guard process.terminationStatus == 0 else {
+        guard exitCode == 0 else {
             let detail = String(
-                decoding: errors.fileHandleForReading.readDataToEndOfFile(),
+                decoding: errorSnapshot.data,
                 as: UTF8.self
             ).trimmingCharacters(in: .whitespacesAndNewlines)
             throw NativeConnectorError.pluginInstallation(
-                detail.isEmpty ? "Plugin 权限检测失败" : detail
+                detail.isEmpty ? "Plugin 权限检测失败（退出码 \(exitCode)）" : detail
             )
         }
-        return data
+        return outputSnapshot.data
+    }
+
+    private static func withCStringArray<Result>(
+        _ values: [String],
+        _ body: ([UnsafeMutablePointer<CChar>?]) throws -> Result
+    ) rethrows -> Result {
+        let pointers = values.map { strdup($0) }
+        defer { pointers.forEach { free($0) } }
+        return try body(pointers + [nil])
     }
 
     private static func isSystemPermission(_ permissionID: String) -> Bool {
@@ -208,6 +352,10 @@ enum NativePluginPermissionInspector {
             ("写入项目文件", "在当前任务授权范围内修改项目文件。", nil)
         case "artifact.create":
             ("创建交付文件", "在 ChatOS 管理的产物目录中创建文件。", nil)
+        case "network.client":
+            ("访问网络", "允许插件主动连接外部网络服务。", nil)
+        case "system.developer-tools.read":
+            ("读取开发工具", "读取并调用 Xcode 或 Command Line Tools 中的开发工具。", nil)
         case "browser.managed.launch":
             ("启动托管浏览器", "启动由 ChatOS 隔离管理的浏览器会话。", nil)
         case "browser.page.read":

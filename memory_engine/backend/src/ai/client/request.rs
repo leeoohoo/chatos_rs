@@ -15,7 +15,7 @@ use super::super::parsing::{
     extract_responses_stream_text, extract_stream_error_message, trim_or_truncate_for_log,
 };
 use super::super::protocol::{build_responses_endpoint, build_responses_input};
-use super::AiClient;
+use super::{AiClient, GeneratedMemoryPayload};
 
 pub(super) async fn send_text_request(
     client: &AiClient,
@@ -24,7 +24,8 @@ pub(super) async fn send_text_request(
     user_prompt: &str,
     requested_max_tokens: Option<i64>,
     effective_temperature: f64,
-) -> Result<String, String> {
+    response_format: Option<&Value>,
+) -> Result<GeneratedMemoryPayload, String> {
     request_responses(
         client,
         api_key,
@@ -32,6 +33,7 @@ pub(super) async fn send_text_request(
         user_prompt,
         requested_max_tokens,
         effective_temperature,
+        response_format,
     )
     .await
 }
@@ -43,20 +45,98 @@ async fn request_responses(
     user_prompt: &str,
     requested_max_tokens: Option<i64>,
     effective_temperature: f64,
-) -> Result<String, String> {
+    response_format: Option<&Value>,
+) -> Result<GeneratedMemoryPayload, String> {
     let endpoint = build_responses_endpoint(client.base_url.as_str());
     let body = build_responses_body(
         client.model.as_str(),
         system_prompt,
         user_prompt,
-        requested_max_tokens,
+        Some(requested_max_tokens.unwrap_or(client.budget.output_reserve_tokens)),
         effective_temperature,
         false,
         true,
         false,
+        response_format,
     );
 
+    let input_tokens = estimate_request_input_tokens(&body)?;
+    if input_tokens > client.budget.input_limit()? {
+        return Err(format!("context_length_exceeded: complete Memory request requires {input_tokens} input tokens; model {} published capacity is {}", client.model, client.budget.input_limit()?));
+    }
+    if body["max_output_tokens"]
+        .as_i64()
+        .is_some_and(|output| output > client.budget.output_reserve_tokens)
+    {
+        return Err("requested output exceeds the model's frozen output reserve".into());
+    }
+    if chatos_service_runtime::model_transport::ModelTransport::preset(&client.budget.provider)
+        .is_some()
+    {
+        return send_direct(client, api_key, &body).await;
+    }
     send_stream_request(client, api_key, endpoint.as_str(), &body).await
+}
+
+// Memory already splits requests and validates the returned payload against
+// its own schema. Never run interactive history compaction for this workload.
+async fn send_direct(
+    client: &AiClient,
+    api_key: &str,
+    body: &Value,
+) -> Result<GeneratedMemoryPayload, String> {
+    use chatos_ai_runtime::{AiRequestHandler, AiRequestOptions};
+    let mut instructions = body["instructions"].as_str().unwrap_or("").to_owned();
+    let mut options = AiRequestOptions::default();
+    if let Some(format) = body.pointer("/text/format") {
+        if chatos_service_runtime::model_transport::ModelTransport::resolve(&client.budget.provider)
+            .memory_json_object()
+        {
+            options.json_object = true;
+            instructions.push_str("\nReturn a JSON object matching this schema:\n");
+            instructions.push_str(&format["schema"].to_string());
+        } else {
+            options.output_format = Some(
+                serde_json::from_value(format.clone())
+                    .map_err(|err| format!("invalid Memory JSON schema: {err}"))?,
+            );
+        }
+    }
+    let handler = AiRequestHandler::from_client(client.http.clone());
+    let response = time::timeout(
+        Duration::from_secs(client.timeout_secs),
+        handler.handle_request_with_options(
+            &client.base_url,
+            api_key,
+            body["input"].clone(),
+            client.model.clone(),
+            Some(instructions),
+            None,
+            body["temperature"].as_f64(),
+            body["max_output_tokens"].as_i64(),
+            Some(client.budget.provider.clone()),
+            None,
+            options,
+        ),
+    )
+    .await
+    .map_err(|_| format!("ai request timed out after {}s", client.timeout_secs))??;
+    if response.response_status.as_deref() != Some("completed")
+        || response.provider_error.is_some()
+        || response.tool_calls.is_some()
+    {
+        return Err(format!(
+            "Memory model failed to complete: {:?}",
+            response.finish_reason
+        ));
+    }
+    Ok(GeneratedMemoryPayload {
+        text: response.content,
+        usage: response
+            .usage
+            .as_ref()
+            .map(chatos_ai_runtime::extract_usage_snapshot),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -69,6 +149,7 @@ fn build_responses_body(
     no_system_messages: bool,
     input_as_list: bool,
     disable_thinking: bool,
+    response_format: Option<&Value>,
 ) -> Value {
     let wrapped_user_prompt = if no_system_messages && !system_prompt.trim().is_empty() {
         format!(
@@ -86,10 +167,6 @@ fn build_responses_body(
         "input": build_responses_input(wrapped_user_prompt.as_str(), input_as_list),
         "store": false,
         "prompt_cache_key": format!("memory-engine-summary:{model}"),
-        "context_management": [{
-            "type": "compaction",
-            "compact_threshold": 200_000,
-        }],
     });
     if let Some(requested_max_tokens) = requested_max_tokens {
         body["max_output_tokens"] = json!(requested_max_tokens);
@@ -100,7 +177,35 @@ fn build_responses_body(
     if disable_thinking {
         body["thinking"] = json!({ "type": "disabled" });
     }
+    if let Some(response_format) = response_format {
+        body["text"] = json!({"format": response_format});
+    }
     body
+}
+
+fn estimate_request_input_tokens(body: &Value) -> Result<i64, String> {
+    let encoded = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    Ok(crate::services::ai_pipeline::estimate_tokens_text(&encoded))
+}
+
+pub(super) fn payload_request_tokens(
+    client: &AiClient,
+    system: &str,
+    prompt: &str,
+    format: &Value,
+) -> Result<i64, String> {
+    let body = build_responses_body(
+        &client.model,
+        system,
+        prompt,
+        Some(client.budget.output_reserve_tokens),
+        client.temperature,
+        false,
+        true,
+        false,
+        Some(format),
+    );
+    estimate_request_input_tokens(&body)
 }
 
 async fn send_stream_request(
@@ -108,7 +213,7 @@ async fn send_stream_request(
     api_key: &str,
     endpoint: &str,
     body: &Value,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     let response = time::timeout(
         Duration::from_secs(client.timeout_secs),
         client
@@ -158,9 +263,12 @@ async fn send_stream_request(
 async fn read_streamed_text_response(
     client: &AiClient,
     response: Response,
-) -> Result<String, String> {
+) -> Result<GeneratedMemoryPayload, String> {
     let mut stream = response.bytes_stream();
-    let mut output = String::new();
+    let mut output = GeneratedMemoryPayload {
+        text: String::new(),
+        usage: None,
+    };
     let mut saw_stream_text = false;
     let mut buffer = Vec::new();
 
@@ -231,7 +339,7 @@ mod tests;
 
 fn process_sse_event(
     raw_event: &str,
-    output: &mut String,
+    output: &mut GeneratedMemoryPayload,
     saw_stream_text: &mut bool,
 ) -> Result<bool, String> {
     let mut payload_lines = Vec::new();
@@ -265,14 +373,26 @@ fn process_sse_event(
     let text = extract_responses_stream_text(&value, *saw_stream_text);
     if let Some(text) = text {
         *saw_stream_text = true;
-        output.push_str(text.as_str());
+        output.text.push_str(text.as_str());
+    }
+
+    if let Some(usage) = value.pointer("/response/usage") {
+        let usage = chatos_ai_runtime::extract_usage_snapshot(usage);
+        if usage.input_tokens >= 0
+            && usage.output_tokens >= 0
+            && (0..=usage.input_tokens).contains(&usage.cached_tokens)
+        {
+            output.usage = Some(usage);
+        }
     }
 
     Ok(is_terminal_stream_event(&value))
 }
 
-fn finalize_stream_output(output: String) -> Result<String, String> {
-    if output.trim().is_empty() {
+fn finalize_stream_output(
+    output: GeneratedMemoryPayload,
+) -> Result<GeneratedMemoryPayload, String> {
+    if output.text.trim().is_empty() {
         Err("ai empty content".to_string())
     } else {
         Ok(output)

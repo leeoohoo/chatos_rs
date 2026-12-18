@@ -3,13 +3,43 @@ import ChatOSConnector
 import ChatOSCore
 import Foundation
 
+struct AgentWorkspaceRefreshPlan: Equatable {
+    private(set) var reloadWorkspace = false
+    private(set) var reloadTriggerRuns = false
+    private(set) var updatedRunIDs: Set<UUID> = []
+
+    mutating func record(_ change: NativeAgentGroupChatChange) {
+        switch change.kind {
+        case .deliveryClaimed, .runUpdated:
+            if let runID = change.runID {
+                updatedRunIDs.insert(runID)
+            } else {
+                reloadTriggerRuns = true
+            }
+        case .roomUpdated:
+            reloadWorkspace = true
+            reloadTriggerRuns = true
+        }
+    }
+
+    mutating func take() -> Self {
+        let plan = self
+        self = .init()
+        return plan
+    }
+}
+
 @MainActor
 final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     struct TriggerRunPresentation: Identifiable {
-        var id: UUID { run.id }
-        let run: LocalAgentGroupChatRun
+        var id: UUID { summary.id }
+        let summary: LocalAgentRunHistorySummary
         let delivery: ProjectAgentDelivery?
         let room: ProjectAgentRoom?
+    }
+
+    struct TriggerRunDetails {
+        let run: LocalAgentGroupChatRun
         let triggerMessage: ProjectAgentMessage?
     }
 
@@ -17,14 +47,18 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     @Published private(set) var directConversations: [ProjectAgentRoom] = []
     @Published private(set) var agents: [LocalAgentProfile] = []
     @Published private(set) var availableModels: [LocalAgentBuilderModelOption] = []
+    @Published private(set) var modelCatalogStatus: AgentModelCatalogStatus = .notLoaded
     @Published private(set) var triggerRuns: [TriggerRunPresentation] = []
+    @Published private(set) var triggerRunDetailsByID: [UUID: TriggerRunDetails] = [:]
     @Published private(set) var selectedAgentID: String?
     @Published private(set) var isLoadingTriggerRuns = false
     @Published private(set) var runActionDeliveryIDs: Set<String> = []
+    @Published private(set) var deletingAgentIDs: Set<String> = []
     @Published var selectedRoomID: String?
     @Published private(set) var isLoading = false
     @Published private(set) var isCreating = false
     @Published private(set) var isSavingAgent = false
+    @Published private(set) var hasLoadedInitialSnapshot = false
     @Published var errorMessage: String?
 
     private let ownerUserID: String
@@ -33,28 +67,38 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     private let builderService: LocalAgentBuilderService
     private var openedStore: SQLiteAgentGroupChatStore?
     private var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
-    private var hasLoadedModels = false
+    private let loadModelResources: @Sendable () async throws -> LocalAgentBuilderResources
     private var changeObservationTask: Task<Void, Never>?
+    private var changeRefreshCoalescer: AgentChangeRefreshCoalescer?
+    private var pendingRefreshPlan = AgentWorkspaceRefreshPlan()
     private var triggerRunsReloadRequested = false
+    private var requestedTriggerRunDetailIDs: Set<UUID> = []
+    private var loadingTriggerRunDetailIDs: Set<UUID> = []
 
     init(
         ownerUserID: String,
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
-        builderService: LocalAgentBuilderService
+        builderService: LocalAgentBuilderService,
+        loadModelResources: (@Sendable () async throws -> LocalAgentBuilderResources)? = nil
     ) {
         self.ownerUserID = ownerUserID
         self.service = service
         self.scheduler = scheduler
         self.builderService = builderService
+        self.loadModelResources = loadModelResources ?? {
+            try await builderService.loadResources(ownerUserID: ownerUserID, refresh: true)
+        }
     }
 
     deinit {
         changeObservationTask?.cancel()
+        modelLoadTask?.cancel()
     }
 
     func activate() async {
         startChangeObservation()
+        guard !hasLoadedInitialSnapshot else { return }
         await load()
     }
 
@@ -62,8 +106,13 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         guard changeObservationTask == nil else { return }
         let service = service
         let ownerUserID = ownerUserID
+        let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
+            await self?.refreshPendingChanges()
+        }
+        changeRefreshCoalescer = refreshCoalescer
         changeObservationTask = Task { [weak self] in
             let changes = await service.changes(ownerUserID: ownerUserID)
+            defer { refreshCoalescer.cancel() }
             for await change in changes {
                 guard !Task.isCancelled else { break }
                 guard change.kind == .roomUpdated
@@ -71,15 +120,30 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                         || change.kind == .runUpdated else {
                     continue
                 }
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled else { break }
-                if change.kind == .runUpdated {
-                    await self?.loadTriggerRuns()
-                } else {
-                    await self?.load()
-                    await self?.loadTriggerRuns()
+                if change.kind != .roomUpdated,
+                   let changedAgentID = change.agentID,
+                   changedAgentID != self?.selectedAgentID {
+                    continue
                 }
+                self?.pendingRefreshPlan.record(change)
+                refreshCoalescer.signal()
             }
+        }
+    }
+
+    private func refreshPendingChanges() async {
+        guard !isLoading, !isLoadingTriggerRuns else {
+            changeRefreshCoalescer?.signal()
+            return
+        }
+        let plan = pendingRefreshPlan.take()
+        if plan.reloadWorkspace {
+            await load()
+        }
+        if plan.reloadTriggerRuns {
+            await loadTriggerRuns()
+        } else if !plan.updatedRunIDs.isEmpty {
+            await refreshTriggerRuns(plan.updatedRunIDs)
         }
     }
 
@@ -98,10 +162,13 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             self.rooms = rooms
             self.directConversations = directConversations
             self.agents = agents
+            hasLoadedInitialSnapshot = true
             if let selectedAgentID,
                !agents.contains(where: { $0.id == selectedAgentID }) {
                 self.selectedAgentID = nil
                 triggerRuns = []
+                triggerRunDetailsByID = [:]
+                requestedTriggerRunDetailIDs = []
             }
             if let selectedRoomID, rooms.contains(where: { $0.id == selectedRoomID }) {
                 self.selectedRoomID = selectedRoomID
@@ -117,41 +184,46 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     }
 
     func prepareAgentEditor() async -> Bool {
-        if hasLoadedModels {
-            if availableModels.isEmpty {
-                errorMessage = LocalAgentBuilderError.noAvailableModel.localizedDescription
-                return false
-            }
-            return true
-        }
+        await refreshModelCatalog(reportErrors: true)
+    }
 
+    func loadModelCatalogIfNeeded() async {
+        guard modelCatalogStatus == .notLoaded else { return }
+        _ = await refreshModelCatalog(reportErrors: false)
+    }
+
+    func refreshModelCatalog(reportErrors: Bool) async -> Bool {
         let task: Task<LocalAgentBuilderResources, Error>
         if let modelLoadTask {
             task = modelLoadTask
         } else {
-            let builderService = builderService
-            let ownerUserID = ownerUserID
+            let loadModelResources = loadModelResources
             let created = Task {
-                try await builderService.loadResources(ownerUserID: ownerUserID)
+                try await loadModelResources()
             }
             modelLoadTask = created
             task = created
+            // Revalidating one editor must not erase every card's confirmed model status.
+            if modelCatalogStatus != .ready { modelCatalogStatus = .loading }
         }
         defer {
             modelLoadTask = nil
         }
         do {
             let resources = try await task.value
-            availableModels = resources.models
-            hasLoadedModels = true
+            if availableModels != resources.models { availableModels = resources.models }
+            if modelCatalogStatus != .ready { modelCatalogStatus = .ready }
             guard !availableModels.isEmpty else {
-                errorMessage = LocalAgentBuilderError.noAvailableModel.localizedDescription
+                if reportErrors {
+                    errorMessage = LocalAgentBuilderError.noAvailableModel.localizedDescription
+                }
                 return false
             }
-            errorMessage = nil
+            if reportErrors, errorMessage != nil { errorMessage = nil }
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            if modelCatalogStatus != .failed { modelCatalogStatus = .failed }
+            if reportErrors { errorMessage = error.localizedDescription }
             return false
         }
     }
@@ -170,12 +242,15 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         heartbeatEnabled: Bool,
         heartbeatIntervalSeconds: Int,
         heartbeatPrompt: String
-    ) async -> Bool {
-        guard !isSavingAgent else { return false }
+    ) async -> LocalAgentProfile? {
+        guard !isSavingAgent else { return nil }
+        isSavingAgent = true
+        defer { isSavingAgent = false }
+        guard await refreshModelCatalog(reportErrors: true) else { return nil }
         let modelConfigID = modelConfigID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let selectedModel = availableModels.first(where: { $0.id == modelConfigID }) else {
             errorMessage = LocalAgentBuilderError.modelUnavailable.localizedDescription
-            return false
+            return nil
         }
         let normalizedThinkingLevel = LocalAgentThinkingLevelCatalog.normalized(
             thinkingLevel,
@@ -184,7 +259,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         if let thinkingLevel = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines),
            !thinkingLevel.isEmpty, normalizedThinkingLevel == nil {
             errorMessage = AgentGroupChatError.invalidField("thinkingLevel").localizedDescription
-            return false
+            return nil
         }
         let permissions = LocalAgentPermission.normalized(
             preserving: existing?.draft.defaultSkillIDs ?? [],
@@ -199,31 +274,37 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             modelConfigID: modelConfigID,
             thinkingLevel: normalizedThinkingLevel,
             professionKey: professionKey,
-            defaultPluginIDs: [],
+            defaultPluginIDs: existing?.draft.defaultPluginIDs ?? [],
             defaultSkillIDs: permissions,
             heartbeatEnabled: heartbeatEnabled,
             heartbeatIntervalSeconds: heartbeatIntervalSeconds,
             heartbeatPrompt: heartbeatPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        isSavingAgent = true
-        defer { isSavingAgent = false }
         do {
             let store = try await resolveStore()
+            let profile: LocalAgentProfile
             if let existing {
-                _ = try await store.updateAgentProfile(
+                profile = try await store.updateAgentProfile(
                     ownerUserID: ownerUserID,
                     agentID: existing.id,
                     draft: draft
                 )
             } else {
-                _ = try await store.createAgent(ownerUserID: ownerUserID, draft: draft)
+                profile = try await store.createAgent(ownerUserID: ownerUserID, draft: draft)
             }
             await load()
+            if let room = directConversations.first(where: {
+                $0.conversationKind == .humanAgentDirect && $0.defaultAgentID == profile.id
+            }) {
+                await service.publishChange(.init(
+                    ownerUserID: ownerUserID, roomID: room.id, agentID: profile.id, kind: .roomUpdated
+                ))
+            }
             NotificationCenter.default.post(name: .agentHeartbeatConfigurationDidChange, object: nil)
-            return true
+            return profile
         } catch {
             errorMessage = error.localizedDescription
-            return false
+            return nil
         }
     }
 
@@ -246,7 +327,34 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         }
     }
 
+    func deleteAgent(_ agent: LocalAgentProfile) async {
+        guard deletingAgentIDs.insert(agent.id).inserted else { return }
+        defer { deletingAgentIDs.remove(agent.id) }
+        do {
+            let store = try await resolveStore()
+            _ = try await store.archiveAgent(
+                ownerUserID: ownerUserID,
+                agentID: agent.id,
+                nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            )
+            await load()
+            errorMessage = nil
+            NotificationCenter.default.post(
+                name: .agentHeartbeatConfigurationDidChange,
+                object: nil
+            )
+            NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func selectAgent(_ agentID: String) async {
+        if selectedAgentID != agentID {
+            triggerRunDetailsByID = [:]
+            requestedTriggerRunDetailIDs = []
+            triggerRuns = []
+        }
         selectedAgentID = agentID
         await loadTriggerRuns()
     }
@@ -264,36 +372,125 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             guard let selectedAgentID else { return }
             do {
                 let store = try await resolveStore()
-                let runs = try await store.listAgentRuns(
+                let summaries = try await store.listAgentRunHistorySummaries(
                     ownerUserID: ownerUserID,
                     agentID: selectedAgentID,
                     limit: 100
                 )
                 let deliveriesByID = try await store.deliveries(
                     ownerUserID: ownerUserID,
-                    deliveryIDs: runs.map(\.context.deliveryID)
-                )
-                let messagesByID = try await store.messages(
-                    ownerUserID: ownerUserID,
-                    messageIDs: runs.map(\.context.triggerMessageID)
+                    deliveryIDs: summaries.map(\.deliveryID)
                 )
                 let roomsByID = Dictionary(uniqueKeysWithValues:
                     (rooms + directConversations).map { ($0.id, $0) }
                 )
-                let presentations = runs.map { run in
+                let presentations = summaries.map { summary in
                     TriggerRunPresentation(
-                        run: run,
-                        delivery: deliveriesByID[run.context.deliveryID],
-                        room: roomsByID[run.context.roomID],
-                        triggerMessage: messagesByID[run.context.triggerMessageID]
+                        summary: summary,
+                        delivery: deliveriesByID[summary.deliveryID],
+                        room: roomsByID[summary.roomID]
                     )
                 }
                 guard self.selectedAgentID == selectedAgentID else { continue }
                 triggerRuns = presentations
+                let summariesByID = Dictionary(uniqueKeysWithValues: summaries.map { ($0.id, $0) })
+                triggerRunDetailsByID = triggerRunDetailsByID.filter { runID, details in
+                    summariesByID[runID]?.updatedAtUnixMs == details.run.updatedAtUnixMs
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
         } while triggerRunsReloadRequested
+    }
+
+    private func refreshTriggerRuns(_ runIDs: Set<UUID>) async {
+        guard let selectedAgentID else { return }
+        do {
+            let store = try await resolveStore()
+            let roomsByID = Dictionary(uniqueKeysWithValues:
+                (rooms + directConversations).map { ($0.id, $0) }
+            )
+            for runID in runIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+                guard self.selectedAgentID == selectedAgentID,
+                      let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                      run.context.agentID == selectedAgentID,
+                      let delivery = try await store.delivery(
+                          ownerUserID: ownerUserID,
+                          deliveryID: run.context.deliveryID
+                      ) else { continue }
+                let summary = LocalAgentRunHistorySummary(
+                    run: run,
+                    triggerKind: delivery.triggerKind
+                )
+                let presentation = TriggerRunPresentation(
+                    summary: summary,
+                    delivery: delivery,
+                    room: roomsByID[summary.roomID]
+                )
+                if let index = triggerRuns.firstIndex(where: { $0.id == runID }) {
+                    triggerRuns[index] = presentation
+                } else {
+                    triggerRuns.append(presentation)
+                }
+                if triggerRunDetailsByID[runID]?.run.updatedAtUnixMs
+                    != summary.updatedAtUnixMs {
+                    triggerRunDetailsByID.removeValue(forKey: runID)
+                }
+            }
+            triggerRuns.sort {
+                if $0.summary.updatedAtUnixMs != $1.summary.updatedAtUnixMs {
+                    return $0.summary.updatedAtUnixMs > $1.summary.updatedAtUnixMs
+                }
+                return $0.id.uuidString > $1.id.uuidString
+            }
+            if triggerRuns.count > 100 {
+                let removedIDs = Set(triggerRuns.dropFirst(100).map(\.id))
+                triggerRuns.removeSubrange(100...)
+                for runID in removedIDs {
+                    triggerRunDetailsByID.removeValue(forKey: runID)
+                    requestedTriggerRunDetailIDs.remove(runID)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadTriggerRunDetails(_ runID: UUID) async {
+        requestedTriggerRunDetailIDs.insert(runID)
+        guard triggerRunDetailsByID[runID] == nil,
+              let summary = triggerRuns.first(where: { $0.id == runID })?.summary,
+              selectedAgentID == summary.agentID else { return }
+        guard loadingTriggerRunDetailIDs.insert(runID).inserted else { return }
+        defer { loadingTriggerRunDetailIDs.remove(runID) }
+        do {
+            let store = try await resolveStore()
+            guard let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                  run.context.agentID == summary.agentID,
+                  run.context.roomID == summary.roomID,
+                  let current = triggerRuns.first(where: { $0.id == runID })?.summary,
+                  current.updatedAtUnixMs == run.updatedAtUnixMs,
+                  requestedTriggerRunDetailIDs.contains(runID),
+                  selectedAgentID == summary.agentID else { return }
+            let message = try await store.messages(
+                ownerUserID: ownerUserID,
+                messageIDs: [summary.triggerMessageID]
+            )[summary.triggerMessageID]
+            guard requestedTriggerRunDetailIDs.contains(runID),
+                  selectedAgentID == summary.agentID else { return }
+            triggerRunDetailsByID[runID] = TriggerRunDetails(
+                run: run,
+                triggerMessage: message
+            )
+        } catch {
+            guard selectedAgentID == summary.agentID else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func releaseTriggerRunDetails(_ runID: UUID) {
+        requestedTriggerRunDetailIDs.remove(runID)
+        triggerRunDetailsByID.removeValue(forKey: runID)
     }
 
     func resumeRun(deliveryID: String, projectID: String) async {
@@ -308,7 +505,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             )
             await loadTriggerRuns()
             if result.outcome != .completed {
-                errorMessage = result.detail ?? "本地 Agent Run 尚未完成。"
+                errorMessage = result.detail ?? "Agent Run 尚未完成。"
             }
         } catch {
             await loadTriggerRuns()
@@ -369,6 +566,29 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             rooms = try await store.listRooms(ownerUserID: ownerUserID)
             selectedRoomID = room.id
             errorMessage = nil
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteRoom(_ room: ProjectAgentRoom) async -> Bool {
+        do {
+            let store = try await resolveStore()
+            _ = try await store.archiveRoom(
+                ownerUserID: ownerUserID,
+                roomID: room.id,
+                nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            )
+            rooms = try await store.listRooms(ownerUserID: ownerUserID)
+            if selectedRoomID == room.id { selectedRoomID = nil }
+            errorMessage = nil
+            await service.publishChange(.init(
+                ownerUserID: ownerUserID,
+                roomID: room.id,
+                kind: .roomUpdated
+            ))
             return true
         } catch {
             errorMessage = error.localizedDescription

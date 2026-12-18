@@ -15,14 +15,21 @@ use crate::auth::{hash_password, normalize_display_name, normalize_username};
 use crate::config::AppConfig;
 use crate::models::{
     AgentAccountListItem, AgentAccountRecord, HarnessProvisioningRecord, InviteCodePublicRecord,
-    InviteCodeRecord, LocalConnectorAuthTicketRecord, RegistrationEmailCodeRecord,
-    UserOptionRecord, UserRecord, UserSummaryPageResponse, UserSummaryRecord,
-    USER_ROLE_SUPER_ADMIN,
+    InviteCodeRecord, LocalConnectorAuthTicketRecord, UserRecord, UserSummaryPageResponse,
+    UserSummaryRecord, USER_ROLE_SUPER_ADMIN,
 };
 use chatos_service_runtime::is_production_environment;
 
 mod model_configs;
+mod registration_email_codes;
+mod user_queries;
 pub(crate) mod wechat_auth;
+
+pub use registration_email_codes::{
+    RegistrationEmailCodeReservation, RegistrationEmailCodeReservationError,
+    RegistrationTransactionError,
+};
+use user_queries::escape_like_pattern;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
 
@@ -85,6 +92,7 @@ impl AppStore {
             username: username.clone(),
             display_name: normalize_display_name(Some(config.display_name), &username),
             password_hash: hash_password(config.password)?,
+            credential_version: 0,
             role: USER_ROLE_SUPER_ADMIN.to_string(),
             enabled: true,
             created_at: now.clone(),
@@ -113,74 +121,63 @@ impl AppStore {
         .await
     }
 
-    pub async fn list_users_summary(&self) -> Result<Vec<UserSummaryRecord>, String> {
-        let users = fetch_all(
-            sqlx::query_scalar(
-                "SELECT data FROM users ORDER BY updated_at DESC, created_at DESC, id",
-            ),
-            &self.pool,
-        )
-        .await?;
-        self.user_summaries_from_records(users).await
-    }
-
-    pub async fn list_user_options(
-        &self,
-        user_ids: Option<&[String]>,
-    ) -> Result<Vec<UserOptionRecord>, String> {
-        if user_ids.is_some_and(|ids| ids.is_empty()) {
-            return Ok(Vec::new());
-        }
-        let users: Vec<UserRecord> = match user_ids {
-            Some(ids) => {
-                fetch_all(
-                    sqlx::query_scalar(
-                        "SELECT data FROM users WHERE id = ANY($1) ORDER BY username, id",
-                    )
-                    .bind(ids),
-                    &self.pool,
-                )
-                .await?
-            }
-            None => {
-                fetch_all(
-                    sqlx::query_scalar("SELECT data FROM users ORDER BY username, id"),
-                    &self.pool,
-                )
-                .await?
-            }
-        };
-        Ok(users
-            .into_iter()
-            .map(|user| UserOptionRecord {
-                id: user.id,
-                username: user.username,
-                display_name: user.display_name,
-            })
-            .collect())
-    }
-
     pub async fn list_users_summary_page(
         &self,
+        search: Option<&str>,
         limit: i64,
         offset: u64,
     ) -> Result<UserSummaryPageResponse, String> {
-        let (users, total) = tokio::try_join!(
-            fetch_all(
-                sqlx::query_scalar(
-                    "SELECT data FROM users ORDER BY updated_at DESC, created_at DESC, id LIMIT $1 OFFSET $2",
-                )
-                .bind(limit.max(1))
-                .bind(i64::try_from(offset).unwrap_or(i64::MAX)),
-                &self.pool,
-            ),
-            async {
-                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
-                    .fetch_one(&self.pool)
-                    .await
-                    .map_err(db_error)
+        let offset =
+            i64::try_from(offset).map_err(|_| "user page offset is too large".to_string())?;
+        let search_pattern = search.map(|value| format!("{}%", escape_like_pattern(value)));
+        let (users, total) = match search_pattern.as_deref() {
+            Some(pattern) => {
+                tokio::try_join!(
+                    fetch_all(
+                        sqlx::query_scalar(
+                            r#"SELECT data FROM users
+                               WHERE lower(username) LIKE lower($1) ESCAPE '\'
+                                  OR lower(display_name) LIKE lower($1) ESCAPE '\'
+                               ORDER BY updated_at DESC, created_at DESC, id
+                               LIMIT $2 OFFSET $3"#,
+                        )
+                        .bind(pattern)
+                        .bind(limit)
+                        .bind(offset),
+                        &self.pool,
+                    ),
+                    async {
+                        sqlx::query_scalar::<_, i64>(
+                            r#"SELECT count(*) FROM users
+                               WHERE lower(username) LIKE lower($1) ESCAPE '\'
+                                  OR lower(display_name) LIKE lower($1) ESCAPE '\'"#,
+                        )
+                        .bind(pattern)
+                        .fetch_one(&self.pool)
+                        .await
+                        .map_err(db_error)
+                    },
+                )?
             }
-        )?;
+            None => {
+                tokio::try_join!(
+                    fetch_all(
+                        sqlx::query_scalar(
+                            "SELECT data FROM users ORDER BY updated_at DESC, created_at DESC, id LIMIT $1 OFFSET $2",
+                        )
+                        .bind(limit)
+                        .bind(offset),
+                        &self.pool,
+                    ),
+                    async {
+                        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
+                            .fetch_one(&self.pool)
+                            .await
+                            .map_err(db_error)
+                    },
+                )?
+            }
+        };
         Ok(UserSummaryPageResponse {
             items: self.user_summaries_from_records(users).await?,
             total: u64::try_from(total).map_err(|err| err.to_string())?,
@@ -279,13 +276,14 @@ impl AppStore {
     pub async fn insert_user_record(&self, user: &UserRecord) -> Result<(), String> {
         sqlx::query(
             r#"INSERT INTO users
-            (id, username, display_name, password_hash, role, enabled, created_at, updated_at, last_login_at, data)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#,
+            (id, username, display_name, password_hash, credential_version, role, enabled, created_at, updated_at, last_login_at, data)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"#,
         )
         .bind(&user.id)
         .bind(&user.username)
         .bind(&user.display_name)
         .bind(&user.password_hash)
+        .bind(user.credential_version)
         .bind(&user.role)
         .bind(user.enabled)
         .bind(timestamp(&user.created_at)?)
@@ -300,13 +298,15 @@ impl AppStore {
 
     pub async fn update_user_record(&self, user: &UserRecord) -> Result<(), String> {
         sqlx::query(
-            r#"UPDATE users SET username=$2, display_name=$3, password_hash=$4, role=$5,
-            enabled=$6, updated_at=$7, last_login_at=$8, data=$9 WHERE id=$1"#,
+            r#"UPDATE users SET username=$2, display_name=$3, password_hash=$4,
+            credential_version=$5, role=$6, enabled=$7, updated_at=$8, last_login_at=$9,
+            data=$10 WHERE id=$1"#,
         )
         .bind(&user.id)
         .bind(&user.username)
         .bind(&user.display_name)
         .bind(&user.password_hash)
+        .bind(user.credential_version)
         .bind(&user.role)
         .bind(user.enabled)
         .bind(timestamp(&user.updated_at)?)
@@ -316,6 +316,37 @@ impl AppStore {
         .await
         .map(|_| ())
         .map_err(db_error)
+    }
+
+    pub async fn update_user_credentials_and_revoke_sessions(
+        &self,
+        user: &UserRecord,
+    ) -> Result<(), String> {
+        let mut transaction = self.pool.begin().await.map_err(db_error)?;
+        sqlx::query(
+            r#"UPDATE users SET password_hash=$2,credential_version=$3,updated_at=$4,data=$5
+            WHERE id=$1"#,
+        )
+        .bind(&user.id)
+        .bind(&user.password_hash)
+        .bind(user.credential_version)
+        .bind(timestamp(&user.updated_at)?)
+        .bind(json(user)?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(db_error)?;
+        sqlx::query(
+            r#"UPDATE client_sessions SET revoked_at=$2,updated_at=$2,
+            data=data || jsonb_build_object('revoked_at',$3::text,'revoked_by','credential_change','updated_at',$3::text)
+            WHERE user_id=$1 AND revoked_at IS NULL"#,
+        )
+        .bind(&user.id)
+        .bind(timestamp(&user.updated_at)?)
+        .bind(&user.updated_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(db_error)?;
+        transaction.commit().await.map_err(db_error)
     }
 
     pub async fn touch_user_last_login(&self, id: &str) -> Result<(), String> {
@@ -372,7 +403,7 @@ impl AppStore {
             .map(|agent| agent.owner_user_id.clone())
             .collect::<Vec<_>>();
         let owners = self
-            .list_user_options(Some(&owner_ids))
+            .resolve_user_options(&owner_ids)
             .await?
             .into_iter()
             .map(|owner| (owner.id.clone(), owner))
@@ -454,14 +485,6 @@ impl AppStore {
         .map_err(db_error)
     }
 
-    pub async fn touch_agent_last_login(&self, id: &str) -> Result<(), String> {
-        let now = now_rfc3339();
-        sqlx::query(r#"UPDATE agent_accounts SET last_login_at=$2,updated_at=$2,
-            data=jsonb_set(jsonb_set(data,'{last_login_at}',to_jsonb($3::text)),'{updated_at}',to_jsonb($3::text)) WHERE id=$1"#)
-            .bind(id).bind(timestamp(&now)?).bind(&now).execute(&self.pool).await
-            .map(|_| ()).map_err(db_error)
-    }
-
     pub async fn revoke_token(
         &self,
         jti: &str,
@@ -494,21 +517,6 @@ impl AppStore {
             .map_err(db_error)
     }
 
-    pub async fn username_exists_elsewhere(
-        &self,
-        username: &str,
-        current_user_id: Option<&str>,
-    ) -> Result<bool, String> {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 AND ($2::text IS NULL OR id<>$2))",
-        )
-        .bind(username)
-        .bind(current_user_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db_error)
-    }
-
     pub async fn find_harness_provisioning_by_user_id(
         &self,
         user_id: &str,
@@ -530,36 +538,6 @@ impl AppStore {
             .bind(&record.user_id).bind(&record.status).bind(timestamp(&record.updated_at)?).bind(json(record)?)
             .execute(&self.pool).await.map_err(db_error)?;
         Ok(record.clone())
-    }
-
-    pub async fn find_registration_email_code(
-        &self,
-        email: &str,
-    ) -> Result<Option<RegistrationEmailCodeRecord>, String> {
-        fetch_optional(
-            sqlx::query_scalar("SELECT data FROM registration_email_codes WHERE email=$1")
-                .bind(email),
-            &self.pool,
-        )
-        .await
-    }
-
-    pub async fn save_registration_email_code(
-        &self,
-        record: &RegistrationEmailCodeRecord,
-    ) -> Result<(), String> {
-        sqlx::query(r#"INSERT INTO registration_email_codes (email,expires_at,consumed_at,updated_at,data)
-            VALUES ($1,$2,$3,$4,$5) ON CONFLICT (email) DO UPDATE SET expires_at=EXCLUDED.expires_at,
-            consumed_at=EXCLUDED.consumed_at,updated_at=EXCLUDED.updated_at,data=EXCLUDED.data"#)
-            .bind(&record.email).bind(record.expires_at_unix).bind(optional_timestamp(record.consumed_at.as_deref())?)
-            .bind(timestamp(&record.updated_at)?).bind(json(record)?).execute(&self.pool).await.map(|_| ()).map_err(db_error)
-    }
-
-    pub async fn mark_registration_email_code_consumed(&self, email: &str) -> Result<(), String> {
-        let now = now_rfc3339();
-        sqlx::query(r#"UPDATE registration_email_codes SET consumed_at=$2,updated_at=$2,
-            data=jsonb_set(jsonb_set(data,'{consumed_at}',to_jsonb($3::text)),'{updated_at}',to_jsonb($3::text)) WHERE email=$1"#)
-            .bind(email).bind(timestamp(&now)?).bind(&now).execute(&self.pool).await.map(|_| ()).map_err(db_error)
     }
 
     pub async fn insert_local_connector_auth_ticket(
@@ -647,20 +625,6 @@ impl AppStore {
         .await
         .map(|_| ())
         .map_err(db_error)
-    }
-
-    pub async fn consume_invite_code(
-        &self,
-        id: &str,
-        now_unix: i64,
-        now: &str,
-    ) -> Result<bool, String> {
-        sqlx::query(r#"UPDATE invite_codes SET used_count=used_count+1,updated_at=$3,
-            data=jsonb_set(jsonb_set(jsonb_set(data,'{used_count}',to_jsonb(used_count+1)),
-            '{last_used_at}',to_jsonb($4::text)),'{updated_at}',to_jsonb($4::text))
-            WHERE id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>$2) AND used_count<max_uses"#)
-            .bind(id).bind(now_unix).bind(timestamp(now)?).bind(now).execute(&self.pool).await
-            .map(|result| result.rows_affected()==1).map_err(db_error)
     }
 }
 

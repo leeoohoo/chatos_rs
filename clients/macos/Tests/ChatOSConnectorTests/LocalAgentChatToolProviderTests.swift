@@ -1,22 +1,47 @@
 import ChatOSAgentRuntime
-import ChatOSConnector
+@testable import ChatOSConnector
 import ChatOSCore
 import Foundation
 import XCTest
 
+struct StaticAgentToolProvider: AgentToolProvider, Sendable {
+    let toolDefinitions: [AgentToolDefinition]
+
+    func definitions() async throws -> [AgentToolDefinition] { toolDefinitions }
+
+    func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        .failure("Static test provider does not execute \(call.name)")
+    }
+}
+
 final class LocalAgentChatToolProviderTests: XCTestCase {
-    private func databaseURL() -> URL {
+    func testAttachmentTextSliceDoesNotRequireMaterializingAllCharacters() {
+        let text = String(repeating: "🙂", count: 50_000)
+
+        let slice = LocalAgentChatToolProvider.attachmentTextSlice(
+            text,
+            offset: 49_990,
+            limit: 5
+        )
+
+        XCTAssertEqual(slice.content, String(repeating: "🙂", count: 5))
+        XCTAssertEqual(slice.offset, 49_990)
+        XCTAssertEqual(slice.nextOffset, 49_995)
+        XCTAssertTrue(slice.hasMore)
+    }
+
+    func databaseURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("local-chat-tools-\(UUID().uuidString)")
             .appendingPathComponent("chat.db")
     }
 
-    private func toolArguments(_ value: [String: Any]) throws -> String {
+    func toolArguments(_ value: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
         return try XCTUnwrap(String(data: data, encoding: .utf8))
     }
 
-    private func activateProductSkill(
+    func activateProductSkill(
         _ skillName: String,
         on provider: LocalAgentChatToolProvider
     ) async throws {
@@ -34,183 +59,10 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
     func testAllChatToolsHaveCentralSkillCoverage() {
         let report = LocalAgentChatToolProvider.skillCoverageReport()
 
-        XCTAssertEqual(report.totalTools, 43)
-        XCTAssertEqual(report.coveredTools, 43)
+        XCTAssertEqual(report.totalTools, 36)
+        XCTAssertEqual(report.coveredTools, 36)
         XCTAssertTrue(report.isComplete)
         XCTAssertTrue(report.issues.isEmpty)
-    }
-
-    func testBoundProgressiveSkillsRequireActivationAndRejectIdentitySwitching() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let agent = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "后端工程师",
-                rolePrompt: "实现服务。",
-                modelConfigID: "model",
-                professionKey: "backend_engineer"
-            )
-        )
-        let room = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "progressive-skill-project",
-            draft: .init(name: "Skill 测试团队")
-        )
-        _ = try await store.addMember(
-            ownerUserID: "alice",
-            roomID: room.id,
-            agentID: agent.id,
-            draft: .init(role: "后端工程师")
-        )
-        let posted = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: room.id,
-            draft: .init(
-                senderKind: .human,
-                senderID: "alice",
-                content: "请设计接口",
-                mentionedAgentIDs: [agent.id]
-            ),
-            limits: .init()
-        ).message
-        let claimedDelivery = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: posted.createdAtUnixMs + 1
-        )
-        let delivery = try XCTUnwrap(claimedDelivery)
-        let profession = try XCTUnwrap(
-            LocalAgentSkillCatalog.profession(key: "backend_engineer")
-        )
-        let project = try XCTUnwrap(
-            LocalAgentSkillCatalog.projectType(key: "backend_service")
-        )
-        let snapshot = LocalAgentProgressiveSkillCatalog.boundSnapshot(
-            profession: profession,
-            projectType: project,
-            language: .simplifiedChinese
-        )
-        let productSkillSession = ProductToolSkillSession()
-        try await productSkillSession.register(
-            providerID: ProductToolProviderID.localProjectTeam,
-            skillBindingID: ProductToolSkillBindingID.projectTeamProposal
-        )
-        let provider = try await LocalAgentRelayMCPServer(service: service).connect(
-            context: try .init(
-                ownerUserID: "alice",
-                projectID: room.projectID,
-                roomID: room.id,
-                agentID: agent.id,
-                deliveryID: delivery.id,
-                triggerMessageID: delivery.messageID,
-                rootMessageID: delivery.rootMessageID,
-                runID: "progressive-skill-run",
-                hopCount: 0
-            ),
-            progressiveSkillSnapshot: snapshot,
-            productSkillSession: productSkillSession
-        )
-        let definitions = Set(try await provider.definitions().map(\.name))
-        XCTAssertTrue(definitions.contains("agent_skill_activate"))
-        XCTAssertTrue(definitions.contains("agent_skill_list_resources"))
-        XCTAssertTrue(definitions.contains("agent_skill_read_resource"))
-        let gatedTodoList = try await provider.execute(.init(
-            id: "todo-list-before-product-skill",
-            name: LocalAgentChatToolProvider.todoListToolName,
-            arguments: "{}"
-        ))
-        XCTAssertTrue(gatedTodoList.isError)
-        XCTAssertTrue(gatedTodoList.content.contains(
-            "product-skill:chatos-todo-planning"
-        ))
-        try await activateProductSkill("chatos-todo-planning", on: provider)
-        let activatedTodoList = try await provider.execute(.init(
-            id: "todo-list-after-product-skill",
-            name: LocalAgentChatToolProvider.todoListToolName,
-            arguments: "{}"
-        ))
-        XCTAssertFalse(activatedTodoList.isError)
-        let liveDefinitions = try await provider.definitions()
-        let coverage = ToolSkillCoverageCatalog.product.audit(liveDefinitions.map {
-            .init(
-                providerID: $0.providerID,
-                toolName: $0.name,
-                skillBindingID: $0.skillBindingID
-            )
-        })
-        XCTAssertTrue(coverage.isComplete)
-        XCTAssertEqual(coverage.coveredTools, liveDefinitions.count)
-
-        let professionRef = snapshot.skills[0].skillRef
-        do {
-            _ = try await provider.execute(.init(
-                id: "list-before-activate",
-                name: "agent_skill_list_resources",
-                arguments: try toolArguments(["skill_ref": professionRef])
-            ))
-            XCTFail("Resources must require activation")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.contains("skill_ref_not_activated"))
-        }
-
-        let activation = try await provider.execute(.init(
-            id: "activate",
-            name: "agent_skill_activate",
-            arguments: try toolArguments(["skill_ref": professionRef])
-        ))
-        XCTAssertTrue(activation.content.contains("工具与插件"))
-        XCTAssertTrue(activation.content.contains("references/workflow.md"))
-
-        let page = try await provider.execute(.init(
-            id: "read-page",
-            name: "agent_skill_read_resource",
-            arguments: try toolArguments([
-                "skill_ref": professionRef,
-                "relative_path": "references/workflow.md",
-                "max_chars": 100,
-            ])
-        ))
-        XCTAssertTrue(page.content.contains(#""truncated":true"#))
-        XCTAssertTrue(page.content.contains(#""next_offset":100"#))
-
-        let unbound = LocalAgentProgressiveSkillCatalog.boundProfessionSkill(
-            try XCTUnwrap(LocalAgentSkillCatalog.profession(key: "security_engineer")),
-            language: .simplifiedChinese
-        )
-        do {
-            _ = try await provider.execute(.init(
-                id: "identity-switch",
-                name: "agent_skill_activate",
-                arguments: try toolArguments(["skill_ref": unbound.skillRef])
-            ))
-            XCTFail("An unbound profession must not be activatable")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.contains("skill_ref"))
-        }
-
-        let productRef = "product-skill:chatos-project-team-setup"
-        let productActivation = try await provider.execute(.init(
-            id: "activate-product-skill",
-            name: "agent_skill_activate",
-            arguments: try toolArguments(["skill_ref": productRef])
-        ))
-        XCTAssertTrue(productActivation.content.contains("team_propose_import_directory"))
-        XCTAssertTrue(productActivation.content.contains("references/modes-and-failures.md"))
-
-        let productPage = try await provider.execute(.init(
-            id: "read-product-skill-page",
-            name: "agent_skill_read_resource",
-            arguments: try toolArguments([
-                "skill_ref": productRef,
-                "relative_path": "references/modes-and-failures.md",
-                "max_chars": 100,
-            ])
-        ))
-        XCTAssertTrue(productPage.content.contains(#""truncated":true"#))
-        XCTAssertTrue(productPage.content.contains("Project team setup modes"))
     }
 
     func testProviderReadsScopedContextAndCompletesDeliveryBySendingMessage() async throws {
@@ -296,20 +148,18 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         XCTAssertEqual(
             Set(definitions.map(\.name)),
             [
-                "agent_skill_activate", "agent_skill_list_resources",
-                "agent_skill_read_resource",
-                "relay_bootstrap", "agent_workspace_snapshot", "chat_get_trigger",
-                "chat_list_members", "chat_read_unread",
-                "chat_read_messages", "chat_read_attachment", "chat_document_create",
-                "chat_mark_read", "agent_propose_member",
+                "agent_skill_activate", "agent_skill_read_resource",
+                "agent_workspace_snapshot", "chat_read_attachment", "chat_document_create",
+                "agent_propose_member",
                 "agent_propose_existing_member", "agent_propose_member_removal",
-                "chat_direct_open", "chat_direct_send", "chat_team_send", "chat_send_message",
-                "chat_read_all_unread", "chat_inbox_send",
+                "agent_delete",
+                "chat_send_message", "chat_read_all_unread",
                 "todo_list", "todo_execution_options", "todo_add", "todo_update",
                 "todo_reorder", "todo_read_progress", "todo_dependency_options",
                 "todo_schedule_state", "todo_start_next", "agent_cycle_complete",
                 "team_asset_list", "team_asset_get", "team_asset_create",
                 "team_asset_update", "team_asset_archive",
+                "team_asset_review_list", "team_asset_review_resolve",
                 "project_dashboard_get", "project_dashboard_update",
             ]
         )
@@ -321,17 +171,16 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             ($0.name, $0.description)
         })
         XCTAssertTrue(descriptions[LocalAgentChatToolProvider.workspaceSnapshotToolName]?.contains(
-            "非团队成员走 chat_direct_open → chat_direct_send"
+            "agent_ref 直接传给 chat_send_message"
         ) == true)
-        XCTAssertTrue(descriptions[LocalAgentChatToolProvider.openDirectToolName]?.contains(
-            "非项目经理不属于目标团队"
+        XCTAssertTrue(descriptions[LocalAgentChatToolProvider.sendMessageToolName]?.contains(
+            "均不提供 conversation_ref"
         ) == true)
-        XCTAssertTrue(descriptions[LocalAgentChatToolProvider.sendDirectToolName]?.contains(
-            "不得声称 Todo 已创建"
-        ) == true)
-        XCTAssertTrue(descriptions[LocalAgentChatToolProvider.inboxSendToolName]?.contains(
-            "Human-Agent 私聊"
-        ) == true)
+        for removedToolName in [
+            "chat_inbox_send", "chat_team_send", "chat_direct_open", "chat_direct_send",
+        ] {
+            XCTAssertNil(descriptions[removedToolName])
+        }
         for toolName in [
             "requirement_survey_create",
             "requirement_survey_list",
@@ -346,12 +195,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         XCTAssertTrue(descriptions[
             LocalAgentChatToolProvider.teamAssetUpdateToolName
         ]?.contains("不能用于空目录首次创建") == true)
-        for toolName in [
-            LocalAgentChatToolProvider.inboxSendToolName,
-            LocalAgentChatToolProvider.sendDirectToolName,
-            LocalAgentChatToolProvider.sendTeamToolName,
-            LocalAgentChatToolProvider.sendMessageToolName,
-        ] {
+        for toolName in [LocalAgentChatToolProvider.sendMessageToolName] {
             let definition = try XCTUnwrap(definitions.first(where: { $0.name == toolName }))
             let schema = try XCTUnwrap(
                 JSONSerialization.jsonObject(with: definition.schema) as? [String: Any]
@@ -414,12 +258,6 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             arguments: "{}"
         ))
         XCTAssertTrue(createdSurvey.isError)
-        let projectSurveys = try await store.listRequirementSurveys(
-            ownerUserID: "alice",
-            projectID: room.projectID,
-            status: .pending
-        )
-        XCTAssertEqual(projectSurveys.count, 0)
         let createdAsset = try await provider.execute(.init(
             id: "create-empty-directory-asset",
             name: LocalAgentChatToolProvider.teamAssetCreateToolName,
@@ -427,7 +265,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
                 "team_ref": teamReference,
                 "category": "overview",
                 "title": "项目概览",
-                "markdown": "# 项目概览\n\n来自已核验事实。",
+                "markdown": "# 项目概览\n\n来自已核验事实。\n",
             ])
         ))
         XCTAssertFalse(createdAsset.isError)
@@ -437,6 +275,10 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         )
         let assetReference = try XCTUnwrap(createdAssetJSON["asset_ref"] as? String)
         XCTAssertEqual(createdAssetJSON["revision"] as? Int, 1)
+        XCTAssertEqual(
+            createdAssetJSON["markdown"] as? String,
+            "# 项目概览\n\n来自已核验事实。\n"
+        )
 
         let updatedAsset = try await provider.execute(.init(
             id: "update-existing-asset",
@@ -445,7 +287,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
                 "asset_ref": assetReference,
                 "category": "overview",
                 "title": "项目概览",
-                "markdown": "# 项目概览\n\n已合并当前进度。",
+                "markdown": "# 项目概览\n\n已合并当前进度。\n",
             ])
         ))
         XCTAssertFalse(updatedAsset.isError)
@@ -453,7 +295,10 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             JSONSerialization.jsonObject(with: Data(updatedAsset.content.utf8)) as? [String: Any]
         )
         XCTAssertEqual(updatedAssetJSON["revision"] as? Int, 2)
-        XCTAssertEqual(updatedAssetJSON["markdown"] as? String, "# 项目概览\n\n已合并当前进度。")
+        XCTAssertEqual(
+            updatedAssetJSON["markdown"] as? String,
+            "# 项目概览\n\n已合并当前进度。\n"
+        )
 
         let updatedDashboard = try await provider.execute(.init(
             id: "create-project-dashboard",
@@ -501,33 +346,13 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         ))
         XCTAssertTrue(staleDashboardUpdate.isError)
         XCTAssertTrue(staleDashboardUpdate.content.contains("dashboard_revision_changed"))
-        let thirdReference = try XCTUnwrap(
+        var thirdReference = try XCTUnwrap(
             workspaceAgents.first(where: {
                 ($0["is_current_agent"] as? Bool) == false
                     && (($0["teams"] as? [String])?.isEmpty == true)
             })?["agent_ref"]
                 as? String
         )
-        let roomChanges = await service.changes(ownerUserID: "alice")
-        var roomChangeIterator = roomChanges.makeAsyncIterator()
-        let openedDirect = try await provider.execute(.init(
-            id: "call-open-direct",
-            name: LocalAgentChatToolProvider.openDirectToolName,
-            arguments: try toolArguments(["target_agent_ref": thirdReference])
-        ))
-        XCTAssertTrue(openedDirect.content.contains("conversation_ref"))
-        XCTAssertFalse(openedDirect.content.contains(third.id))
-        let openedDirectJSON = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(openedDirect.content.utf8)) as? [String: Any]
-        )
-        let directConversationReference = try XCTUnwrap(
-            openedDirectJSON["conversation_ref"] as? String
-        )
-        let observedDirectRoomChange = await roomChangeIterator.next()
-        let directRoomChange = try XCTUnwrap(observedDirectRoomChange)
-        XCTAssertEqual(directRoomChange.kind.rawValue, "room_updated")
-        XCTAssertEqual(directRoomChange.agentID, first.id)
-        XCTAssertNotEqual(directRoomChange.roomID, room.id)
         let trigger = try await provider.execute(
             .init(id: "call-trigger", name: "chat_get_trigger", arguments: "{}")
         )
@@ -582,16 +407,72 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             )
         )
         XCTAssertTrue(proposed.content.contains("测试 Agent"))
-        XCTAssertTrue(proposed.content.contains(#""status":"pending""#))
-        let pendingProposals = try await store.listAgentProposals(
+        XCTAssertTrue(proposed.content.contains(#""status":"approved""#))
+        let approvedProposals = try await store.listAgentProposals(
+            ownerUserID: "alice",
+            roomID: room.id,
+            status: .approved
+        )
+        XCTAssertEqual(approvedProposals.count, 1)
+        XCTAssertEqual(approvedProposals.first?.proposerAgentID, first.id)
+        XCTAssertEqual(approvedProposals.first?.draft.modelConfigID, first.draft.modelConfigID)
+        XCTAssertEqual(approvedProposals.first?.draft.thinkingLevel, "medium")
+        let createdAgentID = try XCTUnwrap(approvedProposals.first?.createdAgentID)
+        let membersAfterCreation = try await store.listMembers(
+            ownerUserID: "alice",
+            roomID: room.id
+        )
+        XCTAssertTrue(membersAfterCreation.contains {
+            $0.agentID == createdAgentID && $0.status == .active
+        })
+        let pendingCreationProposals = try await store.listAgentProposals(
             ownerUserID: "alice",
             roomID: room.id,
             status: .pending
         )
-        XCTAssertEqual(pendingProposals.count, 1)
-        XCTAssertEqual(pendingProposals.first?.proposerAgentID, first.id)
-        XCTAssertEqual(pendingProposals.first?.draft.modelConfigID, first.draft.modelConfigID)
-        XCTAssertEqual(pendingProposals.first?.draft.thinkingLevel, "medium")
+        XCTAssertTrue(pendingCreationProposals.isEmpty)
+        let refreshedWorkspace = try await provider.execute(.init(
+            id: "workspace-after-agent-creation",
+            name: LocalAgentChatToolProvider.workspaceSnapshotToolName,
+            arguments: "{}"
+        ))
+        let refreshedWorkspaceJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(refreshedWorkspace.content.utf8))
+                as? [String: Any]
+        )
+        let refreshedAgents = try XCTUnwrap(
+            refreshedWorkspaceJSON["agents"] as? [[String: Any]]
+        )
+        let createdAgentReference = try XCTUnwrap(
+            refreshedAgents.first(where: { $0["name"] as? String == "测试 Agent" })?["agent_ref"]
+                as? String
+        )
+        thirdReference = try XCTUnwrap(
+            refreshedAgents.first(where: { $0["name"] as? String == third.draft.name })?["agent_ref"]
+                as? String
+        )
+        let removalOutcome = try await provider.execute(.init(
+            id: "remove-created-agent-from-team",
+            name: LocalAgentChatToolProvider.proposeMemberRemovalToolName,
+            arguments: try toolArguments([
+                "target_agent_ref": createdAgentReference,
+                "reason": "测试职责已经结束",
+                "handoff_plan": "没有未完成工作",
+            ])
+        ))
+        XCTAssertFalse(removalOutcome.isError, removalOutcome.content)
+        XCTAssertTrue(removalOutcome.content.contains(#""status":"approved""#))
+        let membersAfterRemoval = try await store.listMembers(
+            ownerUserID: "alice",
+            roomID: room.id
+        )
+        XCTAssertFalse(membersAfterRemoval.contains { $0.agentID == createdAgentID })
+        let pendingRemovalProposals = try await store.listAgentRemovalProposals(
+            ownerUserID: "alice",
+            roomID: room.id,
+            status: .pending
+        )
+        XCTAssertTrue(pendingRemovalProposals.isEmpty)
         let membershipArguments = try toolArguments([
             "team_ref": teamReference,
             "target_agent_ref": thirdReference,
@@ -603,17 +484,30 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             name: LocalAgentChatToolProvider.proposeExistingMemberToolName,
             arguments: membershipArguments
         ))
-        XCTAssertTrue(membershipOutcome.content.contains(#""status":"pending""#))
+        XCTAssertTrue(membershipOutcome.content.contains(#""status":"approved""#))
         XCTAssertFalse(membershipOutcome.content.contains(room.id))
         XCTAssertFalse(membershipOutcome.content.contains(third.id))
         let membershipProposals = try await store.listMembershipProposals(
             ownerUserID: "alice",
             sourceRoomID: room.id,
-            status: .pending
+            status: .approved
         )
         XCTAssertEqual(membershipProposals.count, 1)
         XCTAssertEqual(membershipProposals.first?.draft.targetTeamRoomID, room.id)
         XCTAssertEqual(membershipProposals.first?.draft.targetAgentID, third.id)
+        let membersAfterInvitation = try await store.listMembers(
+            ownerUserID: "alice",
+            roomID: room.id
+        )
+        XCTAssertTrue(membersAfterInvitation.contains {
+            $0.agentID == third.id && $0.status == .active
+        })
+        let pendingMembershipProposals = try await store.listMembershipProposals(
+            ownerUserID: "alice",
+            sourceRoomID: room.id,
+            status: .pending
+        )
+        XCTAssertTrue(pendingMembershipProposals.isEmpty)
         let proposalDefinitions = try await provider.definitions()
         let proposalDefinition = try XCTUnwrap(proposalDefinitions.first(where: {
             $0.name == LocalAgentChatToolProvider.proposeMemberToolName
@@ -718,7 +612,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
 
         let reusedDocument = try await provider.execute(.init(
             id: "call-reuse-document",
-            name: LocalAgentChatToolProvider.sendTeamToolName,
+            name: LocalAgentChatToolProvider.sendMessageToolName,
             arguments: try toolArguments([
                 "team_ref": teamReference,
                 "content": "尝试重复使用附件。",
@@ -730,7 +624,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
 
         let tooLong = try await provider.execute(.init(
             id: "call-too-long",
-            name: LocalAgentChatToolProvider.sendTeamToolName,
+            name: LocalAgentChatToolProvider.sendMessageToolName,
             arguments: try toolArguments([
                 "team_ref": teamReference,
                 "content": String(repeating: "长", count: 2_001),
@@ -749,26 +643,6 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         XCTAssertEqual(next?.triggerKind, .agentMention)
         XCTAssertEqual(next?.rootMessageID, incoming.message.rootMessageID)
 
-        _ = try await provider.execute(.init(
-            id: "schedule-state",
-            name: LocalAgentChatToolProvider.todoScheduleStateToolName,
-            arguments: "{}"
-        ))
-        _ = try await provider.execute(.init(
-            id: "complete-cycle",
-            name: LocalAgentChatToolProvider.completeManagerCycleToolName,
-            arguments: "{}"
-        ))
-        let completed = try await store.delivery(ownerUserID: "alice", deliveryID: claimed.id)
-        XCTAssertEqual(completed?.status, .completed)
-        do {
-            _ = try await provider.execute(
-                .init(id: "call-send-again", name: "chat_send_message", arguments: sendArguments)
-            )
-            XCTFail("Completed delivery accepted a second response")
-        } catch {
-            XCTAssertEqual(error as? AgentGroupChatError, .conflict)
-        }
         let transcript = try await store.listMessages(
             ownerUserID: "alice",
             roomID: room.id,
@@ -796,7 +670,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         let teamDocumentName = try XCTUnwrap(teamDocumentJSON["name"] as? String)
         let teamAnnouncement = try await provider.execute(.init(
             id: "call-team-send",
-            name: LocalAgentChatToolProvider.sendTeamToolName,
+            name: LocalAgentChatToolProvider.sendMessageToolName,
             arguments: try toolArguments([
                 "team_ref": teamReference,
                 "content": "@客户端 请在项目群同步实现计划",
@@ -805,10 +679,6 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             ])
         ))
         XCTAssertTrue(teamAnnouncement.content.contains(#""spawned_delivery_count":1"#))
-        let teamRoomChangeValue = await roomChangeIterator.next()
-        let teamRoomChange = try XCTUnwrap(teamRoomChangeValue)
-        XCTAssertEqual(teamRoomChange.kind.rawValue, "room_updated")
-        XCTAssertEqual(teamRoomChange.roomID, room.id)
         let teamMessages = try await store.pageRecentMessages(
             ownerUserID: "alice",
             roomID: room.id,
@@ -837,1163 +707,58 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
         let directDocumentName = try XCTUnwrap(directDocumentJSON["name"] as? String)
         let directSend = try await provider.execute(.init(
             id: "call-direct-send",
-            name: LocalAgentChatToolProvider.sendDirectToolName,
+            name: LocalAgentChatToolProvider.sendMessageToolName,
             arguments: try toolArguments([
-                "conversation_ref": directConversationReference,
+                "target_agent_ref": thirdReference,
                 "content": "请查看私聊附件。",
                 "document_refs": [directDocumentReference],
             ])
         ))
         XCTAssertFalse(directSend.isError)
+        let roomsAfterDirectSend = try await store.listDirectConversations(
+            ownerUserID: "alice",
+            includeArchived: false
+        )
+        let directRoom = try XCTUnwrap(roomsAfterDirectSend.first(where: {
+            $0.conversationKind == .agentAgentDirect
+        }))
         let directMessages = try await store.pageRecentMessages(
             ownerUserID: "alice",
-            roomID: directRoomChange.roomID,
+            roomID: directRoom.id,
             beforeMessageID: nil,
             limit: 20
         ).messages
         XCTAssertEqual(directMessages.last?.content, "请查看私聊附件。")
         XCTAssertEqual(directMessages.last?.attachmentItems.map(\.name), [directDocumentName])
-    }
 
-    func testHeartbeatCanCompleteQuietlyWithoutWritingTranscriptMessage() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let agent = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "巡检员",
-                rolePrompt: "检查进展。",
-                modelConfigID: "model",
-                heartbeatEnabled: true,
-                heartbeatIntervalSeconds: 60
-            )
-        )
-        let room = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "heartbeat-project",
-            draft: .init(name: "巡检群")
-        )
-        _ = try await store.addMember(
-            ownerUserID: "alice",
-            roomID: room.id,
-            agentID: agent.id,
-            draft: .init(role: "巡检员")
-        )
-        let dueAt = try XCTUnwrap(agent.nextHeartbeatAtUnixMs)
-        let queued = try await store.enqueueDueAgentHeartbeats(
-            ownerUserID: "alice",
-            nowUnixMs: dueAt
-        )
-        let pending = try XCTUnwrap(queued.first)
-        let claimedValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: dueAt + 1
-        )
-        let claimed = try XCTUnwrap(claimedValue)
-        let loadedHeartbeatRoom = try await store.room(
-            ownerUserID: "alice",
-            roomID: claimed.roomID
-        )
-        let heartbeatRoom = try XCTUnwrap(loadedHeartbeatRoom)
-        let context = try LocalAgentChatRunContext(
-            ownerUserID: "alice",
-            projectID: heartbeatRoom.projectID,
-            roomID: heartbeatRoom.id,
-            agentID: agent.id,
-            deliveryID: claimed.id,
-            triggerMessageID: claimed.messageID,
-            rootMessageID: claimed.rootMessageID,
-            runID: "heartbeat-run",
-            hopCount: 0
-        )
-        let provider = try await LocalAgentRelayMCPServer(
-            service: service,
-            now: { dueAt + 2 }
-        ).connect(context: context)
-
-        let definitions = try await provider.definitions()
-        XCTAssertTrue(definitions.contains {
-            $0.name == LocalAgentChatToolProvider.completeHeartbeatToolName
-        })
-        _ = try await provider.execute(
-            .init(
-                id: "quiet-complete",
-                name: LocalAgentChatToolProvider.completeHeartbeatToolName,
-                arguments: "{}"
-            )
-        )
-        let completed = try await store.delivery(ownerUserID: "alice", deliveryID: pending.id)
-        XCTAssertEqual(completed?.status, .completed)
-        XCTAssertNil(completed?.responseMessageID)
-        let transcript = try await store.listMessages(
-            ownerUserID: "alice",
-            roomID: heartbeatRoom.id,
-            limit: 20
-        )
-        XCTAssertTrue(transcript.isEmpty)
-    }
-
-    func testGlobalUnreadMarksReadAndOnlyActionableMessagesBecomeTodos() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let agent = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "项目经理",
-                rolePrompt: "管理任务。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
-            )
-        )
-        let first = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "one",
-            draft: .init(name: "项目一")
-        )
-        let second = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "two",
-            draft: .init(name: "项目二")
-        )
-        for room in [first, second] {
-            _ = try await store.addMember(
-                ownerUserID: "alice",
-                roomID: room.id,
-                agentID: agent.id,
-                draft: .init(role: "成员")
-            )
-            _ = try await store.setProjectManager(
-                ownerUserID: "alice",
-                roomID: room.id,
-                agentID: agent.id
-            )
-        }
-        let informational = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: first.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "今天放假通知"),
-            limits: .init()
-        )
-        let actionable = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: second.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "请修复登录错误"),
-            limits: .init()
-        )
-        let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
-        let anchor = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: direct.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "检查收件箱"),
-            limits: .init()
-        )
-        let claimedValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: anchor.message.createdAtUnixMs + 1
-        )
-        let claimed = try XCTUnwrap(claimedValue)
-        let relayMCP = LocalAgentRelayMCPServer(
-            service: service,
-            now: { anchor.message.createdAtUnixMs + 2 }
-        )
-        let context = try LocalAgentChatRunContext(
-            ownerUserID: "alice",
-            projectID: direct.projectID,
-            roomID: direct.id,
-            agentID: agent.id,
-            deliveryID: claimed.id,
-            triggerMessageID: claimed.messageID,
-            rootMessageID: claimed.rootMessageID,
-            runID: "inbox-run",
-            hopCount: 0
-        )
-        let pluginOptions: [LocalAgentTodoPluginOption] = [
-            .init(
-                pluginID: "internal-plugin-secret",
-                displayName: "本地测试插件",
-                description: "只暴露安全目录信息"
-            ),
-        ]
-        let provider = try await relayMCP.connect(
-            context: context,
-            todoPluginOptions: pluginOptions
-        )
-        try await activateProductSkill("chatos-todo-planning", on: provider)
-
-        let inbox = try await provider.execute(.init(
-            id: "read-all",
-            name: LocalAgentChatToolProvider.readAllUnreadToolName,
-            arguments: try toolArguments(["limit": 20])
-        ))
-        XCTAssertTrue(inbox.content.contains("今天放假通知"))
-        XCTAssertTrue(inbox.content.contains("请修复登录错误"))
-        XCTAssertTrue(inbox.content.contains(#""marked_read":true"#))
-        XCTAssertFalse(inbox.content.contains(first.id))
-        XCTAssertFalse(inbox.content.contains(second.id))
-        XCTAssertFalse(inbox.content.contains(informational.message.id))
-        XCTAssertFalse(inbox.content.contains(actionable.message.id))
-        let firstUnread = try await store.listUnreadMessages(
-            ownerUserID: "alice", roomID: first.id, agentID: agent.id, limit: 20
-        )
-        let secondUnread = try await store.listUnreadMessages(
-            ownerUserID: "alice", roomID: second.id, agentID: agent.id, limit: 20
-        )
-        XCTAssertTrue(firstUnread.messages.isEmpty)
-        XCTAssertTrue(secondUnread.messages.isEmpty)
-
-        let json = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(inbox.content.utf8)) as? [String: Any]
-        )
-        let conversations = try XCTUnwrap(json["conversations"] as? [[String: Any]])
-        let actionableConversation = try XCTUnwrap(conversations.first(where: { conversation in
-            (conversation["messages"] as? [[String: Any]])?.contains(where: {
-                ($0["content"] as? String) == "请修复登录错误"
-            }) == true
-        }))
-        let actionableMessage = try XCTUnwrap(
-            (actionableConversation["messages"] as? [[String: Any]])?.first(where: {
-                ($0["content"] as? String) == "请修复登录错误"
-            })
-        )
-        let actionableMessageRef = try XCTUnwrap(actionableMessage["message_ref"] as? String)
-        let actionableConversationRef = try XCTUnwrap(
-            actionableConversation["conversation_ref"] as? String
-        )
-        let informationalConversation = try XCTUnwrap(conversations.first(where: { conversation in
-            (conversation["messages"] as? [[String: Any]])?.contains(where: {
-                ($0["content"] as? String) == "今天放假通知"
-            }) == true
-        }))
-        let informationalMessage = try XCTUnwrap(
-            (informationalConversation["messages"] as? [[String: Any]])?.first(where: {
-                ($0["content"] as? String) == "今天放假通知"
-            })
-        )
-        let informationalMessageRef = try XCTUnwrap(
-            informationalMessage["message_ref"] as? String
-        )
-        let inboxDocument = try await provider.execute(.init(
-            id: "create-inbox-document",
-            name: LocalAgentChatToolProvider.createDocumentToolName,
-            arguments: try toolArguments([
-                "name": "inbox-response.md",
-                "title": "收件箱回复",
-                "markdown": "# 收件箱回复\n\n问题处理步骤。",
-            ])
-        ))
-        let inboxDocumentJSON = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(inboxDocument.content.utf8)) as? [String: Any]
-        )
-        let inboxDocumentReference = try XCTUnwrap(
-            inboxDocumentJSON["document_ref"] as? String
-        )
-        let inboxDocumentName = try XCTUnwrap(inboxDocumentJSON["name"] as? String)
-        let replyArguments = try toolArguments([
-            "conversation_ref": actionableConversationRef,
-            "reply_to_message_ref": actionableMessageRef,
-            "content": "收到，我会处理。",
-            "document_refs": [inboxDocumentReference],
-        ])
-        let reply = try await provider.execute(.init(
-            id: "reply-from-inbox",
-            name: LocalAgentChatToolProvider.inboxSendToolName,
-            arguments: replyArguments
-        ))
-        XCTAssertTrue(reply.content.contains(#""sent":true"#))
-        XCTAssertFalse(reply.content.contains(second.id))
-        let repliedMessages = try await store.pageRecentMessages(
-            ownerUserID: "alice",
-            roomID: second.id,
-            beforeMessageID: nil,
-            limit: 20
-        ).messages
-        XCTAssertEqual(repliedMessages.last?.content, "收到，我会处理。")
-        XCTAssertEqual(repliedMessages.last?.attachmentItems.map(\.name), [inboxDocumentName])
-        let options = try await provider.execute(.init(
-            id: "todo-options",
-            name: LocalAgentChatToolProvider.todoExecutionOptionsToolName,
+        _ = try await provider.execute(.init(
+            id: "schedule-state",
+            name: LocalAgentChatToolProvider.todoScheduleStateToolName,
             arguments: "{}"
         ))
-        let optionsJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(options.content.utf8)) as? [String: Any]
-        )
-        XCTAssertFalse(options.content.contains("internal-plugin-secret"))
-        XCTAssertEqual(
-            Set(try XCTUnwrap(optionsJSON["builtin_capabilities"] as? [String])),
-            Set(LocalAgentTodoBuiltinCapability.allCases.map(\.rawValue))
-        )
-        XCTAssertTrue(options.content.contains("requirement_survey_read"))
-        XCTAssertTrue(options.content.contains("requirement_survey_write"))
-        let teamRef = try XCTUnwrap(
-            (optionsJSON["teams"] as? [[String: Any]])?.first(where: {
-                ($0["name"] as? String) == second.draft.name
-            })?["team_ref"] as? String
-        )
-        let pluginRef = try XCTUnwrap(
-            (optionsJSON["plugins"] as? [[String: Any]])?.first?["plugin_ref"] as? String
-        )
-        let assigneeRef = try XCTUnwrap(
-            ((optionsJSON["teams"] as? [[String: Any]])?.first(where: {
-                ($0["name"] as? String) == second.draft.name
-            })?["assignees"] as? [[String: Any]])?.first?["assignee_ref"] as? String
-        )
-        // A restored runtime creates a fresh tool provider after the inbox cursor was already
-        // advanced. Every opaque authority issued earlier in the same Run must still resolve.
-        let resumedProvider = try await relayMCP.connect(
-            context: context,
-            todoPluginOptions: pluginOptions
-        )
-        try await activateProductSkill("chatos-todo-planning", on: resumedProvider)
-        let emptyAfterResume = try await resumedProvider.execute(.init(
-            id: "read-all-after-resume",
-            name: LocalAgentChatToolProvider.readAllUnreadToolName,
-            arguments: "{}"
-        ))
-        XCTAssertTrue(emptyAfterResume.content.contains(#""message_count":0"#))
-
-        let foreignRunProvider = try await relayMCP.connect(
-            context: try .init(
-                ownerUserID: context.ownerUserID,
-                projectID: context.projectID,
-                roomID: context.roomID,
-                agentID: context.agentID,
-                deliveryID: context.deliveryID,
-                triggerMessageID: context.triggerMessageID,
-                rootMessageID: context.rootMessageID,
-                runID: "different-inbox-run",
-                hopCount: context.hopCount
-            ),
-            todoPluginOptions: pluginOptions
-        )
-        try await activateProductSkill("chatos-todo-planning", on: foreignRunProvider)
-        let crossRunReference = try await foreignRunProvider.execute(.init(
-            id: "todo-cross-run-reference",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "跨 Run 引用",
-                "team_ref": teamRef,
-                "source_message_refs": [actionableMessageRef],
-                "requires_execution": true,
-                "builtin_capabilities": [],
-            ])
-        ))
-        XCTAssertTrue(crossRunReference.isError)
-        XCTAssertTrue(crossRunReference.content.contains(#""code":"invalid_team_ref""#))
-
-        let legacyInboxReference = try await resumedProvider.execute(.init(
-            id: "legacy-inbox-reference-after-resume",
-            name: LocalAgentChatToolProvider.inboxSendToolName,
-            arguments: try toolArguments([
-                "conversation_ref": "conversation_legacy-random-reference",
-                "reply_to_message_ref": "message_legacy-random-reference",
-                "content": "这条消息不得发送。",
-            ])
-        ))
-        XCTAssertTrue(legacyInboxReference.isError)
-        XCTAssertTrue(
-            legacyInboxReference.content.contains(#""code":"invalid_inbox_reference""#)
-        )
-        XCTAssertTrue(legacyInboxReference.content.contains(#""next_tool":"todo_list""#))
-        XCTAssertTrue(legacyInboxReference.content.contains("不要重复提交旧引用"))
-
-        let invalidTeam = try await resumedProvider.execute(.init(
-            id: "todo-invalid-team",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "无效任务",
-                "team_ref": "team_forged",
-                "source_message_refs": [actionableMessageRef],
-                "requires_execution": true,
-                "builtin_capabilities": [],
-            ])
-        ))
-        XCTAssertTrue(invalidTeam.isError)
-        XCTAssertTrue(invalidTeam.content.contains(#""code":"invalid_team_ref""#))
-        XCTAssertTrue(invalidTeam.content.contains(#""next_tool":"todo_execution_options""#))
-        XCTAssertFalse(invalidTeam.content.contains(second.id))
-        let invalidMessage = try await resumedProvider.execute(.init(
-            id: "todo-invalid-message",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "无效任务",
-                "team_ref": teamRef,
-                "source_message_refs": ["message_forged"],
-                "requires_execution": true,
-                "builtin_capabilities": [],
-            ])
-        ))
-        XCTAssertTrue(invalidMessage.isError)
-        XCTAssertTrue(invalidMessage.content.contains(#""code":"invalid_source_message_ref""#))
-        XCTAssertTrue(invalidMessage.content.contains(#""next_tool":"chat_get_trigger""#))
-        let todoArguments = try toolArguments([
-            "title": "修复登录错误",
-            "objective": "修复客户端登录流程中的错误并验证恢复连接。",
-            "scope": "仅修改当前项目中的登录与网关连接实现。",
-            "expected_outputs": ["代码修复", "自动化测试结果"],
-            "acceptance_criteria": ["重新登录后网关保持已连接"],
-            "constraints": ["不得泄露内部 ID"],
-            "priority": 90,
-            "team_ref": teamRef,
-            "assignee_ref": assigneeRef,
-            "source_message_refs": [actionableMessageRef, informationalMessageRef],
-            "requires_execution": true,
-            "builtin_capabilities": ["project_read", "project_write", "terminal"],
-            "plugin_hints": [[
-                "plugin_ref": pluginRef,
-                "reason": "验证 Todo 创建时可信选择 Plugin",
-            ]],
-        ])
-        let created = try await resumedProvider.execute(.init(
-            id: "todo-actionable",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: todoArguments
-        ))
-        XCTAssertFalse(created.isError)
-        XCTAssertFalse(created.content.contains(second.id))
-        XCTAssertFalse(created.content.contains(actionable.message.id))
-        XCTAssertFalse(created.content.contains(informational.message.id))
-        XCTAssertFalse(created.content.contains("internal-plugin-secret"))
-        let todos = try await store.listAgentTodos(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            includeTerminal: false
-        )
-        XCTAssertEqual(todos.count, 1)
-        XCTAssertEqual(todos.first?.title, "修复登录错误")
-        XCTAssertEqual(todos.first?.sourceMessageID, actionable.message.id)
-        XCTAssertEqual(todos.first?.teamRoomID, second.id)
-        XCTAssertEqual(
-            todos.first?.executionContract.objective,
-            "修复客户端登录流程中的错误并验证恢复连接。"
-        )
-        XCTAssertEqual(todos.first?.executionContract.expectedOutputs, ["代码修复", "自动化测试结果"])
-        XCTAssertEqual(todos.first?.executionContract.acceptanceCriteria, ["重新登录后网关保持已连接"])
-        XCTAssertEqual(
-            todos.first?.executionPlan.builtinCapabilities,
-            [.projectRead, .projectWrite, .terminal]
-        )
-        XCTAssertEqual(todos.first?.executionPlan.plugins.map(\.pluginID), ["internal-plugin-secret"])
-        let sources = try await store.listAgentTodoSources(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: try XCTUnwrap(todos.first?.id)
-        )
-        XCTAssertEqual(Set(sources.map(\.messageID)), Set([
-            actionable.message.id,
-            informational.message.id,
-        ]))
-    }
-
-    func testOnlyExplicitProjectManagerCanBuildCrossAgentTeamTodoGraph() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let manager = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "项目经理",
-                rolePrompt: "维护团队任务板。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
-            )
-        )
-        let engineer = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "工程师",
-                rolePrompt: "完成分配的任务。",
-                modelConfigID: "model"
-            )
-        )
-        let room = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "team-board-project",
-            draft: .init(name: "团队任务板")
-        )
-        for agent in [manager, engineer] {
-            _ = try await store.addMember(
-                ownerUserID: "alice",
-                roomID: room.id,
-                agentID: agent.id,
-                draft: .init(role: agent.draft.name)
-            )
-        }
-        _ = try await store.setProjectManager(
-            ownerUserID: "alice",
-            roomID: room.id,
-            agentID: manager.id
-        )
-        let incoming = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: room.id,
-            draft: .init(
-                senderKind: .human,
-                senderID: "alice",
-                content: "先做接口，再做客户端",
-                mentionedAgentIDs: [manager.id]
-            ),
-            limits: .init()
-        )
-        let claimedValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: manager.id,
-            nowUnixMs: incoming.message.createdAtUnixMs + 1
-        )
-        let claimed = try XCTUnwrap(claimedValue)
-        let provider = try await LocalAgentRelayMCPServer(
-            service: service,
-            now: { incoming.message.createdAtUnixMs + 2 }
-        ).connect(context: try .init(
-            ownerUserID: "alice",
-            projectID: room.projectID,
-            roomID: room.id,
-            agentID: manager.id,
-            deliveryID: claimed.id,
-            triggerMessageID: claimed.messageID,
-            rootMessageID: claimed.rootMessageID,
-            runID: "manager-team-board-run",
-            hopCount: 0
-        ))
-        try await activateProductSkill("chatos-todo-planning", on: provider)
-        let inbox = try await provider.execute(.init(
-            id: "team-board-inbox",
-            name: LocalAgentChatToolProvider.readAllUnreadToolName,
-            arguments: "{}"
-        ))
-        let inboxJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(inbox.content.utf8)) as? [String: Any]
-        )
-        let sourceRef = try XCTUnwrap(
-            ((inboxJSON["conversations"] as? [[String: Any]])?.first?["messages"]
-                as? [[String: Any]])?.first?["message_ref"] as? String
-        )
-        let options = try await provider.execute(.init(
-            id: "team-board-options",
-            name: LocalAgentChatToolProvider.todoExecutionOptionsToolName,
-            arguments: "{}"
-        ))
-        let optionsJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(options.content.utf8)) as? [String: Any]
-        )
-        let team = try XCTUnwrap((optionsJSON["teams"] as? [[String: Any]])?.first)
-        let teamRef = try XCTUnwrap(team["team_ref"] as? String)
-        let assignees = try XCTUnwrap(team["assignees"] as? [[String: Any]])
-        let managerRef = try XCTUnwrap(
-            assignees.first(where: { ($0["is_project_manager"] as? Bool) == true })?["assignee_ref"]
-                as? String
-        )
-        let engineerRef = try XCTUnwrap(
-            assignees.first(where: { ($0["is_project_manager"] as? Bool) == false })?["assignee_ref"]
-                as? String
-        )
-        let prerequisite = try await provider.execute(.init(
-            id: "create-prerequisite",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "实现接口",
-                "objective": "实现客户端依赖的稳定接口",
-                "scope": "完成接口代码和验证",
-                "expected_outputs": ["接口实现"],
-                "acceptance_criteria": ["接口测试通过"],
-                "team_ref": teamRef,
-                "assignee_ref": engineerRef,
-                "source_message_refs": [sourceRef],
-                "requires_execution": true,
-                "builtin_capabilities": ["project_read", "project_write"],
-            ])
-        ))
-        let persistedAfterCreate = try await store.listTeamTodos(
-            ownerUserID: "alice",
-            teamRoomID: room.id,
-            includeTerminal: true
-        )
-        XCTAssertFalse(
-            prerequisite.isError,
-            "\(prerequisite.content); persisted=\(persistedAfterCreate.map(\.title))"
-        )
-        XCTAssertFalse(prerequisite.content.contains(engineer.id))
-        XCTAssertFalse(prerequisite.content.contains(manager.id))
-
-        let dependencyOptions = try await provider.execute(.init(
-            id: "dependency-options",
-            name: LocalAgentChatToolProvider.todoDependencyOptionsToolName,
-            arguments: try toolArguments(["team_ref": teamRef])
-        ))
-        let dependencyJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(dependencyOptions.content.utf8))
-                as? [[String: Any]]
-        )
-        let prerequisiteRef = try XCTUnwrap(dependencyJSON.first?["todo_ref"] as? String)
-        let invalidDependency = try await provider.execute(.init(
-            id: "create-invalid-dependent",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "伪造依赖",
-                "team_ref": teamRef,
-                "assignee_ref": managerRef,
-                "depends_on_todo_refs": ["todo_forged"],
-                "source_message_refs": [sourceRef],
-                "requires_execution": true,
-                "builtin_capabilities": [],
-            ])
-        ))
-        XCTAssertTrue(invalidDependency.isError)
-        XCTAssertTrue(invalidDependency.content.contains(#""code":"invalid_dependency_todo_ref""#))
-        XCTAssertFalse(invalidDependency.content.contains(engineer.id))
-        let dependent = try await provider.execute(.init(
-            id: "create-dependent",
-            name: LocalAgentChatToolProvider.todoAddToolName,
-            arguments: try toolArguments([
-                "title": "实现客户端",
-                "objective": "基于接口完成客户端功能",
-                "scope": "完成客户端实现和验证",
-                "expected_outputs": ["客户端实现"],
-                "acceptance_criteria": ["客户端测试通过"],
-                "team_ref": teamRef,
-                "assignee_ref": managerRef,
-                "depends_on_todo_refs": [prerequisiteRef],
-                "source_message_refs": [sourceRef],
-                "requires_execution": true,
-                "builtin_capabilities": ["project_read", "project_write"],
-            ])
-        ))
-        XCTAssertFalse(dependent.isError)
-        let todos = try await store.listTeamTodos(
-            ownerUserID: "alice",
-            teamRoomID: room.id,
-            includeTerminal: false
-        )
-        XCTAssertEqual(todos.count, 2)
-        XCTAssertEqual(todos.first(where: { $0.title == "实现接口" })?.agentID, engineer.id)
-        let dependentTodo = try XCTUnwrap(todos.first(where: { $0.title == "实现客户端" }))
-        XCTAssertEqual(dependentTodo.agentID, manager.id)
-        let dependencies = try await store.listAgentTodoDependencies(
-            ownerUserID: "alice",
-            agentID: manager.id,
-            todoID: dependentTodo.id
-        )
-        XCTAssertEqual(dependencies.first?.prerequisiteAgentID, engineer.id)
-
-        let workerMessage = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: room.id,
-            draft: .init(
-                senderKind: .human,
-                senderID: "alice",
-                content: "检查任务板",
-                mentionedAgentIDs: [engineer.id]
-            ),
-            limits: .init()
-        )
-        let workerClaimValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: engineer.id,
-            nowUnixMs: workerMessage.message.createdAtUnixMs + 1
-        )
-        let workerClaim = try XCTUnwrap(workerClaimValue)
-        let workerProvider = try await LocalAgentRelayMCPServer(service: service).connect(
-            context: try .init(
-                ownerUserID: "alice",
-                projectID: room.projectID,
-                roomID: room.id,
-                agentID: engineer.id,
-                deliveryID: workerClaim.id,
-                triggerMessageID: workerClaim.messageID,
-                rootMessageID: workerClaim.rootMessageID,
-                runID: "worker-team-board-run",
-                hopCount: 0
-            )
-        )
-        let workerTools = Set(try await workerProvider.definitions().map(\.name))
-        try await activateProductSkill("chatos-todo-planning", on: workerProvider)
-        try await activateProductSkill("chatos-project-dashboard", on: workerProvider)
-        XCTAssertTrue(workerTools.contains(LocalAgentChatToolProvider.todoListToolName))
-        XCTAssertTrue(workerTools.contains(LocalAgentChatToolProvider.projectDashboardGetToolName))
-        XCTAssertFalse(workerTools.contains(LocalAgentChatToolProvider.projectDashboardUpdateToolName))
-        XCTAssertFalse(workerTools.contains(LocalAgentChatToolProvider.todoAddToolName))
-        XCTAssertFalse(workerTools.contains(LocalAgentChatToolProvider.todoUpdateToolName))
-        XCTAssertFalse(workerTools.contains(LocalAgentChatToolProvider.todoReorderToolName))
-        XCTAssertFalse(workerTools.contains(
-            LocalAgentChatToolProvider.proposeExistingMemberToolName
-        ))
-        let workerInbox = try await workerProvider.execute(.init(
-            id: "worker-read-inbox",
-            name: LocalAgentChatToolProvider.readAllUnreadToolName,
-            arguments: "{}"
-        ))
-        let workerInboxJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(workerInbox.content.utf8))
-                as? [String: Any]
-        )
-        let workerConversation = try XCTUnwrap(
-            (workerInboxJSON["conversations"] as? [[String: Any]])?.first
-        )
-        let workerConversationRef = try XCTUnwrap(
-            workerConversation["conversation_ref"] as? String
-        )
-        let workerSourceRef = try XCTUnwrap(
-            (workerConversation["messages"] as? [[String: Any]])?.first?["message_ref"]
-                as? String
-        )
-        let requestedManagement = try await workerProvider.execute(.init(
-            id: "worker-request-management",
-            name: LocalAgentChatToolProvider.inboxSendToolName,
-            arguments: try toolArguments([
-                "conversation_ref": workerConversationRef,
-                "reply_to_message_ref": workerSourceRef,
-                "content": "发现新增工作，请项目经理任务化。",
-                "notify_project_manager": true,
-            ])
-        ))
-        XCTAssertFalse(requestedManagement.isError)
-        XCTAssertTrue(requestedManagement.content.contains(#""notified_project_manager":true"#))
-        XCTAssertFalse(requestedManagement.content.contains(manager.id))
-    }
-
-    func testOrdinaryAssigneeCanPersistProgressAndCompleteItsOwnTodo() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let agent = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(name: "执行者", rolePrompt: "执行 Todo。", modelConfigID: "model")
-        )
-        XCTAssertNotEqual(agent.draft.professionKey, "project_manager")
-        let room = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "todo-status-project",
-            draft: .init(name: "状态项目")
-        )
-        _ = try await store.addMember(
-            ownerUserID: "alice",
-            roomID: room.id,
-            agentID: agent.id,
-            draft: .init(role: "执行者")
-        )
-        let source = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "完成这项工作"),
-            limits: .init()
-        ).message
-        let todo = try await store.createAgentTodo(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            requestKey: "todo-status-test",
-            draft: .init(
-                title: "执行测试任务",
-                teamRoomID: room.id,
-                sourceRoomID: room.id,
-                sourceMessageID: source.id,
-                executionPlan: .init(
-                    builtinCapabilities: [.projectWrite]
-                )
-            ),
-            nowUnixMs: source.createdAtUnixMs + 1
-        )
-        let direct = try await store.openHumanAgentDirect(
-            ownerUserID: "alice",
-            agentID: agent.id
-        )
-        _ = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: direct.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "并行处理通讯消息"),
-            limits: .init()
-        )
-        _ = try await store.enqueuePendingAgentTodos(
-            ownerUserID: "alice",
-            nowUnixMs: source.createdAtUnixMs + 2
-        )
-        let firstClaimValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: source.createdAtUnixMs + 3
-        )
-        let firstClaim = try XCTUnwrap(firstClaimValue)
-        let secondClaimValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: source.createdAtUnixMs + 3
-        )
-        let secondClaim = try XCTUnwrap(secondClaimValue)
-        XCTAssertEqual(Set([firstClaim.lane, secondClaim.lane]), Set([.manager, .executor]))
-        let executorDelivery = try XCTUnwrap(
-            [firstClaim, secondClaim].first(where: { $0.lane == .executor })
-        )
-        let concurrentManagerDelivery = try XCTUnwrap(
-            [firstClaim, secondClaim].first(where: { $0.lane == .manager })
-        )
-        XCTAssertEqual(executorDelivery.lane, .executor)
-        let executor = try await LocalAgentRelayMCPServer(
-            service: service,
-            now: { source.createdAtUnixMs + 4 }
-        ).connect(context: try .init(
-            ownerUserID: "alice",
-            projectID: room.projectID,
-            roomID: room.id,
-            agentID: agent.id,
-            deliveryID: executorDelivery.id,
-            triggerMessageID: executorDelivery.messageID,
-            rootMessageID: executorDelivery.rootMessageID,
-            runID: "executor-run",
-            hopCount: 0,
-            lane: .executor
-        ))
-        let executorDefinitions = try await executor.definitions()
-        XCTAssertEqual(Set(executorDefinitions.map(\.name)), Set([
-            "todo_get_context", "todo_progress_append", "todo_complete", "todo_block",
-            "team_asset_list", "team_asset_get",
-            "agent_skill_activate", "agent_skill_list_resources", "agent_skill_read_resource",
-        ]))
-        _ = try await store.appendAgentTodoProgress(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id,
-            kind: .progress,
-            runID: nil,
-            stage: "human_resolution",
-            detail: "Human 处理阻塞：已补充测试账号。",
-            assetUpdateSuggestions: [],
-            nowUnixMs: source.createdAtUnixMs + 4
-        )
-        let executionContext = try await executor.execute(.init(
-            id: "context-with-human-resolution",
-            name: LocalAgentChatToolProvider.todoGetContextToolName,
-            arguments: "{}"
-        ))
-        let executionContextJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(executionContext.content.utf8))
-                as? [String: Any]
-        )
-        let contextProgress = try XCTUnwrap(
-            executionContextJSON["progress"] as? [[String: Any]]
-        )
-        XCTAssertEqual(contextProgress.last?["stage"] as? String, "human_resolution")
-        XCTAssertEqual(
-            contextProgress.last?["detail"] as? String,
-            "Human 处理阻塞：已补充测试账号。"
-        )
-        _ = try await executor.execute(.init(
-            id: "progress",
-            name: LocalAgentChatToolProvider.todoProgressAppendToolName,
-            arguments: try toolArguments([
-                "stage": "verification",
-                "detail": "已完成验证。",
-            ])
-        ))
-        let missingCommit = try await executor.execute(.init(
-            id: "complete-without-write-evidence",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
-        ))
-        XCTAssertTrue(missingCommit.isError)
-        XCTAssertTrue(missingCommit.content.contains("project_write_commit_evidence_missing"))
-        _ = try await store.appendAgentTodoProgress(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id,
-            kind: .progress,
-            runID: "executor-run",
-            stage: "builtin.edit_committed",
-            detail: "已提交事务编辑：Sources/Feature.swift",
-            assetUpdateSuggestions: [],
-            nowUnixMs: source.createdAtUnixMs + 5
-        )
-        let missingReadback = try await executor.execute(.init(
-            id: "complete-without-readback-evidence",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
-        ))
-        XCTAssertTrue(missingReadback.isError)
-        XCTAssertTrue(missingReadback.content.contains("project_write_readback_evidence_missing"))
-        _ = try await store.appendAgentTodoProgress(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id,
-            kind: .progress,
-            runID: "executor-run",
-            stage: "builtin.file_read",
-            detail: "已读取 Sources/Feature.swift 并核验哈希。",
-            assetUpdateSuggestions: [],
-            nowUnixMs: source.createdAtUnixMs + 6
-        )
-        let completed = try await executor.execute(.init(
-            id: "complete-with-write-evidence",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
-        ))
-        XCTAssertFalse(completed.isError)
-        _ = try await store.failDelivery(
-            ownerUserID: "alice",
-            deliveryID: concurrentManagerDelivery.id,
-            error: "测试释放通讯 lane",
-            nowUnixMs: source.createdAtUnixMs + 5
-        )
-        let completedTodo = try await store.agentTodo(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id
-        )
-        XCTAssertEqual(completedTodo?.status, .completed)
-        let managerDeliveryValue = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            nowUnixMs: source.createdAtUnixMs + 6
-        )
-        let managerDelivery = try XCTUnwrap(managerDeliveryValue)
-        XCTAssertEqual(managerDelivery.triggerKind, .todoStatus)
-        XCTAssertEqual(managerDelivery.lane, .manager)
-        let managerRoomValue = try await store.room(
-            ownerUserID: "alice",
-            roomID: managerDelivery.roomID
-        )
-        let managerRoom = try XCTUnwrap(managerRoomValue)
-        let manager = try await LocalAgentRelayMCPServer(
-            service: service,
-            now: { source.createdAtUnixMs + 7 }
-        ).connect(context: try .init(
-            ownerUserID: "alice",
-            projectID: managerRoom.projectID,
-            roomID: managerRoom.id,
-            agentID: agent.id,
-            deliveryID: managerDelivery.id,
-            triggerMessageID: managerDelivery.messageID,
-            rootMessageID: managerDelivery.rootMessageID,
-            runID: "manager-run",
-            hopCount: 0,
-            lane: .manager
-        ))
-        let managerDefinitions = Set(try await manager.definitions().map(\.name))
-        try await activateProductSkill("chatos-todo-planning", on: manager)
-        XCTAssertTrue(managerDefinitions.contains("agent_cycle_complete"))
-        XCTAssertTrue(managerDefinitions.contains("todo_read_progress"))
-        XCTAssertFalse(managerDefinitions.contains("todo_progress_append"))
-        let listed = try await manager.execute(.init(
-            id: "list-terminal",
-            name: LocalAgentChatToolProvider.todoListToolName,
-            arguments: try toolArguments(["include_terminal": true])
-        ))
-        let listedJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(listed.content.utf8)) as? [[String: Any]]
-        )
-        let todoReference = try XCTUnwrap(listedJSON.first?["todo_ref"] as? String)
-        let progress = try await manager.execute(.init(
-            id: "read-progress",
-            name: LocalAgentChatToolProvider.todoReadProgressToolName,
-            arguments: try toolArguments(["todo_ref": todoReference])
-        ))
-        XCTAssertTrue(progress.content.contains("已完成验证"))
-        XCTAssertTrue(progress.content.contains("任务已经完成"))
-        _ = try await manager.execute(.init(
-            id: "cycle-complete",
+        let rejectedUnreadCycle = try await provider.execute(.init(
+            id: "complete-before-read-all",
             name: LocalAgentChatToolProvider.completeManagerCycleToolName,
             arguments: "{}"
         ))
-        let completedManagerDelivery = try await store.delivery(
-            ownerUserID: "alice",
-            deliveryID: managerDelivery.id
-        )
-        XCTAssertEqual(completedManagerDelivery?.status, .completed)
-        let directTranscript = try await store.listMessages(
-            ownerUserID: "alice",
-            roomID: managerRoom.id,
-            limit: 20
-        )
-        XCTAssertEqual(directTranscript.map(\.content), ["并行处理通讯消息"])
-    }
-
-    func testTodoAssigneeRoutesPrivateSourceReportToTeamWithoutInterrupting() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let service = NativeAgentGroupChatService(databaseURL: url)
-        let store = try await service.store()
-        let manager = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "项目经理",
-                rolePrompt: "管理团队任务。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
-            )
-        )
-        let assignee = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(name: "测试员", rolePrompt: "执行验收。", modelConfigID: "model")
-        )
-        let team = try await store.createRoom(
-            ownerUserID: "alice",
-            projectID: "private-source-routing-project",
-            draft: .init(name: "交付团队")
-        )
-        for (agent, role) in [(manager, "项目经理"), (assignee, "测试员")] {
-            _ = try await store.addMember(
-                ownerUserID: "alice",
-                roomID: team.id,
-                agentID: agent.id,
-                draft: .init(role: role)
-            )
-        }
-        _ = try await store.setProjectManager(
-            ownerUserID: "alice",
-            roomID: team.id,
-            agentID: manager.id
-        )
-        let managerDirect = try await store.openHumanAgentDirect(
-            ownerUserID: "alice",
-            agentID: manager.id
-        )
-        let source = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: managerDirect.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "请建立验收清单"),
-            limits: .init()
-        ).message
-        _ = try await store.createAgentTodo(
-            ownerUserID: "alice",
-            agentID: assignee.id,
-            requestKey: "private-source-routing-todo",
-            draft: .init(
-                title: "建立验收清单",
-                teamRoomID: team.id,
-                sourceRoomID: managerDirect.id,
-                sourceMessageID: source.id,
-                creatorAgentID: manager.id
-            ),
-            nowUnixMs: source.createdAtUnixMs + 1
-        )
-        let assigneeDirect = try await store.openHumanAgentDirect(
-            ownerUserID: "alice",
-            agentID: assignee.id
-        )
-        let wake = try await store.postMessage(
-            ownerUserID: "alice",
-            roomID: assigneeDirect.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "检查任务状态"),
-            limits: .init()
-        ).message
-        let claimedDelivery = try await store.claimNextDelivery(
-            ownerUserID: "alice",
-            agentID: assignee.id,
-            nowUnixMs: wake.createdAtUnixMs + 1
-        )
-        let delivery = try XCTUnwrap(claimedDelivery)
-        let provider = try await LocalAgentRelayMCPServer(
-            service: service,
-            now: { wake.createdAtUnixMs + 2 }
-        ).connect(context: try .init(
-            ownerUserID: "alice",
-            projectID: assigneeDirect.projectID,
-            roomID: assigneeDirect.id,
-            agentID: assignee.id,
-            deliveryID: delivery.id,
-            triggerMessageID: delivery.messageID,
-            rootMessageID: delivery.rootMessageID,
-            runID: "private-source-routing-run",
-            hopCount: delivery.hopCount
-        ))
-        try await activateProductSkill("chatos-todo-planning", on: provider)
-
-        let listed = try await provider.execute(.init(
-            id: "list-private-source-todo",
-            name: LocalAgentChatToolProvider.todoListToolName,
+        XCTAssertTrue(rejectedUnreadCycle.isError)
+        XCTAssertTrue(rejectedUnreadCycle.content.contains("manager_inbox_not_read"))
+        _ = try await provider.execute(.init(
+            id: "read-all-before-complete",
+            name: LocalAgentChatToolProvider.readAllUnreadToolName,
             arguments: "{}"
         ))
-        let listedJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(listed.content.utf8)) as? [[String: Any]]
-        )
-        let sourceJSON = try XCTUnwrap(
-            (listedJSON.first?["sources"] as? [[String: Any]])?.first
-        )
-        let conversationReference = try XCTUnwrap(sourceJSON["conversation_ref"] as? String)
-        let messageReference = try XCTUnwrap(sourceJSON["message_ref"] as? String)
-        let document = try await provider.execute(.init(
-            id: "create-private-source-report",
-            name: LocalAgentChatToolProvider.createDocumentToolName,
-            arguments: try toolArguments([
-                "name": "acceptance-report.md",
-                "title": "验收报告",
-                "markdown": "# 验收结果\n\n全部通过。",
-            ])
-        ))
-        let documentJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(document.content.utf8)) as? [String: Any]
-        )
-        let documentReference = try XCTUnwrap(documentJSON["document_ref"] as? String)
-        let privateMessageCount = try await store.listMessages(
-            ownerUserID: "alice",
-            roomID: managerDirect.id,
-            limit: 20
-        ).count
-        let inaccessible = try await provider.execute(.init(
-            id: "report-to-private-source",
-            name: LocalAgentChatToolProvider.inboxSendToolName,
-            arguments: try toolArguments([
-                "conversation_ref": conversationReference,
-                "reply_to_message_ref": messageReference,
-                "content": "验收已经完成。",
-                "document_refs": [documentReference],
-            ])
-        ))
-        XCTAssertTrue(inaccessible.isError)
-        XCTAssertTrue(
-            inaccessible.content.contains(#""code":"source_conversation_not_accessible""#)
-        )
-        XCTAssertTrue(
-            inaccessible.content.contains(#""next_tool":"agent_workspace_snapshot""#)
-        )
-        XCTAssertTrue(inaccessible.content.contains("不要重复调用 chat_inbox_send"))
-        let unchangedPrivateMessageCount = try await store.listMessages(
-            ownerUserID: "alice",
-            roomID: managerDirect.id,
-            limit: 20
-        ).count
-        XCTAssertEqual(unchangedPrivateMessageCount, privateMessageCount)
-
-        let workspace = try await provider.execute(.init(
-            id: "workspace-after-private-source",
-            name: LocalAgentChatToolProvider.workspaceSnapshotToolName,
+        _ = try await provider.execute(.init(
+            id: "complete-cycle",
+            name: LocalAgentChatToolProvider.completeManagerCycleToolName,
             arguments: "{}"
         ))
-        let workspaceJSON = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(workspace.content.utf8)) as? [String: Any]
+        let completed = try await store.delivery(ownerUserID: "alice", deliveryID: claimed.id)
+        XCTAssertEqual(completed?.status, .completed)
+        let rejectedAfterCompletion = try await provider.execute(
+            .init(id: "call-send-again", name: "chat_send_message", arguments: sendArguments)
         )
-        let teamJSON = try XCTUnwrap(
-            (workspaceJSON["teams"] as? [[String: Any]])?.first(where: {
-                ($0["name"] as? String) == "交付团队"
-            })
-        )
-        let teamReference = try XCTUnwrap(teamJSON["team_ref"] as? String)
-        let managerReference = try XCTUnwrap(
-            (teamJSON["members"] as? [[String: Any]])?.first(where: {
-                ($0["is_project_manager"] as? Bool) == true
-            })?["agent_ref"] as? String
-        )
-        let teamReport = try await provider.execute(.init(
-            id: "report-to-team-after-private-source",
-            name: LocalAgentChatToolProvider.sendTeamToolName,
-            arguments: try toolArguments([
-                "team_ref": teamReference,
-                "content": "验收已经完成。",
-                "document_refs": [documentReference],
-                "mention_agent_refs": [managerReference],
-            ])
-        ))
-        XCTAssertFalse(teamReport.isError)
-        let teamMessages = try await store.listMessages(
-            ownerUserID: "alice",
-            roomID: team.id,
-            limit: 20
-        )
-        XCTAssertEqual(teamMessages.last?.content, "验收已经完成。")
-        XCTAssertEqual(teamMessages.last?.attachmentItems.map(\.name), ["acceptance-report.md"])
+        XCTAssertTrue(rejectedAfterCompletion.isError)
+        XCTAssertTrue(rejectedAfterCompletion.content.contains("agent_cycle_not_running"))
     }
 }

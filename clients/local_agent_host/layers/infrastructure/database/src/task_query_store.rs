@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
+use chatos_local_agent_protocol::{
+    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, LocalTaskRecord,
+    TaskGraphProgress,
+};
+use sqlx::Row;
+
+pub(super) async fn list_graphs(
+    storage: &SqliteClientStorage,
+    owner_user_id: &str,
+    scope: LocalTaskGraphListScope,
+    source_entity_type: Option<&str>,
+    source_entity_id: Option<&str>,
+    before_updated_at_unix_ms: Option<i64>,
+    before_graph_id: Option<&str>,
+    limit: u32,
+) -> Result<LocalTaskGraphPage, ClientStorageError> {
+    validate_page(
+        owner_user_id,
+        source_entity_type,
+        source_entity_id,
+        before_updated_at_unix_ms,
+        before_graph_id,
+        limit,
+    )?;
+    let scope_filter = match scope {
+        LocalTaskGraphListScope::Active => " AND (has_waiting OR has_running)",
+        LocalTaskGraphListScope::Terminal => " AND NOT (has_waiting OR has_running)",
+        LocalTaskGraphListScope::All => "",
+    };
+    let cursor_filter = if before_updated_at_unix_ms.is_some() {
+        " AND (updated_at_unix_ms < ? OR (updated_at_unix_ms = ? AND graph_id < ?))"
+    } else {
+        ""
+    };
+    let source_filter = if source_entity_type.is_some() {
+        " AND g.source_entity_type = ? AND g.source_entity_id = ?"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "WITH summaries AS (\
+           SELECT g.graph_id, g.owner_user_id, g.source_entity_type, g.source_entity_id, \
+             g.created_at_unix_ms, MAX(t.updated_at_unix_ms) AS updated_at_unix_ms, \
+             COUNT(*) AS task_count, \
+             SUM(CASE WHEN t.status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded_task_count, \
+             MAX(t.status IN ('pending','ready')) AS has_waiting, \
+             MAX(t.status = 'running') AS has_running, \
+             MAX(t.active_run_id IS NOT NULL) AS has_run, \
+             MAX(t.status = 'failed') AS has_failed, \
+             MAX(t.status = 'cancelled') AS has_cancelled, \
+             MAX(t.status = 'blocked') AS has_blocked \
+           FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id \
+           WHERE g.owner_user_id = ?{source_filter} GROUP BY g.graph_id\
+         ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, \
+           has_waiting, has_running, has_run, has_failed, has_cancelled, has_blocked, \
+           task_count, succeeded_task_count, created_at_unix_ms, updated_at_unix_ms \
+         FROM summaries WHERE 1 = 1{scope_filter}{cursor_filter} \
+         ORDER BY updated_at_unix_ms DESC, graph_id DESC LIMIT ?"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner_user_id);
+    if let (Some(entity_type), Some(entity_id)) = (source_entity_type, source_entity_id) {
+        query = query.bind(entity_type).bind(entity_id);
+    }
+    if let (Some(timestamp), Some(graph_id)) = (before_updated_at_unix_ms, before_graph_id) {
+        query = query.bind(timestamp).bind(timestamp).bind(graph_id);
+    }
+    let mut connection = storage.pool.acquire().await.db()?;
+    let rows = query
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&mut *connection)
+        .await
+        .db()?;
+    let mut graphs = rows
+        .into_iter()
+        .map(|row| {
+            let succeeded_task_count = count(row.try_get("succeeded_task_count").db()?)?;
+            let progress = TaskGraphProgress {
+                has_waiting: row.try_get("has_waiting").db()?,
+                has_run: row.try_get("has_run").db()?,
+                has_running: row.try_get("has_running").db()?,
+                has_succeeded: succeeded_task_count > 0,
+                has_failed: row.try_get("has_failed").db()?,
+                has_cancelled: row.try_get("has_cancelled").db()?,
+                has_blocked: row.try_get("has_blocked").db()?,
+            };
+            Ok(LocalTaskGraphSummary {
+                graph_id: row.try_get("graph_id").db()?,
+                owner_user_id: row.try_get("owner_user_id").db()?,
+                source_entity_type: row.try_get("source_entity_type").db()?,
+                source_entity_id: row.try_get("source_entity_id").db()?,
+                status: progress.status(),
+                task_count: count(row.try_get("task_count").db()?)?,
+                succeeded_task_count,
+                created_at_unix_ms: row.try_get("created_at_unix_ms").db()?,
+                updated_at_unix_ms: row.try_get("updated_at_unix_ms").db()?,
+            })
+        })
+        .collect::<Result<Vec<_>, ClientStorageError>>()?;
+    let has_more = graphs.len() > limit as usize;
+    graphs.truncate(limit as usize);
+    let (next_before_updated_at_unix_ms, next_before_graph_id) =
+        super::continuation_row(&graphs, has_more)?
+            .map(|last| (last.updated_at_unix_ms, last.graph_id.clone()))
+            .unzip();
+    Ok(LocalTaskGraphPage {
+        graphs,
+        next_before_updated_at_unix_ms,
+        next_before_graph_id,
+    })
+}
+
+fn count(value: i64) -> Result<u32, ClientStorageError> {
+    u32::try_from(value)
+        .map_err(|_| ClientStorageError::InvalidState("invalid Task Graph count".to_string()))
+}
+
+fn validate_page(
+    owner_user_id: &str,
+    source_entity_type: Option<&str>,
+    source_entity_id: Option<&str>,
+    before_updated_at_unix_ms: Option<i64>,
+    before_graph_id: Option<&str>,
+    limit: u32,
+) -> Result<(), ClientStorageError> {
+    let owner_valid = !owner_user_id.trim().is_empty()
+        && owner_user_id.len() <= 256
+        && !owner_user_id.chars().any(char::is_control);
+    let source_valid = match (source_entity_type, source_entity_id) {
+        (None, None) => true,
+        (Some(entity_type), Some(entity_id)) => [entity_type, entity_id].into_iter().all(|value| {
+            !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        }),
+        _ => false,
+    };
+    let cursor_valid = match (before_updated_at_unix_ms, before_graph_id) {
+        (None, None) => true,
+        (Some(timestamp), Some(graph_id)) => {
+            timestamp >= 0
+                && !graph_id.trim().is_empty()
+                && graph_id.len() <= 256
+                && !graph_id.chars().any(char::is_control)
+        }
+        _ => false,
+    };
+    if !owner_valid || !source_valid || !cursor_valid || !(1..=100).contains(&limit) {
+        return Err(ClientStorageError::InvalidState(
+            "invalid Task Graph list page request".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+// Keep the candidate set limited to the requested page. The source index can
+// seek each Turn directly, including when a conversation has a long history.
+pub(super) async fn graph_turn_ids(
+    storage: &SqliteClientStorage,
+    owner: &str,
+    conversation: &str,
+    turns: &[&str],
+) -> Result<Vec<String>, ClientStorageError> {
+    if turns.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT page.value FROM json_each(?) page WHERE EXISTS (\
+           SELECT 1 FROM local_task_graphs g JOIN local_tasks t ON t.graph_id=g.graph_id \
+           WHERE g.owner_user_id=? AND g.source_entity_type='conversation_turn' \
+             AND g.source_entity_id=page.value \
+             AND json_type(t.input_json, '$.source_conversation_id')='text' \
+             AND trim(json_extract(t.input_json, '$.source_conversation_id'), char(9,10,11,12,13,32))=?\
+         ) ORDER BY page.key",
+    )
+    .bind(serde_json::to_string(turns)?)
+    .bind(owner)
+    .bind(conversation)
+    .fetch_all(&storage.pool)
+    .await
+    .db()
+}
+
+pub(super) async fn prerequisites(
+    storage: &SqliteClientStorage,
+    owner: &str,
+    conversation: &str,
+    ids: &[String],
+) -> Result<Vec<(LocalTaskRecord, Vec<String>)>, ClientStorageError> {
+    use super::task_store::{decode_scoped_task, SCOPED_TASK_SELECT};
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    for id in ids {
+        chatos_local_agent_protocol::validate_identifier("task_id", id)
+            .map_err(ClientStorageError::InvalidState)?;
+    }
+    let sql = format!(
+        "SELECT scoped.*, (SELECT json_group_array(prerequisite_task_id ORDER BY prerequisite_task_id) \
+          FROM local_task_dependencies d WHERE d.graph_id=scoped.graph_id AND d.task_id=scoped.task_id) \
+          AS prerequisite_ids FROM ({SCOPED_TASK_SELECT} AND t.task_id IN (SELECT value FROM json_each(?))) scoped"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(conversation)
+        .bind(owner)
+        .bind(owner)
+        .bind(owner)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&storage.pool)
+        .await
+        .db()?;
+    rows.into_iter()
+        .map(|row| {
+            let prerequisites: String = row.try_get("prerequisite_ids").db()?;
+            Ok((
+                decode_scoped_task(row)?,
+                serde_json::from_str(&prerequisites)?,
+            ))
+        })
+        .collect()
+}

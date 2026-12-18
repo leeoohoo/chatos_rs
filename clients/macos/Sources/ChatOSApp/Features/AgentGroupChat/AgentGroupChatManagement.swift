@@ -6,13 +6,6 @@ import Foundation
 @MainActor
 extension AgentGroupChatViewModel {
     func prepareAgentEditor() async -> Bool {
-        if hasLoadedModels {
-            if availableModels.isEmpty {
-                errorMessage = LocalAgentBuilderError.noAvailableModel.localizedDescription
-                return false
-            }
-            return true
-        }
         let task: Task<LocalAgentBuilderResources, Error>
         if let modelLoadTask {
             task = modelLoadTask
@@ -20,7 +13,7 @@ extension AgentGroupChatViewModel {
             let builderService = builderService
             let ownerUserID = ownerUserID
             let created = Task {
-                try await builderService.loadResources(ownerUserID: ownerUserID)
+                try await builderService.loadResources(ownerUserID: ownerUserID, refresh: true)
             }
             modelLoadTask = created
             task = created
@@ -32,7 +25,6 @@ extension AgentGroupChatViewModel {
         }
         do {
             availableModels = try await task.value.models
-            hasLoadedModels = true
             guard !availableModels.isEmpty else {
                 errorMessage = LocalAgentBuilderError.noAvailableModel.localizedDescription
                 return false
@@ -62,12 +54,26 @@ extension AgentGroupChatViewModel {
             )
             messages = mergeMessages(messages, with: page.messages)
             hasOlderMessages = page.hasMore
-            let loadedAttachmentData = try await loadAttachmentData(
-                messages: page.messages,
-                roomID: room.id,
-                store: store
+            let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
+            let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
+                attachmentThumbnailsByID,
+                for: attachmentPlan
             )
-            attachmentDataByID.merge(loadedAttachmentData) { _, new in new }
+            let loadedAttachmentThumbnails = try await AgentMessageAttachmentThumbnailLoader.load(
+                requests: AgentAttachmentThumbnailCachePolicy.missingRequests(
+                    in: attachmentPlan,
+                    cachedThumbnailsByID: retainedAttachmentThumbnails
+                ),
+                roomID: room.id,
+                ownerUserID: ownerUserID,
+                store: store,
+                maximumMemoryCost: AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
+                    after: retainedAttachmentThumbnails
+                )
+            )
+            var nextAttachmentThumbnails = retainedAttachmentThumbnails
+            nextAttachmentThumbnails.merge(loadedAttachmentThumbnails) { _, new in new }
+            attachmentThumbnailsByID = nextAttachmentThumbnails
             errorMessage = nil
             return firstMessageID
         } catch {
@@ -157,43 +163,6 @@ extension AgentGroupChatViewModel {
             await load()
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    func submitRequirementSurvey(
-        _ survey: LocalAgentRequirementSurvey,
-        selections: [String: [String]],
-        notes: String
-    ) async -> Bool {
-        guard let room, survey.projectID == projectID,
-              submittingRequirementSurveyIDs.insert(survey.id).inserted else { return false }
-        defer { submittingRequirementSurveyIDs.remove(survey.id) }
-        do {
-            let answers = survey.draft.questions.compactMap { question -> LocalAgentRequirementSurveyAnswer? in
-                let selected = selections[question.id] ?? []
-                guard !selected.isEmpty else { return nil }
-                return .init(questionID: question.id, selectedOptionIDs: selected)
-            }
-            let normalizedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            let store = try await resolveStore()
-            _ = try await store.submitRequirementSurvey(
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                surveyID: survey.id,
-                submission: .init(answers: answers, notes: normalizedNotes),
-                nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
-            )
-            await service.publishChange(.init(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                kind: .roomUpdated
-            ))
-            await load()
-            startScheduler()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
         }
     }
 
@@ -359,6 +328,7 @@ extension AgentGroupChatViewModel {
             errorMessage = AgentGroupChatError.notFound.localizedDescription
             return false
         }
+        guard await prepareAgentEditor() else { return false }
         let normalizedModelConfigID = modelConfigID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let selectedModel = availableModels.first(where: { $0.id == normalizedModelConfigID }) else {
             errorMessage = LocalAgentBuilderError.modelUnavailable.localizedDescription
@@ -537,51 +507,22 @@ extension AgentGroupChatViewModel {
         defer { teamProposalActionIDs.remove(proposal.id) }
         do {
             let store = try await resolveStore()
-            let createdProject: WorkspaceProject?
-            let resolvedProjectID: String
-            if let existingProjectID = proposal.draft.existingProjectID {
-                let registry = try await projectsService.registry()
-                guard let project = try await registry.get(
-                    ownerUserID: ownerUserID,
-                    id: existingProjectID
-                ), project.status == .active else {
-                    throw ProjectRegistryError.notFound
-                }
-                createdProject = nil
-                resolvedProjectID = project.id
-            } else if let importedDraft = proposal.draft.importedProjectDraft,
-                      let absolutePath = proposal.draft.importedProjectAbsolutePath {
-                let project = try await projectsService.createFromExistingDirectory(
-                    ownerUserID: ownerUserID,
-                    draft: importedDraft,
-                    absolutePath: absolutePath
-                )
-                createdProject = project
-                resolvedProjectID = project.id
-            } else if let newProjectName = proposal.draft.newProjectName {
-                let project = try await projectsService.createInDefaultWorkspace(
-                    ownerUserID: ownerUserID,
-                    name: newProjectName,
-                    description: proposal.draft.newProjectDescription,
-                    projectTypeKey: proposal.draft.newProjectTypeKey
-                        ?? LocalAgentSkillCatalog.legacyProjectTypeKey
-                )
-                createdProject = project
-                resolvedProjectID = project.id
-            } else {
-                throw AgentGroupChatError.conflict
-            }
+            let resolution = try await resolveTeamProposalProject(
+                ownerUserID: ownerUserID,
+                draft: proposal.draft,
+                projectsService: projectsService
+            )
             _ = try await store.approveTeamProposal(
                 ownerUserID: ownerUserID,
                 sourceRoomID: proposal.sourceRoomID,
                 proposalID: proposal.id,
-                resolvedProjectID: resolvedProjectID,
+                resolvedProjectID: resolution.projectID,
                 nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
             await load()
             NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
             startScheduler()
-            return createdProject
+            return resolution.createdProject
         } catch {
             errorMessage = error.localizedDescription
             return nil

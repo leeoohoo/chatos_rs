@@ -2,7 +2,7 @@ node_modules/
 /node_modules/
 dist/
 build/
-/.build/
+.build/
 coverage/
 target/
 target-shared/
@@ -13,6 +13,7 @@ target-*-test/
 data/
 logs/
 *.log
+*.tgz
 .env
 .env.*
 **/.env
@@ -51,14 +52,9 @@ clients/wechat-miniprogram/project.private.config.json
 *.sln
 *.sw?
 
-/chatos/backend/docs/
 # Product and implementation documents are local-only in this repository.
 /docs/
 
-# The Windows client keeps its solution and packaging automation in source.
-!/clients/windows/ChatOS.Win.sln
-!/clients/windows/build/
-!/clients/windows/build/**
 /memory_engine_ext/*
 /harness/
 /mcps/
@@ -73,3 +69,4 @@ clients/wechat-miniprogram/project.private.config.json
 /secrets/
 /.chatos-ci-images
 /.tmp-relay-export/
+/clients/macos/.install-backups/

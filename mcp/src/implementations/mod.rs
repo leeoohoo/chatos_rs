@@ -7,12 +7,10 @@ use crate::CatalogSystemMcpDefinition;
 
 pub mod builtin;
 
-static SYSTEM_MCP_DEFINITIONS: [CatalogSystemMcpDefinition; 15] = [
+static SYSTEM_MCP_DEFINITIONS: [CatalogSystemMcpDefinition; 11] = [
     CatalogSystemMcpDefinition::new(SystemMcpKey::CodeMaintainerRead),
     CatalogSystemMcpDefinition::new(SystemMcpKey::CodeMaintainerWrite),
     CatalogSystemMcpDefinition::new(SystemMcpKey::TerminalController),
-    CatalogSystemMcpDefinition::new(SystemMcpKey::RequirementSurveyRead),
-    CatalogSystemMcpDefinition::new(SystemMcpKey::RequirementSurveyWrite),
     CatalogSystemMcpDefinition::new(SystemMcpKey::Notepad),
     CatalogSystemMcpDefinition::new(SystemMcpKey::AgentBuilder),
     CatalogSystemMcpDefinition::new(SystemMcpKey::AskUser),
@@ -21,8 +19,6 @@ static SYSTEM_MCP_DEFINITIONS: [CatalogSystemMcpDefinition; 15] = [
     CatalogSystemMcpDefinition::new(SystemMcpKey::MemoryCommandReader),
     CatalogSystemMcpDefinition::new(SystemMcpKey::MemoryPluginReader),
     CatalogSystemMcpDefinition::new(SystemMcpKey::LocalCommandApproval),
-    CatalogSystemMcpDefinition::new(SystemMcpKey::TaskProcessLog),
-    CatalogSystemMcpDefinition::new(SystemMcpKey::TaskRunnerService),
 ];
 
 pub fn system_mcp_definitions() -> &'static [CatalogSystemMcpDefinition] {

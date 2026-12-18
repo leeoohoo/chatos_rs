@@ -5,7 +5,6 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde::Serialize;
-use std::collections::HashMap;
 
 use crate::models::DEFAULT_MODEL_REQUEST_MAX_RETRIES;
 use crate::state::AppState;
@@ -13,9 +12,8 @@ use crate::store::now_rfc3339;
 use chatos_plugin_management_sdk::normalize_agent_prompt_vendor;
 
 use super::internal_auth::{
-    record_user_service_internal_resource_access, require_task_runner_internal_request,
-    require_user_model_internal_request, UserServiceInternalResourceAudit,
-    MODEL_RUNTIME_READ_SCOPE, MODEL_SETTINGS_READ_SCOPE, TASK_MODEL_CATALOG_READ_SCOPE,
+    record_user_service_internal_resource_access, require_user_model_internal_request,
+    UserServiceInternalResourceAudit, MODEL_RUNTIME_READ_SCOPE, MODEL_SETTINGS_READ_SCOPE,
 };
 use super::models::{is_supported_provider, model_config_has_backing_provider};
 use super::{bad_request, forbidden, internal_error, not_found, ApiResult};
@@ -33,6 +31,12 @@ pub struct InternalModelRuntimeConfigResponse {
     pub thinking_level: Option<String>,
     pub temperature: Option<f64>,
     pub max_output_tokens: Option<i64>,
+    pub model_capability_revision: String,
+    pub context_window_tokens: i64,
+    pub output_reserve_tokens: i64,
+    pub protocol_overhead_estimator_id: String,
+    pub tokenizer_id: Option<String>,
+    pub responses_compaction_threshold: Option<i64>,
     pub supports_images: bool,
     pub supports_reasoning: bool,
     pub supports_responses: bool,
@@ -45,208 +49,6 @@ pub struct InternalUserModelSettingsResponse {
     pub memory_summary_model_config_id: Option<String>,
     pub memory_summary_thinking_level: Option<String>,
     pub updated_at: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct InternalTaskModelConfigResponse {
-    pub id: String,
-    pub owner_user_id: Option<String>,
-    pub owner_username: Option<String>,
-    pub owner_display_name: Option<String>,
-    pub name: String,
-    pub provider: String,
-    pub prompt_vendor: Option<String>,
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
-    pub usage_scenario: Option<String>,
-    pub temperature: Option<f64>,
-    pub max_output_tokens: Option<i64>,
-    pub model_request_max_retries: usize,
-    pub thinking_level: Option<String>,
-    pub supports_images: bool,
-    pub supports_reasoning: bool,
-    pub supports_responses: bool,
-    pub instructions: Option<String>,
-    pub request_cwd: Option<String>,
-    pub include_prompt_cache_retention: bool,
-    pub request_body_limit_bytes: Option<usize>,
-    pub enabled: bool,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-pub async fn list_task_model_configs(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Vec<InternalTaskModelConfigResponse>> {
-    let identity = require_task_runner_internal_request(
-        &state.config,
-        &headers,
-        TASK_MODEL_CATALOG_READ_SCOPE,
-    )?;
-    let result = load_task_model_configs(&state, None).await.map(Json);
-    record_user_service_internal_resource_access(
-        &identity,
-        UserServiceInternalResourceAudit {
-            represented_user_id: None,
-            project_id: None,
-            resource_type: "task_model_catalog",
-            resource_id: "all",
-            resource_name: None,
-            action: "read",
-            outcome: if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            },
-        },
-    );
-    result
-}
-
-pub async fn get_task_model_config(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(model_config_id): Path<String>,
-) -> ApiResult<InternalTaskModelConfigResponse> {
-    let identity = require_task_runner_internal_request(
-        &state.config,
-        &headers,
-        TASK_MODEL_CATALOG_READ_SCOPE,
-    )?;
-    let model_config_id = model_config_id.trim().to_string();
-    let result = async {
-        if model_config_id.is_empty() {
-            return Err(bad_request("model_config_id is required"));
-        }
-        load_task_model_configs(&state, Some(model_config_id.as_str()))
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| not_found("model config not found"))
-            .map(Json)
-    }
-    .await;
-    record_user_service_internal_resource_access(
-        &identity,
-        UserServiceInternalResourceAudit {
-            represented_user_id: None,
-            project_id: None,
-            resource_type: "task_model_config",
-            resource_id: if model_config_id.is_empty() {
-                "unknown"
-            } else {
-                model_config_id.as_str()
-            },
-            resource_name: None,
-            action: "read",
-            outcome: if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            },
-        },
-    );
-    result
-}
-
-async fn load_task_model_configs(
-    state: &AppState,
-    only_id: Option<&str>,
-) -> Result<Vec<InternalTaskModelConfigResponse>, (axum::http::StatusCode, Json<serde_json::Value>)>
-{
-    let configs = match only_id {
-        Some(id) => state
-            .store
-            .find_user_model_config_by_id(id)
-            .await
-            .map_err(internal_error)?
-            .into_iter()
-            .collect(),
-        None => state
-            .store
-            .list_user_model_configs(None)
-            .await
-            .map_err(internal_error)?,
-    };
-    let providers = state
-        .store
-        .list_user_model_providers(None)
-        .await
-        .map_err(internal_error)?;
-    let mut retries_by_user = HashMap::new();
-    let mut out = Vec::new();
-    for config in configs {
-        if config.model.trim().is_empty()
-            || !is_supported_provider(config.provider.as_str())
-            || !model_config_has_backing_provider(&config, providers.as_slice())
-        {
-            continue;
-        }
-        let Some(api_key) = config
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-        else {
-            continue;
-        };
-        let Some(base_url) = config
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-        else {
-            continue;
-        };
-        let retries = if let Some(retries) = retries_by_user.get(&config.owner_user_id) {
-            *retries
-        } else {
-            let retries = state
-                .store
-                .get_user_model_settings(config.owner_user_id.as_str())
-                .await
-                .map_err(internal_error)?
-                .map(|settings| settings.model_request_max_retries)
-                .unwrap_or(DEFAULT_MODEL_REQUEST_MAX_RETRIES);
-            let retries = usize::try_from(retries)
-                .unwrap_or(usize::try_from(DEFAULT_MODEL_REQUEST_MAX_RETRIES).unwrap_or(5));
-            retries_by_user.insert(config.owner_user_id.clone(), retries);
-            retries
-        };
-        let enabled = config.enabled_for_tasks();
-        out.push(InternalTaskModelConfigResponse {
-            id: config.id,
-            owner_user_id: Some(config.owner_user_id),
-            owner_username: None,
-            owner_display_name: None,
-            name: config.name,
-            provider: config.provider,
-            prompt_vendor: config.prompt_vendor,
-            base_url,
-            api_key,
-            model: config.model,
-            usage_scenario: config.task_usage_scenario,
-            temperature: config.temperature,
-            max_output_tokens: config.max_output_tokens,
-            model_request_max_retries: retries,
-            thinking_level: config.task_thinking_level,
-            supports_images: config.supports_images,
-            supports_reasoning: config.supports_reasoning,
-            supports_responses: config.supports_responses,
-            instructions: None,
-            request_cwd: None,
-            include_prompt_cache_retention: false,
-            request_body_limit_bytes: None,
-            enabled,
-            created_at: config.created_at,
-            updated_at: config.updated_at,
-        });
-    }
-    Ok(out)
 }
 
 pub async fn get_user_model_settings(
@@ -363,6 +165,11 @@ pub async fn get_user_model_runtime_config(
                 "model config is not backed by an active model provider",
             ));
         }
+        if chatos_service_runtime::model_workload::ModelWorkload::for_model(&model_config.model)
+            != chatos_service_runtime::model_workload::ModelWorkload::Chat
+        {
+            return Err(bad_request("model does not support chat operations"));
+        }
         if !model_config.enabled {
             return Err(bad_request("model config is disabled"));
         }
@@ -388,6 +195,23 @@ pub async fn get_user_model_runtime_config(
                 .map(|vendor| vendor.as_str().to_string())
         });
 
+        let model_capability_revision = model_config
+            .model_capability_revision
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| bad_request("model capability is not published"))?;
+        let context_window_tokens = model_config
+            .context_window_tokens
+            .ok_or_else(|| bad_request("model capability is not published"))?;
+        let output_reserve_tokens = model_config
+            .output_reserve_tokens
+            .ok_or_else(|| bad_request("model capability is not published"))?;
+        let protocol_overhead_estimator_id = model_config
+            .protocol_overhead_estimator_id
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| bad_request("model capability is not published"))?;
+
         Ok(Json(InternalModelRuntimeConfigResponse {
             id: model_config.id,
             owner_user_id: model_config.owner_user_id,
@@ -400,6 +224,12 @@ pub async fn get_user_model_runtime_config(
             thinking_level: model_config.thinking_level,
             temperature: model_config.temperature,
             max_output_tokens: model_config.max_output_tokens,
+            model_capability_revision,
+            context_window_tokens,
+            output_reserve_tokens,
+            protocol_overhead_estimator_id,
+            tokenizer_id: model_config.tokenizer_id,
+            responses_compaction_threshold: model_config.responses_compaction_threshold,
             supports_images: model_config.supports_images,
             supports_reasoning: model_config.supports_reasoning,
             supports_responses: model_config.supports_responses,
@@ -459,10 +289,13 @@ pub async fn list_user_model_runtime_configs(
             .map_err(internal_error)?;
         let mut items = Vec::new();
         for model_config in configs {
-            if !model_config.enabled
+            if chatos_service_runtime::model_workload::ModelWorkload::for_model(&model_config.model)
+                != chatos_service_runtime::model_workload::ModelWorkload::Chat
+                || !model_config.enabled
                 || model_config.model.trim().is_empty()
                 || !is_supported_provider(model_config.provider.as_str())
                 || !model_config_has_backing_provider(&model_config, providers.as_slice())
+                || !has_complete_model_capability(&model_config)
             {
                 continue;
             }
@@ -500,6 +333,20 @@ pub async fn list_user_model_runtime_configs(
                 thinking_level: model_config.thinking_level,
                 temperature: model_config.temperature,
                 max_output_tokens: model_config.max_output_tokens,
+                model_capability_revision: model_config
+                    .model_capability_revision
+                    .expect("validated capability revision"),
+                context_window_tokens: model_config
+                    .context_window_tokens
+                    .expect("validated context window"),
+                output_reserve_tokens: model_config
+                    .output_reserve_tokens
+                    .expect("validated output reserve"),
+                protocol_overhead_estimator_id: model_config
+                    .protocol_overhead_estimator_id
+                    .expect("validated overhead estimator"),
+                tokenizer_id: model_config.tokenizer_id,
+                responses_compaction_threshold: model_config.responses_compaction_threshold,
                 supports_images: model_config.supports_images,
                 supports_reasoning: model_config.supports_reasoning,
                 supports_responses: model_config.supports_responses,
@@ -525,4 +372,26 @@ pub async fn list_user_model_runtime_configs(
         },
     );
     result
+}
+
+fn has_complete_model_capability(model: &crate::models::UserModelConfigRecord) -> bool {
+    model
+        .model_capability_revision
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        && model.context_window_tokens.is_some_and(|value| value > 0)
+        && model.output_reserve_tokens.is_some_and(|value| value > 0)
+        && model
+            .context_window_tokens
+            .zip(model.output_reserve_tokens)
+            .is_some_and(|(window, reserve)| reserve < window)
+        && model
+            .protocol_overhead_estimator_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && model.max_output_tokens.is_none_or(|max_output| {
+            model
+                .output_reserve_tokens
+                .is_some_and(|reserve| max_output > 0 && max_output <= reserve)
+        })
 }

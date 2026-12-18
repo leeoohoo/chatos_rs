@@ -50,6 +50,11 @@ export interface UserOptionRecord {
   display_name: string;
 }
 
+export interface UserOptionPageResponse {
+  items: UserOptionRecord[];
+  total: number;
+}
+
 export interface InviteCodeRecord {
   id: string;
   label?: string | null;
@@ -96,9 +101,17 @@ export interface CreateUserPayload {
 
 export interface UpdateUserPayload {
   display_name?: string;
-  password?: string;
   role?: UserRole;
   enabled?: boolean;
+}
+
+export interface ChangePasswordPayload {
+  current_password: string;
+  new_password: string;
+}
+
+export interface ResetUserPasswordPayload {
+  password: string;
 }
 
 export interface ProvisionHarnessPayload {
@@ -149,6 +162,12 @@ export interface UserModelConfigRecord {
   task_thinking_level?: string | null;
   temperature?: number | null;
   max_output_tokens?: number | null;
+  model_capability_revision?: string | null;
+  context_window_tokens?: number | null;
+  output_reserve_tokens?: number | null;
+  protocol_overhead_estimator_id?: string | null;
+  tokenizer_id?: string | null;
+  responses_compaction_threshold?: number | null;
   api_key?: string;
   has_api_key: boolean;
   base_url?: string | null;
@@ -280,8 +299,9 @@ export interface SystemConfigResponse {
   service: string;
   issuer: string;
   user_service_audience: string;
-  task_runner_audience: string;
-  database_url: string;
+  database: {
+    kind: string;
+    configured: boolean;
+  };
   user_access_ttl_seconds: number;
-  task_runner_access_ttl_seconds: number;
 }

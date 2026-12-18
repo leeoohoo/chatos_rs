@@ -1,6 +1,5 @@
 import ChatOSAgentRuntime
 import ChatOSCore
-import CryptoKit
 import Foundation
 
 enum NativeApprovalDecision: Sendable, Equatable {
@@ -17,13 +16,57 @@ struct NativeApprovalAgentRequest: Sendable {
     var projectRoot: URL
     var riskLevel: String
     var riskReason: String?
+    var purpose: String? = nil
     var requestedPermissionsDescription: String?
+}
+
+struct NativeApprovalAgentModelConfiguration: Sendable, Equatable {
+    let provider: String
+    let configID: String
+    let baseURL: URL
+    let model: String
+    let apiKey: String
+    let temperature: Double?
+    let maxOutputTokens: Int?
+    let capability: AgentModelCapabilitySnapshot
+
+    init(snapshot: LocalAgentModelConfigSnapshot, apiKey: String) throws {
+        guard let baseURL = URL(string: snapshot.baseURL),
+              baseURL.scheme == "https" || baseURL.scheme == "http",
+              snapshot.model.trimmedNonEmpty != nil,
+              apiKey.trimmedNonEmpty != nil else {
+            throw NativeApprovalAgentError.invalidModelConfiguration
+        }
+        provider = snapshot.provider
+        configID = snapshot.modelConfigRef
+        self.baseURL = baseURL
+        model = snapshot.model
+        self.apiKey = apiKey
+        temperature = snapshot.temperature
+        maxOutputTokens = snapshot.maxOutputTokens.flatMap(Int.init(exactly:))
+        guard let contextWindowTokens = Int(exactly: snapshot.contextWindowTokens),
+              let outputReserveTokens = Int(exactly: snapshot.outputReserveTokens) else {
+            throw NativeApprovalAgentError.invalidModelConfiguration
+        }
+        capability = try AgentModelCapabilitySnapshot(
+            revision: snapshot.modelCapabilityRevision,
+            contextWindowTokens: contextWindowTokens,
+            outputReserveTokens: outputReserveTokens,
+            protocolOverheadEstimatorID: snapshot.protocolOverheadEstimatorID,
+            tokenizerID: snapshot.tokenizerID
+        )
+    }
+}
+
+struct NativeApprovalAgentRuntimeConfiguration: Sendable, Equatable {
+    let ownerUserID: String
+    let model: NativeApprovalAgentModelConfiguration
+    let systemPrompt: String
+    let thinkingLevel: String?
 }
 
 struct NativeApprovalAgent: Sendable {
     static let agentKey = "local_connector_command_approval_agent"
-    static let maximumManagedPromptBytes = 256 * 1024
-
     private let tools = NativeApprovalAgentTools()
     private let settingsStore: AgentSettingsStore
 
@@ -31,7 +74,7 @@ struct NativeApprovalAgent: Sendable {
 
     func evaluate(
         request: NativeApprovalAgentRequest,
-        model: GatewayModelConfigDTO,
+        model: NativeApprovalAgentModelConfiguration,
         systemPrompt: String,
         thinkingLevel: String?,
         runID: UUID = UUID(),
@@ -40,21 +83,7 @@ struct NativeApprovalAgent: Sendable {
     ) async -> NativeApprovalDecision {
         do {
             let policy = try settingsStore.load().effective(.approval)
-            guard model.enabled != false,
-                  model.taskEnabled != false,
-                  let apiKey = model.apiKey?.trimmedNonEmpty,
-                  let baseURLText = model.baseURL?.trimmedNonEmpty,
-                  let baseURL = URL(string: baseURLText), !model.model.isEmpty else {
-                throw NativeApprovalAgentError.invalidModelConfiguration
-            }
-            let reserve = (policy.context ?? .init()).outputReserveTokens
-            let maximumOutputTokens = min(max(1, model.maxOutputTokens ?? 1_200), reserve)
-            let client: any AgentModelClient = try AgentResponsesModelClient(
-                baseURL: baseURL, model: model.model, apiKey: apiKey,
-                thinking: thinkingLevel, maximumOutputTokens: maximumOutputTokens,
-                temperature: model.temperature ?? 0,
-                promptCacheKey: "approval-agent:\(model.id)"
-            )
+            let client = try Self.makeModelClient(model: model, policy: policy, thinkingLevel: thinkingLevel)
             return await evaluate(
                 request: request, modelClient: client, systemPrompt: systemPrompt, policy: policy,
                 runID: runID, runtimeScope: runtimeScope, contextProvider: contextProvider
@@ -62,6 +91,26 @@ struct NativeApprovalAgent: Sendable {
         } catch {
             return .askUser(reason: "本机审批 Agent 不可用：\(error.localizedDescription)")
         }
+    }
+
+    static func makeModelClient(
+        model: NativeApprovalAgentModelConfiguration,
+        policy: AgentRunPolicy,
+        thinkingLevel: String?
+    ) throws -> any AgentModelClient {
+        let reserve = model.capability.outputReserveTokens
+        let maximumOutputTokens = model.maxOutputTokens ?? reserve
+        guard maximumOutputTokens > 0, maximumOutputTokens <= reserve else {
+            throw AgentRuntimeError.invalidPolicy
+        }
+        return try AgentResponsesModelClient(
+            baseURL: model.baseURL, model: model.model, apiKey: model.apiKey,
+            thinking: thinkingLevel, maximumOutputTokens: maximumOutputTokens,
+            temperature: model.temperature ?? 0,
+            promptCacheKey: "approval-agent:\(model.configID)",
+            compactionThreshold: model.capability.contextWindowTokens - model.capability.outputReserveTokens,
+            capabilitySnapshot: model.capability, provider: model.provider
+        )
     }
 
     /// Shared loop with a separate read-only registry. Production callers provide
@@ -73,7 +122,7 @@ struct NativeApprovalAgent: Sendable {
                   contextProvider: AgentMemoryContextProvider? = nil) async -> NativeApprovalDecision {
         do {
             guard systemPrompt.trimmedNonEmpty != nil else {
-                throw NativeApprovalAgentError.invalidManagedPrompt
+                throw NativeApprovalAgentError.invalidSystemPrompt
             }
             let definitions = try Self.toolDefinitions()
             let operationSkill = try BundledAgentSkillLoader.load(
@@ -110,69 +159,6 @@ struct NativeApprovalAgent: Sendable {
         }
     }
 
-    static func resolveManagedSystemPrompt(
-        model: GatewayModelConfigDTO,
-        bundle: GatewayAgentPromptBundleDTO,
-        capability: GatewayAgentCapabilityDTO,
-        ownerUserID: String
-    ) throws -> String {
-        guard capability.agentEnabled,
-              capability.agentKey == agentKey,
-              capability.ownerUserID == ownerUserID,
-              capability.policyRevision.trimmedNonEmpty != nil else {
-            throw NativeApprovalAgentError.invalidManagedCapability
-        }
-        guard bundle.bundleVersion > 0 else {
-            throw NativeApprovalAgentError.invalidManagedPrompt
-        }
-        let vendor = try normalizedPromptVendor(
-            explicitVendor: model.promptVendor,
-            provider: model.provider
-        )
-        guard let prompt = bundle.prompts.first(where: {
-            $0.agentKey == agentKey && $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame
-        }), prompt.revision > 0 else {
-            throw NativeApprovalAgentError.invalidManagedPrompt
-        }
-        guard prompt.content.trimmedNonEmpty != nil,
-              prompt.content.lengthOfBytes(using: .utf8) <= maximumManagedPromptBytes else {
-            throw NativeApprovalAgentError.invalidManagedPrompt
-        }
-        let digest = SHA256.hash(data: Data(prompt.content.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        guard prompt.checksum.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            == "sha256:\(digest)" else {
-            throw NativeApprovalAgentError.invalidManagedPrompt
-        }
-        return prompt.content
-    }
-
-    private static func normalizedPromptVendor(
-        explicitVendor: String?,
-        provider: String
-    ) throws -> String {
-        let provider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-        let normalizedProvider: String
-        switch provider {
-        case "openai", "gpt": normalizedProvider = "gpt"
-        case "moonshot", "kimik2", "kimi": normalizedProvider = "kimi"
-        case "zhipu", "zhipuai", "zai", "chatglm", "glm": normalizedProvider = "glm"
-        case "deepseek": normalizedProvider = "deepseek"
-        default: throw NativeApprovalAgentError.unsupportedPromptVendor
-        }
-        let candidate = explicitVendor?.trimmedNonEmpty?.lowercased() ?? normalizedProvider
-        switch candidate {
-        case "gpt", "openai": return "gpt"
-        case "deepseek": return "deepseek"
-        case "kimi", "moonshot": return "kimi"
-        case "glm", "zhipu", "zai": return "glm"
-        default: throw NativeApprovalAgentError.unsupportedPromptVendor
-        }
-    }
-
     private func decodeArguments(_ text: String) throws -> [String: Any] {
         guard let data = text.data(using: .utf8),
               let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -205,6 +191,7 @@ struct NativeApprovalAgent: Sendable {
                 "source": request.source,
                 "cwd": request.cwd,
                 "operation": ([request.command] + request.arguments).joined(separator: " "),
+                "purpose": request.purpose ?? "null",
                 "requested_permissions": request.requestedPermissionsDescription ?? "null",
                 "risk_level": request.riskLevel,
                 "risk_reason": request.riskReason ?? "无",
@@ -294,24 +281,16 @@ struct NativeApprovalAgent: Sendable {
 
 private enum NativeApprovalAgentError: LocalizedError {
     case invalidModelConfiguration
-    case invalidManagedCapability
-    case invalidManagedPrompt
-    case unsupportedPromptVendor
-    case invalidResponse
+    case invalidSystemPrompt
     case invalidToolArguments
     case invalidDecision
-    case upstream(Int, String)
 
     var errorDescription: String? {
         switch self {
         case .invalidModelConfiguration: "审批模型配置缺少 Base URL、模型名或 API Key"
-        case .invalidManagedCapability: "审批 Agent 的能力策略缺失或校验失败"
-        case .invalidManagedPrompt: "审批 Agent 的托管 Prompt 缺失或校验失败"
-        case .unsupportedPromptVendor: "审批模型不支持对应的托管 Prompt 类型"
-        case .invalidResponse: "审批模型返回格式无效"
+        case .invalidSystemPrompt: "审批 Agent 的系统提示词缺失"
         case .invalidToolArguments: "审批模型返回了无效工具参数"
         case .invalidDecision: "审批模型没有返回有效审批结论"
-        case let .upstream(status, detail): "审批模型请求失败（HTTP \(status)）：\(detail.prefix(400))"
         }
     }
 }

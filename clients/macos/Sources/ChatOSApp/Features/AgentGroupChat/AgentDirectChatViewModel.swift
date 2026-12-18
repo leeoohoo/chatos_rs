@@ -2,7 +2,7 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
-enum AgentDirectTimelineItem: Identifiable {
+enum AgentDirectTimelineItem: Identifiable, Equatable {
     case message(ProjectAgentMessage)
     case agentProposal(LocalAgentCreationProposal)
     case teamProposal(LocalAgentTeamCreationProposal)
@@ -30,14 +30,29 @@ enum AgentDirectTimelineItem: Identifiable {
 @MainActor
 final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var conversation: ProjectAgentRoom?
-    @Published private(set) var agents: [LocalAgentProfile] = []
-    @Published private(set) var messages: [ProjectAgentMessage] = []
-    @Published private(set) var pendingAgentProposals: [LocalAgentCreationProposal] = []
-    @Published private(set) var pendingTeamProposals: [LocalAgentTeamCreationProposal] = []
-    @Published private(set) var pendingMembershipProposals: [LocalAgentMembershipProposal] = []
+    @Published private(set) var agents: [LocalAgentProfile] = [] {
+        didSet {
+            guard oldValue != agents else { return }
+            profilesByID = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0) })
+        }
+    }
+    @Published private(set) var messages: [ProjectAgentMessage] = [] {
+        didSet { if oldValue != messages { rebuildTimeline() } }
+    }
+    @Published private(set) var pendingAgentProposals: [LocalAgentCreationProposal] = [] {
+        didSet { if oldValue != pendingAgentProposals { rebuildTimeline() } }
+    }
+    @Published private(set) var pendingTeamProposals: [LocalAgentTeamCreationProposal] = [] {
+        didSet { if oldValue != pendingTeamProposals { rebuildTimeline() } }
+    }
+    @Published private(set) var pendingMembershipProposals: [LocalAgentMembershipProposal] = [] {
+        didSet { if oldValue != pendingMembershipProposals { rebuildTimeline() } }
+    }
     @Published private(set) var teams: [ProjectAgentRoom] = []
+    @Published private(set) var availableProjects: [LocalProjectRecord] = []
+    @Published private(set) var selectedProjectIDs: Set<String> = []
     let composerState = AgentChatComposerState()
-    @Published private(set) var attachmentDataByID: [String: Data] = [:]
+    @Published private(set) var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
     @Published private(set) var isLoading = false
     @Published private(set) var hasCompletedInitialLoad = false
     @Published private(set) var isLoadingOlderMessages = false
@@ -94,6 +109,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         self.scheduler = scheduler
         self.builderService = builderService
         self.projectsService = projectsService
+        selectedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: projectSelectionKey) ?? [])
     }
 
     deinit {
@@ -103,28 +119,35 @@ final class AgentDirectChatViewModel: ObservableObject {
         supplementaryLoadTask?.cancel()
     }
 
-    var profilesByID: [String: LocalAgentProfile] {
-        Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0) })
-    }
+    private(set) var profilesByID: [String: LocalAgentProfile] = [:]
+    private(set) var timelineItems: [AgentDirectTimelineItem] = []
 
     var teamsByID: [String: ProjectAgentRoom] {
         Dictionary(uniqueKeysWithValues: teams.map { ($0.id, $0) })
     }
 
-    var title: String { conversation?.draft.name ?? "私聊" }
+    var title: String {
+        if isHumanDirect, let agentID = conversation?.defaultAgentID,
+           let profile = profilesByID[agentID] {
+            return profile.draft.name
+        }
+        return conversation?.draft.name ?? "私聊"
+    }
 
     var isHumanDirect: Bool { conversation?.conversationKind == .humanAgentDirect }
 
     var presentedErrorMessage: String? {
-        errorMessage ?? schedulerIssue?.message
+        errorMessage ?? (isRetryingHistory ? nil : schedulerIssue?.message)
     }
 
-    var timelineItems: [AgentDirectTimelineItem] {
+    var isRetryingHistory: Bool { schedulerIssue?.automaticallyRetrying == true }
+
+    private func rebuildTimeline() {
         let items = messages.map(AgentDirectTimelineItem.message)
             + pendingAgentProposals.map(AgentDirectTimelineItem.agentProposal)
             + pendingTeamProposals.map(AgentDirectTimelineItem.teamProposal)
             + pendingMembershipProposals.map(AgentDirectTimelineItem.membershipProposal)
-        return items.sorted {
+        timelineItems = items.sorted {
             ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id)
         }
     }
@@ -156,10 +179,22 @@ final class AgentDirectChatViewModel: ObservableObject {
             let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 await self?.load()
             }
-            defer { refreshCoalescer.cancel() }
-            for await _ in changes {
+            let issueCoalescer = AgentChangeRefreshCoalescer { [weak self] in
+                guard let self, self.schedulerIssue != nil,
+                      let store = try? await self.resolveStore() else { return }
+                try? await self.reconcilePersistedSchedulerIssue(store: store)
+            }
+            defer {
+                refreshCoalescer.cancel()
+                issueCoalescer.cancel()
+            }
+            for await change in changes {
                 guard !Task.isCancelled else { break }
-                refreshCoalescer.signal()
+                if AgentDirectChatRefreshPolicy.shouldReloadTimeline(for: change.kind) {
+                    refreshCoalescer.signal()
+                } else if change.kind == .runUpdated, self?.schedulerIssue != nil {
+                    issueCoalescer.signal()
+                }
             }
         }
     }
@@ -200,7 +235,7 @@ final class AgentDirectChatViewModel: ObservableObject {
             hasCompletedInitialLoad = true
             startSupplementaryLoad(
                 conversation: conversation,
-                messages: messagePage.messages,
+                messages: messages,
                 store: store
             )
         } catch {
@@ -216,24 +251,41 @@ final class AgentDirectChatViewModel: ObservableObject {
         store: SQLiteAgentGroupChatStore
     ) {
         supplementaryLoadTask?.cancel()
-        let loadedAttachmentIDs = Set(attachmentDataByID.keys)
+        let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
+        let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
+            attachmentThumbnailsByID,
+            for: attachmentPlan
+        )
+        let missingAttachmentRequests = AgentAttachmentThumbnailCachePolicy.missingRequests(
+            in: attachmentPlan,
+            cachedThumbnailsByID: retainedAttachmentThumbnails
+        )
+        let availableThumbnailMemory = AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
+            after: retainedAttachmentThumbnails
+        )
+        let ownerUserID = ownerUserID
+        let conversationID = conversationID
         supplementaryLoadTask = Task { [weak self] in
-            guard let self else { return }
             do {
-                let loadedAttachmentData = try await loadAttachmentData(
-                    messages: messages,
-                    excluding: loadedAttachmentIDs,
-                    store: store
+                async let loadedAttachmentThumbnails = AgentMessageAttachmentThumbnailLoader.load(
+                    requests: missingAttachmentRequests,
+                    roomID: conversationID,
+                    ownerUserID: ownerUserID,
+                    store: store,
+                    maximumMemoryCost: availableThumbnailMemory
                 )
-                guard !Task.isCancelled else { return }
-                attachmentDataByID.merge(loadedAttachmentData) { _, new in new }
 
                 guard conversation.conversationKind == .humanAgentDirect else {
-                    pendingTeamProposals = []
-                    pendingAgentProposals = []
-                    pendingMembershipProposals = []
-                    teams = []
-                    isInitialTimelineReady = true
+                    var nextAttachmentThumbnails = retainedAttachmentThumbnails
+                    nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                    guard !Task.isCancelled, let self else { return }
+                    self.attachmentThumbnailsByID = nextAttachmentThumbnails
+                    self.pendingTeamProposals = []
+                    self.pendingAgentProposals = []
+                    self.pendingMembershipProposals = []
+                    self.teams = []
+                    self.isInitialTimelineReady = true
+                    self.supplementaryLoadTask = nil
                     return
                 }
                 async let loadedProposals = store.listTeamProposals(
@@ -259,18 +311,23 @@ final class AgentDirectChatViewModel: ObservableObject {
                 let agentProposals = try await loadedAgentProposals
                 let membershipProposals = try await loadedMembershipProposals
                 let rooms = try await loadedTeams
-                guard !Task.isCancelled else { return }
-                pendingTeamProposals = teamProposals
-                pendingAgentProposals = agentProposals
-                pendingMembershipProposals = membershipProposals
-                teams = rooms
-                isInitialTimelineReady = true
+                var nextAttachmentThumbnails = retainedAttachmentThumbnails
+                nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                guard !Task.isCancelled, let self else { return }
+                self.attachmentThumbnailsByID = nextAttachmentThumbnails
+                self.pendingTeamProposals = teamProposals
+                self.pendingAgentProposals = agentProposals
+                self.pendingMembershipProposals = membershipProposals
+                self.teams = rooms
+                self.isInitialTimelineReady = true
+                self.supplementaryLoadTask = nil
             } catch {
-                guard !Task.isCancelled else { return }
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled, let self else { return }
+                self.errorMessage = error.localizedDescription
                 // Messages are already available. A supplementary-card failure must not leave
                 // the transcript waiting forever before it performs its initial positioning.
-                isInitialTimelineReady = true
+                self.isInitialTimelineReady = true
+                self.supplementaryLoadTask = nil
             }
         }
     }
@@ -279,34 +336,48 @@ final class AgentDirectChatViewModel: ObservableObject {
         store: SQLiteAgentGroupChatStore
     ) async throws {
         guard let issue = schedulerIssue else { return }
-        guard let delivery = try await store.delivery(
-            ownerUserID: ownerUserID,
-            deliveryID: issue.deliveryID
-        ), delivery.roomID == conversationID else {
+        let delivery = try await store.delivery(ownerUserID: ownerUserID, deliveryID: issue.deliveryID)
+        guard schedulerIssue == issue else { return }
+        guard let delivery, delivery.roomID == conversationID else {
             schedulerIssue = nil
             return
         }
-        guard let run = try await store.run(
-                ownerUserID: ownerUserID,
-                deliveryID: issue.deliveryID
-              ), run.checkpoint.status == .completed else { return }
-        schedulerIssue = nil
+        switch delivery.status {
+        case .completed, .cancelled:
+            schedulerIssue = nil
+        case .failed where issue.automaticallyRetrying:
+            schedulerIssue = .init(.init(
+                deliveryID: delivery.id, agentID: delivery.targetAgentID,
+                outcome: .failed, detail: delivery.lastError
+            ))
+        default:
+            break
+        }
     }
 
-    private func reconcileSchedulerResults(
-        _ receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt]
-    ) async throws {
-        let store = try await resolveStore()
-        let deliveries = try await store.deliveries(
-            ownerUserID: ownerUserID,
-            deliveryIDs: receipts.map(\.deliveryID)
-        )
+    private func applySchedulerResults(
+        _ receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
+        roomIDByDeliveryID: [String: String]
+    ) {
         schedulerIssue = AgentSchedulerIssueReducer.reconcile(
             current: schedulerIssue,
             receipts: receipts,
-            roomIDByDeliveryID: deliveries.mapValues(\.roomID),
+            roomIDByDeliveryID: roomIDByDeliveryID,
             roomID: conversationID
         )
+    }
+
+    nonisolated private static func loadSchedulerRoomIDs(
+        receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
+        ownerUserID: String,
+        service: NativeAgentGroupChatService
+    ) async throws -> [String: String] {
+        guard !receipts.isEmpty else { return [:] }
+        let store = try await service.store()
+        return try await store.deliveries(
+            ownerUserID: ownerUserID,
+            deliveryIDs: receipts.map(\.deliveryID)
+        ).mapValues(\.roomID)
     }
 
     @discardableResult
@@ -326,11 +397,26 @@ final class AgentDirectChatViewModel: ObservableObject {
             )
             messages = mergeMessages(messages, with: page.messages)
             hasOlderMessages = page.hasMore
-            let loadedAttachmentData = try await loadAttachmentData(
-                messages: page.messages,
-                store: store
+            let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
+            let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
+                attachmentThumbnailsByID,
+                for: attachmentPlan
             )
-            attachmentDataByID.merge(loadedAttachmentData) { _, new in new }
+            let loadedAttachmentThumbnails = try await AgentMessageAttachmentThumbnailLoader.load(
+                requests: AgentAttachmentThumbnailCachePolicy.missingRequests(
+                    in: attachmentPlan,
+                    cachedThumbnailsByID: retainedAttachmentThumbnails
+                ),
+                roomID: conversationID,
+                ownerUserID: ownerUserID,
+                store: store,
+                maximumMemoryCost: AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
+                    after: retainedAttachmentThumbnails
+                )
+            )
+            var nextAttachmentThumbnails = retainedAttachmentThumbnails
+            nextAttachmentThumbnails.merge(loadedAttachmentThumbnails) { _, new in new }
+            attachmentThumbnailsByID = nextAttachmentThumbnails
             return firstMessageID
         } catch {
             errorMessage = error.localizedDescription
@@ -338,16 +424,61 @@ final class AgentDirectChatViewModel: ObservableObject {
         }
     }
 
+    private var projectSelectionKey: String {
+        "agent-direct-project-selection.\(ownerUserID).\(conversationID)"
+    }
+
+    var selectedProjectNames: [String] {
+        availableProjects.filter { selectedProjectIDs.contains($0.id) }.map { $0.draft.name }
+    }
+
+    func refreshProjectOptions() async {
+        do {
+            let registry = try await projectsService.registry()
+            availableProjects = try await registry.list(ownerUserID: ownerUserID)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleSelectedProject(_ id: String) {
+        if selectedProjectIDs.remove(id) == nil {
+            guard selectedProjectIDs.count < 32 else { return }
+            selectedProjectIDs.insert(id)
+        }
+        saveProjectSelection()
+    }
+
+    func clearProjectSelection() {
+        selectedProjectIDs = []
+        saveProjectSelection()
+    }
+
+    private func saveProjectSelection() {
+        UserDefaults.standard.set(selectedProjectIDs.sorted(), forKey: projectSelectionKey)
+    }
+
+    private func selectedProjectsForSend(_ ids: Set<String>) async throws -> [ProjectAgentMessageProject] {
+        guard !ids.isEmpty else { return [] }
+        let registry = try await projectsService.registry()
+        let projects = try await registry.list(ownerUserID: ownerUserID)
+            .filter { ids.contains($0.id) }
+        guard projects.count == ids.count else { throw ProjectRegistryError.notFound }
+        return projects.map { .init(id: $0.id, name: $0.draft.name) }
+    }
+
     func sendMessage() async {
         guard isHumanDirect, !isSending else { return }
         let content = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let outgoingAttachments = attachments
+        let projectIDs = selectedProjectIDs
         guard !content.isEmpty || !outgoingAttachments.isEmpty else { return }
         errorMessage = nil
         isSending = true
         defer { isSending = false }
         do {
             let store = try await resolveStore()
+            let selectedProjects = try await selectedProjectsForSend(projectIDs)
             let post = try await store.postMessage(
                 ownerUserID: ownerUserID,
                 roomID: conversationID,
@@ -355,7 +486,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                     senderKind: .human,
                     senderID: ownerUserID,
                     content: content,
-                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init)
+                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init),
+                    selectedProjects: selectedProjects
                 ),
                 limits: .init()
             )
@@ -376,52 +508,23 @@ final class AgentDirectChatViewModel: ObservableObject {
         guard proposalActionIDs.insert(proposal.id).inserted else { return nil }
         defer { proposalActionIDs.remove(proposal.id) }
         do {
-            let createdProject: WorkspaceProject?
-            let resolvedProjectID: String
-            if let existingProjectID = proposal.draft.existingProjectID {
-                let registry = try await projectsService.registry()
-                guard let project = try await registry.get(
-                    ownerUserID: ownerUserID,
-                    id: existingProjectID
-                ), project.status == .active else {
-                    throw ProjectRegistryError.notFound
-                }
-                createdProject = nil
-                resolvedProjectID = project.id
-            } else if let importedDraft = proposal.draft.importedProjectDraft,
-                      let absolutePath = proposal.draft.importedProjectAbsolutePath {
-                let project = try await projectsService.createFromExistingDirectory(
-                    ownerUserID: ownerUserID,
-                    draft: importedDraft,
-                    absolutePath: absolutePath
-                )
-                createdProject = project
-                resolvedProjectID = project.id
-            } else if let newProjectName = proposal.draft.newProjectName {
-                let project = try await projectsService.createInDefaultWorkspace(
-                    ownerUserID: ownerUserID,
-                    name: newProjectName,
-                    description: proposal.draft.newProjectDescription,
-                    projectTypeKey: proposal.draft.newProjectTypeKey
-                        ?? LocalAgentSkillCatalog.legacyProjectTypeKey
-                )
-                createdProject = project
-                resolvedProjectID = project.id
-            } else {
-                throw AgentGroupChatError.conflict
-            }
+            let resolution = try await resolveTeamProposalProject(
+                ownerUserID: ownerUserID,
+                draft: proposal.draft,
+                projectsService: projectsService
+            )
             let store = try await resolveStore()
             _ = try await store.approveTeamProposal(
                 ownerUserID: ownerUserID,
                 sourceRoomID: conversationID,
                 proposalID: proposal.id,
-                resolvedProjectID: resolvedProjectID,
+                resolvedProjectID: resolution.projectID,
                 nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
             NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
             await load()
             startScheduler()
-            return createdProject
+            return resolution.createdProject
         } catch {
             errorMessage = error.localizedDescription
             return nil
@@ -525,30 +628,6 @@ final class AgentDirectChatViewModel: ObservableObject {
         return store
     }
 
-    private func loadAttachmentData(
-        messages: [ProjectAgentMessage],
-        excluding loadedAttachmentIDs: Set<String> = [],
-        store: SQLiteAgentGroupChatStore
-    ) async throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        for message in messages {
-            for attachment in message.attachmentItems
-            where attachment.kind == .image && !loadedAttachmentIDs.contains(attachment.id) {
-                guard let payload = try await store.messageAttachment(
-                    ownerUserID: ownerUserID,
-                    roomID: conversationID,
-                    messageID: message.id,
-                    attachmentID: attachment.id
-                ) else { continue }
-                result[attachment.id] = try Data(
-                    contentsOf: payload.localFileURL,
-                    options: [.mappedIfSafe]
-                )
-            }
-        }
-        return result
-    }
-
     private func mergeMessages(
         _ current: [ProjectAgentMessage],
         with incoming: [ProjectAgentMessage]
@@ -567,49 +646,74 @@ final class AgentDirectChatViewModel: ObservableObject {
         schedulerNeedsAnotherPass = true
         guard schedulerTask == nil else { return }
         isRunningAgents = true
+        let scheduler = scheduler
+        let service = service
+        let ownerUserID = ownerUserID
         schedulerTask = Task { [weak self] in
-            guard let self else { return }
             repeat {
-                schedulerNeedsAnotherPass = false
+                guard self != nil else { return }
+                self?.schedulerNeedsAnotherPass = false
+                var didProcessDelivery = false
                 do {
                     let receipts = try await scheduler.drainAccount(ownerUserID: ownerUserID)
-                    try await reconcileSchedulerResults(receipts)
+                    didProcessDelivery = !receipts.isEmpty
+                    let roomIDs = try await Self.loadSchedulerRoomIDs(
+                        receipts: receipts,
+                        ownerUserID: ownerUserID,
+                        service: service
+                    )
+                    guard !Task.isCancelled else { return }
+                    self?.applySchedulerResults(receipts, roomIDByDeliveryID: roomIDs)
                 } catch is CancellationError {
                     // Another visible surface may already own the account drain. Its durable
                     // changes will refresh this conversation; cancellation is not a room error.
                 } catch {
-                    errorMessage = error.localizedDescription
+                    self?.errorMessage = error.localizedDescription
                 }
-                await load()
-                NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
-            } while schedulerNeedsAnotherPass
-            isRunningAgents = false
-            schedulerTask = nil
+                if didProcessDelivery {
+                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                }
+            } while self?.schedulerNeedsAnotherPass == true && !Task.isCancelled
+            self?.isRunningAgents = false
+            self?.schedulerTask = nil
         }
     }
 
     private func startCommunicationScheduler() {
         communicationSchedulerNeedsAnotherPass = true
         guard communicationSchedulerTask == nil else { return }
+        let scheduler = scheduler
+        let service = service
+        let ownerUserID = ownerUserID
+        let conversationID = conversationID
         communicationSchedulerTask = Task { [weak self] in
-            guard let self else { return }
             repeat {
-                communicationSchedulerNeedsAnotherPass = false
+                guard self != nil else { return }
+                self?.communicationSchedulerNeedsAnotherPass = false
+                var didProcessDelivery = false
                 do {
                     let receipts = try await scheduler.drainCommunication(
                         ownerUserID: ownerUserID,
                         roomID: conversationID
                     )
-                    try await reconcileSchedulerResults(receipts)
+                    didProcessDelivery = !receipts.isEmpty
+                    let roomIDs = try await Self.loadSchedulerRoomIDs(
+                        receipts: receipts,
+                        ownerUserID: ownerUserID,
+                        service: service
+                    )
+                    guard !Task.isCancelled else { return }
+                    self?.applySchedulerResults(receipts, roomIDByDeliveryID: roomIDs)
                 } catch is CancellationError {
                     break
                 } catch {
-                    errorMessage = error.localizedDescription
+                    self?.errorMessage = error.localizedDescription
                 }
-                await load()
-                NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
-            } while communicationSchedulerNeedsAnotherPass && !Task.isCancelled
-            communicationSchedulerTask = nil
+                if didProcessDelivery {
+                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                }
+            } while self?.communicationSchedulerNeedsAnotherPass == true && !Task.isCancelled
+            self?.communicationSchedulerTask = nil
         }
     }
 
@@ -619,5 +723,15 @@ final class AgentDirectChatViewModel: ObservableObject {
         } else {
             schedulerIssue = nil
         }
+    }
+}
+
+enum AgentDirectChatRefreshPolicy {
+    static func shouldReloadTimeline(
+        for changeKind: NativeAgentGroupChatChange.Kind
+    ) -> Bool {
+        // Messages, proposals and attachment state publish roomUpdated. Run checkpoints do not
+        // change the direct-chat timeline and can otherwise force a full reload every model step.
+        changeKind == .roomUpdated
     }
 }

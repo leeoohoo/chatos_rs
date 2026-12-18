@@ -2,7 +2,6 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 mod common;
-mod dispatch;
 mod queries;
 mod writes;
 
@@ -71,25 +70,14 @@ fn parse_cursor_time(field: &str, value: &str) -> Result<DateTime<Utc>, String> 
         .map_err(|_| format!("{field} must use RFC3339"))
 }
 
-pub use dispatch::{
-    defer_summary_dispatch_until_unlock, get_pending_summary_dispatch, get_summary_dispatch_state,
-    list_eligible_summary_dispatches, list_pending_summary_dispatches,
-    list_stale_published_summary_dispatches, mark_summary_dispatch_consumed,
-    mark_summary_dispatch_dead_lettered, mark_summary_dispatch_failed,
-    mark_summary_dispatch_published, rearm_stale_published_summary_dispatch,
-    rearm_summary_dispatch_if_eligible, replay_dead_lettered_summary_dispatch,
-    SummaryDispatchOutbox,
-};
 #[allow(unused_imports)]
-pub use queries::{
-    get_thread, get_thread_by_id, list_threads, list_threads_by_label,
-    list_threads_with_pending_records_by_token_threshold,
-};
+pub(crate) use queries::get_thread_with_recall_epoch;
 #[allow(unused_imports)]
-pub use writes::{
-    apply_summary_queue_state_delta, begin_record_sync, delete_thread, finish_record_sync,
-    refresh_summary_queue_state, refresh_summary_slot, release_rollup_slot, release_summary_slot,
-    try_acquire_rollup_slot, try_acquire_summary_slot, upsert_thread,
+pub use queries::{get_thread, get_thread_by_id, list_threads, list_threads_by_label};
+#[allow(unused_imports)]
+pub use writes::{begin_record_sync, delete_thread, finish_record_sync, upsert_thread};
+pub(crate) use writes::{
+    begin_record_sync_in_transaction, ensure_thread_for_record_ingest_in_transaction,
 };
 
 #[cfg(test)]
@@ -124,6 +112,9 @@ mod tests {
             before_id: Some("  "),
             ..ListThreadsQuery::default()
         };
-        assert_eq!(empty_id.cursor().unwrap_err(), "before_id must be non-empty");
+        assert_eq!(
+            empty_id.cursor().unwrap_err(),
+            "before_id must be non-empty"
+        );
     }
 }

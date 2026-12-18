@@ -1,6 +1,8 @@
 import ChatOSCore
+import ChatOSProcessRuntime
 import CryptoKit
 import Darwin
+import Dispatch
 import Foundation
 
 protocol NativeRemoteSSHExecuting: Sendable {
@@ -88,8 +90,26 @@ struct NativeRemoteDirectoryEntry: Sendable {
 }
 
 struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
+    /// SSH/SCP lifecycles synchronously wait on Process and FileHandle operations. Keep those
+    /// waits on GCD-owned blocking lanes so multiple remote operations cannot exhaust Swift's
+    /// cooperative executor and stall unrelated conversations. The queue is concurrent because
+    /// each operation owns its Process, pipes and temporary runtime directory.
+    private static let blockingWorkQueue = DispatchQueue(
+        label: "com.chatos.open-ssh.blocking-work",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    let remoteCommitAcknowledgementDelaySeconds: Int
+
+    init(remoteCommitAcknowledgementDelaySeconds: Int = 0) {
+        self.remoteCommitAcknowledgementDelaySeconds = max(
+            0,
+            remoteCommitAcknowledgementDelaySeconds
+        )
+    }
+
     func hasReusableConnection(draft: RemoteConnectionDraft) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
+        (try? await Self.performBlockingWork { controller in
             (try? Self.withRuntime(draft: draft) { runtime in
                 let captured = try Self.run(
                     executable: "/usr/bin/ssh",
@@ -97,18 +117,19 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     environment: runtime.environment,
                     input: nil,
                     timeout: 5,
-                    maximumCapturedBytes: 64 * 1_024
+                    maximumCapturedBytes: 64 * 1_024,
+                    controller: controller
                 )
                 return captured.exitCode == 0 && !captured.timedOut
             }) ?? false
-        }.value
+        }) ?? false
     }
 
     func prepareAuthenticatedConnection(
         draft: RemoteConnectionDraft,
         verificationCode: String
     ) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.performBlockingWork { controller in
             try Self.withRuntime(
                 draft: draft,
                 verificationCode: verificationCode
@@ -119,7 +140,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     environment: runtime.environment,
                     input: nil,
                     timeout: 30,
-                    maximumCapturedBytes: 256 * 1_024
+                    maximumCapturedBytes: 256 * 1_024,
+                    controller: controller
                 )
                 guard captured.exitCode == 0, !captured.timedOut else {
                     throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
@@ -131,7 +153,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     )
                 }
             }
-        }.value
+        }
     }
 
     func runCommand(
@@ -140,7 +162,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         timeoutSeconds: Int,
         maximumOutputCharacters: Int
     ) async throws -> NativeRemoteCommandResult {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
                 let captured = try Self.run(
                     executable: "/usr/bin/ssh",
@@ -148,7 +170,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     environment: runtime.environment,
                     input: nil,
                     timeout: TimeInterval(timeoutSeconds),
-                    maximumCapturedBytes: max(maximumOutputCharacters * 4, 64 * 1_024)
+                    maximumCapturedBytes: max(maximumOutputCharacters * 4, 64 * 1_024),
+                    controller: controller
                 )
                 let stdout = Self.truncate(String(decoding: captured.stdout, as: UTF8.self), maximum: maximumOutputCharacters)
                 let stderr = Self.truncate(String(decoding: captured.stderr, as: UTF8.self), maximum: maximumOutputCharacters)
@@ -160,7 +183,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     timedOut: captured.timedOut
                 )
             }
-        }.value
+        }
     }
 
     func listDirectory(
@@ -168,7 +191,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         path: String,
         limit: Int
     ) async throws -> [NativeRemoteDirectoryEntry] {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
                 let normalizedLimit = min(max(limit, 1), 1_000)
                 let quotedPath = Self.shellQuote(path)
@@ -200,7 +223,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     environment: runtime.environment,
                     input: nil,
                     timeout: 20,
-                    maximumCapturedBytes: 2 * 1_024 * 1_024
+                    maximumCapturedBytes: 2 * 1_024 * 1_024,
+                    controller: controller
                 )
                 guard captured.exitCode == 0, !captured.timedOut else {
                     throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
@@ -228,14 +252,14 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                 }
                 return entries
             }
-        }.value
+        }
     }
 
     func resolveDirectory(
         draft: RemoteConnectionDraft,
         path: String
     ) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
                 let script = """
                 candidate=\(Self.shellQuote(path))
@@ -251,7 +275,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     environment: runtime.environment,
                     input: nil,
                     timeout: 20,
-                    maximumCapturedBytes: 64 * 1_024
+                    maximumCapturedBytes: 64 * 1_024,
+                    controller: controller
                 )
                 guard captured.exitCode == 0, !captured.timedOut else {
                     throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
@@ -263,128 +288,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                 }
                 return resolved
             }
-        }.value
-    }
-
-    func download(
-        draft: RemoteConnectionDraft,
-        path: String,
-        maximumBytes: Int
-    ) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
-            try Self.withRuntime(draft: draft) { runtime in
-                let limit = min(max(maximumBytes, 1), 256 * 1_024)
-                let command = "test -f \(Self.shellQuote(path)) && head -c \(limit + 1) -- \(Self.shellQuote(path))"
-                let captured = try Self.run(
-                    executable: "/usr/bin/ssh",
-                    arguments: ["-F", runtime.config.path, "chatos-target", command],
-                    environment: runtime.environment,
-                    input: nil,
-                    timeout: 20,
-                    maximumCapturedBytes: limit + 1
-                )
-                guard captured.exitCode == 0, !captured.timedOut else {
-                    throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
-                }
-                guard captured.stdout.count <= limit, !captured.outputDiscarded else {
-                    throw NativeOpenSSHError.fileTooLarge(limit)
-                }
-                return captured.stdout
-            }
-        }.value
-    }
-
-    func upload(
-        draft: RemoteConnectionDraft,
-        path: String,
-        data: Data,
-        createParentDirectories: Bool,
-        overwrite: Bool
-    ) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            try Self.withRuntime(draft: draft) { runtime in
-                let quotedPath = Self.shellQuote(path)
-                let parent = Self.shellQuote(Self.remoteParent(path))
-                var commands = [
-                    "set -e",
-                    "target=\(quotedPath)",
-                    "parent=\(parent)",
-                ]
-                if createParentDirectories { commands.append("mkdir -p -- \"$parent\"") }
-                commands.append("tmp=$(mktemp \"$parent/.chatos-upload.XXXXXX\")")
-                commands.append("cleanup() { rm -f -- \"$tmp\"; }")
-                commands.append("trap cleanup EXIT HUP INT TERM")
-                commands.append("cat > \"$tmp\"")
-                if overwrite {
-                    commands.append("if [ -e \"$target\" ] && [ ! -L \"$target\" ]; then mode=$(stat -c '%a' -- \"$target\" 2>/dev/null || stat -f '%Lp' \"$target\" 2>/dev/null || true); [ -z \"$mode\" ] || chmod \"$mode\" \"$tmp\"; fi")
-                    commands.append("mv -f -- \"$tmp\" \"$target\"")
-                } else {
-                    commands.append("ln -- \"$tmp\" \"$target\" 2>/dev/null || { printf 'remote target already exists: %s\\n' \"$target\" >&2; exit 73; }")
-                    commands.append("rm -f -- \"$tmp\"")
-                }
-                commands.append("trap - EXIT HUP INT TERM")
-                let captured = try Self.run(
-                    executable: "/usr/bin/ssh",
-                    arguments: ["-F", runtime.config.path, "chatos-target", commands.joined(separator: "; ")],
-                    environment: runtime.environment,
-                    input: data,
-                    timeout: 30,
-                    maximumCapturedBytes: 256 * 1_024
-                )
-                guard captured.exitCode == 0, !captured.timedOut else {
-                    throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
-                }
-            }
-        }.value
-    }
-
-    func uploadFile(
-        draft: RemoteConnectionDraft,
-        localURL: URL,
-        remotePath: String,
-        overwrite: Bool
-    ) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            guard FileManager.default.isReadableFile(atPath: localURL.path) else {
-                throw NativeOpenSSHError.localFileUnavailable(localURL.path)
-            }
-            try Self.withRuntime(draft: draft) { runtime in
-                if !overwrite {
-                    try Self.requireRemotePathMissing(remotePath, runtime: runtime)
-                }
-                try Self.runRemoteMutation(
-                    "mkdir -p -- \(Self.shellQuote(Self.remoteParent(remotePath)))",
-                    runtime: runtime
-                )
-                try Self.runSFTPTransfer(
-                    arguments: [localURL.path, "chatos-target:\(remotePath)"],
-                    runtime: runtime
-                )
-            }
-        }.value
-    }
-
-    func downloadFile(
-        draft: RemoteConnectionDraft,
-        remotePath: String,
-        localURL: URL,
-        overwrite: Bool
-    ) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            if FileManager.default.fileExists(atPath: localURL.path), !overwrite {
-                throw NativeOpenSSHError.localFileExists(localURL.path)
-            }
-            try FileManager.default.createDirectory(
-                at: localURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try Self.withRuntime(draft: draft) { runtime in
-                try Self.runSFTPTransfer(
-                    arguments: ["chatos-target:\(remotePath)", localURL.path],
-                    runtime: runtime
-                )
-            }
-        }.value
+        }
     }
 
     func createDirectory(draft: RemoteConnectionDraft, path: String) async throws {
@@ -414,28 +318,87 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
     }
 
     private func mutate(draft: RemoteConnectionDraft, command: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
-                try Self.runRemoteMutation(command, runtime: runtime)
+                try Self.runRemoteMutation(command, runtime: runtime, controller: controller)
             }
-        }.value
+        }
     }
 
-    private static func runRemoteMutation(_ command: String, runtime: SSHRuntime) throws {
+    static func performBlockingWork<T: Sendable>(
+        _ operation: @escaping @Sendable (NativeOpenSSHProcessController) throws -> T
+    ) async throws -> T {
+        let controller = NativeOpenSSHProcessController()
+        return try await withTaskCancellationHandler {
+            do {
+                let value: T = try await withCheckedThrowingContinuation { continuation in
+                    blockingWorkQueue.async {
+                        do {
+                            try controller.throwIfCancelled()
+                            continuation.resume(returning: try operation(controller))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                return value
+            } catch {
+                if let failure = error as? RemoteFileMutationFailure,
+                   failure.requiresReconciliation {
+                    throw failure
+                }
+                if Task.isCancelled { throw CancellationError() }
+                throw error
+            }
+        } onCancel: {
+            controller.cancel()
+        }
+    }
+
+    private static func runRemoteMutation(
+        _ command: String,
+        runtime: SSHRuntime,
+        controller: NativeOpenSSHProcessController
+    ) throws {
         let captured = try run(
             executable: "/usr/bin/ssh",
             arguments: ["-F", runtime.config.path, "chatos-target", "set -e; \(command)"],
             environment: runtime.environment,
             input: nil,
             timeout: 30,
-            maximumCapturedBytes: 256 * 1_024
+            maximumCapturedBytes: 256 * 1_024,
+            controller: controller
         )
         guard captured.exitCode == 0, !captured.timedOut else {
-            throw NativeOpenSSHError.remoteFailure(failureMessage(captured))
+            throw RemoteFileMutationFailure.reconciliationRequired(failureSuffix(captured))
         }
     }
 
-    private static func requireRemotePathMissing(_ path: String, runtime: SSHRuntime) throws {
+    static func runRemotePreparation(
+        _ command: String,
+        runtime: SSHRuntime,
+        controller: NativeOpenSSHProcessController
+    ) throws {
+        let captured = try run(
+            executable: "/usr/bin/ssh",
+            arguments: ["-F", runtime.config.path, "chatos-target", "set -e; \(command)"],
+            environment: runtime.environment,
+            input: nil,
+            timeout: 30,
+            maximumCapturedBytes: 256 * 1_024,
+            controller: controller
+        )
+        guard captured.exitCode == 0, !captured.timedOut else {
+            throw RemoteFileMutationFailure.notApplied(failureMessage(captured))
+        }
+    }
+
+    static func requireRemotePathMissing(
+        _ path: String,
+        runtime: SSHRuntime,
+        controller: NativeOpenSSHProcessController
+    ) throws {
         let quotedPath = shellQuote(path)
         let captured = try run(
             executable: "/usr/bin/ssh",
@@ -446,30 +409,20 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             environment: runtime.environment,
             input: nil,
             timeout: 20,
-            maximumCapturedBytes: 64 * 1_024
+            maximumCapturedBytes: 64 * 1_024,
+            controller: controller
         )
         guard captured.exitCode == 0, !captured.timedOut else {
             throw NativeOpenSSHError.remoteFileExists(path)
         }
     }
 
-    private static func runSFTPTransfer(arguments: [String], runtime: SSHRuntime) throws {
-        // Modern OpenSSH scp uses the SFTP protocol by default while preserving
-        // reliable exit codes and SSH_ASKPASS support for password connections.
-        let captured = try run(
-            executable: "/usr/bin/scp",
-            arguments: ["-q", "-F", runtime.config.path] + arguments,
-            environment: runtime.environment,
-            input: nil,
-            timeout: 60 * 60,
-            maximumCapturedBytes: 512 * 1_024
-        )
-        guard captured.exitCode == 0, !captured.timedOut else {
-            throw NativeOpenSSHError.remoteFailure(failureMessage(captured))
-        }
+    static func validLeafName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\0")
     }
 
-    private static func withRuntime<T>(
+    static func withRuntime<T>(
         draft: RemoteConnectionDraft,
         verificationCode: String? = nil,
         operation: (SSHRuntime) throws -> T
@@ -485,8 +438,17 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         let config = directory.appendingPathComponent("ssh_config")
         let askpass = directory.appendingPathComponent("askpass.sh")
         let controlPath = try persistentControlPath(for: draft)
-        try NativeSSHConnectionTester.sshConfig(for: draft, controlPath: controlPath.path)
+        let knownHostsURL = try NativeSSHConnectionTester.privateKnownHostsFile()
+        try NativeSSHConnectionTester.sshConfig(
+            for: draft,
+            knownHostsPath: knownHostsURL.path,
+            controlPath: controlPath.path
+        )
             .write(to: config, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: config.path
+        )
         try NativeSSHConnectionTester.askpassScript.write(to: askpass, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass.path)
         var environment = ProcessInfo.processInfo.environment
@@ -549,76 +511,140 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         return directory.appendingPathComponent(digest, isDirectory: false)
     }
 
-    private static func run(
+    static func run(
         executable: String,
         arguments: [String],
         environment: [String: String],
         input: Data?,
         timeout: TimeInterval,
-        maximumCapturedBytes: Int
+        maximumCapturedBytes: Int,
+        controller: NativeOpenSSHProcessController
     ) throws -> CapturedProcessResult {
-        let process = Process()
+        try controller.throwIfCancelled()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
-        let stdout = BoundedDataBuffer(maximumBytes: maximumCapturedBytes)
-        let stderr = BoundedDataBuffer(maximumBytes: maximumCapturedBytes)
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.environment = environment
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
+        let stdout = NativeBoundedProcessOutput(maximumBytes: maximumCapturedBytes)
+        let stderr = NativeBoundedProcessOutput(maximumBytes: maximumCapturedBytes)
         let inputPipe: Pipe?
+        let nullInput: Int32
+        let standardInput: Int32
         if input != nil {
             let pipe = Pipe()
-            process.standardInput = pipe
             inputPipe = pipe
+            nullInput = -1
+            standardInput = pipe.fileHandleForReading.fileDescriptor
         } else {
-            process.standardInput = FileHandle.nullDevice
             inputPipe = nil
+            nullInput = Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC)
+            guard nullInput >= 0 else {
+                throw NativeOpenSSHError.launchFailed("无法打开 SSH 标准输入")
+            }
+            standardInput = nullInput
         }
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in stdout.append(handle.availableData) }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in stderr.append(handle.availableData) }
-        do {
-            try process.run()
-        } catch {
-            throw NativeOpenSSHError.launchFailed(error.localizedDescription)
+        defer { if nullInput >= 0 { _ = Darwin.close(nullInput) } }
+        NativeProcessPipeReader.install(
+            on: stdoutPipe.fileHandleForReading,
+            onData: stdout.append
+        )
+        NativeProcessPipeReader.install(
+            on: stderrPipe.fileHandleForReading,
+            onData: stderr.append
+        )
+        let processArguments = [executable] + arguments
+        var processID: pid_t = 0
+        let spawnResult = withCStringArray(processArguments) { argv in
+            withCStringArray(environment.map { "\($0.key)=\($0.value)" }) { envp in
+                chatos_spawn_process_group(
+                    executable,
+                    argv,
+                    envp,
+                    nil,
+                    standardInput,
+                    stdoutPipe.fileHandleForWriting.fileDescriptor,
+                    stderrPipe.fileHandleForWriting.fileDescriptor,
+                    &processID
+                )
+            }
         }
+        inputPipe?.fileHandleForReading.closeFile()
+        stdoutPipe.fileHandleForWriting.closeFile()
+        stderrPipe.fileHandleForWriting.closeFile()
+        guard spawnResult == 0, processID > 0 else {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            throw NativeOpenSSHError.launchFailed(String(cString: strerror(spawnResult)))
+        }
+        let registration = controller.register(processID)
+        defer { controller.clear(processID, registration: registration) }
+        let exitSignal = NativeProcessExitSignal.reap(processID: processID)
         if let input, let inputPipe {
-            inputPipe.fileHandleForWriting.write(input)
+            do {
+                try inputPipe.fileHandleForWriting.write(contentsOf: input)
+            } catch {
+                _ = chatos_signal_process_group(processID, SIGKILL)
+                try? inputPipe.fileHandleForWriting.close()
+                _ = exitSignal.wait(timeout: 2)
+                throw NativeOpenSSHError.remoteFailure(error.localizedDescription)
+            }
             try? inputPipe.fileHandleForWriting.close()
         }
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.025) }
-        let timedOut = process.isRunning
+        var exitCode = exitSignal.wait(timeout: timeout)
+        let timedOut = exitCode == nil
         if timedOut {
-            process.terminate()
-            process.waitUntilExit()
+            _ = chatos_signal_process_group(processID, SIGTERM)
+            exitCode = exitSignal.wait(timeout: 0.75)
+            if exitCode == nil {
+                _ = chatos_signal_process_group(processID, SIGKILL)
+                exitCode = exitSignal.wait(timeout: 2)
+            }
+        }
+        guard let exitCode else {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stderrPipe.fileHandleForReading.close()
+            throw NativeOpenSSHError.launchFailed("SSH 子进程无法在超时后终止")
         }
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         stdout.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
         stderr.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+        let stdoutSnapshot = stdout.snapshot
+        let stderrSnapshot = stderr.snapshot
         return .init(
-            exitCode: Int(process.terminationStatus),
-            stdout: stdout.data,
-            stderr: stderr.data,
+            exitCode: Int(exitCode),
+            stdout: stdoutSnapshot.data,
+            stderr: stderrSnapshot.data,
             timedOut: timedOut,
-            outputDiscarded: stdout.discarded || stderr.discarded
+            outputDiscarded: stdoutSnapshot.discarded || stderrSnapshot.discarded
         )
     }
 
-    private static func shellQuote(_ value: String) -> String {
+    private static func withCStringArray<Result>(
+        _ values: [String],
+        _ body: ([UnsafeMutablePointer<CChar>?]) throws -> Result
+    ) rethrows -> Result {
+        let pointers = values.map { strdup($0) }
+        defer { pointers.forEach { free($0) } }
+        return try body(pointers + [nil])
+    }
+
+    static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    private static func remoteParent(_ path: String) -> String {
+    static func remoteParent(_ path: String) -> String {
+        let isAbsolute = path.hasPrefix("/")
         let value = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let slash = value.lastIndex(of: "/") else { return "." }
+        guard let slash = value.lastIndex(of: "/") else {
+            return isAbsolute ? "/" : "."
+        }
         let parent = String(value[..<slash])
-        return path.hasPrefix("/") ? "/" + parent : parent
+        guard !parent.isEmpty else { return isAbsolute ? "/" : "." }
+        return isAbsolute ? "/" + parent : parent
     }
 
-    private static func joinRemotePath(_ directory: String, _ name: String) -> String {
+    static func joinRemotePath(_ directory: String, _ name: String) -> String {
         if directory == "/" { return "/" + name }
         return directory.hasSuffix("/") ? directory + name : directory + "/" + name
     }
@@ -628,20 +654,25 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         return (String(value.suffix(maximum)), true)
     }
 
-    private static func failureMessage(_ result: CapturedProcessResult) -> String {
+    static func failureMessage(_ result: CapturedProcessResult) -> String {
         if result.timedOut { return "远程操作超时" }
         let stderr = String(decoding: result.stderr, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return stderr.isEmpty ? "远程操作失败（退出码 \(result.exitCode)）" : stderr
     }
+
+    static func failureSuffix(_ result: CapturedProcessResult) -> String {
+        let message = failureMessage(result)
+        return message.isEmpty ? "" : "（\(message)）"
+    }
 }
 
-private struct SSHRuntime {
+struct SSHRuntime {
     let config: URL
     let environment: [String: String]
 }
 
-private struct CapturedProcessResult {
+struct CapturedProcessResult {
     let exitCode: Int
     let stdout: Data
     let stderr: Data
@@ -649,37 +680,14 @@ private struct CapturedProcessResult {
     let outputDiscarded: Bool
 }
 
-private final class BoundedDataBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private let maximumBytes: Int
-    private var storage = Data()
-    private(set) var discarded = false
-
-    init(maximumBytes: Int) { self.maximumBytes = max(1, maximumBytes) }
-
-    func append(_ data: Data) {
-        guard !data.isEmpty else { return }
-        lock.lock()
-        let remaining = max(0, maximumBytes - storage.count)
-        storage.append(data.prefix(remaining))
-        if data.count > remaining { discarded = true }
-        lock.unlock()
-    }
-
-    var data: Data {
-        lock.lock()
-        let value = storage
-        lock.unlock()
-        return value
-    }
-}
-
-private enum NativeOpenSSHError: LocalizedError {
+enum NativeOpenSSHError: LocalizedError {
     case launchFailed(String)
     case remoteFailure(String)
     case fileTooLarge(Int)
     case localFileUnavailable(String)
     case localFileExists(String)
+    case localFileCommitFailed(String, String)
+    case localFileCommitUncertain(String, String)
     case remoteFileExists(String)
 
     var errorDescription: String? {
@@ -689,6 +697,9 @@ private enum NativeOpenSSHError: LocalizedError {
         case let .fileTooLarge(limit): "远程文件超过读取限制（\(limit) 字节）"
         case let .localFileUnavailable(path): "无法读取本机文件：\(path)"
         case let .localFileExists(path): "本机已有同名文件：\(path)"
+        case let .localFileCommitFailed(path, reason): "无法提交本机文件 \(path)：\(reason)"
+        case let .localFileCommitUncertain(path, reason):
+            "本机文件提交后的持久化结果尚未确认，请先核对 \(path) 后再重试：\(reason)"
         case let .remoteFileExists(path): "远端已有同名文件：\(path)"
         }
     }

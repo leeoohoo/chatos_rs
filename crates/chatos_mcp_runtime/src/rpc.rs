@@ -3,27 +3,21 @@
 
 use std::collections::HashMap;
 use std::error::Error as StdError;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::types::{McpAsyncResultTransport, McpStdioServer};
+use crate::types::McpStdioServer;
 
 const DEFAULT_MCP_RPC_TIMEOUT: Duration = Duration::from_secs(15);
-const MCP_TOOLS_LIST_SUCCESS_CACHE_TTL: Duration = Duration::from_secs(60);
-const MCP_TOOLS_LIST_ERROR_CACHE_TTL: Duration = Duration::from_secs(10);
 const MCP_HTTP_RESPONSE_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 const MCP_HTTP_ERROR_BODY_PREVIEW_BYTES: usize = 16 * 1024;
 static MCP_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-static MCP_TOOLS_LIST_CACHE: OnceLock<Mutex<HashMap<String, ToolsListCacheEntry>>> =
-    OnceLock::new();
-mod internal_headers;
+mod cache;
+use cache::*;
 mod stdio;
-
-pub use internal_headers::{headers_require_per_request_signing, prepare_http_headers};
 
 #[cfg(test)]
 use stdio::{ensure_stdio_response_line_within_limit, stdio_session_cache_key};
@@ -31,12 +25,6 @@ pub use stdio::{
     invalidate_stdio_session, jsonrpc_stdio_call, jsonrpc_stdio_call_with_timeout,
     jsonrpc_stdio_initialize_result,
 };
-#[derive(Clone)]
-struct ToolsListCacheEntry {
-    expires_at: Instant,
-    result: Result<Vec<Value>, String>,
-}
-
 pub async fn list_tools_http(
     url: &str,
     headers: Option<&HashMap<String, String>>,
@@ -130,7 +118,7 @@ pub async fn jsonrpc_http_notification(
     let request_timeout = timeout.unwrap_or(DEFAULT_MCP_RPC_TIMEOUT);
     let mut request = client.post(url).timeout(request_timeout).json(&payload);
     if let Some(headers) = headers {
-        for (key, value) in prepare_http_headers(headers)? {
+        for (key, value) in headers {
             request = request.header(key.as_str(), value.as_str());
         }
     }
@@ -157,17 +145,8 @@ pub async fn jsonrpc_http_tool_call_cancellable(
     headers: Option<&HashMap<String, String>>,
     params: Value,
     timeout: Option<Duration>,
-    async_result_transport: McpAsyncResultTransport,
 ) -> Result<Value, String> {
-    jsonrpc_http_tool_call_cancellable_with_client(
-        url,
-        headers,
-        params,
-        timeout,
-        async_result_transport,
-        None,
-    )
-    .await
+    jsonrpc_http_tool_call_cancellable_with_client(url, headers, params, timeout, None).await
 }
 
 pub async fn jsonrpc_http_tool_call_cancellable_with_client(
@@ -175,15 +154,9 @@ pub async fn jsonrpc_http_tool_call_cancellable_with_client(
     headers: Option<&HashMap<String, String>>,
     params: Value,
     timeout: Option<Duration>,
-    async_result_transport: McpAsyncResultTransport,
     client: Option<&reqwest::Client>,
 ) -> Result<Value, String> {
     let id = Uuid::new_v4().to_string();
-    if async_result_transport == McpAsyncResultTransport::RabbitMq {
-        return Err(
-            "RabbitMQ MCP tools must use the unified tool call command channel".to_string(),
-        );
-    }
     let mut cancellation_guard =
         HttpCancellationGuard::new(url, headers, id.as_str(), timeout, client.cloned());
     let request_timeout = timeout.unwrap_or(DEFAULT_MCP_RPC_TIMEOUT);
@@ -222,7 +195,7 @@ async fn jsonrpc_http_call_with_id(
     let request_timeout = timeout.unwrap_or(DEFAULT_MCP_RPC_TIMEOUT);
     let mut request = client.post(url).timeout(request_timeout).json(&payload);
     if let Some(headers) = headers {
-        for (key, value) in prepare_http_headers(headers)? {
+        for (key, value) in headers {
             request = request.header(key.as_str(), value.as_str());
         }
     }
@@ -362,7 +335,7 @@ async fn send_http_cancel_notification(
     };
     let mut request = client.post(url).timeout(timeout).json(&payload);
     if let Some(headers) = headers {
-        for (key, value) in prepare_http_headers(headers)? {
+        for (key, value) in headers {
             request = request.header(key.as_str(), value.as_str());
         }
     }
@@ -417,82 +390,6 @@ fn ensure_http_response_body_within_limit(
         ));
     }
     Ok(())
-}
-
-fn cached_tools_list(cache_key: &str) -> Option<Result<Vec<Value>, String>> {
-    let cache = MCP_TOOLS_LIST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().ok()?;
-    let entry = guard.get(cache_key)?;
-    if Instant::now() < entry.expires_at {
-        return Some(entry.result.clone());
-    }
-    guard.remove(cache_key);
-    None
-}
-
-fn store_tools_list_cache(cache_key: String, result: Result<Vec<Value>, String>) {
-    let ttl = if result.is_ok() {
-        MCP_TOOLS_LIST_SUCCESS_CACHE_TTL
-    } else {
-        MCP_TOOLS_LIST_ERROR_CACHE_TTL
-    };
-    let Some(expires_at) = Instant::now().checked_add(ttl) else {
-        return;
-    };
-    let cache = MCP_TOOLS_LIST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(cache_key, ToolsListCacheEntry { expires_at, result });
-    }
-}
-
-fn tools_list_http_cache_key(
-    url: &str,
-    headers: Option<&HashMap<String, String>>,
-    timeout: Option<Duration>,
-) -> String {
-    let mut parts = vec![format!("http:url={}", url.trim())];
-    if let Some(timeout) = timeout {
-        parts.push(format!("timeout_ms={}", timeout.as_millis()));
-    }
-    if let Some(headers) = headers {
-        let mut entries = headers.iter().collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.0.cmp(right.0));
-        for (key, value) in entries {
-            parts.push(format!(
-                "header:{}:sha256={}",
-                key.trim(),
-                hex::encode(Sha256::digest(value.as_bytes()))
-            ));
-        }
-    }
-    parts.join("\n")
-}
-
-fn tools_list_stdio_cache_key(cfg: &McpStdioServer) -> String {
-    let mut parts = vec![format!("stdio:command={}", cfg.command.trim())];
-    if let Some(user_id) = &cfg.user_id {
-        parts.push(format!("user_id={}", user_id.trim()));
-    }
-    if let Some(args) = &cfg.args {
-        for arg in args {
-            parts.push(format!("arg={arg}"));
-        }
-    }
-    if let Some(cwd) = &cfg.cwd {
-        parts.push(format!("cwd={}", cwd.trim()));
-    }
-    if let Some(env) = &cfg.env {
-        let mut entries = env.iter().collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.0.cmp(right.0));
-        for (key, value) in entries {
-            parts.push(format!(
-                "env:{}:sha256={}",
-                key.trim(),
-                hex::encode(Sha256::digest(value.as_bytes()))
-            ));
-        }
-    }
-    parts.join("\n")
 }
 
 fn format_http_send_error(

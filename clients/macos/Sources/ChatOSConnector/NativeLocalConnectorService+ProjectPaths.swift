@@ -20,6 +20,25 @@ struct NativeResolvedProjectPath: Sendable {
 }
 
 extension NativeLocalConnectorService {
+    public func conversationFileRoot(
+        ownerUserID: String, conversationID: String, projectRootPath: String?
+    ) throws -> URL {
+        guard state.user?.id == ownerUserID, !conversationID.isEmpty else {
+            throw NativeConnectorError.workspaceUnavailable
+        }
+        if let projectRootPath {
+            return try projectFileRoot(ownerUserID: ownerUserID, projectRootPath: projectRootPath)
+        }
+        return try taskExecutionConversationRoot(
+            ownerUserID: ownerUserID, conversationID: conversationID
+        )
+    }
+
+    public func projectFileRoot(ownerUserID: String, projectRootPath: String) throws -> URL {
+        guard state.user?.id == ownerUserID else { throw NativeConnectorError.workspaceUnavailable }
+        return try resolveProjectPath(projectRootPath).absoluteURL
+    }
+
     func resolveProjectPath(_ rawPath: String) throws -> NativeResolvedProjectPath {
         let value = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { throw NativeConnectorError.workspaceUnavailable }

@@ -10,9 +10,9 @@ struct AgentMessageAttachmentChips: View {
     let messageID: String
     let creatorName: String
     let attachments: [ProjectAgentMessageAttachment]
-    let dataByID: [String: Data]
+    let thumbnailsByID: [String: AgentMessageAttachmentThumbnail]
     let service: NativeAgentGroupChatService
-    @State private var previewedImage: ProjectAgentMessageAttachment?
+    @State private var previewedImage: AgentImagePreviewItem?
     @State private var previewedDocument: AgentMarkdownPreviewItem?
     @State private var loadingAttachmentIDs: Set<String> = []
     @State private var retryingAttachmentIDs: Set<String> = []
@@ -22,12 +22,11 @@ struct AgentMessageAttachmentChips: View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(attachments, id: \.id) { attachment in
                 if attachment.kind == .image,
-                   let data = dataByID[attachment.id],
-                   let image = NSImage(data: data) {
+                   let thumbnail = thumbnailsByID[attachment.id] {
                     Button {
-                        previewedImage = attachment
+                        loadImagePreview(attachment)
                     } label: {
-                        Image(nsImage: image)
+                        Image(decorative: thumbnail.decoded.image, scale: 1)
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: 360, maxHeight: 220)
@@ -38,6 +37,38 @@ struct AgentMessageAttachmentChips: View {
                             }
                     }
                     .buttonStyle(.plain)
+                    .disabled(loadingAttachmentIDs.contains(attachment.id))
+                } else if attachment.kind == .image {
+                    Button {
+                        loadImagePreview(attachment)
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "photo")
+                                .foregroundStyle(AppPalette.ai)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(attachment.name)
+                                    .lineLimit(1)
+                                    .appFont(.caption.weight(.medium))
+                                Text("\(formattedSize(attachment.size)) · 点按加载预览")
+                                    .lineLimit(1)
+                                    .appFont(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+                            if loadingAttachmentIDs.contains(attachment.id) {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(AppPalette.inputSurface, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(AppPalette.border, lineWidth: 1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(loadingAttachmentIDs.contains(attachment.id))
                 } else {
                     HStack(spacing: 9) {
                         Button {
@@ -78,7 +109,7 @@ struct AgentMessageAttachmentChips: View {
                                 retryUpload(attachment)
                             }
                             .labelStyle(.iconOnly)
-                            .help(attachment.uploadError ?? "重新同步到云端")
+                            .help(attachment.uploadError ?? "重新保存到本地文档库")
                             .disabled(retryingAttachmentIDs.contains(attachment.id))
                         }
                         Button("另存为", systemImage: "square.and.arrow.down") {
@@ -97,10 +128,11 @@ struct AgentMessageAttachmentChips: View {
                 }
             }
         }
-        .sheet(item: $previewedImage) { attachment in
-            if let data = dataByID[attachment.id], let image = NSImage(data: data) {
-                AgentLocalImagePreview(name: attachment.name, image: image)
-            }
+        .sheet(item: $previewedImage) { item in
+            AgentLocalImagePreview(
+                name: item.attachment.name,
+                decoded: item.decoded
+            )
         }
         .sheet(item: $previewedDocument) { item in
             AgentMarkdownAttachmentPreview(item: item)
@@ -112,6 +144,35 @@ struct AgentMessageAttachmentChips: View {
             Button("好", role: .cancel) { operationError = nil }
         } message: {
             Text(operationError ?? "")
+        }
+    }
+
+    private func loadImagePreview(_ attachment: ProjectAgentMessageAttachment) {
+        guard loadingAttachmentIDs.insert(attachment.id).inserted else { return }
+        Task {
+            defer { loadingAttachmentIDs.remove(attachment.id) }
+            do {
+                let store = try await service.store()
+                guard let payload = try await store.messageAttachment(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    messageID: messageID,
+                    attachmentID: attachment.id
+                ) else { throw AgentAttachmentPresentationError.notFound }
+                let decoded = try await AgentMessageAttachmentImageLoader.load(
+                    payload,
+                    ownerUserID: ownerUserID
+                )
+                guard !Task.isCancelled else { return }
+                previewedImage = .init(
+                    attachment: attachment,
+                    decoded: decoded
+                )
+            } catch is CancellationError {
+                // The row disappeared while its on-demand preview was loading.
+            } catch {
+                operationError = error.localizedDescription
+            }
         }
     }
 
@@ -159,16 +220,25 @@ struct AgentMessageAttachmentChips: View {
     }
 
     private func saveAttachment(_ attachment: ProjectAgentMessageAttachment) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = attachment.name
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
         guard loadingAttachmentIDs.insert(attachment.id).inserted else { return }
         Task {
             defer { loadingAttachmentIDs.remove(attachment.id) }
             do {
-                let data = try await attachmentData(attachment)
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = attachment.name
-                panel.canCreateDirectories = true
-                guard panel.runModal() == .OK, let url = panel.url else { return }
-                try data.write(to: url, options: .atomic)
+                let store = try await service.store()
+                guard let payload = try await store.messageAttachment(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    messageID: messageID,
+                    attachmentID: attachment.id
+                ) else { throw AgentAttachmentPresentationError.notFound }
+                try await AgentMessageAttachmentFileExporter.export(
+                    payload,
+                    to: destinationURL
+                )
             } catch {
                 operationError = error.localizedDescription
             }
@@ -180,7 +250,7 @@ struct AgentMessageAttachmentChips: View {
         Task {
             defer { retryingAttachmentIDs.remove(attachment.id) }
             do {
-                try await service.retryAgentArtifactUpload(
+                try await service.retryAgentArtifactStorage(
                     ownerUserID: ownerUserID,
                     roomID: roomID,
                     attachmentID: attachment.id
@@ -192,7 +262,6 @@ struct AgentMessageAttachmentChips: View {
     }
 
     private func attachmentData(_ attachment: ProjectAgentMessageAttachment) async throws -> Data {
-        if let data = dataByID[attachment.id] { return data }
         let store = try await service.store()
         guard let payload = try await store.messageAttachment(
             ownerUserID: ownerUserID,
@@ -200,10 +269,7 @@ struct AgentMessageAttachmentChips: View {
             messageID: messageID,
             attachmentID: attachment.id
         ) else { throw AgentAttachmentPresentationError.notFound }
-        let fileURL = payload.localFileURL
-        return try await Task.detached(priority: .userInitiated) {
-            try Data(contentsOf: fileURL, options: [.mappedIfSafe])
-        }.value
+        return try await AgentMessageAttachmentDataLoader.load(payload)
     }
 
     private func isMarkdown(_ attachment: ProjectAgentMessageAttachment) -> Bool {
@@ -227,10 +293,10 @@ struct AgentMessageAttachmentChips: View {
     private func syncStatusText(_ attachment: ProjectAgentMessageAttachment) -> String {
         switch attachment.syncStatus {
         case .localOnly: "本机可用"
-        case .queued: "等待云端同步"
-        case .uploading: "正在同步"
-        case .synced: "云端已同步"
-        case .failed: attachment.uploadError ?? "云端同步失败"
+        case .queued: "等待本地归档"
+        case .uploading: "正在本地归档"
+        case .synced: "本地已归档"
+        case .failed: attachment.uploadError ?? "本地归档失败"
         }
     }
 
@@ -239,8 +305,8 @@ struct AgentMessageAttachmentChips: View {
         case .localOnly: "desktopcomputer"
         case .queued: "clock"
         case .uploading: "arrow.triangle.2.circlepath"
-        case .synced: "checkmark.icloud"
-        case .failed: "exclamationmark.icloud"
+        case .synced: "checkmark.circle"
+        case .failed: "exclamationmark.triangle"
         }
     }
 
@@ -253,13 +319,44 @@ struct AgentMessageAttachmentChips: View {
     }
 }
 
-private enum AgentAttachmentPresentationError: LocalizedError {
+private struct AgentImagePreviewItem: Identifiable {
+    let attachment: ProjectAgentMessageAttachment
+    let decoded: AppDecodedThumbnail
+
+    var id: String { attachment.id }
+}
+
+enum AgentMessageAttachmentDataLoader {
+    static let maximumBytes = 20 * 1_024 * 1_024
+
+    static func load(_ payload: ProjectAgentMessageAttachmentPayload) async throws -> Data {
+        let expectedBytes = payload.attachment.size
+        guard expectedBytes > 0, expectedBytes <= maximumBytes else {
+            throw AgentAttachmentPresentationError.invalidSize
+        }
+        let fileURL = payload.localFileURL
+        return try await AppCancellableDetachedWork.run {
+            let data = try AppBoundedFileReader.read(
+                fileURL,
+                maximumBytes: expectedBytes
+            )
+            guard data.count == expectedBytes else {
+                throw AgentAttachmentPresentationError.invalidSize
+            }
+            return data
+        }
+    }
+}
+
+enum AgentAttachmentPresentationError: LocalizedError {
     case invalidUTF8
+    case invalidSize
     case notFound
 
     var errorDescription: String? {
         switch self {
         case .invalidUTF8: "Markdown 附件不是有效的 UTF-8 文本。"
+        case .invalidSize: "附件文件大小与记录不一致。"
         case .notFound: "附件不存在或当前消息无权访问。"
         }
     }
@@ -310,10 +407,9 @@ struct AgentMarkdownAttachmentPreview: View {
         .task(id: query) {
             let source = item.markdown
             let needle = query
-            matchCount = await Task.detached(priority: .utility) {
-                guard !needle.isEmpty else { return 0 }
-                return source.lowercased().components(separatedBy: needle.lowercased()).count - 1
-            }.value
+            matchCount = (try? await AppCancellableDetachedWork.run(priority: .utility) {
+                MarkdownOccurrenceCounter.count(in: source, query: needle)
+            }) ?? 0
         }
     }
 
@@ -338,9 +434,31 @@ struct AgentMarkdownAttachmentPreview: View {
     }
 }
 
+enum MarkdownOccurrenceCounter {
+    static func count(in source: String, query: String) -> Int {
+        guard !query.isEmpty, !source.isEmpty, !Task.isCancelled else { return 0 }
+        var count = 0
+        var searchStart = source.startIndex
+        while searchStart < source.endIndex {
+            guard !Task.isCancelled,
+                  let match = source.range(
+                    of: query,
+                    options: [.caseInsensitive],
+                    range: searchStart..<source.endIndex
+                  ) else {
+                break
+            }
+            count += 1
+            guard match.upperBound > searchStart else { break }
+            searchStart = match.upperBound
+        }
+        return count
+    }
+}
+
 private struct AgentLocalImagePreview: View {
     let name: String
-    let image: NSImage
+    let decoded: AppDecodedThumbnail
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -354,7 +472,7 @@ private struct AgentLocalImagePreview: View {
             .padding(16)
             Divider()
             ScrollView([.horizontal, .vertical]) {
-                Image(nsImage: image)
+                Image(decorative: decoded.image, scale: 1)
                     .resizable()
                     .scaledToFit()
                     .padding(20)

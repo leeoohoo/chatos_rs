@@ -5,8 +5,89 @@ import XCTest
 
 @MainActor
 final class MessageTaskWorkspaceViewModelTests: XCTestCase {
+    func testBlockedDeliveryAndItsDependentUseDistinctNonSuccessTitles() throws {
+        let report = try XCTUnwrap(MessageTaskAcceptanceReport.decode(
+            json: #"{"result_status":"blocked","reason":"方案没有写入。"}"#
+        ))
+        let prerequisite = MessageTask(
+            id: "plan",
+            title: "写入方案",
+            status: "succeeded"
+        ).merging(run: MessageTaskRun(
+            id: "run-plan",
+            taskID: "plan",
+            status: "succeeded",
+            acceptanceReport: report
+        ))
+        let reference = MessageTaskReference(
+            id: prerequisite.id,
+            title: prerequisite.title,
+            status: prerequisite.status,
+            resultStatus: report.resultStatus,
+            displayStatus: prerequisite.presentationStatus.rawValue
+        )
+        let dependent = MessageTask(
+            id: "implementation",
+            title: "执行方案",
+            status: "blocked",
+            prerequisiteTaskIDs: [reference.id],
+            prerequisiteTasks: [reference]
+        )
+        let chinese: MessageTaskStatusPresentation.Localizer = { value, _ in value }
+
+        XCTAssertEqual(
+            MessageTaskStatusPresentation.title(for: prerequisite, localized: chinese),
+            "执行结束 · 交付阻塞"
+        )
+        XCTAssertEqual(
+            MessageTaskStatusPresentation.title(for: dependent, localized: chinese),
+            "前置任务交付阻塞 · 未启动"
+        )
+    }
+
+    func testCancellingSelectedRunningTaskCallsServiceAndClearsConfirmation() async throws {
+        let service = CancellationMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        _ = viewModel.workspaceLifecycleState.start()
+        let task = MessageTask(
+            id: "task-running",
+            title: "正在执行的任务",
+            status: "running",
+            lastRunID: "run-running"
+        )
+        viewModel.select(task)
+        viewModel.requestCancellation(for: task)
+
+        XCTAssertEqual(viewModel.cancellationCandidate?.id, task.id)
+        viewModel.confirmCancellation()
+        try await waitUntil { await service.cancelledTaskID() == task.id }
+        try await waitUntil { !viewModel.isCancelling }
+
+        XCTAssertNil(viewModel.cancellationCandidate)
+        XCTAssertNil(viewModel.errorMessage)
+        let cancellationReason = await service.cancellationReason()
+        XCTAssertEqual(cancellationReason, "user requested cancellation from task workspace")
+    }
+
+    func testBusinessBlockedTaskDoesNotExposeStopAction() {
+        let viewModel = makeViewModel(service: CancellationMessageTaskGraphServiceStub())
+        let task = MessageTask(
+            id: "task-result-blocked",
+            title: "执行已结束但业务结果受阻",
+            status: "blocked",
+            lastRunID: "run-result-blocked",
+            lastRunStatus: "succeeded"
+        )
+
+        viewModel.select(task)
+        viewModel.requestCancellation(for: task)
+
+        XCTAssertNil(viewModel.cancellationCandidate)
+        XCTAssertFalse(viewModel.hasCancellableTask)
+    }
+
     func testEmptyGraphWithMessageLookupStartsAutomaticRetryState() async {
-        let service = MessageTaskGraphServiceStub(graphs: [.empty])
+        let service = MessageTaskGraphServiceStub(graphs: [.workspaceEmpty])
         let viewModel = makeViewModel(service: service)
 
         await viewModel.refreshWorkspaceState(refreshInspector: false)
@@ -17,7 +98,7 @@ final class MessageTaskWorkspaceViewModelTests: XCTestCase {
     }
 
     func testLaterGraphClearsAutomaticRetryState() async {
-        let service = MessageTaskGraphServiceStub(graphs: [.empty, .populated])
+        let service = MessageTaskGraphServiceStub(graphs: [.workspaceEmpty, .workspacePopulated])
         let viewModel = makeViewModel(service: service)
 
         await viewModel.refreshWorkspaceState(refreshInspector: false)
@@ -29,7 +110,7 @@ final class MessageTaskWorkspaceViewModelTests: XCTestCase {
     }
 
     func testPollingAutomaticallyRecoversFromInitialEmptyGraph() async throws {
-        let service = MessageTaskGraphServiceStub(graphs: [.empty, .populated])
+        let service = MessageTaskGraphServiceStub(graphs: [.workspaceEmpty, .workspacePopulated])
         let viewModel = makeViewModel(service: service)
 
         await viewModel.refreshWorkspaceState(refreshInspector: false)
@@ -45,7 +126,7 @@ final class MessageTaskWorkspaceViewModelTests: XCTestCase {
     }
 
     func testTransientEmptyResponseDoesNotEraseLoadedGraph() async {
-        let service = MessageTaskGraphServiceStub(graphs: [.populated, .empty])
+        let service = MessageTaskGraphServiceStub(graphs: [.workspacePopulated, .workspaceEmpty])
         let viewModel = makeViewModel(service: service)
 
         await viewModel.refreshWorkspaceState(refreshInspector: false)
@@ -55,8 +136,230 @@ final class MessageTaskWorkspaceViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.isAwaitingInitialGraph)
     }
 
+    func testSwitchingTasksCancelsStaleInspectorAndIgnoresItsLateError() async throws {
+        let service = SwitchingMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        let first = MessageTask(id: "task-a", title: "任务 A", status: "running")
+        let second = MessageTask(id: "task-b", title: "任务 B", status: "completed")
+
+        viewModel.select(first)
+        await Task.yield()
+        viewModel.select(second)
+        try await Task.sleep(for: .milliseconds(150))
+
+        let cancelledFirstRequest = await service.cancelledFirstRequest
+        XCTAssertTrue(cancelledFirstRequest)
+        XCTAssertEqual(viewModel.selectedTask?.id, second.id)
+        XCTAssertEqual(viewModel.taskDetail?.id, second.id)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertFalse(viewModel.isLoadingInspector)
+    }
+
+    func testReloadingSameTaskRejectsOlderInspectorResult() async throws {
+        let service = SameTaskReloadMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        let task = MessageTask(id: "task-a", title: "任务 A", status: "completed")
+
+        viewModel.select(task)
+        try await waitUntil { await service.hasDelayedFirstRequest() }
+        viewModel.select(task)
+        try await waitUntil { viewModel.taskDetail?.title == "最新详情" }
+        await service.resumeFirstRequest()
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(viewModel.selectedTask?.id, task.id)
+        XCTAssertEqual(viewModel.taskDetail?.title, "最新详情")
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertFalse(viewModel.isLoadingInspector)
+    }
+
+    func testSelectingTaskWithRunLoadsDetailBeforeModelOutput() async throws {
+        let service = SequencedInspectorMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        let task = MessageTask(
+            id: "task-a",
+            title: "任务列表摘要",
+            status: "completed",
+            lastRunID: "run-a"
+        )
+
+        viewModel.select(task)
+        try await waitUntil {
+            viewModel.taskDetail?.title == "服务端任务详情"
+                && viewModel.taskDetail?.lastRun?.id == "run-a"
+        }
+
+        let requestCounts = await service.requestCounts()
+        XCTAssertEqual(requestCounts.task, 1)
+        XCTAssertEqual(requestCounts.modelOutput, 1)
+        XCTAssertEqual(viewModel.selectedTask?.id, task.id)
+        XCTAssertFalse(viewModel.isLoadingInspector)
+        XCTAssertFalse(viewModel.isLoadingModelOutput)
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    func testSwitchingTaskRejectsLateRetryCompletionForOldTarget() async throws {
+        let service = DelayedRetryMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        _ = viewModel.workspaceLifecycleState.start()
+        let first = MessageTask(
+            id: "task-a",
+            title: "任务 A",
+            status: "failed",
+            lastRunID: "run-a"
+        )
+        let second = MessageTask(
+            id: "task-b",
+            title: "任务 B",
+            status: "completed",
+            lastRunID: "run-b"
+        )
+        viewModel.select(first)
+        try await waitUntil { viewModel.taskDetail?.id == first.id }
+        viewModel.retryInstruction = "旧任务的重试说明"
+        viewModel.retrySelectedRun()
+        try await waitUntil { await service.hasDelayedRetry() }
+
+        viewModel.select(second)
+        try await waitUntil { viewModel.taskDetail?.id == second.id }
+
+        XCTAssertFalse(viewModel.isRetrying)
+        XCTAssertEqual(viewModel.retryInstruction, "")
+        XCTAssertNil(viewModel.retryState.activeToken)
+
+        await service.resumeRetry()
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(viewModel.selectedTask?.id, second.id)
+        XCTAssertEqual(viewModel.taskDetail?.id, second.id)
+        XCTAssertFalse(viewModel.isRetrying)
+        XCTAssertNil(viewModel.retryState.activeToken)
+    }
+
+    func testStoppedPollingSessionRejectsLateGraphResult() async throws {
+        let service = DelayedPollingMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+        let session = viewModel.graphPollingState.startSession()
+
+        let refresh = Task {
+            await viewModel.refreshWorkspaceState(
+                refreshInspector: false,
+                pollingSession: session
+            )
+        }
+        try await waitUntil { await service.hasDelayedGraphRequest() }
+        viewModel.stopPolling()
+        await service.resumeGraphRequest()
+        await refresh.value
+
+        XCTAssertNil(viewModel.graph)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertFalse(viewModel.graphPollingState.accepts(session))
+    }
+
+    func testStoppingWorkspaceRejectsLateInitialLoadAndBackgroundRestart() async throws {
+        let service = DelayedPollingMessageTaskGraphServiceStub()
+        let viewModel = makeViewModel(service: service)
+
+        viewModel.load()
+        try await waitUntil { await service.hasDelayedGraphRequest() }
+        let session = try XCTUnwrap(viewModel.workspaceLifecycleState.activeSession)
+        viewModel.stop()
+        await service.resumeGraphRequest()
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertNil(viewModel.graph)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertFalse(viewModel.isLoading)
+        XCTAssertFalse(viewModel.workspaceLifecycleState.accepts(session))
+        XCTAssertNil(viewModel.initialLoadTask)
+        XCTAssertNil(viewModel.pollingTask)
+        XCTAssertNil(viewModel.realtimeTask)
+    }
+
+    func testDelayedInspectorRequestDoesNotRetainWorkspaceViewModel() async throws {
+        let service = NonCancellableInspectorMessageTaskGraphServiceStub()
+        var viewModel: MessageTaskWorkspaceViewModel? = makeViewModel(service: service)
+        weak let weakViewModel = viewModel
+        let task = MessageTask(id: "task-a", title: "任务 A", status: "running")
+
+        viewModel?.select(task)
+        try await waitUntil { await service.hasDelayedTaskRequest() }
+        viewModel = nil
+
+        XCTAssertNil(weakViewModel)
+
+        await service.resumeTaskRequest()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(weakViewModel)
+    }
+
+    func testDelayedInitialGraphRequestDoesNotRetainWorkspaceViewModel() async throws {
+        let service = DelayedPollingMessageTaskGraphServiceStub()
+        var viewModel: MessageTaskWorkspaceViewModel? = makeViewModel(service: service)
+        weak let weakViewModel = viewModel
+
+        viewModel?.load()
+        try await waitUntil { await service.hasDelayedGraphRequest() }
+        viewModel = nil
+
+        XCTAssertNil(weakViewModel)
+
+        await service.resumeGraphRequest()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(weakViewModel)
+    }
+
+    func testDelayedManualInspectorRefreshDoesNotRetainWorkspaceViewModel() async throws {
+        let service = DelayedWorkspaceRefreshInspectorServiceStub()
+        var viewModel: MessageTaskWorkspaceViewModel? = makeViewModel(service: service)
+        weak let weakViewModel = viewModel
+        let task = MessageTask(id: "task-1", title: "任务", status: "running")
+        _ = viewModel?.workspaceLifecycleState.start()
+        viewModel?.select(task)
+        try await waitUntil { viewModel?.taskDetail?.id == task.id }
+
+        viewModel?.refresh()
+        try await waitUntil { await service.hasDelayedRefreshRequest() }
+        viewModel = nil
+
+        XCTAssertNil(weakViewModel)
+
+        await service.resumeRefreshRequest()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(weakViewModel)
+    }
+
+    func testIdleRealtimeStreamDoesNotRetainWorkspaceViewModel() async throws {
+        let service = MessageTaskGraphServiceStub(graphs: [.workspaceEmpty])
+        let realtime = NeverEndingWorkspaceRealtimeServiceStub()
+        var viewModel: MessageTaskWorkspaceViewModel? = makeViewModel(
+            service: service,
+            realtimeService: realtime
+        )
+        weak let weakViewModel = viewModel
+        let session = viewModel!.workspaceLifecycleState.start()
+
+        viewModel?.startRealtime(workspaceSession: session)
+        try await waitUntil { viewModel?.hasActiveRealtimeStream == true }
+        viewModel = nil
+
+        XCTAssertNil(weakViewModel)
+    }
+
+    private func waitUntil(
+        _ condition: @escaping @MainActor () async -> Bool
+    ) async throws {
+        for _ in 0..<100 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for task workspace state")
+    }
+
     private func makeViewModel(
-        service: MessageTaskGraphServiceStub
+        service: any MessageTaskGraphServicing,
+        realtimeService: (any ConversationRealtimeStreaming)? = nil
     ) -> MessageTaskWorkspaceViewModel {
         let turn = ConversationTurn(
             id: "turn-1",
@@ -79,9 +382,134 @@ final class MessageTaskWorkspaceViewModelTests: XCTestCase {
         )
         return MessageTaskWorkspaceViewModel(
             turn: turn,
-            graphService: service
+            graphService: service,
+            realtimeService: realtimeService
         )
     }
+}
+
+private actor SameTaskReloadMessageTaskGraphServiceStub: MessageTaskGraphServicing {
+    var taskRequestCount = 0
+    private var delayedFirstRequestContinuation: CheckedContinuation<Void, Never>?
+
+    func fetchGraph(
+        messageID: String,
+        lookup: MessageTaskLookup?
+    ) async throws -> MessageTaskGraphSnapshot {
+        .workspaceEmpty
+    }
+
+    func fetchTask(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?
+    ) async throws -> MessageTask {
+        taskRequestCount += 1
+        let requestNumber = taskRequestCount
+        if requestNumber == 1 {
+            await withCheckedContinuation { continuation in
+                delayedFirstRequestContinuation = continuation
+            }
+        }
+        return MessageTask(
+            id: taskID,
+            title: requestNumber == 1 ? "过期详情" : "最新详情",
+            status: "completed"
+        )
+    }
+
+    func hasDelayedFirstRequest() -> Bool {
+        delayedFirstRequestContinuation != nil
+    }
+
+    func resumeFirstRequest() {
+        delayedFirstRequestContinuation?.resume()
+        delayedFirstRequestContinuation = nil
+    }
+
+    func fetchRun(
+        messageID: String,
+        runID: String,
+        lookup: MessageTaskLookup?,
+        includeEvents: Bool,
+        eventLimit: Int,
+        eventOffset: Int
+    ) async throws -> MessageTaskRunDetail {
+        let task = MessageTask(id: "task-a", title: "最新详情", status: "completed")
+        return .init(task: task, run: .init(id: runID, taskID: task.id), events: [])
+    }
+
+    func retryRun(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?,
+        instruction: String?
+    ) async throws -> MessageTaskRun {
+        .init(id: "retry-\(taskID)", taskID: taskID)
+    }
+
+    func cancelTask(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?,
+        reason: String?
+    ) async throws {}
+}
+
+private actor SwitchingMessageTaskGraphServiceStub: MessageTaskGraphServicing {
+    private(set) var cancelledFirstRequest = false
+
+    func fetchGraph(
+        messageID: String,
+        lookup: MessageTaskLookup?
+    ) async throws -> MessageTaskGraphSnapshot {
+        .workspaceEmpty
+    }
+
+    func fetchTask(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?
+    ) async throws -> MessageTask {
+        if taskID == "task-a" {
+            try? await Task.sleep(for: .milliseconds(75))
+            cancelledFirstRequest = Task.isCancelled
+            throw SwitchingStubError.staleFailure
+        }
+        return MessageTask(id: taskID, title: "任务 B", status: "completed")
+    }
+
+    func fetchRun(
+        messageID: String,
+        runID: String,
+        lookup: MessageTaskLookup?,
+        includeEvents: Bool,
+        eventLimit: Int,
+        eventOffset: Int
+    ) async throws -> MessageTaskRunDetail {
+        let task = MessageTask(id: "task-b", title: "任务 B", status: "completed")
+        return .init(task: task, run: .init(id: runID, taskID: task.id), events: [])
+    }
+
+    func retryRun(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?,
+        instruction: String?
+    ) async throws -> MessageTaskRun {
+        .init(id: "retry-\(taskID)", taskID: taskID)
+    }
+
+    func cancelTask(
+        messageID: String,
+        taskID: String,
+        lookup: MessageTaskLookup?,
+        reason: String?
+    ) async throws {}
+}
+
+private enum SwitchingStubError: Error {
+    case staleFailure
 }
 
 private actor MessageTaskGraphServiceStub: MessageTaskGraphServicing {
@@ -95,7 +523,7 @@ private actor MessageTaskGraphServiceStub: MessageTaskGraphServicing {
         messageID: String,
         lookup: MessageTaskLookup?
     ) async throws -> MessageTaskGraphSnapshot {
-        guard !graphs.isEmpty else { return .empty }
+        guard !graphs.isEmpty else { return .workspaceEmpty }
         return graphs.removeFirst()
     }
 
@@ -125,11 +553,11 @@ private actor MessageTaskGraphServiceStub: MessageTaskGraphServicing {
 
     func retryRun(
         messageID: String,
-        runID: String,
+        taskID: String,
         lookup: MessageTaskLookup?,
         instruction: String?
     ) async throws -> MessageTaskRun {
-        MessageTaskRun(id: runID, taskID: "task-1")
+        MessageTaskRun(id: "retry-\(taskID)", taskID: taskID)
     }
 
     func cancelTask(
@@ -140,8 +568,8 @@ private actor MessageTaskGraphServiceStub: MessageTaskGraphServicing {
     ) async throws {}
 }
 
-private extension MessageTaskGraphSnapshot {
-    static var empty: MessageTaskGraphSnapshot {
+extension MessageTaskGraphSnapshot {
+    static var workspaceEmpty: MessageTaskGraphSnapshot {
         MessageTaskGraphSnapshot(
             rootTaskIDs: [],
             nodes: [],
@@ -152,7 +580,7 @@ private extension MessageTaskGraphSnapshot {
         )
     }
 
-    static var populated: MessageTaskGraphSnapshot {
+    static var workspacePopulated: MessageTaskGraphSnapshot {
         MessageTaskGraphSnapshot(
             rootTaskIDs: ["task-1"],
             nodes: [

@@ -15,10 +15,22 @@ use tungstenite::{
 const BRIDGE_SUBPROTOCOL: &str = "chatos-browser-bridge.v1";
 const BRIDGE_TOKEN: &str = "contract-bridge-token-0123456789";
 
+fn isolated_mcp() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chatos-browser-cdp"));
+    // Removing the variable falls back to the embedded store ID and registers the
+    // test executable as the user's native host. An empty value disables registration.
+    command
+        .arg("mcp")
+        .env("CHATOS_BROWSER_EXTENSION_ID", "")
+        .env_remove("CHATOS_BROWSER_BRIDGE_ENDPOINT")
+        .env_remove("CHATOS_BROWSER_BRIDGE_TOKEN")
+        .env_remove("CHATOS_BROWSER_BRIDGE_CREDENTIAL_FILE");
+    command
+}
+
 #[test]
 fn initialize_and_tools_list_use_json_lines_only() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chatos-browser-cdp"))
-        .arg("mcp")
+    let mut child = isolated_mcp()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -72,8 +84,7 @@ fn initialize_and_tools_list_use_json_lines_only() {
 
 #[test]
 fn tools_list_works_before_initialize_for_host_migration() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chatos-browser-cdp"))
-        .arg("mcp")
+    let mut child = isolated_mcp()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -94,11 +105,9 @@ fn tools_list_works_before_initialize_for_host_migration() {
 #[test]
 fn default_mode_uses_the_authenticated_existing_chrome_bridge() {
     let (endpoint, bridge) = serve_bridge();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chatos-browser-cdp"))
-        .arg("mcp")
+    let mut child = isolated_mcp()
         .env("CHATOS_BROWSER_BRIDGE_ENDPOINT", endpoint)
         .env("CHATOS_BROWSER_BRIDGE_TOKEN", BRIDGE_TOKEN)
-        .env_remove("CHATOS_BROWSER_BRIDGE_CREDENTIAL_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -218,12 +227,7 @@ fn default_mode_uses_the_authenticated_existing_chrome_bridge() {
 
 #[test]
 fn default_existing_chrome_mode_fails_closed_without_an_available_bridge() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chatos-browser-cdp"))
-        .arg("mcp")
-        .env_remove("CHATOS_BROWSER_BRIDGE_ENDPOINT")
-        .env_remove("CHATOS_BROWSER_BRIDGE_TOKEN")
-        .env_remove("CHATOS_BROWSER_BRIDGE_CREDENTIAL_FILE")
-        .env_remove("CHATOS_BROWSER_EXTENSION_ID")
+    let mut child = isolated_mcp()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

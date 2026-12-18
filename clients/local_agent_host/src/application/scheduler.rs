@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+//! One-step scheduler for registered Local Agent business profiles.
+
+use crate::application::work_activity::HostWorkActivity;
+use chatos_local_agent_ports::ClientStorageError;
+use chatos_local_agent_protocol::{
+    ClaimNextRunCommand, CommitStepCommand, HostCommand, HostRequestEnvelope, HostResult,
+    LocalAgentRunClaim, LocalAgentRunRecord, LocalAgentStepOutcome, LOCAL_AGENT_PROTOCOL_VERSION,
+};
+use chatos_local_agent_runtime::{
+    LocalAgentProfileRegistry, LocalAgentRuntime, LocalAgentRuntimeError, SavedModelStep,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchedulerTick {
+    Idle,
+    Committed(Box<LocalAgentRunRecord>),
+}
+
+#[derive(Debug, Error)]
+pub enum LocalAgentSchedulerError {
+    #[error(transparent)]
+    Runtime(#[from] LocalAgentRuntimeError),
+    #[error("Local Agent runtime returned an unexpected result: {0}")]
+    UnexpectedResult(&'static str),
+}
+
+#[derive(Clone)]
+pub struct LocalAgentScheduler {
+    runtime: Arc<LocalAgentRuntime>,
+    profiles: LocalAgentProfileRegistry,
+    owner_user_id: String,
+    worker_id: String,
+    lease_duration_ms: u64,
+    step_timeout: Duration,
+    work_activity: HostWorkActivity,
+}
+
+impl LocalAgentScheduler {
+    pub fn new(
+        runtime: Arc<LocalAgentRuntime>,
+        profiles: LocalAgentProfileRegistry,
+        owner_user_id: impl Into<String>,
+        worker_id: impl Into<String>,
+    ) -> Result<Self, String> {
+        let owner_user_id = owner_user_id.into();
+        let owner_user_id = owner_user_id.trim();
+        if owner_user_id.is_empty() || owner_user_id.len() > 256 {
+            return Err("Local Agent owner user id must be 1..=256 characters".to_string());
+        }
+        let worker_id = worker_id.into();
+        let worker_id = worker_id.trim();
+        if worker_id.is_empty() || worker_id.len() > 256 {
+            return Err("Local Agent worker id must be 1..=256 characters".to_string());
+        }
+        if profiles.is_empty() {
+            return Err("Local Agent scheduler requires at least one profile".to_string());
+        }
+        Ok(Self {
+            runtime,
+            profiles,
+            owner_user_id: owner_user_id.to_string(),
+            worker_id: worker_id.to_string(),
+            lease_duration_ms: 300_000,
+            step_timeout: Duration::from_secs(15 * 60),
+            work_activity: HostWorkActivity::default(),
+        })
+    }
+
+    pub(crate) fn with_work_activity(mut self, work_activity: HostWorkActivity) -> Self {
+        self.work_activity = work_activity;
+        self
+    }
+
+    pub fn with_lease_duration_ms(mut self, lease_duration_ms: u64) -> Result<Self, String> {
+        if !(1_000..=300_000).contains(&lease_duration_ms) {
+            return Err("claim lease must be between 1000 and 300000 milliseconds".to_string());
+        }
+        self.lease_duration_ms = lease_duration_ms;
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    fn with_step_timeout_ms(mut self, step_timeout_ms: u64) -> Result<Self, String> {
+        if !(50..=3_600_000).contains(&step_timeout_ms) {
+            return Err(
+                "model step timeout must be between 50 and 3600000 milliseconds".to_string(),
+            );
+        }
+        self.step_timeout = Duration::from_millis(step_timeout_ms);
+        Ok(self)
+    }
+
+    pub(crate) fn owner_user_id(&self) -> &str {
+        &self.owner_user_id
+    }
+
+    /// Claims and executes at most one durable step. The caller owns wakeups
+    /// and retry timers, so an idle Host does not create polling receipts.
+    pub async fn run_once(&self) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        self.run_once_with_claim_notification(|| {}).await
+    }
+
+    pub(crate) async fn run_once_with_claim_notification(
+        &self,
+        on_claim_committed: impl FnOnce() + Send,
+    ) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        self.runtime
+            .start_next_task_run(&self.owner_user_id)
+            .await?;
+        let claim_result = self
+            .runtime
+            .try_handle_ephemeral(envelope(
+                HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                    owner_user_id: self.owner_user_id.clone(),
+                    worker_id: self.worker_id.clone(),
+                    lease_duration_ms: self.lease_duration_ms,
+                }),
+                "scheduler-claim",
+            ))
+            .await?;
+        let claim = match claim_result {
+            HostResult::Claim { claim: Some(claim) } => claim,
+            HostResult::Claim { claim: None } => return Ok(SchedulerTick::Idle),
+            _ => return Err(LocalAgentSchedulerError::UnexpectedResult("claim")),
+        };
+        // ClaimNextRun may commit a user-visible Task start before model I/O.
+        on_claim_committed();
+        let _activity = self.work_activity.begin();
+        let heartbeat_interval = claim_heartbeat_interval(self.lease_duration_ms);
+        let keep_claim = async {
+            loop {
+                tokio::time::sleep(heartbeat_interval).await;
+                if !self.renew_model_claim(&claim, "heartbeat").await? {
+                    return Ok::<(), LocalAgentRuntimeError>(());
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            committed = self.execute_and_commit(&claim) => committed,
+            lost = keep_claim => {
+                lost?;
+                self.current_run(&claim.run.run_id).await
+            },
+        }
+    }
+
+    async fn current_run(&self, run_id: &str) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        let current = self
+            .runtime
+            .get_run_for_host_worker(run_id)
+            .await?
+            .ok_or_else(|| {
+                LocalAgentRuntimeError::InvalidRunState(format!("Run disappeared: {run_id}"))
+            })?;
+        Ok(SchedulerTick::Committed(Box::new(current)))
+    }
+
+    async fn execute_and_commit(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        let outcome = match self.runtime.load_model_step_for_host_worker(claim).await? {
+            Some(SavedModelStep::ReadyToCommit(outcome)) => {
+                return self.commit_outcome(claim, outcome).await;
+            }
+            Some(SavedModelStep::Outcome(outcome)) => outcome,
+            None if claim.run.continuation_input.is_none()
+                && claim
+                    .run
+                    .checkpoint
+                    .pointer("/continuation/reason")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("trusted_plugin_hook_stop_block")
+                && claim.run.checkpoint.get("response").is_some() =>
+            {
+                // The old Hook had already received the model's final response.
+                LocalAgentStepOutcome::Succeed {
+                    output: claim.run.checkpoint["response"].clone(),
+                }
+            }
+            Some(SavedModelStep::Response(_) | SavedModelStep::ToolHooksPending(_)) | None => {
+                self.execute_profile(claim).await?
+            }
+        };
+        if !self.renew_model_claim(claim, "after_model_step").await? {
+            return self.current_run(&claim.run.run_id).await;
+        }
+        if matches!(
+            self.runtime.load_model_step_for_host_worker(claim).await?,
+            Some(SavedModelStep::Outcome(_))
+        ) {
+            self.runtime
+                .save_model_step_for_host_worker(
+                    claim,
+                    &SavedModelStep::ReadyToCommit(outcome.clone()),
+                )
+                .await?;
+        }
+        self.commit_outcome(claim, outcome).await
+    }
+
+    async fn commit_outcome(
+        &self,
+        claim: &LocalAgentRunClaim,
+        outcome: LocalAgentStepOutcome,
+    ) -> Result<SchedulerTick, LocalAgentSchedulerError> {
+        self.record_model_diagnostic(claim, "model_step_commit_started", serde_json::json!({}));
+        let command = envelope(
+            HostCommand::CommitStep(CommitStepCommand {
+                owner_user_id: claim.run.owner_user_id.clone(),
+                run_id: claim.run.run_id.clone(),
+                claim_token: claim.claim_token.clone(),
+                expected_version: claim.run.version,
+                outcome,
+            }),
+            "scheduler-commit",
+        );
+        let result = match self.runtime.try_handle_ephemeral(command.clone()).await {
+            Err(LocalAgentRuntimeError::Storage(ClientStorageError::WriteUnavailable(_))) => {
+                self.runtime.try_handle_ephemeral(command).await
+            }
+            result => result,
+        };
+        match result {
+            Ok(HostResult::Run { run }) => Ok(SchedulerTick::Committed(Box::new(run))),
+            Ok(_) => Err(LocalAgentSchedulerError::UnexpectedResult("commit")),
+            Err(error) => {
+                if self.runtime.has_model_commit_for_host_worker(claim).await? {
+                    return self.current_run(&claim.run.run_id).await;
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn execute_profile(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<LocalAgentStepOutcome, LocalAgentRuntimeError> {
+        let Some(profile) = self.profiles.profile_for(&claim.run.profile_key) else {
+            return Ok(LocalAgentStepOutcome::NeedsReview {
+                reason: "Local Agent profile is not registered".into(),
+                detail: serde_json::json!({"profile_key": claim.run.profile_key}),
+            });
+        };
+        let result = tokio::time::timeout(self.step_timeout, profile.execute_step(claim)).await;
+        let error = match result {
+            Ok(Ok(outcome)) => return Ok(outcome),
+            Ok(Err(error)) => Some(error),
+            Err(_) => None,
+        };
+        match self.runtime.load_model_step_for_host_worker(claim).await? {
+            Some(SavedModelStep::Outcome(outcome) | SavedModelStep::ReadyToCommit(outcome)) => {
+                return Ok(outcome);
+            }
+            Some(_) => {
+                // Recovery resumes the persisted response and consults the Hook journal.
+                return Err(LocalAgentRuntimeError::InvalidRunState(
+                    error.unwrap_or_else(|| {
+                        "The model response was saved before the step timed out".into()
+                    }),
+                ));
+            }
+            None => {}
+        }
+        if let Some(error) = error {
+            return Ok(LocalAgentStepOutcome::NeedsReview {
+                reason: "Local Agent profile step failed".into(),
+                detail: serde_json::json!({"error": error}),
+            });
+        }
+        let attempt = claim.run.model_attempt;
+        let limit = self
+            .runtime
+            .model_attempt_limit_for_host_worker(claim)
+            .await?
+            .unwrap_or(3);
+        let timeout_ms = self.step_timeout.as_millis() as u64;
+        self.record_model_diagnostic(
+            claim,
+            "step_timeout",
+            serde_json::json!({"step_timeout_ms": timeout_ms}),
+        );
+        Ok(if attempt < limit {
+            LocalAgentStepOutcome::Retry {
+                retry_input_items: None,
+                resume_at_unix_ms: chrono::Utc::now().timestamp_millis() + 1_000,
+                next_model_attempt: attempt + 1,
+                reason: "model_step_timeout".to_string(),
+            }
+        } else {
+            LocalAgentStepOutcome::Fail {
+                error: "model_step_timeout".to_string(),
+                detail: serde_json::json!({"attempt": attempt, "timeout_ms": timeout_ms}),
+            }
+        })
+    }
+
+    async fn renew_model_claim(
+        &self,
+        claim: &LocalAgentRunClaim,
+        trigger: &str,
+    ) -> Result<bool, LocalAgentRuntimeError> {
+        let started_at = Instant::now();
+        let renewed = self
+            .runtime
+            .renew_run_claim(
+                &self.owner_user_id,
+                &claim.run.run_id,
+                &claim.claim_token,
+                claim.run.version,
+                self.lease_duration_ms,
+            )
+            .await;
+        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+        match &renewed {
+            Ok(true) => {
+                self.record_model_diagnostic(claim, "model_claim_renewed", serde_json::json!({
+                    "trigger": trigger,
+                    "renewal_elapsed_ms": elapsed_ms,
+                    "lease_duration_ms": self.lease_duration_ms,
+                }));
+            }
+            Ok(false) => eprintln!(
+                "Local Agent model claim renewal rejected run_id={} run_version={} trigger={trigger} elapsed_ms={elapsed_ms}",
+                claim.run.run_id, claim.run.version
+            ),
+            Err(error) => eprintln!(
+                "Local Agent model claim renewal failed run_id={} run_version={} trigger={trigger} elapsed_ms={elapsed_ms}: {error}",
+                claim.run.run_id, claim.run.version
+            ),
+        }
+        renewed
+    }
+
+    fn record_model_diagnostic(
+        &self,
+        claim: &LocalAgentRunClaim,
+        phase: &str,
+        diagnostic: serde_json::Value,
+    ) {
+        self.runtime.queue_model_transport_for_host_worker(
+            claim.into(),
+            serde_json::json!({"phase": phase, "diagnostic": diagnostic}),
+            chrono::Utc::now().timestamp_millis(),
+        );
+    }
+}
+
+fn claim_heartbeat_interval(lease_duration_ms: u64) -> Duration {
+    Duration::from_millis((lease_duration_ms / 3).max(250))
+}
+
+fn envelope(command: HostCommand, prefix: &str) -> HostRequestEnvelope {
+    HostRequestEnvelope {
+        protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+        command_id: format!("{prefix}-{}", Uuid::new_v4()),
+        command,
+    }
+}
+
+#[cfg(test)]
+mod tests;

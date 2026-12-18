@@ -1,3 +1,5 @@
+import ChatOSCodeReadWorkerClient
+import ChatOSCodeReadWorkerProtocol
 import ChatOSCore
 import Foundation
 
@@ -7,22 +9,29 @@ public struct PreparedLocalProjectImport: Sendable, Equatable {
 }
 
 /// Host entrypoint for local CRUD. Never creates or updates a remote project.
-public actor NativeLocalProjectsService {
+public actor NativeLocalProjectsService:
+    ProjectContextLoading,
+    ProjectRemovalServicing,
+    PluginApplicationContextProviding
+{
     private let connector: NativeLocalConnectorService
     private let databaseURL: URL
     private let managedProjectsRootURL: URL
+    private let codeReadWorker: any CodeReadWorkerExecuting
     private var store: SQLiteProjectRegistry?
 
     public init(
         connector: NativeLocalConnectorService,
         databaseURL: URL,
-        managedProjectsRootURL: URL? = nil
+        managedProjectsRootURL: URL? = nil,
+        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) {
         self.connector = connector
         self.databaseURL = databaseURL
         self.managedProjectsRootURL = managedProjectsRootURL
             ?? databaseURL.deletingLastPathComponent()
                 .appendingPathComponent("Projects", isDirectory: true)
+        self.codeReadWorker = codeReadWorker
     }
 
     public func registry() throws -> SQLiteProjectRegistry {
@@ -68,7 +77,23 @@ public actor NativeLocalProjectsService {
         return try ProjectContextSnapshot(record: record, deviceID: deviceID)
     }
 
-    /// Re-pairing creates a new device/workspace grant while the local project registry
+    public func cleanupStalePluginDeliveryFiles(ownerUserID: String) async {
+        guard let registry = try? registry(),
+              let projects = try? await registry.list(ownerUserID: ownerUserID),
+              let deviceID = try? await connector.localProjectDeviceID(ownerUserID: ownerUserID) else { return }
+        for project in projects {
+            guard !Task.isCancelled else { return }
+            guard let path = try? project.localRootURI(deviceID: deviceID),
+                  let root = try? await connector.projectFileRoot(ownerUserID: ownerUserID, projectRootPath: path),
+                  FileManager.default.fileExists(atPath: root.appendingPathComponent(
+                    ChatOSCodeReadWorkerProtocol.pluginDeliveryStagingPath, isDirectory: true
+                  ).path) else { continue }
+            let maintenance = NativeLocalTemporaryFileMaintenanceService(rootURL: root, codeReadWorker: codeReadWorker)
+            _ = try? await maintenance.cleanupStalePluginDeliveryFiles()
+        }
+    }
+
+    /// Re-pairing creates a new device/workspace grant while the project registry
     /// intentionally survives. Repair only projects that can be proven to use the current
     /// root-filesystem grant; project-specific workspace changes still require explicit input.
     public func repairRootWorkspaceBindings(ownerUserID: String) async throws {
@@ -126,29 +151,73 @@ public actor NativeLocalProjectsService {
         let baseName = Self.safeProjectDirectoryName(name)
         var directoryName = baseName
         var suffix = 2
-        while FileManager.default.fileExists(
-            atPath: managedProjectsRootURL
-                .appendingPathComponent(directoryName, isDirectory: true).path
-        ) {
-            directoryName = "\(baseName)-\(suffix)"
-            suffix += 1
+        while true {
+            let relativeRoot = projectsRelativeRoot == "."
+                ? directoryName
+                : "\(projectsRelativeRoot)/\(directoryName)"
+            do {
+                let creation = try await codeReadWorker.execute(
+                    operation: "project_create_directory_v1",
+                    arguments: [
+                        "path": .string(relativeRoot),
+                        "create_only": .bool(true),
+                    ],
+                    projectRoot: URL(
+                        fileURLWithPath: workspace.absoluteRoot,
+                        isDirectory: true
+                    ),
+                    requestCWD: nil,
+                    defaultToolRoot: nil,
+                    ripgrepURL: nil
+                )
+                guard case let .object(createdDirectory) = creation,
+                      case let .string(createdDevice)? = createdDirectory["device"],
+                      case let .string(createdInode)? = createdDirectory["inode"],
+                      UInt64(createdDevice) != nil,
+                      UInt64(createdInode) != nil else {
+                    throw CodeReadWorkerProcessClientError.invalidResponse
+                }
+                let draft = LocalProjectDraft(
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+                    workspaceID: workspace.id,
+                    relativeRoot: relativeRoot,
+                    projectTypeKey: projectTypeKey
+                )
+                do {
+                    return try await create(ownerUserID: ownerUserID, draft: draft)
+                } catch {
+                    let isRegistered = (try? await registry().containsRegisteredPath(
+                        workspaceID: draft.workspaceID,
+                        relativeRoot: draft.relativeRoot
+                    )) ?? true
+                    if !isRegistered {
+                        _ = try? await codeReadWorker.execute(
+                            operation: "project_delete_entry_v1",
+                            arguments: [
+                                "path": .string(relativeRoot),
+                                "recursive": .bool(false),
+                                "expected_device": .string(createdDevice),
+                                "expected_inode": .string(createdInode),
+                            ],
+                            projectRoot: URL(
+                                fileURLWithPath: workspace.absoluteRoot,
+                                isDirectory: true
+                            ),
+                            requestCWD: nil,
+                            defaultToolRoot: nil,
+                            ripgrepURL: nil
+                        )
+                    }
+                    throw error
+                }
+            } catch let error as CodeReadWorkerProcessClientError {
+                guard case let .requestRejected(code, _) = error,
+                      code == "already_exists" else { throw error }
+                directoryName = "\(baseName)-\(suffix)"
+                suffix += 1
+            }
         }
-        let relativeRoot = projectsRelativeRoot == "."
-            ? directoryName
-            : "\(projectsRelativeRoot)/\(directoryName)"
-        _ = try await Task.detached {
-            try NativeWorkspaceFilesystem(workspace: workspace).createDirectory(path: relativeRoot)
-        }.value
-        return try await create(
-            ownerUserID: ownerUserID,
-            draft: .init(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                workspaceID: workspace.id,
-                relativeRoot: relativeRoot,
-                projectTypeKey: projectTypeKey
-            )
-        )
     }
 
     /// Resolves an existing directory into host-owned project metadata without moving, copying,
@@ -240,6 +309,25 @@ public actor NativeLocalProjectsService {
                                       projectTypeKey: old.draft.projectTypeKey)
         _ = try await registry().update(ownerUserID: ownerUserID, id: id, expectedRevision: expectedRevision,
                                        draft: draft, status: old.status)
+    }
+
+    public func projectRecord(
+        ownerUserID: String,
+        projectID: String
+    ) async throws -> LocalProjectRecord? {
+        try await registry().get(ownerUserID: ownerUserID, id: projectID)
+    }
+
+    public func removeProject(
+        ownerUserID: String,
+        projectID: String,
+        expectedRevision: Int64
+    ) async throws {
+        try await remove(
+            ownerUserID: ownerUserID,
+            id: projectID,
+            expectedRevision: expectedRevision
+        )
     }
 
     public func remove(ownerUserID: String, id: String, expectedRevision: Int64) async throws {
@@ -361,7 +449,7 @@ extension NativeLocalConnectorService {
         }
         let url = try NativeWorkspaceFilesystem(workspace: workspace).resolveExistingURL(draft.relativeRoot.isEmpty ? "." : draft.relativeRoot)
         guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw NativeWorkspaceRelayError.notDirectory
+            throw NativeWorkspaceFilesystemError.notDirectory
         }
         return .init(workspaceID: workspace.id, relativeRoot: draft.relativeRoot,
                      absolutePath: url.path, workspaceFingerprint: workspace.fingerprint)

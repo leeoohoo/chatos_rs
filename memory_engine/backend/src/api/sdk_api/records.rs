@@ -32,9 +32,59 @@ pub async fn batch_sync_records(
     Json(req): Json<SdkBatchSyncRecordsRequest>,
 ) -> Result<Json<BatchSyncRecordsResponse>, (StatusCode, String)> {
     auth.require_tenant(req.tenant_id.as_str())?;
+    if req
+        .thread
+        .as_ref()
+        .is_some_and(|thread| thread.tenant_id != req.tenant_id)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "batch thread tenant does not match record tenant".to_string(),
+        ));
+    }
+    if let Some(thread) = req.thread.as_ref() {
+        crate::api::runtime_context::verify_for_thread_upsert(
+            &state,
+            req.runtime_context_assertion.as_str(),
+            req.tenant_id.as_str(),
+            auth.source_id(),
+            thread_id.as_str(),
+            req.project_partition_key.as_str(),
+            "record_ingest",
+            thread.subject_id.as_str(),
+        )
+        .await?;
+    } else {
+        crate::api::runtime_context::verify(
+            &state,
+            req.runtime_context_assertion.as_str(),
+            req.tenant_id.as_str(),
+            auth.source_id(),
+            thread_id.as_str(),
+            req.project_partition_key.as_str(),
+            "record_ingest",
+        )
+        .await?;
+    }
+    let thread = req.thread.map(|thread| crate::models::UpsertThreadRequest {
+        tenant_id: thread.tenant_id,
+        source_id: auth.source_id().to_string(),
+        subject_id: thread.subject_id,
+        thread_type: thread.thread_type,
+        external_thread_id: thread.external_thread_id,
+        title: thread.title,
+        labels: thread.labels,
+        metadata: thread.metadata,
+        status: thread.status,
+        created_at: thread.created_at,
+        updated_at: thread.updated_at,
+        archived_at: thread.archived_at,
+    });
     let direct = BatchSyncRecordsRequest {
         tenant_id: req.tenant_id,
         source_id: auth.source_id().to_string(),
+        project_partition_key: req.project_partition_key,
+        runtime_context_assertion: req.runtime_context_assertion,
         records: req
             .records
             .into_iter()
@@ -46,17 +96,19 @@ pub async fn batch_sync_records(
                 content: record.content,
                 structured_payload: record.structured_payload,
                 metadata: record.metadata,
-                summary_status: record.summary_status,
-                summary_id: record.summary_id,
-                summarized_at: record.summarized_at,
                 created_at: record.created_at,
             })
             .collect(),
     };
-    let upserted_count =
-        records::batch_sync_records(&state.config, &state.pool, thread_id.as_str(), &direct)
-            .await
-            .map_err(internal_error)?;
+    let upserted_count = records::batch_sync_records_with_thread(
+        &state.config,
+        &state.pool,
+        thread_id.as_str(),
+        &direct,
+        thread,
+    )
+    .await
+    .map_err(internal_error)?;
     Ok(Json(BatchSyncRecordsResponse {
         thread_id,
         received_count: direct.records.len(),
@@ -76,6 +128,10 @@ pub async fn list_thread_records(
         thread_id: thread_id.as_str(),
         tenant_id: Some(req.tenant_id.as_str()),
         source_id: Some(auth.source_id()),
+        project_id: req.project_id.as_deref(),
+        project_id_missing: req.project_id_missing,
+        conversation_id: req.conversation_id.as_deref(),
+        conversation_id_missing: req.conversation_id_missing,
         role: req.role.as_deref(),
         record_type: req.record_type.as_deref(),
         summary_status: req.summary_status.as_deref(),
@@ -89,8 +145,8 @@ pub async fn list_thread_records(
         .cursor()
         .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
     let page = records::list_records_page(&state.pool, values)
-    .await
-    .map_err(internal_error)?;
+        .await
+        .map_err(internal_error)?;
     Ok(Json(page))
 }
 
@@ -101,23 +157,21 @@ pub async fn list_compact_turns(
     Json(req): Json<SdkListCompactTurnsRequest>,
 ) -> Result<Json<CompactTurnsResponse>, (StatusCode, String)> {
     auth.require_tenant(req.tenant_id.as_str())?;
-    let (items, has_more, next_before) = records::list_compact_turn_slices(
+    let page = records::list_compact_turn_slices(
         &state.pool,
         thread_id.as_str(),
         Some(req.tenant_id.as_str()),
         Some(auth.source_id()),
+        req.conversation_id.as_deref(),
         req.record_type.as_deref(),
         req.limit.unwrap_or(2),
         req.before_turn_id.as_deref(),
+        req.include_transcript,
     )
     .await
     .map_err(internal_error)?;
 
-    Ok(Json(CompactTurnsResponse {
-        items,
-        has_more,
-        next_before,
-    }))
+    Ok(Json(page))
 }
 
 pub async fn get_turn_process_records(

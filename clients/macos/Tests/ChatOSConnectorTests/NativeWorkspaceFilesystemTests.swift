@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 
 final class NativeWorkspaceFilesystemTests: XCTestCase {
-    func testDirectFilesystemOperationsStayInsideWorkspace() throws {
+    func testDirectFilesystemReadsStayInsideWorkspace() throws {
         let root = try temporaryDirectory(named: "filesystem")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
@@ -25,19 +25,7 @@ final class NativeWorkspaceFilesystemTests: XCTestCase {
         }
         XCTAssertEqual(content, "hello Swift\n")
 
-        _ = try filesystem.write(path: "Sources/New.swift", content: "new", createOnly: true)
-        _ = try filesystem.move(
-            sourcePath: "Sources/New.swift",
-            targetPath: "New.swift",
-            replaceExisting: false
-        )
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("New.swift").path))
-        _ = try filesystem.delete(path: "New.swift", recursive: false)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("New.swift").path))
-
         XCTAssertThrowsError(try filesystem.read(path: "../outside.txt"))
-        XCTAssertThrowsError(try filesystem.write(path: "../outside.txt", content: "no", createOnly: false))
-        XCTAssertThrowsError(try filesystem.delete(path: ".", recursive: true))
     }
 
     func testSearchSkipsSymlinkThatEscapesWorkspace() throws {
@@ -114,6 +102,46 @@ final class NativeWorkspaceFilesystemTests: XCTestCase {
         }
         XCTAssertTrue(isBinary)
         XCTAssertThrowsError(try filesystem.read(path: "large.txt"))
+    }
+
+    func testDirectoryListingStopsEnumerationAtConfiguredLimit() throws {
+        let root = try temporaryDirectory(named: "bounded-listing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<4 {
+            try Data().write(to: root.appendingPathComponent("file-\(index).txt"))
+        }
+        let filesystem = NativeWorkspaceFilesystem(
+            workspace: workspace(root),
+            maximumDirectoryEntries: 3
+        )
+
+        let listing = try filesystem.list(path: ".", includeFiles: true)
+        guard case let .object(object) = listing,
+              case let .array(entries)? = object["entries"],
+              case let .bool(truncated)? = object["truncated"] else {
+            return XCTFail("expected bounded directory listing")
+        }
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertTrue(truncated)
+    }
+
+    func testCancelledDirectoryListingStopsBeforeEnumeration() async throws {
+        let root = try temporaryDirectory(named: "cancelled-listing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appendingPathComponent("file.txt"))
+        let filesystem = NativeWorkspaceFilesystem(workspace: workspace(root))
+
+        let task = Task.detached { () throws -> NativeJSONValue in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try filesystem.list(path: ".", includeFiles: true)
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled listing continued enumerating the workspace")
+        } catch is CancellationError {
+            // Expected.
+        }
     }
 
     private func workspace(_ root: URL) -> LocalConnectorWorkspace {

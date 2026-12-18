@@ -9,36 +9,18 @@ struct LocalConnectorModelsView: View {
         commandApprovalModelConfigID: nil,
         commandApprovalThinkingLevel: nil
     )
-    @State private var taskDrafts: [String: LocalConnectorTaskModelDraft] = [:]
     @State private var showingProviderManager = false
-    @State private var validationMessage: String?
 
     var body: some View {
         SettingsGroupedPage {
             actionBar
-            if let validationMessage {
-                LocalConnectorCard(
-                    model.localized("配置检查", english: "Configuration Check"),
-                    systemImage: "exclamationmark.triangle.fill"
-                ) {
-                    Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.callout)
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
             if let catalog = viewModel.modelCatalog {
                 LocalConnectorModelDefaultsSection(
                     models: catalog.items,
                     settings: $settingsDraft
                 )
                 retrySection
-                LocalConnectorTaskModelsSection(
-                    models: catalog.items,
-                    drafts: $taskDrafts
-                )
-            } else {
+            } else if viewModel.isLoading {
                 LocalConnectorCard(
                     model.localized("模型配置", english: "Model Configuration"),
                     systemImage: "brain.head.profile"
@@ -48,6 +30,48 @@ struct LocalConnectorModelsView: View {
                         english: "Loading the complete model configuration…"
                     ))
                         .frame(maxWidth: .infinity, minHeight: 260)
+                }
+            } else if let error = viewModel.errorMessage {
+                LocalConnectorCard(
+                    model.localized("模型配置", english: "Model Configuration"),
+                    systemImage: "wifi.exclamationmark"
+                ) {
+                    ContentUnavailableView {
+                        Label(
+                            model.localized("无法读取模型配置", english: "Unable to load model configuration"),
+                            systemImage: "wifi.exclamationmark"
+                        )
+                    } description: {
+                        Text(error)
+                            .textSelection(.enabled)
+                    } actions: {
+                        Button(model.localized("重试", english: "Retry")) {
+                            viewModel.loadModels(refresh: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
+                }
+            } else {
+                LocalConnectorCard(
+                    model.localized("模型配置", english: "Model Configuration"),
+                    systemImage: "brain.head.profile"
+                ) {
+                    ContentUnavailableView {
+                        Label(
+                            model.localized("尚未读取模型配置", english: "Model configuration not loaded"),
+                            systemImage: "brain.head.profile"
+                        )
+                    } description: {
+                        Text(model.localized(
+                            "重新读取 ChatOS 中的模型与供应商配置。",
+                            english: "Reload models and provider settings from ChatOS."
+                        ))
+                    } actions: {
+                        Button(model.localized("读取配置", english: "Load Configuration")) {
+                            viewModel.loadModels(refresh: false)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
                 }
             }
         }
@@ -77,9 +101,11 @@ struct LocalConnectorModelsView: View {
                     viewModel.loadModels(refresh: true)
                 }
                 Spacer()
-                Button(model.localized("保存全部", english: "Save All"), systemImage: "checkmark") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.isPerformingAction || viewModel.modelCatalog == nil)
+                Button(model.localized("保存", english: "Save"), systemImage: "checkmark") {
+                    viewModel.saveModelSettings(settingsDraft)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(viewModel.isPerformingAction || viewModel.modelCatalog == nil)
             }
         }
     }
@@ -129,38 +155,5 @@ struct LocalConnectorModelsView: View {
     private func synchronizeDrafts(with catalog: LocalConnectorModelCatalog?) {
         guard let catalog else { return }
         settingsDraft = catalog.settings
-        taskDrafts = Dictionary(uniqueKeysWithValues: catalog.items.map {
-            ($0.id, LocalConnectorTaskModelDraft(model: $0))
-        })
-        validationMessage = nil
-    }
-
-    private func save() {
-        guard let catalog = viewModel.modelCatalog else { return }
-        do {
-            let updates = try Dictionary(uniqueKeysWithValues: catalog.items.map { model in
-                let draft = taskDrafts[model.id] ?? .init(model: model)
-                return (model.id, try draft.validatedUpdate(modelName: model.name))
-            })
-            var nextSettings = settingsDraft
-            let enabledIDs = Set(updates.compactMap { $0.value.taskEnabled ? $0.key : nil })
-            clearDisabledSelection(\.memorySummaryModelConfigID, thinking: \.memorySummaryThinkingLevel, in: &nextSettings, enabledIDs: enabledIDs)
-            clearDisabledSelection(\.commandApprovalModelConfigID, thinking: \.commandApprovalThinkingLevel, in: &nextSettings, enabledIDs: enabledIDs)
-            validationMessage = nil
-            viewModel.saveModelConfiguration(settings: nextSettings, updates: updates)
-        } catch {
-            validationMessage = error.localizedDescription
-        }
-    }
-
-    private func clearDisabledSelection(
-        _ modelKeyPath: WritableKeyPath<LocalConnectorModelSettings, String?>,
-        thinking thinkingKeyPath: WritableKeyPath<LocalConnectorModelSettings, String?>,
-        in settings: inout LocalConnectorModelSettings,
-        enabledIDs: Set<String>
-    ) {
-        guard let id = settings[keyPath: modelKeyPath], !enabledIDs.contains(id) else { return }
-        settings[keyPath: modelKeyPath] = nil
-        settings[keyPath: thinkingKeyPath] = nil
     }
 }

@@ -3,6 +3,37 @@ import ChatOSCore
 import XCTest
 
 final class NativeCompanionRelayTests: XCTestCase {
+    func testCompanionRelayConcurrencyIsBounded() {
+        XCTAssertEqual(
+            NativeLocalConnectorService.maximumConcurrentCompanionRelayRequests,
+            32
+        )
+    }
+
+    func testCompanionAgentDrainTriggersCoalesceToOneRerun() async {
+        let coordinator = CompanionAgentDrainCoordinator()
+        let probe = CompanionAgentDrainProbe()
+
+        await coordinator.schedule(ownerUserID: "owner") {
+            await probe.run()
+        }
+        await probe.waitForCalls(1)
+        await coordinator.schedule(ownerUserID: "owner") {
+            await probe.run()
+        }
+        await coordinator.schedule(ownerUserID: "owner") {
+            await probe.run()
+        }
+
+        let activeTaskCount = await coordinator.activeTaskCount()
+        XCTAssertEqual(activeTaskCount, 1)
+        await probe.resumeFirstCall()
+        await probe.waitForCalls(2)
+        await waitUntilCompanionDrainIdle(coordinator)
+        let callCount = await probe.callCount()
+        XCTAssertEqual(callCount, 2)
+    }
+
     func testCompanionAgentSummaryUsesSanitizedSnakeCaseContract() throws {
         let summary = LocalConnectorCompanionAgentSummary(
             id: "agent-1",
@@ -30,6 +61,16 @@ final class NativeCompanionRelayTests: XCTestCase {
         for messageType in [
             "companion_resources_request",
             "companion_resolve_resource_request",
+            "companion_conversation_request",
+            "companion_conversation_history_request",
+            "companion_conversation_state_request",
+            "companion_conversation_send_request",
+            "companion_conversation_guidance_request",
+            "companion_conversation_stop_request",
+            "companion_message_tasks_request",
+            "companion_ask_user_prompts_request",
+            "companion_ask_user_submit_request",
+            "companion_ask_user_cancel_request",
             "companion_agent_workspace_request",
             "companion_agent_conversation_request",
             "companion_agent_messages_request",
@@ -44,7 +85,7 @@ final class NativeCompanionRelayTests: XCTestCase {
             )
         }
 
-        for messageType in ["connected", "terminal_exec_request", "companion_unknown_request"] {
+        for messageType in ["connected", "unknown_request", "companion_unknown_request"] {
             XCTAssertFalse(NativeLocalConnectorService.isCompanionRelayMessageType(messageType))
         }
     }
@@ -54,6 +95,7 @@ final class NativeCompanionRelayTests: XCTestCase {
             id: "approval-1",
             requestID: "request-1",
             command: "git status",
+            purpose: "确认提交前有哪些文件发生变化",
             cwd: "/Users/alice/private/workspace/repository",
             source: "terminal",
             risk: "medium",
@@ -68,6 +110,7 @@ final class NativeCompanionRelayTests: XCTestCase {
         XCTAssertFalse(visible.context?.contains("/Users/alice") == true)
         XCTAssertEqual(visible.availableDecisions, ["accept", "acceptForSession", "decline"])
         XCTAssertEqual(visible.command, "git status")
+        XCTAssertEqual(visible.purpose, "确认提交前有哪些文件发生变化")
         XCTAssertEqual(visible.reason, "需要读取工作区状态")
     }
 
@@ -110,5 +153,40 @@ final class NativeCompanionRelayTests: XCTestCase {
         )) { error in
             XCTAssertEqual((error as? NativeCompanionRelayError)?.status, 400)
         }
+    }
+}
+
+private actor CompanionAgentDrainProbe {
+    private var calls = 0
+    private var firstCallContinuation: CheckedContinuation<Void, Never>?
+
+    func run() async {
+        calls += 1
+        guard calls == 1 else { return }
+        await withCheckedContinuation { continuation in
+            firstCallContinuation = continuation
+        }
+    }
+
+    func waitForCalls(_ expected: Int) async {
+        while calls < expected {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func resumeFirstCall() {
+        firstCallContinuation?.resume()
+        firstCallContinuation = nil
+    }
+
+    func callCount() -> Int { calls }
+}
+
+private func waitUntilCompanionDrainIdle(
+    _ coordinator: CompanionAgentDrainCoordinator
+) async {
+    for _ in 0..<100 {
+        if await coordinator.activeTaskCount() == 0 { return }
+        try? await Task.sleep(for: .milliseconds(5))
     }
 }

@@ -3,9 +3,8 @@
 
 use chatos_mcp_runtime::{builtin_kind_by_any, BuiltinMcpKind};
 use chatos_plugin_management_sdk::{
-    McpRecord, SystemMcpKey, CHATOS_TASK_RUNNER_MCP_RESOURCE_ID, LEGACY_BUILTIN_MCP_RUNTIME_KIND,
+    McpRecord, SystemMcpKey, LEGACY_BUILTIN_MCP_RUNTIME_KIND,
     LOCAL_CONNECTOR_APPROVAL_MCP_RESOURCE_ID, SYSTEM_MCP_RUNTIME_KIND,
-    TASK_PROCESS_LOG_MCP_RESOURCE_ID,
 };
 
 use crate::{SystemMcpBackend, SystemMcpHost};
@@ -23,7 +22,7 @@ pub struct SystemMcpDescriptor {
     pub owner_service: &'static str,
     pub backend: SystemMcpBackend,
     /// Hosts that contain a concrete provider implementation for this system MCP.
-    /// Agent runtime routing is owned by MCP Management Service.
+    /// Agent runtime routing is owned by the client-side Local Agent Host.
     pub implementation_hosts: &'static [SystemMcpHost],
     pub embedded_kind: Option<BuiltinMcpKind>,
 }
@@ -38,18 +37,7 @@ impl SystemMcpDescriptor {
     }
 }
 
-const CHATOS_TASK_LOCAL_HOSTS: &[SystemMcpHost] = &[
-    SystemMcpHost::Chatos,
-    SystemMcpHost::TaskRunner,
-    SystemMcpHost::LocalConnector,
-];
-const CHATOS_TASK_HOSTS: &[SystemMcpHost] = &[SystemMcpHost::Chatos, SystemMcpHost::TaskRunner];
-const TASK_AND_LOCAL_HOSTS: &[SystemMcpHost] =
-    &[SystemMcpHost::TaskRunner, SystemMcpHost::LocalConnector];
-const CHATOS_HOST: &[SystemMcpHost] = &[SystemMcpHost::Chatos];
-const CHATOS_AND_LOCAL_HOSTS: &[SystemMcpHost] =
-    &[SystemMcpHost::Chatos, SystemMcpHost::LocalConnector];
-const LOCAL_CONNECTOR_HOST: &[SystemMcpHost] = &[SystemMcpHost::LocalConnector];
+const LOCAL_AGENT_HOST: &[SystemMcpHost] = &[SystemMcpHost::LocalAgentHost];
 
 macro_rules! embedded_descriptor {
     ($key:ident, $resource_id:expr, $server_name:expr, $display_name:expr, $description:expr, $allow_writes:expr, $owner:expr, $hosts:expr, $kind:ident) => {
@@ -70,7 +58,7 @@ macro_rules! embedded_descriptor {
     };
 }
 
-static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
+static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 11] = [
     embedded_descriptor!(
         CodeMaintainerRead,
         "builtin_code_maintainer_read",
@@ -79,7 +67,7 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Read-only code inspection and search tools.",
         false,
         "shared",
-        CHATOS_TASK_LOCAL_HOSTS,
+        LOCAL_AGENT_HOST,
         CodeMaintainerRead
     ),
     embedded_descriptor!(
@@ -90,7 +78,7 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Code editing and patch application tools.",
         true,
         "shared",
-        CHATOS_TASK_LOCAL_HOSTS,
+        LOCAL_AGENT_HOST,
         CodeMaintainerWrite
     ),
     embedded_descriptor!(
@@ -101,49 +89,21 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Managed terminal execution and process lifecycle tools.",
         true,
         "shared",
-        TASK_AND_LOCAL_HOSTS,
+        LOCAL_AGENT_HOST,
         TerminalController
     ),
-    SystemMcpDescriptor {
-        key: SystemMcpKey::RequirementSurveyRead,
-        resource_id: "builtin_requirement_survey_read",
-        server_name: "requirement_survey_read",
-        display_name: "Requirement Survey Read (Builtin)",
-        description: "Read project surveys, Human answers, resolutions, execution plans, and project task state.",
-        allow_writes: false,
-        tags: &["system", "builtin", "requirement_survey"],
-        category: Some("builtin"),
-        owner_service: "local_connector_client",
-        backend: SystemMcpBackend::HostAdapter,
-        implementation_hosts: LOCAL_CONNECTOR_HOST,
-        embedded_kind: Some(BuiltinMcpKind::RequirementSurveyRead),
-    },
-    SystemMcpDescriptor {
-        key: SystemMcpKey::RequirementSurveyWrite,
-        resource_id: "builtin_requirement_survey_write",
-        server_name: "requirement_survey_write",
-        display_name: "Requirement Survey Create & Resolve (Builtin)",
-        description: "Create project surveys and write resolutions and execution plans. Requires Requirement Survey Read.",
-        allow_writes: true,
-        tags: &["system", "builtin", "requirement_survey"],
-        category: Some("builtin"),
-        owner_service: "local_connector_client",
-        backend: SystemMcpBackend::HostAdapter,
-        implementation_hosts: LOCAL_CONNECTOR_HOST,
-        embedded_kind: Some(BuiltinMcpKind::RequirementSurveyWrite),
-    },
     SystemMcpDescriptor {
         key: SystemMcpKey::Notepad,
         resource_id: "builtin_notepad",
         server_name: "notepad",
         display_name: "Notepad (Builtin)",
-        description: "Persistent agent notepad tools backed by the cloud ChatOS user store.",
+        description: "Persistent agent notepad tools backed by the client-owned local store.",
         allow_writes: true,
         tags: &["system", "builtin"],
         category: Some("builtin"),
-        owner_service: "chatos",
-        backend: SystemMcpBackend::ServiceHttp,
-        implementation_hosts: CHATOS_TASK_HOSTS,
+        owner_service: "local_agent_host",
+        backend: SystemMcpBackend::Embedded,
+        implementation_hosts: LOCAL_AGENT_HOST,
         embedded_kind: Some(BuiltinMcpKind::Notepad),
     },
     SystemMcpDescriptor {
@@ -155,9 +115,9 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         allow_writes: true,
         tags: &["system", "builtin"],
         category: Some("builtin"),
-        owner_service: "chatos",
-        backend: SystemMcpBackend::ServiceHttp,
-        implementation_hosts: CHATOS_HOST,
+        owner_service: "local_agent_host",
+        backend: SystemMcpBackend::Embedded,
+        implementation_hosts: LOCAL_AGENT_HOST,
         embedded_kind: Some(BuiltinMcpKind::AgentBuilder),
     },
     embedded_descriptor!(
@@ -168,7 +128,7 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Structured user clarification and decision tools.",
         true,
         "shared",
-        CHATOS_TASK_LOCAL_HOSTS,
+        LOCAL_AGENT_HOST,
         AskUser
     ),
     SystemMcpDescriptor {
@@ -182,7 +142,7 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         category: Some("builtin"),
         owner_service: "local_connector_client",
         backend: SystemMcpBackend::HostAdapter,
-        implementation_hosts: LOCAL_CONNECTOR_HOST,
+        implementation_hosts: LOCAL_AGENT_HOST,
         embedded_kind: Some(BuiltinMcpKind::RemoteConnectionController),
     },
     embedded_descriptor!(
@@ -192,8 +152,8 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Memory Skill Reader (Builtin)",
         "Read agent skills from memory context.",
         false,
-        "chatos",
-        CHATOS_HOST,
+        "local_agent_host",
+        LOCAL_AGENT_HOST,
         MemorySkillReader
     ),
     embedded_descriptor!(
@@ -203,8 +163,8 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Memory Command Reader (Builtin)",
         "Read agent commands from memory context.",
         false,
-        "chatos",
-        CHATOS_HOST,
+        "local_agent_host",
+        LOCAL_AGENT_HOST,
         MemoryCommandReader
     ),
     embedded_descriptor!(
@@ -214,8 +174,8 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         "Memory Plugin Reader (Builtin)",
         "Read agent plugins from memory context.",
         false,
-        "chatos",
-        CHATOS_HOST,
+        "local_agent_host",
+        LOCAL_AGENT_HOST,
         MemoryPluginReader
     ),
     SystemMcpDescriptor {
@@ -229,36 +189,7 @@ static SYSTEM_MCP_CATALOG: [SystemMcpDescriptor; 15] = [
         category: Some("local_connector"),
         owner_service: "local_connector_client",
         backend: SystemMcpBackend::HostAdapter,
-        implementation_hosts: LOCAL_CONNECTOR_HOST,
-        embedded_kind: None,
-    },
-    SystemMcpDescriptor {
-        key: SystemMcpKey::TaskProcessLog,
-        resource_id: TASK_PROCESS_LOG_MCP_RESOURCE_ID,
-        server_name: "task_run_process",
-        display_name: "Task Process Log",
-        description:
-            "Run-scoped Task Runner MCP for recording short visible execution breadcrumbs on the current task.",
-        allow_writes: true,
-        tags: &["system", "task_runner", "process_log", "run_scoped"],
-        category: Some("task_runner"),
-        owner_service: "task_runner_service",
-        backend: SystemMcpBackend::RunScopedBuiltin,
-        implementation_hosts: TASK_AND_LOCAL_HOSTS,
-        embedded_kind: None,
-    },
-    SystemMcpDescriptor {
-        key: SystemMcpKey::TaskRunnerService,
-        resource_id: CHATOS_TASK_RUNNER_MCP_RESOURCE_ID,
-        server_name: "task_runner_service",
-        display_name: "Task Runner Service",
-        description: "Task Runner MCP used by ChatOS to create and manage asynchronous tasks.",
-        allow_writes: true,
-        tags: &["system", "chatos", "task_runner"],
-        category: Some("chatos"),
-        owner_service: "task_runner_service",
-        backend: SystemMcpBackend::ServiceDynamic,
-        implementation_hosts: CHATOS_AND_LOCAL_HOSTS,
+        implementation_hosts: LOCAL_AGENT_HOST,
         embedded_kind: None,
     },
 ];
@@ -379,45 +310,30 @@ mod tests {
     }
 
     #[test]
-    fn task_process_log_resolves_as_run_scoped_system_mcp() {
-        let descriptor =
-            system_mcp_descriptor_by_any("task_run_process").expect("task process log descriptor");
-
-        assert_eq!(descriptor.key, SystemMcpKey::TaskProcessLog);
-        assert_eq!(descriptor.backend, SystemMcpBackend::RunScopedBuiltin);
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::TaskRunner));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::LocalConnector));
-    }
-
-    #[test]
-    fn terminal_controller_executes_only_in_task_runner_or_local_connector() {
+    fn terminal_controller_executes_only_in_local_agent_host() {
         let descriptor = system_mcp_descriptor(SystemMcpKey::TerminalController);
 
-        assert!(!descriptor.supports_implementation_host(SystemMcpHost::Chatos));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::TaskRunner));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::LocalConnector));
+        assert!(descriptor.supports_implementation_host(SystemMcpHost::LocalAgentHost));
     }
 
     #[test]
-    fn notepad_is_owned_by_the_chatos_cloud_service() {
+    fn notepad_is_owned_by_the_local_agent_host() {
         let descriptor = system_mcp_descriptor(SystemMcpKey::Notepad);
 
-        assert_eq!(descriptor.owner_service, "chatos");
-        assert_eq!(descriptor.backend, SystemMcpBackend::ServiceHttp);
+        assert_eq!(descriptor.owner_service, "local_agent_host");
+        assert_eq!(descriptor.backend, SystemMcpBackend::Embedded);
         assert_eq!(descriptor.embedded_kind, Some(BuiltinMcpKind::Notepad));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::Chatos));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::TaskRunner));
+        assert!(descriptor.supports_implementation_host(SystemMcpHost::LocalAgentHost));
     }
 
     #[test]
-    fn agent_builder_is_owned_by_the_chatos_cloud_service() {
+    fn agent_builder_is_owned_by_the_local_agent_host() {
         let descriptor = system_mcp_descriptor(SystemMcpKey::AgentBuilder);
 
-        assert_eq!(descriptor.owner_service, "chatos");
-        assert_eq!(descriptor.backend, SystemMcpBackend::ServiceHttp);
+        assert_eq!(descriptor.owner_service, "local_agent_host");
+        assert_eq!(descriptor.backend, SystemMcpBackend::Embedded);
         assert_eq!(descriptor.embedded_kind, Some(BuiltinMcpKind::AgentBuilder));
-        assert!(descriptor.supports_implementation_host(SystemMcpHost::Chatos));
-        assert!(!descriptor.supports_implementation_host(SystemMcpHost::TaskRunner));
+        assert!(descriptor.supports_implementation_host(SystemMcpHost::LocalAgentHost));
     }
 
     #[test]

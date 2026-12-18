@@ -1,17 +1,27 @@
 import Foundation
 
 public actor ConversationHistoryStore {
+    private static let maximumRetainedRealtimeEventIDsPerSession = 4_096
+    private static let realtimeEventIDTrimBatch = 1_024
+
     private struct SessionState: Sendable {
         var turnsByID: [String: ConversationTurn] = [:]
+        var unavailableTurnIDs = Set<String>()
         var olderCursor: String?
         var hasOlder = false
         var snapshotRevision: Int64 = 0
+        var presentationSequence: UInt64 = 0
         var newestAcceptedLatestGeneration: Int64 = 0
         var newestAcceptedOlderGeneration: Int64 = 0
-        var hasAcceptedLatestPage = false
+        var source: ConversationHistorySource = .initial
+        var pendingTurnCount: Int?
+        var newestPendingGeneration: Int64 = 0
+        var hasAcceptedLatestPage: Bool { source == .transcript }
+        var hasAcceptedLivePage = false
         var hasLoadedOlderPage = false
         var lastAppliedEventSequence: Int64 = 0
         var appliedEventIDs: Set<String> = []
+        var appliedEventIDOrder: [String] = []
         var viewportAnchor: ViewportAnchor?
         var unreadNewerCount = 0
     }
@@ -28,6 +38,7 @@ public actor ConversationHistoryStore {
             replacingChangedEqualRevisions: false,
             into: &state
         )
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -37,17 +48,34 @@ public actor ConversationHistoryStore {
         origin: ConversationHistoryPageOrigin = .latest
     ) {
         var state = sessions[sessionID] ?? SessionState()
+        // A local read can finish after an automatic cloud retry. Once a transcript
+        // is available a preview may neither replace it nor change its cursor.
+        if origin == .localPreview && state.hasAcceptedLatestPage { return }
+        let localOverlay = origin == .live || origin == .localPreview
         let acceptsLatestSnapshot = origin == .latest
             && page.requestGeneration >= state.newestAcceptedLatestGeneration
+        if (acceptsLatestSnapshot || (localOverlay && page.pendingTurnIDs != nil)),
+           page.requestGeneration >= state.newestPendingGeneration,
+           page.snapshotRevision >= state.snapshotRevision {
+            state.newestPendingGeneration = page.requestGeneration
+            let visible = page.turns.lazy.filter { $0.sessionID == sessionID }.map(\.id)
+            state.pendingTurnCount = page.pendingTurnIDs?.intersection(visible).count
+        }
+        // Only an accepted transcript page can resolve an earlier read failure.
+        if acceptsLatestSnapshot || (origin == .older && page.requestGeneration >= state.newestAcceptedOlderGeneration) {
+            state.unavailableTurnIDs.subtract(page.turns.lazy.filter { $0.sessionID == sessionID }.map(\.id))
+            state.unavailableTurnIDs.formUnion(page.unavailableTurnIDs)
+        }
         let mergeResult = merge(
             page.turns,
             sessionID: sessionID,
-            replacingChangedEqualRevisions: acceptsLatestSnapshot,
+            replacingChangedEqualRevisions: acceptsLatestSnapshot || localOverlay,
+            overlayingLocalTurns: localOverlay,
             into: &state
         )
 
-        if state.hasAcceptedLatestPage,
-           origin == .latest,
+        if state.hasAcceptedLatestPage || state.hasAcceptedLivePage,
+           origin != .older,
            state.viewportAnchor?.isPinnedToBottom == false,
            mergeResult.newContentCount > 0 {
             state.unreadNewerCount += mergeResult.newContentCount
@@ -57,12 +85,19 @@ public actor ConversationHistoryStore {
         case .latest:
             if page.requestGeneration >= state.newestAcceptedLatestGeneration {
                 state.newestAcceptedLatestGeneration = page.requestGeneration
-                state.hasAcceptedLatestPage = true
+                state.source = .transcript
                 if !state.hasLoadedOlderPage {
                     state.olderCursor = page.olderCursor
                     state.hasOlder = page.hasOlder
                 }
             }
+        case .localPreview:
+            state.source = .localPreview
+            state.hasAcceptedLivePage = true
+            state.olderCursor = nil
+            state.hasOlder = false
+        case .live:
+            state.hasAcceptedLivePage = true
         case .older:
             if page.requestGeneration >= state.newestAcceptedOlderGeneration {
                 state.newestAcceptedOlderGeneration = page.requestGeneration
@@ -73,6 +108,7 @@ public actor ConversationHistoryStore {
         }
         state.snapshotRevision = max(state.snapshotRevision, page.snapshotRevision)
 
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -85,6 +121,16 @@ public actor ConversationHistoryStore {
         }
 
         state.appliedEventIDs.insert(event.eventID)
+        state.appliedEventIDOrder.append(event.eventID)
+        if state.appliedEventIDOrder.count > Self.maximumRetainedRealtimeEventIDsPerSession {
+            let removeCount = min(
+                Self.realtimeEventIDTrimBatch,
+                state.appliedEventIDOrder.count
+            )
+            let removed = state.appliedEventIDOrder.prefix(removeCount)
+            state.appliedEventIDs.subtract(removed)
+            state.appliedEventIDOrder.removeFirst(removeCount)
+        }
         state.lastAppliedEventSequence = max(state.lastAppliedEventSequence, event.eventSequence)
         let mergeResult = merge(
             [event.turn],
@@ -97,6 +143,7 @@ public actor ConversationHistoryStore {
             state.unreadNewerCount += mergeResult.newContentCount
         }
 
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -106,12 +153,14 @@ public actor ConversationHistoryStore {
         if anchor?.isPinnedToBottom == true {
             state.unreadNewerCount = 0
         }
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
     public func markNewerContentRead(sessionID: String) {
         var state = sessions[sessionID] ?? SessionState()
         state.unreadNewerCount = 0
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -119,6 +168,7 @@ public actor ConversationHistoryStore {
         var state = sessions[sessionID] ?? SessionState()
         guard state.turnsByID[turnID]?.revision == 0 else { return }
         state.turnsByID.removeValue(forKey: turnID)
+        state.presentationSequence &+= 1
         sessions[sessionID] = state
     }
 
@@ -131,8 +181,16 @@ public actor ConversationHistoryStore {
             hasOlder: state.hasOlder,
             snapshotRevision: state.snapshotRevision,
             viewportAnchor: state.viewportAnchor,
-            unreadNewerCount: state.unreadNewerCount
+            unreadNewerCount: state.unreadNewerCount,
+            presentationSequence: state.presentationSequence,
+            unavailableTurnCount: state.unavailableTurnIDs.count,
+            source: state.source,
+            pendingTurnCount: state.pendingTurnCount
         )
+    }
+
+    func retainedRealtimeEventIDCount(sessionID: String) -> Int {
+        sessions[sessionID]?.appliedEventIDs.count ?? 0
     }
 
     private struct MergeResult {
@@ -144,6 +202,7 @@ public actor ConversationHistoryStore {
         _ incomingTurns: [ConversationTurn],
         sessionID: String,
         replacingChangedEqualRevisions: Bool,
+        overlayingLocalTurns: Bool = false,
         into state: inout SessionState
     ) -> MergeResult {
         var result = MergeResult()
@@ -162,6 +221,9 @@ public actor ConversationHistoryStore {
                 || (replacingChangedEqualRevisions
                     && turn.revision == existing.revision
                     && turn != existing) {
+                if overlayingLocalTurns {
+                    turn = Self.overlayLocalTurn(turn, on: existing)
+                }
                 if !existing.isTaskGraphAvailable {
                     turn.isTaskGraphAvailable = false
                 }
@@ -171,6 +233,30 @@ public actor ConversationHistoryStore {
         }
 
         return result
+    }
+
+    private static func overlayLocalTurn(
+        _ local: ConversationTurn,
+        on existing: ConversationTurn
+    ) -> ConversationTurn {
+        var turn = local
+        let additionalIDs = Set(local.additionalUserMessages.map(\.id))
+        turn.additionalUserMessages = existing.additionalUserMessages
+            .filter { !additionalIDs.contains($0.id) }
+            + local.additionalUserMessages
+        let localReplyIDs = Set(local.assistantReplies.map(\.id))
+        let localReplacementKeys = Set(local.assistantReplies.compactMap(\.replacementKey))
+        let cachedReplies = existing.assistantReplies.isEmpty
+            ? existing.finalAssistantMessage.map { [ConversationAssistantReply(message: $0)] } ?? []
+            : existing.assistantReplies
+        turn.assistantReplies = cachedReplies.filter { reply in
+            !localReplyIDs.contains(reply.id)
+                && reply.replacementKey.map(localReplacementKeys.contains) != true
+        } + local.assistantReplies
+        if local.finalAssistantMessage == nil {
+            turn.finalAssistantMessage = existing.finalAssistantMessage
+        }
+        return turn
     }
 
     private static func newReplyCount(

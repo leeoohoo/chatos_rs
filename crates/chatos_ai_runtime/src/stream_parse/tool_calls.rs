@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::tool_call::{
-    append_tool_call_arguments_delta, append_tool_call_name_delta, build_function_tool_call,
-    collect_ordered_tool_calls, merge_indexed_tool_call_parts, remember_tool_call_index,
-    resolve_tool_call_index,
+    append_tool_call_arguments_delta, build_function_tool_call, collect_ordered_tool_calls,
+    merge_indexed_tool_call_parts, remember_tool_call_index, resolve_tool_call_index,
 };
 
 use super::StreamState;
@@ -129,20 +128,7 @@ pub(super) fn merge_function_call_arguments_delta(
     event: &Value,
     arguments_piece: &str,
 ) {
-    let call_id = event
-        .get("call_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let item_id = event
-        .get("item_id")
-        .or_else(|| event.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let index = resolve_tool_call_index(event, None, &state.tool_call_index_map)
-        .unwrap_or(state.tool_calls_map.len());
-    remember_tool_call_index(&mut state.tool_call_index_map, index, item_id, call_id);
+    let (index, item_id, call_id) = resolve_function_call_identity(state, event);
     merge_indexed_tool_call_parts(
         &mut state.tool_calls_map,
         index,
@@ -162,6 +148,21 @@ pub(super) fn merge_function_call_done(
     name_piece: Option<&str>,
     arguments_piece: Option<&str>,
 ) {
+    let (index, item_id, call_id) = resolve_function_call_identity(state, event);
+    merge_indexed_tool_call_parts(
+        &mut state.tool_calls_map,
+        index,
+        item_id,
+        call_id,
+        name_piece,
+        arguments_piece,
+    );
+}
+
+fn resolve_function_call_identity<'a>(
+    state: &mut StreamState,
+    event: &'a Value,
+) -> (usize, Option<&'a str>, Option<&'a str>) {
     let call_id = event
         .get("call_id")
         .and_then(Value::as_str)
@@ -176,146 +177,5 @@ pub(super) fn merge_function_call_done(
     let index = resolve_tool_call_index(event, None, &state.tool_call_index_map)
         .unwrap_or(state.tool_calls_map.len());
     remember_tool_call_index(&mut state.tool_call_index_map, index, item_id, call_id);
-    merge_indexed_tool_call_parts(
-        &mut state.tool_calls_map,
-        index,
-        item_id,
-        call_id,
-        name_piece,
-        arguments_piece,
-    );
-}
-
-pub(super) fn merge_chat_tool_call_delta(
-    state: &mut StreamState,
-    fallback_index: usize,
-    tool_call: &Value,
-) {
-    let index = tool_call
-        .get("index")
-        .and_then(Value::as_u64)
-        .map(|value| value as usize)
-        .unwrap_or(fallback_index);
-    let id = tool_call.get("id").and_then(Value::as_str);
-    let call_id = tool_call.get("call_id").and_then(Value::as_str);
-    let function = tool_call.get("function");
-    let name = function
-        .and_then(|value| value.get("name"))
-        .and_then(Value::as_str)
-        .or_else(|| tool_call.get("name").and_then(Value::as_str));
-    let arguments = function
-        .and_then(|value| value.get("arguments"))
-        .and_then(Value::as_str)
-        .or_else(|| tool_call.get("arguments").and_then(Value::as_str));
-
-    merge_indexed_tool_call_parts(&mut state.tool_calls_map, index, id, call_id, None, None);
-    if let Some(entry) = state.tool_calls_map.get_mut(&index) {
-        if let Some(name) = name {
-            append_tool_call_name_delta(entry, name);
-        }
-        if let Some(arguments) = arguments {
-            append_tool_call_arguments_delta(entry, arguments);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{collect_stream_tool_calls, merge_chat_tool_call_delta};
-    use crate::stream_parse::StreamState;
-
-    #[test]
-    fn chat_tool_call_deltas_preserve_repeated_boundary_quotes() {
-        let mut state = StreamState::default();
-        merge_chat_tool_call_delta(
-            &mut state,
-            0,
-            &json!({
-                "index": 0,
-                "id": "call_1",
-                "function": {
-                    "name": "create_task",
-                    "arguments": "{\"default_model_config_id\": \""
-                }
-            }),
-        );
-        merge_chat_tool_call_delta(
-            &mut state,
-            0,
-            &json!({
-                "index": 0,
-                "function": {
-                    "arguments": "\", \"requires_execution\": false}"
-                }
-            }),
-        );
-
-        let tool_calls = collect_stream_tool_calls(&state.tool_calls_map).expect("tool calls");
-        let arguments = tool_calls[0]["function"]["arguments"]
-            .as_str()
-            .expect("arguments");
-        assert_eq!(
-            arguments,
-            "{\"default_model_config_id\": \"\", \"requires_execution\": false}"
-        );
-        assert!(serde_json::from_str::<serde_json::Value>(arguments).is_ok());
-    }
-
-    #[test]
-    fn chat_tool_call_argument_deltas_preserve_split_url_port_digits() {
-        let mut state = StreamState::default();
-        for arguments in [
-            "{\"target_url\":\"http://8.155.171.124:13",
-            "000/\",\"strict_port\":\"13",
-            "000\",\"note\":\"copy exact literals\"}",
-        ] {
-            merge_chat_tool_call_delta(
-                &mut state,
-                0,
-                &json!({
-                    "index": 0,
-                    "id": "call_1",
-                    "function": {
-                        "name": "task_runner_service_create_task",
-                        "arguments": arguments
-                    }
-                }),
-            );
-        }
-
-        let tool_calls = collect_stream_tool_calls(&state.tool_calls_map).expect("tool calls");
-        let arguments = tool_calls[0]["function"]["arguments"]
-            .as_str()
-            .expect("arguments");
-        assert!(arguments.contains("http://8.155.171.124:13000/"));
-        assert!(arguments.contains("\"strict_port\":\"13000\""));
-        assert!(serde_json::from_str::<serde_json::Value>(arguments).is_ok());
-    }
-
-    #[test]
-    fn chat_tool_call_name_deltas_preserve_repeated_boundary_characters() {
-        let mut state = StreamState::default();
-        merge_chat_tool_call_delta(
-            &mut state,
-            0,
-            &json!({
-                "index": 0,
-                "id": "call_1",
-                "function": { "name": "demo_", "arguments": "{}" }
-            }),
-        );
-        merge_chat_tool_call_delta(
-            &mut state,
-            0,
-            &json!({
-                "index": 0,
-                "function": { "name": "_tool" }
-            }),
-        );
-
-        let tool_calls = collect_stream_tool_calls(&state.tool_calls_map).expect("tool calls");
-        assert_eq!(tool_calls[0]["function"]["name"], "demo__tool");
-    }
+    (index, item_id, call_id)
 }

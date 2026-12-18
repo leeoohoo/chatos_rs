@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,7 @@ pub const PLUGIN_HOOK_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PluginHookEvent {
     SessionStart,
+    UserPromptSubmit,
     BeforePluginPrepare,
     PreToolUse,
     PostToolUse,
@@ -31,6 +32,7 @@ impl PluginHookEvent {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SessionStart => "SessionStart",
+            Self::UserPromptSubmit => "UserPromptSubmit",
             Self::BeforePluginPrepare => "BeforePluginPrepare",
             Self::PreToolUse => "PreToolUse",
             Self::PostToolUse => "PostToolUse",
@@ -207,10 +209,10 @@ pub fn validate_plugin_hook_set(hook_set: &PluginHookSet) -> Result<(), PluginHo
         if !ids.insert(hook.id.as_str()) {
             return invalid(format!("{field}.id"), "duplicate Hook id");
         }
-        if hook.events.is_empty() || hook.events.len() > 7 {
+        if hook.events.is_empty() || hook.events.len() > 8 {
             return invalid(
                 format!("{field}.events"),
-                "must contain between 1 and 7 supported lifecycle events",
+                "must contain between 1 and 8 supported lifecycle events",
             );
         }
         if hook.events.windows(2).any(|events| events[0] == events[1]) {
@@ -258,40 +260,6 @@ pub fn normalized_plugin_hook_set_sha256(
     hook_set: &PluginHookSet,
 ) -> Result<String, serde_json::Error> {
     serde_json::to_vec(hook_set).map(|bytes| hex::encode(Sha256::digest(bytes)))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn plugin_hook_snapshot_sha256(
-    plugin_id: &str,
-    release_id: &str,
-    component_key: &str,
-    source_path: &str,
-    content_sha256: &str,
-    hook_set_sha256: &str,
-    command_sha256_by_hook: &BTreeMap<String, String>,
-) -> Result<String, serde_json::Error> {
-    #[derive(Serialize)]
-    struct Snapshot<'a> {
-        purpose: &'static str,
-        plugin_id: &'a str,
-        release_id: &'a str,
-        component_key: &'a str,
-        source_path: &'a str,
-        content_sha256: &'a str,
-        hook_set_sha256: &'a str,
-        command_sha256_by_hook: &'a BTreeMap<String, String>,
-    }
-    serde_json::to_vec(&Snapshot {
-        purpose: "chatos.plugin.hook-set.snapshot.v1",
-        plugin_id,
-        release_id,
-        component_key,
-        source_path,
-        content_sha256,
-        hook_set_sha256,
-        command_sha256_by_hook,
-    })
-    .map(|bytes| hex::encode(Sha256::digest(bytes)))
 }
 
 fn normalize_matcher(matcher: &mut PluginHookMatcher) {
@@ -387,7 +355,7 @@ mod tests {
     use super::*;
     use crate::SystemAgentKey;
 
-    const RUN_AGENT_KEY: &str = SystemAgentKey::TaskRunnerRunPhase.as_str();
+    const RUN_AGENT_KEY: &str = SystemAgentKey::LocalAgentExecutionAgent.as_str();
 
     #[test]
     fn hook_set_normalizes_structured_matchers_and_hashes_stably() {
@@ -443,5 +411,25 @@ mod tests {
             )
             .replace("./scripts/audit", "./audit");
         assert!(parse_plugin_hook_set(outside.as_str()).is_err());
+    }
+
+    #[test]
+    fn bundled_plan_loop_uses_native_prompt_hooks() {
+        let hook_set = parse_plugin_hook_set(include_str!(
+            "../../../../plugins/plan-loop/hooks/plan-loop-hooks.json"
+        ))
+        .expect("Plan Loop native Hook set");
+        assert_eq!(hook_set.hooks.len(), 1);
+        assert_eq!(
+            hook_set.hooks[0].events,
+            [
+                PluginHookEvent::SessionStart,
+                PluginHookEvent::UserPromptSubmit
+            ]
+        );
+        assert_eq!(
+            hook_set.hooks[0].entrypoint.command().path,
+            "./scripts/plan-loop-context.js"
+        );
     }
 }

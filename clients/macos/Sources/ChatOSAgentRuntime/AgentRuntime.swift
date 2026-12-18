@@ -1,6 +1,13 @@
+import CryptoKit
 import Foundation
 
 public struct AgentRuntime: Sendable {
+    public static let runtimeStateMarker = "<!-- chatos-runtime-state -->"
+    private static let toolResultReadToolName = "tool_result_read"
+    private static let inlineToolResultMaximumCharacters = 160_000
+    private static let inlineToolResultBatchMaximumCharacters = 800_000
+    private static let toolResultReadMaximumCharacters = 8_000
+
     public typealias RetrySleeper = @Sendable (Duration) async throws -> Void
     private let retrySleeper: RetrySleeper
 
@@ -11,6 +18,7 @@ public struct AgentRuntime: Sendable {
     }
     public typealias Executor = @Sendable (AgentToolCall) async throws -> AgentToolOutcome
     public typealias CompletionCheck = @Sendable () async throws -> String?
+    public typealias IncompletionReminder = @Sendable () async throws -> String?
     public typealias Recorder = @Sendable (AgentRunCheckpoint, AgentRunEvent) async throws -> Void
 
     public func run(
@@ -18,14 +26,27 @@ public struct AgentRuntime: Sendable {
         model: any AgentModelClient, tools: [AgentToolDefinition],
         execute: @escaping Executor,
         completionCheck: @escaping CompletionCheck = { nil },
-        contextProvider: AgentMemoryContextProvider? = nil,
+        incompletionReminder: @escaping IncompletionReminder = { nil },
+        contextProvider: (any AgentContextProviding)? = nil,
         shouldPause: @escaping @Sendable () async -> Bool = { false },
         onModelStreamEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void = { _ in },
         record: @escaping Recorder = { _, _ in }
     ) async throws -> AgentRunCheckpoint {
         try policy.validate()
         guard initial.scope == scope else { throw AgentRuntimeError.scopeMismatch }
-        guard Set(tools.map(\.name)).count == tools.count else { throw AgentRuntimeError.invalidResponse }
+        guard Set(tools.map(\.name)).count == tools.count,
+              !tools.contains(where: { $0.name == Self.toolResultReadToolName }) else {
+            throw AgentRuntimeError.invalidResponse
+        }
+        let allTools = tools + [Self.toolResultReadDefinition]
+        func visibleTools(_ checkpoint: AgentRunCheckpoint) -> [AgentToolDefinition] {
+            guard let visibility = checkpoint.toolVisibility else { return allTools }
+            var names = Set(visibility.names)
+            if checkpoint.hasPagedToolResults == true, visibility.requiredName == nil {
+                names.insert(Self.toolResultReadToolName)
+            }
+            return allTools.filter { names.contains($0.name) }
+        }
         if let inFlight = initial.inFlightCallID, !initial.pendingCalls.contains(where: { $0.id == inFlight }) {
             throw AgentRuntimeError.invalidResponse
         }
@@ -33,12 +54,25 @@ public struct AgentRuntime: Sendable {
         if state.status == .completed { return state }
         let started = Date()
         let elapsedBefore = state.elapsedSeconds
-        let registry = Dictionary(uniqueKeysWithValues: tools.map { ($0.name, $0) })
-        let contextPolicy = policy.context ?? AgentContextPolicy()
-        // Memory Engine is composed once at the start of this run/resume. New
-        // messages are appended locally for the rest of the model/tool loop so
-        // official OpenAI Responses can keep one stable continuation and let
-        // server-side compaction own in-run context management.
+        let registry = Dictionary(uniqueKeysWithValues: allTools.map { ($0.name, $0) })
+        let modelCapability = model.memoryCapabilitySnapshot
+        if contextProvider != nil, modelCapability == nil {
+            throw AgentRuntimeError.modelConfigurationUnavailable
+        }
+        if contextProvider != nil {
+            guard var memory = state.memory, let modelCapability else {
+                throw AgentRuntimeError.modelConfigurationUnavailable
+            }
+            // Capacity is live Configuration Center policy. Resume recomposes Memory
+            // against the current policy while preserving the execution checkpoint.
+            memory.modelCapability = modelCapability
+            state.memory = memory
+        }
+        // Keep one stable model continuation during normal tool-loop growth. If newly appended
+        // messages consume the reserved Memory headroom, the preflight path below re-composes
+        // Memory (and runs its required summary) before it pauses. Responses server compaction is
+        // still preserved when the configured provider supports it, but it is not the only
+        // overflow recovery mechanism.
         var activeModelMessages: [AgentMessage]?
         var activeCheckpointMessageCount = state.messages.count
         let deadline = started.addingTimeInterval(Double(policy.runTimeoutSeconds) - elapsedBefore)
@@ -64,6 +98,7 @@ public struct AgentRuntime: Sendable {
         }
         state.status = .running
         state.stopReason = nil
+        state.contextFailure = nil
         try await emit("started", "Agent 运行开始 / 恢复")
         do {
             while true {
@@ -75,7 +110,8 @@ public struct AgentRuntime: Sendable {
                 if let contextProvider, let memory = state.memory,
                    memory.syncedMessageCount < state.messages.count {
                     let synced = try await contextProvider.prepare(
-                        checkpoint: snapshot(state), tools: tools, policy: contextPolicy,
+                        checkpoint: snapshot(state), tools: visibleTools(state),
+                        modelCapability: modelCapability!,
                         deadline: deadline, synchronizeOnly: true,
                         shouldPause: { false }, record: record
                     )
@@ -104,17 +140,20 @@ public struct AgentRuntime: Sendable {
                 }
                 if let completion = state.completionResult {
                     if let contextProvider {
-                        let synced = try await contextProvider.prepare(checkpoint: snapshot(state), tools: tools, policy: contextPolicy,
+                        let synced = try await contextProvider.prepare(checkpoint: snapshot(state), tools: visibleTools(state),
+                            modelCapability: modelCapability!,
                             deadline: deadline, synchronizeOnly: true, shouldPause: shouldPause, record: record)
                         state = synced.checkpoint
                     } else if state.memory != nil { throw AgentContextError.unavailable }
                     state.status = .completed; state.result = completion
                     try await emit("completed", "业务完成条件已确认")
+                    try await contextProvider?.finalizeMemory()
                     return snapshot(state)
                 }
                 if !state.pendingCalls.isEmpty {
                     let call = state.pendingCalls[0]
-                    let definition = registry[call.name]
+                    let wasVisible = state.pendingToolNames?.contains(call.name) ?? true
+                    let definition = wasVisible ? registry[call.name] : nil
                     var outcome: AgentToolOutcome
                     if let saved = state.receipts[call.id] { outcome = saved }
                     else if let definition {
@@ -125,13 +164,18 @@ public struct AgentRuntime: Sendable {
                             state.receipts[call.id] = outcome
                             state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                             state.pendingCalls.removeFirst()
+                            if state.pendingCalls.isEmpty { state.pendingToolNames = nil }
                             try await emit("tool_rejected", "\(call.name)：\(outcome.content)")
                             continue
                         }
                         state.inFlightCallID = call.id
                         try await emit("tool_started", call.name) // Durable before execution.
                         do {
-                            outcome = try await withAgentTimeout(seconds: remainingTime()) { try await execute(call) }
+                            if call.name == Self.toolResultReadToolName {
+                                outcome = Self.readToolResult(call: call, receipts: state.receipts)
+                            } else {
+                                outcome = try await withAgentTimeout(seconds: remainingTime()) { try await execute(call) }
+                            }
                         } catch {
                             if error is CancellationError { throw error }
                             let interruption = if let runtimeError = error as? AgentRuntimeError,
@@ -150,18 +194,40 @@ public struct AgentRuntime: Sendable {
                         }
                     } else { outcome = .failure("工具不可用：\(call.name)。请选择本次提供的工具。") }
 
-                    // Results are bounded references/summaries, never media blobs or unbounded file contents.
-                    if outcome.content.count > 16_000 { outcome.content = String(outcome.content.prefix(16_000)) + "\n[工具结果已截断，请缩小读取范围]" }
+                    // Keep the complete result in the durable checkpoint receipt. Only the model
+                    // projection is replaced with a reference when the per-result or current
+                    // tool-batch budget is exceeded; tool_result_read pages the preserved receipt.
+                    let persistedOutcome = outcome
+                    let currentBatchCharacters = state.messages.reversed()
+                        .prefix(while: {
+                            $0.role == .tool || ($0.role == .system && $0.content.hasPrefix(Self.runtimeStateMarker))
+                        })
+                        .filter { $0.role == .tool }
+                        .reduce(into: 0) { total, message in
+                            total = total.saturatingAdding(message.content.unicodeScalars.count)
+                        }
+                    if let reference = Self.pagedOutcomeReference(
+                        outcome, call: call, currentBatchCharacters: currentBatchCharacters
+                    ) {
+                        outcome = reference
+                        state.hasPagedToolResults = true
+                    }
                     let signature = fingerprint(call)
                     if state.observations[signature] == outcome.content { outcome.madeProgress = false }
                     state.observations[signature] = outcome.content
-                    state.receipts[call.id] = outcome
+                    state.receipts[call.id] = persistedOutcome
+                    if state.toolVisibility != nil, let visibility = persistedOutcome.toolVisibility {
+                        state.toolVisibility = visibility
+                    }
                     state.callFingerprints[call.id] = signature
                     state.inFlightCallID = nil
                     state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                     state.pendingCalls.removeFirst()
+                    if state.pendingCalls.isEmpty { state.pendingToolNames = nil }
                     if outcome.madeProgress && !outcome.isError { state.noProgressRounds = 0 }
-                    if definition?.effect == .terminal && !outcome.isError { state.completionResult = outcome.content }
+                    if definition?.effect == .terminal && !persistedOutcome.isError {
+                        state.completionResult = persistedOutcome.content
+                    }
                     try await emit(outcome.isError ? "tool_rejected" : "tool_completed", "\(call.name)：\(outcome.content.prefix(400))")
                     continue
                 }
@@ -170,17 +236,28 @@ public struct AgentRuntime: Sendable {
                     state.status = .limitReached; try await emit("limit_reached", "已达到设置中的模型调用上限 \(policy.maximumModelCalls)，未宣称业务完成")
                     return snapshot(state)
                 }
+                if let required = state.toolVisibility?.requiredName, state.noProgressRounds >= 3 {
+                    state.stopReason = "待办调度没有完成必要步骤（\(required)）。"
+                    state.contextFailure = .requiredTool
+                    state.status = .paused
+                    try await emit("required_tool_stalled", state.stopReason ?? "")
+                    return snapshot(state)
+                }
                 if state.noProgressRounds >= policy.maximumNoProgressRounds {
                     state.stopReason = "连续无进展，已暂停。请检查工具错误或调整设置后继续。"
                     state.status = .paused; try await emit("no_progress", "连续无进展，已暂停。请检查工具错误或调整设置后继续。")
                     return snapshot(state)
                 }
+                let modelTools = visibleTools(state)
                 var messages: [AgentMessage]
+                let reusedActiveContext = activeModelMessages != nil
                 if let contextProvider {
                     if activeModelMessages == nil {
                         let prepared = try await contextProvider.prepare(
-                            checkpoint: snapshot(state), tools: tools, policy: contextPolicy,
-                            deadline: deadline, shouldPause: shouldPause, record: record
+                            checkpoint: snapshot(state), tools: modelTools,
+                            modelCapability: modelCapability!,
+                            deadline: deadline, synchronizeOnly: false,
+                            shouldPause: shouldPause, record: record
                         )
                         state = prepared.checkpoint
                         activeModelMessages = prepared.messages
@@ -190,6 +267,45 @@ public struct AgentRuntime: Sendable {
                 } else {
                     guard state.memory == nil else { throw AgentContextError.unavailable }
                     messages = state.messages
+                }
+                if let modelCapability {
+                    let softLimit = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens
+                    let hardLimit = modelCapability.contextWindowTokens
+                    var inputTokens = try AgentContextBudget.estimate(messages: messages, tools: modelTools)
+                    // The active projection is intentionally stable throughout a tool loop, but
+                    // newly appended tool results can consume the headroom reserved for recalled
+                    // history. Before pausing, ask Memory Engine for a smaller projection. Its
+                    // compose path owns any required summary/compaction and preserves the exact
+                    // live turn from the durable checkpoint.
+                    if inputTokens > softLimit, !model.usesRuntimeCompaction, reusedActiveContext, let contextProvider {
+                        try await emit(
+                            "memory_recomposing",
+                            "当前运行上下文接近窗口预算，正在重新组合 Memory Engine 上下文"
+                        )
+                        let prepared = try await contextProvider.prepare(
+                            checkpoint: snapshot(state), tools: modelTools,
+                            modelCapability: modelCapability,
+                            deadline: deadline, synchronizeOnly: false,
+                            shouldPause: shouldPause, record: record
+                        )
+                        state = prepared.checkpoint
+                        activeModelMessages = prepared.messages
+                        activeCheckpointMessageCount = state.messages.count
+                        messages = prepared.messages
+                        inputTokens = try AgentContextBudget.estimate(
+                            messages: messages,
+                            tools: modelTools
+                        )
+                    }
+                    if inputTokens > softLimit && !model.usesRuntimeCompaction {
+                        guard model.usesServerSideCompaction, inputTokens <= hardLimit else {
+                            throw AgentContextError.budgetExceeded
+                        }
+                        try await emit(
+                            "responses_compaction_pending",
+                            "输入已超过 Memory 软预算（\(inputTokens)/\(softLimit) tokens），正在交由 Responses compaction 处理"
+                        )
+                    }
                 }
                 var response: AgentMessage?
                 for attempt in 0...policy.maximumRequestRetries {
@@ -206,7 +322,7 @@ public struct AgentRuntime: Sendable {
                             try await withAgentInactivityTimeout(seconds: inactivityTimeout) { markActivity in
                                 try await model.stream(
                                     messages: requestMessages,
-                                    tools: tools,
+                                    tools: modelTools,
                                     timeout: inactivityTimeout,
                                     onEvent: { event in
                                         telemetry.record(event)
@@ -220,7 +336,14 @@ public struct AgentRuntime: Sendable {
                         break
                     } catch {
                         let telemetryDetail = telemetry.detail
-                        guard attempt < policy.maximumRequestRetries, AgentRuntimeError.isTransient(error) else {
+                        let transient = AgentRuntimeError.isTransient(error)
+                        let retryUnknownStreamError: Bool
+                        if case .responsesStreamError("unknown") = error as? AgentRuntimeError {
+                            retryUnknownStreamError = attempt == 0
+                        } else {
+                            retryUnknownStreamError = false
+                        }
+                        guard attempt < policy.maximumRequestRetries, transient || retryUnknownStreamError else {
                             try await emit(
                                 "model_request_failed",
                                 "模型请求失败（\(telemetryDetail)）：\(error.localizedDescription)"
@@ -230,9 +353,10 @@ public struct AgentRuntime: Sendable {
                         let retryNumber = attempt + 1
                         let delaySeconds = Self.retryDelaySeconds(forRetry: retryNumber)
                         guard remainingTime() > Double(delaySeconds) else { throw AgentRuntimeError.timeout }
+                        let reason = transient ? "暂时性模型请求失败" : "模型响应流返回未分类错误"
                         try await emit(
                             "model_retry",
-                            "暂时性模型请求失败（\(telemetryDetail)）；第 \(retryNumber) / \(policy.maximumRequestRetries) 次重试将在 \(delaySeconds) 秒后开始"
+                            "\(reason)（\(telemetryDetail)）；第 \(retryNumber) / \(policy.maximumRequestRetries) 次重试将在 \(delaySeconds) 秒后开始"
                         )
                         try await retrySleeper(.seconds(delaySeconds))
                     }
@@ -247,14 +371,23 @@ public struct AgentRuntime: Sendable {
                 state.usage = accumulatedUsage
                 state.messages.append(response)
                 if response.toolCalls.isEmpty {
-                    state.messages.append(.init(role: .user, content: "请根据已保存的业务状态继续调用工具；只有调用结束工具并通过业务校验才能结束。"))
+                    let specificReminder = try await incompletionReminder()?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    state.messages.append(.init(
+                        role: .user,
+                        content: specificReminder.flatMap { $0.isEmpty ? nil : $0 }
+                            ?? "请根据已保存的业务状态继续调用工具；只有调用结束工具并通过业务校验才能结束。"
+                    ))
                 } else if response.toolCalls.count > 1 && response.toolCalls.contains(where: { registry[$0.name]?.effect == .terminal }) {
                     for call in response.toolCalls {
                         let rejection = AgentToolOutcome.failure("结束工具必须单独调用；本批次没有执行任何工具。")
                         state.receipts[call.id] = rejection
                         state.messages.append(.init(role: .tool, content: rejection.content, toolCallID: call.id))
                     }
-                } else { state.pendingCalls = response.toolCalls }
+                } else {
+                    state.pendingCalls = response.toolCalls
+                    state.pendingToolNames = state.toolVisibility.map { _ in modelTools.map(\.name) }
+                }
                 try await emit("model_response", "收到 \(response.toolCalls.count) 个工具调用")
             }
         } catch {
@@ -282,6 +415,114 @@ public struct AgentRuntime: Sendable {
     static func retryDelaySeconds(forRetry retryNumber: Int) -> Int {
         guard retryNumber > 0 else { return 1 }
         return min(16, 1 << min(retryNumber - 1, 4))
+    }
+
+    private static let toolResultReadDefinition = AgentToolDefinition(
+        name: toolResultReadToolName,
+        description: "分页读取当前 Agent Run 中已完整保存的超大工具结果。按照 next_offset 连续读取并校验 sha256。",
+        schema: Data(#"{"type":"object","properties":{"source_call_id":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":8000,"default":8000}},"required":["source_call_id"],"additionalProperties":false}"#.utf8),
+        effect: .readOnly
+    )
+
+    private struct ToolResultReadArguments: Decodable {
+        let sourceCallID: String
+        let offset: Int?
+        let limit: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case sourceCallID = "source_call_id"
+            case offset
+            case limit
+        }
+    }
+
+    private static func pagedOutcomeReference(
+        _ outcome: AgentToolOutcome,
+        call: AgentToolCall,
+        currentBatchCharacters: Int
+    ) -> AgentToolOutcome? {
+        let characters = outcome.content.unicodeScalars.count
+        guard characters > inlineToolResultMaximumCharacters
+                || currentBatchCharacters.saturatingAdding(characters)
+                    > inlineToolResultBatchMaximumCharacters else {
+            return nil
+        }
+        let descriptor: [String: Any] = [
+            "type": "tool_result_reference",
+            "source_call_id": call.id,
+            "source_tool_name": call.name,
+            "total_chars": characters,
+            "sha256": sha256(outcome.content),
+            "read_tool": toolResultReadToolName,
+            "max_page_chars": toolResultReadMaximumCharacters,
+            "complete": false,
+            "guidance": "完整结果已保存在当前 Agent Run。请从 offset=0 开始调用 tool_result_read，按 next_offset 顺序拼接 content，直到 complete=true，并校验 sha256。源结果没有被静默截断。",
+        ]
+        return .init(
+            canonicalJSONString(descriptor),
+            madeProgress: outcome.madeProgress,
+            isError: outcome.isError
+        )
+    }
+
+    private static func readToolResult(
+        call: AgentToolCall,
+        receipts: [String: AgentToolOutcome]
+    ) -> AgentToolOutcome {
+        guard let data = call.arguments.data(using: .utf8),
+              let arguments = try? JSONDecoder().decode(ToolResultReadArguments.self, from: data) else {
+            return .failure("tool_result_read 参数无效。")
+        }
+        guard arguments.sourceCallID != call.id else {
+            return .failure("tool_result_read 不能读取自身尚未完成的结果。")
+        }
+        guard let source = receipts[arguments.sourceCallID] else {
+            return .failure("当前 Agent Run 中不存在这个 source_call_id。")
+        }
+        let offset = arguments.offset ?? 0
+        let limit = arguments.limit ?? toolResultReadMaximumCharacters
+        let scalars = source.content.unicodeScalars
+        let totalCharacters = scalars.count
+        guard offset >= 0, offset <= totalCharacters,
+              limit > 0, limit <= toolResultReadMaximumCharacters else {
+            return .failure("tool_result_read 的 offset 或 limit 超出允许范围。")
+        }
+        let endOffset = min(totalCharacters, offset.saturatingAdding(limit))
+        let start = scalars.index(scalars.startIndex, offsetBy: offset)
+        let end = scalars.index(start, offsetBy: endOffset - offset)
+        let complete = endOffset == totalCharacters
+        let page: [String: Any] = [
+            "source_call_id": arguments.sourceCallID,
+            "content": String(scalars[start..<end]),
+            "offset": offset,
+            "returned_chars": endOffset - offset,
+            "next_offset": complete ? NSNull() : endOffset,
+            "total_chars": totalCharacters,
+            "sha256": sha256(source.content),
+            "complete": complete,
+        ]
+        return .init(canonicalJSONString(page))
+    }
+
+    private static func sha256(_ content: String) -> String {
+        SHA256.hash(data: Data(content.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func canonicalJSONString(_ value: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else {
+            return #"{"error":"tool_result_reference_encoding_failed"}"#
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+private extension Int {
+    func saturatingAdding(_ other: Int) -> Int {
+        let (result, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : result
     }
 }
 
@@ -441,7 +682,7 @@ private final class AgentModelAttemptTelemetry: @unchecked Sendable {
 /// after `cancelAll()`. Some provider transports only observe cancellation after their socket
 /// returns, which used to leave an Agent Run durably stuck at `model_request`. The losing task is
 /// still cancelled, but the caller is released immediately so it can persist a terminal state.
-func withAgentTimeout<T: Sendable>(
+public func withAgentTimeout<T: Sendable>(
     seconds: Double,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {

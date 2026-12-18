@@ -2,7 +2,7 @@ import ChatOSCore
 import SwiftUI
 
 struct StoryStudioView: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(\.storyViewContext) private var appModel
     @ObservedObject var viewModel: StoryStudioViewModel
     @ObservedObject var mediaStudio: MediaStudioViewModel
     @State private var showsCreate = false
@@ -31,17 +31,14 @@ struct StoryStudioView: View {
         }
         .sheet(isPresented: $showsCreate) {
             StoryProjectForm(viewModel: viewModel, mediaStudio: mediaStudio, project: nil)
-                .environmentObject(appModel)
         }
         .sheet(isPresented: $showsPrompts) {
             StoryPromptInspectorView()
-                .environmentObject(appModel)
         }
         .sheet(item: $settingsProject) { project in
             StoryProjectForm(viewModel: viewModel, mediaStudio: mediaStudio, project: project)
-                .environmentObject(appModel)
         }
-        .onChange(of: appModel.authentication.phase) { _, _ in
+        .onChange(of: appModel.authenticatedUserID) { _, _ in
             showsCreate = false; showsPrompts = false; settingsProject = nil
         }
     }
@@ -80,7 +77,7 @@ struct StoryStudioView: View {
                     }.buttonStyle(.borderedProminent).tint(.indigo).disabled(!viewModel.canCreate)
                 }
                 .padding(24)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.indigo.opacity(0.13)))
                 .shadow(color: Color.black.opacity(0.035), radius: 14, y: 5)
                 if viewModel.isBusy {
@@ -101,7 +98,7 @@ struct StoryStudioView: View {
                         Button(appModel.localized("创建第一个剧情", english: "Create Your First Story")) { showsCreate = true }
                             .buttonStyle(.borderedProminent).tint(.indigo).disabled(!viewModel.canCreate)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 } else {
                     HStack {
                         Text(appModel.localized("我的剧情", english: "My Stories")).font(.title2.bold())
@@ -109,10 +106,37 @@ struct StoryStudioView: View {
                         Spacer()
                     }
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 500), spacing: 18)], spacing: 18) {
-                            ForEach(viewModel.projects) { project in
-                                Button { viewModel.open(project.id) } label: { projectCard(project) }
-                                    .buttonStyle(.plain).disabled(viewModel.isBusy && viewModel.activeProjectID != project.id)
+                        VStack(spacing: 18) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 500), spacing: 18)], spacing: 18) {
+                                ForEach(viewModel.projects) { project in
+                                    Button { viewModel.open(project.id) } label: {
+                                        projectCard(project)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(viewModel.isBusy && viewModel.activeProjectID != project.id)
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(project.title)
+                                    .accessibilityValue(projectAccessibilityValue(project))
+                                    .accessibilityHint(appModel.localized(
+                                        "打开剧情工作台",
+                                        english: "Open the story workspace"
+                                    ))
+                                }
+                            }
+                            if viewModel.hasMoreProjects {
+                                Button {
+                                    viewModel.loadMoreProjects()
+                                } label: {
+                                    if viewModel.isLoadingMoreProjects {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Label(appModel.localized("加载更早剧情", english: "Load Earlier Stories"),
+                                              systemImage: "clock.arrow.circlepath")
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(viewModel.isLoadingMoreProjects)
                             }
                         }
                     }.contentMargins(.vertical, 2)
@@ -143,8 +167,17 @@ struct StoryStudioView: View {
                         Spacer()
                         Text("\(project.completedCount) / \(project.segments.count)").font(.caption.bold().monospacedDigit())
                     }
-                    ProgressView(value: Double(project.completedCount), total: Double(max(1, project.segments.count)))
-                        .tint(projectStatusColor(project))
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.14))
+                            Capsule()
+                                .fill(projectStatusColor(project))
+                                .frame(width: proxy.size.width * projectProgress(project))
+                        }
+                    }
+                    .frame(height: 5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             HStack {
@@ -156,10 +189,20 @@ struct StoryStudioView: View {
             }.font(.caption).foregroundStyle(.secondary)
         }
         .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(projectStatusColor(project).opacity(0.13)))
         .shadow(color: Color.black.opacity(0.035), radius: 12, y: 4)
         .contentShape(Rectangle())
+    }
+
+    private func projectProgress(_ project: StoryProject) -> CGFloat {
+        CGFloat(project.completedCount) / CGFloat(max(1, project.segments.count))
+    }
+
+    private func projectAccessibilityValue(_ project: StoryProject) -> String {
+        let status = projectStatus(project)
+        guard !project.segments.isEmpty else { return status }
+        return "\(status)，\(project.completedCount) / \(project.segments.count)"
     }
 
     private func projectStatus(_ project: StoryProject) -> String {
@@ -178,7 +221,7 @@ struct StoryStudioView: View {
 }
 
 struct StoryProjectForm: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(\.storyViewContext) private var appModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: StoryStudioViewModel
     @ObservedObject var mediaStudio: MediaStudioViewModel
@@ -191,7 +234,9 @@ struct StoryProjectForm: View {
 
     private var isValid: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 120 && description.count <= 4_000
-            && [textModel, imageModel, videoModel].allSatisfy { id in mediaStudio.models.contains { $0.id == id } }
+            && mediaStudio.textModels.contains { $0.id == textModel }
+            && mediaStudio.imageModels.contains { $0.id == imageModel }
+            && mediaStudio.videoModels.contains { $0.id == videoModel }
     }
 
     var body: some View {
@@ -234,10 +279,10 @@ struct StoryProjectForm: View {
                     Button(appModel.localized("刷新", english: "Refresh")) { mediaStudio.reloadModels() }
                         .disabled(mediaStudio.isLoadingModels)
                 }
-                modelPicker(appModel.localized("文本规划", english: "Text Planning"), icon: "text.bubble", selection: $textModel)
-                modelPicker(appModel.localized("图片素材", english: "Image Assets"), icon: "photo", selection: $imageModel)
+                modelPicker(appModel.localized("文本规划", english: "Text Planning"), icon: "text.bubble", selection: $textModel, models: mediaStudio.textModels)
+                modelPicker(appModel.localized("图片素材", english: "Image Assets"), icon: "photo", selection: $imageModel, models: mediaStudio.imageModels)
                     .disabled(project?.hasUnresolvedImageJobs == true)
-                modelPicker(appModel.localized("视频生成", english: "Video Generation"), icon: "video", selection: $videoModel)
+                modelPicker(appModel.localized("视频生成", english: "Video Generation"), icon: "video", selection: $videoModel, models: mediaStudio.videoModels)
                     .disabled(project?.hasUnresolvedVideoJobs == true)
                 Label(appModel.localized("文本模型需支持工具调用；视频模型支持的时长需覆盖所选分段。", english: "The text model must support tool calling; video-model durations must cover the selected segments."),
                       systemImage: "info.circle")
@@ -272,16 +317,16 @@ struct StoryProjectForm: View {
         .interactiveDismissDisabled(viewModel.isBusy)
     }
 
-    private func modelPicker(_ label: String, icon: String, selection: Binding<String>) -> some View {
+    private func modelPicker(_ label: String, icon: String, selection: Binding<String>, models: [MediaGenerationModel]) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).foregroundStyle(.indigo).frame(width: 22)
             Text(label).font(.callout.weight(.medium)).frame(width: 96, alignment: .leading)
             Picker("", selection: selection) {
                 Text(appModel.localized("请选择模型", english: "Choose a model")).tag("")
-                if !selection.wrappedValue.isEmpty && !mediaStudio.models.contains(where: { $0.id == selection.wrappedValue }) {
+                if !selection.wrappedValue.isEmpty && !models.contains(where: { $0.id == selection.wrappedValue }) {
                     Text(appModel.localized("原模型不可用，请重新选择", english: "Previous model unavailable — choose again")).tag(selection.wrappedValue)
                 }
-                ForEach(mediaStudio.models) { model in
+                ForEach(models) { model in
                     Text("\(model.name) / \(model.modelName)").tag(model.id)
                 }
             }

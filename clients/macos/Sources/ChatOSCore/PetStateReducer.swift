@@ -69,7 +69,7 @@ public struct PetStateReducer: Sendable {
             }
         let conversationsWithSpecificWork = Set(candidates.compactMap { activity -> String? in
             guard activity.kind == .working || activity.kind == .reviewing,
-                  activity.source == .taskRunner || activity.source == .taskBoard else {
+                  activity.source == .taskExecution || activity.source == .taskBoard else {
                 return nil
             }
             return activity.route.conversationID
@@ -114,7 +114,7 @@ public struct PetStateReducer: Sendable {
             animationState: primary.kind.animationState,
             primaryActivity: primary,
             activeWorkCount: visible.filter {
-                $0.kind == .working || $0.kind == .reviewing
+                $0.kind == .working
             }.count,
             attentionCount: visible.filter {
                 $0.kind == .waitingForApproval || $0.kind == .waitingForUser

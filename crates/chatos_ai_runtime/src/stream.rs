@@ -21,6 +21,12 @@ pub struct SseStreamError {
     pub stats: SseStreamStats,
 }
 
+pub(crate) enum SseStreamEndError<E> {
+    Aborted,
+    ProgressTimeout(Duration),
+    Read(E),
+}
+
 #[derive(Default)]
 struct SseEventBatch {
     events: Vec<Value>,
@@ -125,14 +131,45 @@ where
 }
 
 pub async fn consume_sse_stream_with_progress_timeout<S, E, F>(
-    mut stream: S,
+    stream: S,
     token: Option<CancellationToken>,
     progress_timeout: Option<Duration>,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<SseStreamStats, SseStreamError>
 where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
     E: ToString,
+    F: FnMut(Value),
+{
+    consume_sse_stream_with_end_reason(stream, token, progress_timeout, on_event)
+        .await
+        .map_err(|(error, stats)| SseStreamError {
+            message: error.into_message(|error| error.to_string()),
+            stats,
+        })
+}
+
+impl<E> SseStreamEndError<E> {
+    pub(crate) fn into_message(self, read_error_message: impl FnOnce(E) -> String) -> String {
+        match self {
+            Self::Aborted => "aborted".to_string(),
+            Self::ProgressTimeout(timeout) => format!(
+                "AI transport error (kind=timeout): no valid SSE event progress for {} ms",
+                timeout.as_millis()
+            ),
+            Self::Read(error) => read_error_message(error),
+        }
+    }
+}
+
+pub(crate) async fn consume_sse_stream_with_end_reason<S, E, F>(
+    mut stream: S,
+    token: Option<CancellationToken>,
+    progress_timeout: Option<Duration>,
+    mut on_event: F,
+) -> Result<SseStreamStats, (SseStreamEndError<E>, SseStreamStats)>
+where
+    S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
     F: FnMut(Value),
 {
     let mut buffer = String::new();
@@ -150,10 +187,7 @@ where
                 }
             } => {
                 stats.buffered_tail_bytes = buffer.len() + decoder.pending.len();
-                return Err(SseStreamError {
-                    message: "aborted".to_string(),
-                    stats,
-                });
+                return Err((SseStreamEndError::Aborted, stats));
             },
             _ = async {
                 if let Some(deadline) = progress_deadline {
@@ -163,15 +197,7 @@ where
                 }
             } => {
                 stats.buffered_tail_bytes = buffer.len() + decoder.pending.len();
-                let timeout_ms = progress_timeout
-                    .map(|timeout| timeout.as_millis())
-                    .unwrap_or_default();
-                return Err(SseStreamError {
-                    message: format!(
-                        "AI transport error (kind=timeout): no valid SSE event progress for {timeout_ms} ms"
-                    ),
-                    stats,
-                });
+                return Err((SseStreamEndError::ProgressTimeout(progress_timeout.unwrap_or_default()), stats));
             },
             next = stream.next() => {
                 match next {
@@ -191,10 +217,7 @@ where
                     }
                     Some(Err(err)) => {
                         stats.buffered_tail_bytes = buffer.len() + decoder.pending.len();
-                        return Err(SseStreamError {
-                            message: err.to_string(),
-                            stats,
-                        });
+                        return Err((SseStreamEndError::Read(err), stats));
                     }
                     None => break,
                 }
@@ -249,7 +272,10 @@ where
         return stats;
     }
 
-    if buffer.contains("data:") {
+    if buffer
+        .lines()
+        .any(|line| line.trim_start().starts_with("data:"))
+    {
         if !buffer.ends_with("\n\n") {
             buffer.push_str("\n\n");
         }
@@ -414,6 +440,20 @@ mod tests {
         assert_eq!(stats.parsed_event_count, 1);
         assert_eq!(stats.malformed_event_count, 0);
         assert_eq!(events, vec![json!({"type":"delta","text":"hello"})]);
+    }
+
+    #[tokio::test]
+    async fn json_content_containing_data_urls_is_not_an_sse_frame() {
+        let value = json!({"content":"data:image/png;base64,YQ=="});
+        let mut events = Vec::new();
+        consume_sse_stream(
+            stream::iter([Ok::<Bytes, String>(Bytes::from(value.to_string()))]),
+            None,
+            |event| events.push(event),
+        )
+        .await
+        .unwrap();
+        assert_eq!(events, vec![value]);
     }
 
     #[tokio::test]

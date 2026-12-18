@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::{FromRequestParts, State},
-    http::{request::Parts, Request, StatusCode},
+    http::{request::Parts, HeaderValue, Request, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -86,21 +86,18 @@ pub enum MemoryAuthContext {
 }
 
 impl MemoryAuthContext {
-    pub fn runtime_owner_user_id(&self) -> Result<String, (StatusCode, String)> {
+    pub fn operator_audit_id(&self) -> String {
         match self {
-            Self::User(principal) => principal
-                .effective_owner_user_id()
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| {
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        "authenticated principal does not carry a user owner scope".to_string(),
-                    )
-                }),
-            Self::Operator => Err((
-                StatusCode::BAD_REQUEST,
-                "a user identity is required to resolve a User Service model".to_string(),
-            )),
+            Self::Operator => "internal-operator".to_string(),
+            Self::User(principal) => format!(
+                "{}:{}",
+                principal.principal_type,
+                principal
+                    .user_id
+                    .as_deref()
+                    .or(principal.owner_user_id.as_deref())
+                    .unwrap_or("unknown")
+            ),
         }
     }
 
@@ -204,12 +201,7 @@ pub async fn require_memory_auth(
     next: Next,
 ) -> Result<Response, (StatusCode, String)> {
     let required_scope = scope_for_memory_path(request.uri().path());
-    let allowed_callers: &[&str] = match required_scope {
-        SOURCE_SCOPE => &["chatos-backend", "task-runner"],
-        ADMIN_SCOPE => &[],
-        DATA_SCOPE => &["chatos-backend", "task-runner"],
-        _ => &[],
-    };
+    let allowed_callers = allowed_internal_callers(required_scope);
     if let Some(claims) = require_internal_request(
         &state.config,
         request.headers(),
@@ -227,11 +219,13 @@ pub async fn require_memory_auth(
         match verify_user_service_principal(token.as_str(), &state.config, &state.user_service_http)
             .await
         {
-            Ok(principal) => {
+            Ok((principal, refreshed_access_token)) => {
                 request
                     .extensions_mut()
                     .insert(MemoryAuthContext::User(principal));
-                return Ok(next.run(request).await);
+                let mut response = next.run(request).await;
+                attach_refreshed_access_token(&mut response, refreshed_access_token)?;
+                return Ok(response);
             }
             Err(err) => return Err(err),
         }
@@ -240,6 +234,14 @@ pub async fn require_memory_auth(
         StatusCode::UNAUTHORIZED,
         "missing authorization header".to_string(),
     ))
+}
+
+fn allowed_internal_callers(scope: &str) -> &'static [&'static str] {
+    match scope {
+        ADMIN_SCOPE => &["configuration-center"],
+        SOURCE_SCOPE | DATA_SCOPE => &[],
+        _ => &[],
+    }
 }
 
 pub async fn require_user_memory_auth(
@@ -253,13 +255,30 @@ pub async fn require_user_memory_auth(
             "user Bearer authorization is required on the public Memory Engine API".to_string(),
         )
     })?;
-    let principal =
+    let (principal, refreshed_access_token) =
         verify_user_service_principal(token.as_str(), &state.config, &state.user_service_http)
             .await?;
     request
         .extensions_mut()
         .insert(MemoryAuthContext::User(principal));
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    attach_refreshed_access_token(&mut response, refreshed_access_token)?;
+    Ok(response)
+}
+
+fn attach_refreshed_access_token(
+    response: &mut Response,
+    token: Option<String>,
+) -> Result<(), (StatusCode, String)> {
+    let Some(token) = token else { return Ok(()) };
+    let value = HeaderValue::from_str(token.as_str()).map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            "user_service returned an invalid refreshed access token header".to_string(),
+        )
+    })?;
+    response.headers_mut().insert("x-access-token", value);
+    Ok(())
 }
 
 fn bearer_token_from_request(
@@ -281,7 +300,7 @@ async fn verify_user_service_principal(
     token: &str,
     config: &AppConfig,
     client: &reqwest::Client,
-) -> Result<MemoryPrincipal, (StatusCode, String)> {
+) -> Result<(MemoryPrincipal, Option<String>), (StatusCode, String)> {
     let endpoint = format!(
         "{}/api/auth/verify",
         config.user_service_base_url.trim().trim_end_matches('/')
@@ -312,6 +331,13 @@ async fn verify_user_service_principal(
             format!("invalid user token: {} {}", status.as_u16(), body),
         ));
     }
+    let refreshed_access_token = response
+        .headers()
+        .get("x-access-token")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     let payload =
         read_response_json_limited::<UserServiceVerifyResponse>(response, JSON_BODY_LIMIT_BYTES)
             .await
@@ -330,12 +356,16 @@ async fn verify_user_service_principal(
             ));
         }
     }
-    Ok(MemoryPrincipal::from(payload.principal))
+    Ok((
+        MemoryPrincipal::from(payload.principal),
+        refreshed_access_token,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MemoryAuthContext, MemoryPrincipal};
+    use super::{allowed_internal_callers, MemoryAuthContext, MemoryPrincipal};
+    use crate::api::internal_auth::{ADMIN_SCOPE, DATA_SCOPE};
     use axum::http::StatusCode;
 
     fn principal(
@@ -366,5 +396,14 @@ mod tests {
     fn operator_scope_can_fall_back_to_global() {
         let auth = MemoryAuthContext::Operator;
         assert_eq!(auth.resolve_tenant_scope(None).expect("scope"), None);
+    }
+
+    #[test]
+    fn only_configuration_center_can_call_internal_admin_routes() {
+        assert_eq!(
+            allowed_internal_callers(ADMIN_SCOPE),
+            &["configuration-center"]
+        );
+        assert!(allowed_internal_callers(DATA_SCOPE).is_empty());
     }
 }

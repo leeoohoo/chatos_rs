@@ -31,6 +31,11 @@ struct MediaStudioView: View {
     @State var showsGeneratedReferencePicker = false
     @State var imagePreview: MediaStudioImagePreviewRequest?
     @State var videoPreview: MediaStudioVideoPreviewRequest?
+    @State var historyTab: MediaStudioHistoryTab = .records
+    @State var draggedHistoryItem: MediaStudioHistoryTrashItem?
+    @State var historyTrashDropTargeted = false
+    @State var historyTrashConfirmation: MediaStudioHistoryTrashConfirmation?
+    @State var lastTrashedHistoryID: String?
     @State var playlistPreview: StoryStudioViewModel.CreationHistoryGroup?
 
     init(viewModel: MediaStudioViewModel) {
@@ -45,8 +50,14 @@ struct MediaStudioView: View {
             content
         }
         .background(studioBackground)
-        .task { viewModel.loadIfNeeded() }
+        .onAppear {
+            activateForCurrentSession()
+        }
+        .task(id: appModel.authentication.phase) {
+            activateForCurrentSession()
+        }
         .onChange(of: viewModel.section) { _, section in
+            viewModel.loadSelectedSectionIfNeeded()
             if section == .story { viewModel.stories.backToList() }
         }
         .sheet(item: $imagePreview) { request in
@@ -75,9 +86,18 @@ struct MediaStudioView: View {
             imagePreview = nil
             videoPreview = nil
             playlistPreview = nil
+            historyTab = .records
+            draggedHistoryItem = nil
+            historyTrashConfirmation = nil
+            lastTrashedHistoryID = nil
             showsGeneratedImagePicker = false
             showsGeneratedReferencePicker = false
         }
+    }
+
+    private func activateForCurrentSession() {
+        guard case let .authenticated(session) = appModel.authentication.phase else { return }
+        viewModel.activate(userID: session.user.id)
     }
 
     private var studioBackground: some View {
@@ -117,8 +137,8 @@ struct MediaStudioView: View {
                 Text(appModel.localized("AI 创作", english: "AI Creation"))
                     .font(.system(size: 16, weight: .semibold))
                 Text(appModel.localized(
-                    "独立于聊天的图片与视频工作台",
-                    english: "A dedicated image and video workspace"
+                    "可配置的文本、图片与视频生成流程",
+                    english: "Configurable text, image, and video workflows"
                 ))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -127,10 +147,8 @@ struct MediaStudioView: View {
             Spacer(minLength: 24)
 
             Picker("", selection: $viewModel.section) {
-                Label(appModel.localized("图片", english: "Image"), systemImage: "photo")
-                    .tag(MediaStudioViewModel.Section.image)
-                Label(appModel.localized("视频", english: "Video"), systemImage: "video")
-                    .tag(MediaStudioViewModel.Section.video)
+                Label(appModel.localized("工作流", english: "Workflows"), systemImage: "point.3.connected.trianglepath.dotted")
+                    .tag(MediaStudioViewModel.Section.workflow)
                 Label(appModel.localized("剧情模式", english: "Story"), systemImage: "film.stack")
                     .tag(MediaStudioViewModel.Section.story)
                 Label(appModel.localized("记录", english: "History"), systemImage: "clock")
@@ -138,7 +156,7 @@ struct MediaStudioView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 400)
+            .frame(width: 360)
         }
         .padding(.horizontal, 20)
         .frame(height: 68)
@@ -148,12 +166,22 @@ struct MediaStudioView: View {
     @ViewBuilder
     private var content: some View {
         switch viewModel.section {
+        case .workflow:
+            MediaStudioWorkflowWorkspace(viewModel: viewModel)
         case .image:
             imageWorkspace
         case .video:
             videoWorkspace
         case .story:
-            StoryStudioView(viewModel: stories, mediaStudio: viewModel)
+            StoryStudioScene(
+                viewModel: stories,
+                mediaStudio: viewModel,
+                context: StoryViewContext(
+                    interfaceLanguage: appModel.interfaceLanguage,
+                    authenticatedUserID: appModel.authenticatedUserID
+                )
+            )
+            .equatable()
         case .history:
             historyWorkspace
         }

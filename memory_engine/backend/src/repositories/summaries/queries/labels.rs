@@ -30,18 +30,19 @@ pub async fn list_summaries_by_thread_label(
         level,
         subject_memory_summarized,
         None,
+        false,
         limit,
         offset,
     )
     .await
 }
-pub async fn list_summaries_by_thread_label_for_subject_memory_scope(
+pub async fn list_summaries_by_thread_label_for_subject_memory(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
     thread_label: &str,
     summary_type: &str,
-    scope_key: &str,
+    scope_key: Option<&str>,
     limit: i64,
 ) -> Result<Vec<EngineSummary>, String> {
     list_internal(
@@ -52,8 +53,9 @@ pub async fn list_summaries_by_thread_label_for_subject_memory_scope(
         Some(summary_type),
         Some("done"),
         None,
-        None,
-        Some(scope_key),
+        scope_key.is_none().then_some(0),
+        scope_key,
+        true,
         limit,
         0,
     )
@@ -70,6 +72,7 @@ async fn list_internal(
     level: Option<i64>,
     subject_memory_summarized: Option<i64>,
     scope_key: Option<&str>,
+    generation_input: bool,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<EngineSummary>, String> {
@@ -77,12 +80,26 @@ async fn list_internal(
     if label.is_empty() {
         return Ok(Vec::new());
     }
-    let mut q=QueryBuilder::<Postgres>::new("SELECT s.data FROM engine_summaries s JOIN engine_threads t ON t.id=s.thread_id WHERE s.tenant_id=");
+    let mut q = QueryBuilder::<Postgres>::new("SELECT ");
+    q.push(if generation_input {
+        "engine_memory_generation_document(s.tenant_id,s.source_id,'thread_summary',s.id,s.data,s.structured_payload)"
+    } else {
+        "s.data"
+    });
+    q.push(" FROM engine_memory_input_summaries s JOIN engine_threads t ON t.tenant_id=s.tenant_id AND t.source_id=s.source_id AND t.id=s.thread_id WHERE s.tenant_id=");
     q.push_bind(tenant_id)
         .push(" AND s.source_id=")
         .push_bind(source_id)
-        .push(" AND t.data->'labels' ? ")
-        .push_bind(label);
+        .push(" AND s.recall_eligible AND t.recall_eligible");
+    if label.starts_with("project:") {
+        q.push(" AND (t.data->'labels' ? ")
+            .push_bind(label)
+            .push(" OR s.project_partition_key=")
+            .push_bind(label)
+            .push(")");
+    } else {
+        q.push(" AND t.data->'labels' ? ").push_bind(label);
+    }
     append_prefixed(&mut q, "s.summary_type", summary_type);
     append_prefixed(&mut q, "s.status", status);
     if let Some(v) = level {
@@ -108,7 +125,7 @@ async fn list_internal(
             .map_err(|e| e.to_string())?,
     )
 }
-fn append_prefixed<'a>(q: &mut QueryBuilder<'a, Postgres>, column: &str, value: Option<&'a str>) {
+fn append_prefixed(q: &mut QueryBuilder<Postgres>, column: &str, value: Option<&str>) {
     if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) {
         q.push(" AND ").push(column).push("=").push_bind(v);
     }

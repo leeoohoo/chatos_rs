@@ -143,7 +143,7 @@ extension StoryWorkbenchView {
         if viewModel.isGeneratingVideo(segment.id, projectID: project.id) {
             return appModel.localized("正在生成视频", english: "Generating Video")
         }
-        if segment.attempt != nil { return appModel.localized("已提交 · 查询原任务", english: "Submitted · Check Existing Task") }
+        if segment.hasVideoJob { return appModel.localized("已提交 · 查询原任务", english: "Submitted · Check Existing Task") }
         if viewModel.isGeneratingFrame(segment.id, role: .first, projectID: project.id) {
             return appModel.localized("正在生成首帧 · 可点开查看", english: "Generating First Frame · Click to View")
         }
@@ -160,7 +160,7 @@ extension StoryWorkbenchView {
     }
     func time(_ seconds: Int) -> String { String(format: "%02d:%02d", seconds / 60, seconds % 60) }
     func rememberDraft() { viewModel.rememberSourceDraft(projectID: project.id, source: source, style: style, ratio: ratio) }
-    func confirmPlanning(_ stage: StoryAgentRun.Stage, targets: [String]) {
+    func confirmPlanning(_ stage: StoryPlanningStage, targets: [String]) {
         planningConfirmation = .init(stage: stage, targets: targets, project: project)
     }
 }

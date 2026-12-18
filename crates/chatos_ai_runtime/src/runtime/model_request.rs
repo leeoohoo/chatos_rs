@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -9,9 +8,8 @@ use tracing::{info, warn};
 
 use crate::compat::extract_usage_snapshot;
 use crate::request::{AiRequestHandler, AiRequestOptions, AiResponse, StreamCallbacks};
-use crate::traits::{ModelRequest, RuntimeCallbacks};
+use crate::traits::ModelRequest;
 
-use super::input_items::attach_runtime_debug;
 use super::options::AiRuntimeOptions;
 
 const PROVIDER_ERROR_DETAIL_MAX_CHARS: usize = 2_000;
@@ -30,6 +28,97 @@ pub(super) async fn dispatch_model_request(
     provider_stream: bool,
     force_identity_encoding: bool,
 ) -> Result<AiResponse, String> {
+    log_model_request_dispatch(
+        request_handler,
+        request,
+        options,
+        iteration,
+        iteration_reason,
+        input_item_count,
+        input_bytes,
+        tool_count,
+        request_attempt,
+        provider_stream,
+        force_identity_encoding,
+    );
+    emit_before_model_request_callbacks(
+        request_handler,
+        request,
+        options,
+        iteration,
+        iteration_reason,
+        input_item_count,
+        tool_count,
+        request_attempt,
+        provider_stream,
+    );
+
+    let started_at = Instant::now();
+    let raw_result = request_handler
+        .handle_request_with_options(
+            request.base_url.as_str(),
+            request.api_key.as_str(),
+            request.input.clone(),
+            request.model.clone(),
+            request.instructions.clone(),
+            Some(request.tools.clone()),
+            request.temperature,
+            request.max_output_tokens,
+            Some(request.provider.clone()),
+            request.thinking_level.clone(),
+            build_ai_request_options(
+                request,
+                options,
+                stream_output,
+                provider_stream,
+                force_identity_encoding,
+            ),
+        )
+        .await;
+    let model_request_ms = started_at.elapsed().as_millis();
+    if let Some(callback) = &options.callbacks.on_model_response {
+        callback(build_model_response_event_payload(
+            &raw_result,
+            request,
+            iteration,
+            iteration_reason,
+            request_attempt,
+            model_request_ms,
+        ));
+    }
+    let result = raw_result.and_then(|response| {
+        if let Some(error) = failed_ai_response_error(&response) {
+            Err(error)
+        } else {
+            Ok(response)
+        }
+    });
+    log_model_request_result(
+        &result,
+        request,
+        options,
+        iteration,
+        iteration_reason,
+        request_attempt,
+        provider_stream,
+        model_request_ms,
+    );
+    result
+}
+
+fn log_model_request_dispatch(
+    request_handler: &AiRequestHandler,
+    request: &ModelRequest,
+    options: &AiRuntimeOptions,
+    iteration: usize,
+    iteration_reason: &str,
+    input_item_count: usize,
+    input_bytes: usize,
+    tool_count: usize,
+    request_attempt: usize,
+    provider_stream: bool,
+    force_identity_encoding: bool,
+) {
     info!(
         conversation_id = options.conversation_id.as_deref().unwrap_or(""),
         conversation_turn_id = options.conversation_turn_id.as_deref().unwrap_or(""),
@@ -51,22 +140,19 @@ pub(super) async fn dispatch_model_request(
         },
         "ai runtime dispatching model request"
     );
-    let request_debug = json!({
-        "conversation_id": options.conversation_id.clone(),
-        "conversation_turn_id": options.conversation_turn_id.clone(),
-        "iteration": iteration,
-        "reason": iteration_reason,
-        "input_item_count": input_item_count,
-        "input_bytes": input_bytes,
-        "tool_count": tool_count,
-        "supports_responses": request.supports_responses,
-        "request_attempt": request_attempt,
-        "stream": provider_stream,
-        "thinking_level": request.thinking_level.clone(),
-        "previous_response_id": request.previous_response_id.clone(),
-        "connection_mode": if force_identity_encoding { "isolated_retry" } else { "pooled" },
-        "read_timeout_seconds": request_handler.read_timeout_seconds(),
-    });
+}
+
+fn emit_before_model_request_callbacks(
+    request_handler: &AiRequestHandler,
+    request: &ModelRequest,
+    options: &AiRuntimeOptions,
+    iteration: usize,
+    iteration_reason: &str,
+    input_item_count: usize,
+    tool_count: usize,
+    request_attempt: usize,
+    provider_stream: bool,
+) {
     if let Some(callback) = &options.callbacks.on_turn_phase {
         callback(build_model_request_phase_payload(
             request,
@@ -82,10 +168,15 @@ pub(super) async fn dispatch_model_request(
     if let Some(callback) = &options.callbacks.on_before_model_input {
         callback(request.input.clone());
     }
-    let on_before_send_model_request =
-        build_before_send_model_request_callback(&options.callbacks, request_debug);
+}
 
-    let started_at = Instant::now();
+fn build_ai_request_options(
+    request: &ModelRequest,
+    options: &AiRuntimeOptions,
+    stream_output: bool,
+    provider_stream: bool,
+    force_identity_encoding: bool,
+) -> AiRequestOptions {
     let prompt_cache_key = request.prompt_cache_key.clone().or_else(|| {
         options
             .conversation_id
@@ -94,63 +185,45 @@ pub(super) async fn dispatch_model_request(
             .filter(|value| !value.is_empty())
             .map(|value| format!("chatos:{value}"))
     });
-    let raw_result = request_handler
-        .handle_request_with_options(
-            request.base_url.as_str(),
-            request.api_key.as_str(),
-            request.input.clone(),
-            request.supports_responses,
-            request.model.clone(),
-            request.instructions.clone(),
-            Some(request.tools.clone()),
-            request.temperature,
-            request.max_output_tokens,
-            StreamCallbacks {
-                on_chunk: stream_output
-                    .then(|| options.callbacks.on_chunk.clone())
-                    .flatten(),
-                on_thinking: stream_output
-                    .then(|| options.callbacks.on_thinking.clone())
-                    .flatten(),
-            },
-            Some(request.provider.clone()),
-            request.thinking_level.clone(),
-            on_before_send_model_request,
-            AiRequestOptions {
-                prompt_cache_key,
-                previous_response_id: None,
-                request_cwd: request.request_cwd.clone(),
-                include_prompt_cache_retention: request.include_prompt_cache_retention,
-                request_body_limit_bytes: request.request_body_limit_bytes,
-                abort_token: options.abort_token.clone(),
-                force_identity_encoding,
-                stream: provider_stream,
-                output_format: request.output_format.clone(),
-                responses_compaction_threshold: request
-                    .supports_responses
-                    .then_some(super::ACTIVE_CONTEXT_COMPACTION_INPUT_TOKENS),
-            },
-        )
-        .await;
-    let model_request_ms = started_at.elapsed().as_millis();
-    if let Some(callback) = &options.callbacks.on_model_response {
-        callback(build_model_response_event_payload(
-            &raw_result,
-            request,
-            iteration,
-            iteration_reason,
-            request_attempt,
-            model_request_ms,
-        ));
+    AiRequestOptions {
+        callbacks: StreamCallbacks {
+            on_chunk: stream_output
+                .then(|| options.callbacks.on_chunk.clone())
+                .flatten(),
+            on_thinking: stream_output
+                .then(|| options.callbacks.on_thinking.clone())
+                .flatten(),
+        },
+        prompt_cache_key,
+        previous_response_id: None,
+        request_cwd: request.request_cwd.clone(),
+        include_prompt_cache_retention: request.include_prompt_cache_retention,
+        request_body_limit_bytes: request.request_body_limit_bytes,
+        abort_token: options.abort_token.clone(),
+        force_identity_encoding,
+        on_before_send_model_request: options.callbacks.on_before_send_model_request.clone(),
+        on_transport_phase: options.callbacks.on_model_transport_phase.clone(),
+        stream: provider_stream,
+        output_format: request.output_format.clone(),
+        json_object: false,
+        responses_compaction_threshold: request
+            .supports_responses
+            .then_some(request.responses_compaction_threshold)
+            .flatten(),
     }
-    let result = raw_result.and_then(|response| {
-        if let Some(error) = failed_ai_response_error(&response) {
-            Err(error)
-        } else {
-            Ok(response)
-        }
-    });
-    match &result {
+}
+
+fn log_model_request_result(
+    result: &Result<AiResponse, String>,
+    request: &ModelRequest,
+    options: &AiRuntimeOptions,
+    iteration: usize,
+    iteration_reason: &str,
+    request_attempt: usize,
+    provider_stream: bool,
+    model_request_ms: u128,
+) {
+    match result {
         Ok(response) => {
             let usage = response.usage.as_ref().map(extract_usage_snapshot);
             info!(
@@ -180,23 +253,20 @@ pub(super) async fn dispatch_model_request(
                 "ai runtime model request completed"
             );
         }
-        Err(err) => {
-            warn!(
-                conversation_id = options.conversation_id.as_deref().unwrap_or(""),
-                conversation_turn_id = options.conversation_turn_id.as_deref().unwrap_or(""),
-                iteration,
-                reason = iteration_reason,
-                model = request.model.as_str(),
-                provider = request.provider.as_str(),
-                request_attempt,
-                provider_stream,
-                model_request_ms,
-                error = err.as_str(),
-                "ai runtime model request failed"
-            );
-        }
+        Err(error) => warn!(
+            conversation_id = options.conversation_id.as_deref().unwrap_or(""),
+            conversation_turn_id = options.conversation_turn_id.as_deref().unwrap_or(""),
+            iteration,
+            reason = iteration_reason,
+            model = request.model.as_str(),
+            provider = request.provider.as_str(),
+            request_attempt,
+            provider_stream,
+            model_request_ms,
+            error = error.as_str(),
+            "ai runtime model request failed"
+        ),
     }
-    result
 }
 
 fn build_model_response_event_payload(
@@ -391,30 +461,8 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
     output
 }
 
-fn build_before_send_model_request_callback(
-    callbacks: &RuntimeCallbacks,
-    request_debug: Value,
-) -> Option<Arc<dyn Fn(Value) + Send + Sync>> {
-    let legacy_callback = callbacks.on_before_model_request.clone();
-    let payload_callback = callbacks.on_before_send_model_request.clone();
-    if legacy_callback.is_none() && payload_callback.is_none() {
-        return None;
-    }
-
-    Some(Arc::new(move |payload: Value| {
-        if let Some(callback) = &legacy_callback {
-            callback(attach_runtime_debug(payload.clone(), &request_debug));
-        }
-        if let Some(callback) = &payload_callback {
-            callback(payload);
-        }
-    }))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use serde_json::json;
 
     use super::*;
@@ -531,47 +579,6 @@ mod tests {
         assert!(payload.to_string().len() < 2_000);
         assert!(!payload.to_string().contains("private reasoning"));
         assert!(!payload.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn before_send_callback_preserves_exact_payload_and_legacy_debug_payload() {
-        let legacy_payload = Arc::new(Mutex::new(None));
-        let exact_payload = Arc::new(Mutex::new(None));
-        let callbacks = RuntimeCallbacks {
-            on_before_model_request: Some(Arc::new({
-                let legacy_payload = Arc::clone(&legacy_payload);
-                move |payload| {
-                    *legacy_payload.lock().expect("legacy payload") = Some(payload);
-                }
-            })),
-            on_before_send_model_request: Some(Arc::new({
-                let exact_payload = Arc::clone(&exact_payload);
-                move |payload| {
-                    *exact_payload.lock().expect("exact payload") = Some(payload);
-                }
-            })),
-            ..RuntimeCallbacks::default()
-        };
-        let callback = build_before_send_model_request_callback(
-            &callbacks,
-            json!({"iteration": 2, "reason": "tool_results"}),
-        )
-        .expect("callback");
-        let payload = json!({"model": "test", "input": []});
-
-        callback(payload.clone());
-
-        assert_eq!(
-            *exact_payload.lock().expect("exact payload"),
-            Some(payload.clone())
-        );
-        let legacy = legacy_payload
-            .lock()
-            .expect("legacy payload")
-            .clone()
-            .expect("legacy value");
-        assert_eq!(legacy["model"], payload["model"]);
-        assert_eq!(legacy["task_runner_debug"]["iteration"], 2);
     }
 
     #[test]

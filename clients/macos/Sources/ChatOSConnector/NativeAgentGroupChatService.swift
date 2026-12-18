@@ -1,4 +1,5 @@
 import ChatOSCore
+import ChatOSCodeReadWorkerClient
 import Foundation
 
 public struct NativeAgentGroupChatChange: Sendable, Equatable {
@@ -29,8 +30,11 @@ public struct NativeAgentGroupChatChange: Sendable, Equatable {
     }
 }
 
-/// Lazily opens the account-scoped local Agent chat database. No remote service is required.
+/// Lazily opens the account-scoped Agent chat database. No remote service is required.
 public actor NativeAgentGroupChatService {
+    // Every scheduler using this collaboration service shares Agent-wide manager ownership.
+    nonisolated let activeDeliveryRegistry = LocalAgentActiveDeliveryRegistry()
+
     private struct ChangeObserver {
         let ownerUserID: String
         let roomID: String?
@@ -38,34 +42,38 @@ public actor NativeAgentGroupChatService {
     }
 
     private let databaseURL: URL
-    private let agentArtifactService: (any AgentArtifactRemoteServing)?
+    private let agentArtifactStore: (any AgentArtifactServing)?
+    private let codeReadWorker: any CodeReadWorkerExecuting
     private var openedStore: SQLiteAgentGroupChatStore?
     private var changeObservers: [UUID: ChangeObserver] = [:]
 
     public init(
         databaseURL: URL,
-        agentArtifactService: (any AgentArtifactRemoteServing)? = nil
+        agentArtifactStore: (any AgentArtifactServing)? = nil,
+        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) {
         self.databaseURL = databaseURL
-        self.agentArtifactService = agentArtifactService
+        self.agentArtifactStore = agentArtifactStore
+        self.codeReadWorker = codeReadWorker
     }
 
     public func store() throws -> SQLiteAgentGroupChatStore {
         if let openedStore { return openedStore }
         let store = try SQLiteAgentGroupChatStore(
             databaseURL: databaseURL,
-            agentArtifactService: agentArtifactService
+            agentArtifactStore: agentArtifactStore,
+            codeReadWorker: codeReadWorker
         )
         openedStore = store
         return store
     }
 
     @discardableResult
-    public func syncPendingAgentArtifacts(
+    public func persistPendingAgentArtifacts(
         ownerUserID: String,
         limit: Int = 8
     ) async throws -> Int {
-        guard let agentArtifactService else { return 0 }
+        guard let agentArtifactStore else { return 0 }
         guard (1...32).contains(limit) else {
             throw AgentGroupChatError.invalidField("limit")
         }
@@ -74,26 +82,29 @@ public actor NativeAgentGroupChatService {
         for _ in 0..<limit {
             try Task.checkCancellation()
             let now = Int64(Date().timeIntervalSince1970 * 1_000)
-            guard let job = try await store.claimNextAgentArtifactUpload(
+            guard let job = try await store.claimNextAgentArtifactStorage(
                 ownerUserID: ownerUserID,
                 nowUnixMs: now
             ) else { break }
             do {
-                let metadata = try await agentArtifactService.upload(job.request)
+                let metadata = try await agentArtifactStore.store(
+                    ownerUserID: ownerUserID,
+                    request: job.request
+                )
                 guard metadata.sha256 == job.request.sha256,
-                      metadata.size == job.request.data.count else {
+                      metadata.size == job.request.size else {
                     throw AgentGroupChatError.storage("Agent artifact metadata mismatch")
                 }
-                try await store.markAgentArtifactUploadSynced(
+                try await store.markAgentArtifactStored(
                     ownerUserID: ownerUserID,
                     attachmentID: job.attachmentID,
                     metadata: metadata,
                     nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
                 )
-                try? await store.recordAgentArtifactUpload(
+                try? await store.recordAgentArtifactStorage(
                     ownerUserID: ownerUserID,
                     outcome: .succeeded,
-                    bytes: job.request.data.count,
+                    bytes: job.request.size,
                     nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
                 )
                 publishChange(.init(
@@ -105,17 +116,17 @@ public actor NativeAgentGroupChatService {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                try await store.markAgentArtifactUploadFailed(
+                try await store.markAgentArtifactStorageFailed(
                     ownerUserID: ownerUserID,
                     attachmentID: job.attachmentID,
                     attempt: job.attempt,
-                    error: "云端同步暂时失败，请稍后重试。",
+                    error: "本地文档存储暂时失败，请稍后重试。",
                     nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
                 )
-                try? await store.recordAgentArtifactUpload(
+                try? await store.recordAgentArtifactStorage(
                     ownerUserID: ownerUserID,
                     outcome: .failed,
-                    bytes: job.request.data.count,
+                    bytes: job.request.size,
                     nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
                 )
                 publishChange(.init(
@@ -128,13 +139,13 @@ public actor NativeAgentGroupChatService {
         return completed
     }
 
-    public func retryAgentArtifactUpload(
+    public func retryAgentArtifactStorage(
         ownerUserID: String,
         roomID: String,
         attachmentID: String
     ) async throws {
         let store = try store()
-        try await store.retryAgentArtifactUpload(
+        try await store.retryAgentArtifactStorage(
             ownerUserID: ownerUserID,
             attachmentID: attachmentID
         )
@@ -143,24 +154,48 @@ public actor NativeAgentGroupChatService {
             roomID: roomID,
             kind: .roomUpdated
         ))
-        _ = try await syncPendingAgentArtifacts(ownerUserID: ownerUserID, limit: 1)
+        _ = try await persistPendingAgentArtifacts(ownerUserID: ownerUserID, limit: 1)
     }
 
-    public func remoteAgentArtifacts(
+    public func localAgentArtifacts(
+        ownerUserID: String,
         limit: Int = 50,
         cursor: String? = nil
-    ) async throws -> AgentArtifactRemotePage {
-        guard let agentArtifactService else {
-            throw AgentGroupChatError.storage("Agent artifact service is unavailable")
+    ) async throws -> AgentArtifactPage {
+        guard let agentArtifactStore else {
+            throw AgentGroupChatError.storage("Agent artifact store is unavailable")
         }
-        return try await agentArtifactService.list(limit: limit, cursor: cursor)
+        return try await agentArtifactStore.list(
+            ownerUserID: ownerUserID,
+            limit: limit,
+            cursor: cursor
+        )
     }
 
-    public func remoteAgentArtifactData(artifactID: String) async throws -> Data {
-        guard let agentArtifactService else {
-            throw AgentGroupChatError.storage("Agent artifact service is unavailable")
+    public func localAgentArtifactData(
+        ownerUserID: String,
+        artifactID: String
+    ) async throws -> Data {
+        guard let agentArtifactStore else {
+            throw AgentGroupChatError.storage("Agent artifact store is unavailable")
         }
-        return try await agentArtifactService.download(artifactID: artifactID)
+        return try await agentArtifactStore.read(
+            ownerUserID: ownerUserID,
+            artifactID: artifactID
+        )
+    }
+
+    public func localAgentArtifactFile(
+        ownerUserID: String,
+        artifactID: String
+    ) async throws -> AgentArtifactFileReference {
+        guard let store = agentArtifactStore as? any AgentArtifactFileServing else {
+            throw AgentGroupChatError.storage("Agent artifact file access is unavailable")
+        }
+        return try await store.fileReference(
+            ownerUserID: ownerUserID,
+            artifactID: artifactID
+        )
     }
 
     /// Emits process-local invalidations after the durable SQLite write has completed. Consumers
@@ -188,7 +223,16 @@ public actor NativeAgentGroupChatService {
         for observer in changeObservers.values
         where observer.ownerUserID == change.ownerUserID
             && (observer.roomID == nil || observer.roomID == change.roomID) {
-            observer.continuation.yield(change)
+            let result = observer.continuation.yield(change)
+            // `bufferingNewest` normally drops the oldest element. A stalled UI can therefore
+            // lose the only room invalidation behind a burst of model/tool checkpoints and stay
+            // stale indefinitely. Reinsert that durable-state signal at the newest edge; the
+            // buffer remains bounded and later checkpoint bursts keep carrying it forward.
+            if case let .dropped(dropped) = result,
+               dropped.kind == .roomUpdated,
+               change.kind != .roomUpdated {
+                observer.continuation.yield(dropped)
+            }
         }
     }
 

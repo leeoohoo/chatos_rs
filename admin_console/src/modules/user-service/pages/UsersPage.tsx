@@ -39,6 +39,7 @@ import type {
 type UserFormValues = {
   username: string;
   display_name?: string;
+  current_password?: string;
   password?: string;
   role: UserRole;
   enabled: boolean;
@@ -56,7 +57,7 @@ type InviteCodeFormValues = {
 
 export function UsersPage() {
   const { message } = App.useApp();
-  const { user: currentUser } = useAdminAuth();
+  const { user: currentUser, logout } = useAdminAuth();
   const queryClient = useQueryClient();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserSummaryRecord | null>(null);
@@ -64,13 +65,15 @@ export function UsersPage() {
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
   const [form] = Form.useForm<UserFormValues>();
   const [harnessForm] = Form.useForm<HarnessProvisionFormValues>();
   const [inviteForm] = Form.useForm<InviteCodeFormValues>();
 
   const usersQuery = useQuery({
-    queryKey: ['user-service', 'users', page, pageSize],
-    queryFn: () => api.listUsersPage(pageSize, (page - 1) * pageSize),
+    queryKey: ['user-service', 'users', page, pageSize, search],
+    queryFn: () => api.listUsers(pageSize, (page - 1) * pageSize, search),
     placeholderData: (previousData) => previousData,
   });
 
@@ -93,11 +96,38 @@ export function UsersPage() {
   });
 
   const updateUserMutation = useMutation({
-    mutationFn: ({ id, payload }: { id: string; payload: UpdateUserPayload }) =>
-      api.updateUser(id, payload),
-    onSuccess: async () => {
+    mutationFn: async ({
+      id,
+      payload,
+      password,
+      currentPassword,
+      isSelf,
+    }: {
+      id: string;
+      payload: UpdateUserPayload;
+      password?: string;
+      currentPassword?: string;
+      isSelf: boolean;
+    }) => {
+      const user = await api.updateUser(id, payload);
+      if (!password) return { user, changedOwnPassword: false };
+      if (isSelf) {
+        await api.changePassword({
+          current_password: currentPassword || '',
+          new_password: password,
+        });
+        return { user, changedOwnPassword: true };
+      }
+      await api.resetUserPassword(id, { password });
+      return { user, changedOwnPassword: false };
+    },
+    onSuccess: async ({ changedOwnPassword }) => {
       message.success('用户已更新');
       closeDrawer();
+      if (changedOwnPassword) {
+        await logout();
+        return;
+      }
       await queryClient.invalidateQueries({ queryKey: ['user-service', 'users'] });
     },
     onError: showError,
@@ -356,6 +386,7 @@ export function UsersPage() {
       username: user.username,
       display_name: user.display_name,
       password: undefined,
+      current_password: undefined,
       role: user.role,
       enabled: user.enabled,
     });
@@ -383,17 +414,26 @@ export function UsersPage() {
 
   function submitUser(values: UserFormValues) {
     if (editingUser) {
+      const password = values.password?.trim() ? values.password : undefined;
+      const isSelf = editingUser.id === currentUser.id;
+      if (password && isSelf && !values.current_password?.trim()) {
+        message.error('修改自己的密码必须输入当前密码');
+        return;
+      }
       const payload: UpdateUserPayload = {
         display_name: values.display_name,
       };
-      if (values.password?.trim()) {
-        payload.password = values.password;
-      }
       if (isSuperAdmin) {
         payload.role = values.role;
         payload.enabled = values.enabled;
       }
-      updateUserMutation.mutate({ id: editingUser.id, payload });
+      updateUserMutation.mutate({
+        id: editingUser.id,
+        payload,
+        password,
+        currentPassword: values.current_password,
+        isSelf,
+      });
       return;
     }
 
@@ -444,6 +484,23 @@ export function UsersPage() {
           </Typography.Text>
         </Space>
         <Space>
+          <Input.Search
+            value={searchInput}
+            allowClear
+            placeholder="搜索用户名或显示名"
+            style={{ width: 240 }}
+            onChange={(event) => {
+              setSearchInput(event.target.value);
+              if (!event.target.value) {
+                setSearch('');
+                setPage(1);
+              }
+            }}
+            onSearch={(value) => {
+              setSearch(value.trim());
+              setPage(1);
+            }}
+          />
           <Button
             icon={<ReloadOutlined />}
             onClick={() => usersQuery.refetch()}
@@ -523,10 +580,19 @@ export function UsersPage() {
           <Form.Item name="display_name" label="显示名">
             <Input autoComplete="name" />
           </Form.Item>
+          {editingUser?.id === currentUser.id ? (
+            <Form.Item name="current_password" label="当前密码（修改密码时必填）">
+              <Input.Password autoComplete="current-password" />
+            </Form.Item>
+          ) : null}
           <Form.Item
             name="password"
             label={editingUser ? '重置密码' : '密码'}
-            rules={[{ required: !editingUser, message: '请输入密码' }]}
+            rules={[
+              { required: !editingUser, message: '请输入密码' },
+              { min: 12, message: '密码至少需要 12 个字符' },
+              { max: 128, message: '密码最多允许 128 个字符' },
+            ]}
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
@@ -571,7 +637,11 @@ export function UsersPage() {
           <Form.Item
             name="password"
             label="Chat OS / Harness 密码"
-            rules={[{ required: true, message: '请输入密码' }]}
+            rules={[
+              { required: true, message: '请输入密码' },
+              { min: 12, message: '密码至少需要 12 个字符' },
+              { max: 128, message: '密码最多允许 128 个字符' },
+            ]}
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>

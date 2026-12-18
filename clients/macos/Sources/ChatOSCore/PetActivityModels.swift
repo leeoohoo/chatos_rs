@@ -5,7 +5,7 @@ public enum PetActivitySource: String, Sendable, Equatable, Codable {
     case askUserPrompt
     case chat
     case taskBoard
-    case taskRunner
+    case taskExecution
 }
 
 public enum PetActivityKind: String, Sendable, Equatable, Codable {
@@ -31,8 +31,8 @@ public enum PetActivityKind: String, Sendable, Equatable, Codable {
 
     public var requiresAttention: Bool {
         switch self {
-        case .waitingForApproval, .waitingForUser, .failed, .blocked: true
-        case .working, .reviewing, .succeeded, .cancelled: false
+        case .reviewing, .waitingForApproval, .waitingForUser, .failed, .blocked: true
+        case .working, .succeeded, .cancelled: false
         }
     }
 
@@ -81,6 +81,9 @@ public struct PetActivityRoute: Sendable, Equatable, Codable {
     public var promptID: String?
     public var taskID: String?
     public var runID: String?
+    public var requirementSurveyID: String?
+    public var agentTeamRoomID: String?
+    public var agentTodoID: String?
 
     public init(
         projectID: String? = nil,
@@ -89,7 +92,10 @@ public struct PetActivityRoute: Sendable, Equatable, Codable {
         messageID: String? = nil,
         promptID: String? = nil,
         taskID: String? = nil,
-        runID: String? = nil
+        runID: String? = nil,
+        requirementSurveyID: String? = nil,
+        agentTeamRoomID: String? = nil,
+        agentTodoID: String? = nil
     ) {
         self.projectID = projectID
         self.conversationID = conversationID
@@ -98,6 +104,9 @@ public struct PetActivityRoute: Sendable, Equatable, Codable {
         self.promptID = promptID
         self.taskID = taskID
         self.runID = runID
+        self.requirementSurveyID = requirementSurveyID
+        self.agentTeamRoomID = agentTeamRoomID
+        self.agentTodoID = agentTodoID
     }
 }
 
@@ -144,6 +153,15 @@ public struct PetActivity: Identifiable, Sendable, Equatable, Codable {
         self.activityVersion = activityVersion
         self.updatedAt = updatedAt
         self.expiresAt = expiresAt
+    }
+}
+
+public extension PetActivity {
+    var canReplyInline: Bool {
+        guard kind == .waitingForUser else { return false }
+        return route.promptID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty == false
     }
 }
 

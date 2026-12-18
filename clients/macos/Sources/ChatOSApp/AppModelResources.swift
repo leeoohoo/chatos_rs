@@ -9,6 +9,10 @@ import SwiftUI
 
 @MainActor
 extension AppModel {
+    var remoteConnectionManagementUseCase: RemoteConnectionManagementUseCase {
+        RemoteConnectionManagementUseCase(service: remoteConnectionService)
+    }
+
     func workspaceProject(id: String) -> WorkspaceProject? {
         workspaceProjects.first(where: { $0.id == id })
     }
@@ -71,24 +75,7 @@ extension AppModel {
     }
 
     func registerCreatedProject(_ project: WorkspaceProject) {
-        if let index = workspaceProjects.firstIndex(where: { $0.id == project.id }) {
-            workspaceProjects[index] = project
-        } else {
-            workspaceProjects.append(project)
-        }
-        let resource = ResourceItem(
-            id: project.id,
-            title: project.name,
-            subtitle: project.displayRootPath ?? project.rootPath,
-            conversationID: project.latestConversationID,
-            contactName: defaultProjectContact?.name
-        )
-        if let index = projects.firstIndex(where: { $0.id == project.id }) {
-            projects[index] = resource
-        } else {
-            projects.append(resource)
-            projects.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        }
+        directory.register(project, contactName: defaultProjectContact?.name)
         projectTab = .directory
         selection = .project(project.id)
         refreshWorkspace()
@@ -96,30 +83,22 @@ extension AppModel {
 
     func deleteProject(id: String) async throws {
         guard let owner = authenticatedUserID else { throw CancellationError() }
-        let registry = try await localProjectsService.registry()
-        guard let old = try await registry.get(ownerUserID: owner, id: id) else { throw ProjectRegistryError.notFound }
-        guard owner == authenticatedUserID else { throw CancellationError() }
-        try await localProjectsService.remove(ownerUserID: owner, id: id, expectedRevision: old.revision)
-        guard owner == authenticatedUserID else { return }
-
-        // A workspace refresh may already be in flight. Invalidate it so an
-        // older response cannot resurrect the project after deletion.
-        workspaceLoadGeneration += 1
-        isWorkspaceLoading = false
-
-        let conversationIDs = Set(
-            workspaceProjects
-                .filter { $0.id == id }
-                .compactMap(\.latestConversationID)
+        let accountGeneration = workspaceAccountGeneration
+        let request = ProjectRemovalRequest(
+            ownerUserID: owner,
+            accountGeneration: accountGeneration,
+            projectID: id
         )
-        workspaceProjects.removeAll { $0.id == id }
-        projects.removeAll { $0.id == id }
-        preparingProjectConversationIDs.remove(id)
-        projectConversationPreparationErrors.removeValue(forKey: id)
+        let receipt = try await ProjectRemovalUseCase(service: localProjectsService).remove(request)
+        guard receipt.request == request,
+              owner == authenticatedUserID,
+              accountGeneration == workspaceAccountGeneration else { return }
+
+        let conversationIDs = directory.removeProject(id)
+        cancelProjectConversationPreparation(projectID: id, ownerUserID: owner)
         petPreferences.setFavorite(false, projectID: id)
         for conversationID in conversationIDs {
-            conversationCache.removeValue(forKey: conversationID)?.deactivate()
-            conversationCacheRecency.remove(conversationID)
+            conversations.remove(conversationID)
         }
 
         if selection == .project(id) {
@@ -130,16 +109,14 @@ extension AppModel {
         reconcileSelection()
     }
 
-    func isPreparingProjectConversation(projectID: String) -> Bool {
-        preparingProjectConversationIDs.contains(projectID)
-    }
-
-    func projectConversationPreparationError(projectID: String) -> String? {
-        projectConversationPreparationErrors[projectID]
+    func projectConversationPreparationPhase(
+        projectID: String
+    ) -> ProjectConversationPreparationPhase {
+        conversations.preparation.phase(for: projectID)
     }
 
     func retryProjectConversationPreparation(projectID: String) {
-        projectConversationPreparationErrors[projectID] = nil
+        conversations.preparation.clearFailure(projectID: projectID)
         prepareProjectConversationIfNeeded(projectID: projectID, force: true)
     }
 
@@ -149,38 +126,34 @@ extension AppModel {
     }
 
     func refreshRemoteConnections() {
-        isRemoteConnectionsLoading = true
-        remoteConnectionsError = nil
-        Task {
-            do {
-                remoteConnections = try await remoteConnectionService.listConnections()
-                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            } catch {
-                remoteConnectionsError = error.localizedDescription
-            }
-            isRemoteConnectionsLoading = false
-        }
+        resources.refreshRemotes()
     }
 
     func remoteConnection(id: String) -> RemoteConnection? {
-        remoteConnections.first(where: { $0.id == id })
+        resources.remoteConnections.first(where: { $0.id == id })
     }
 
-    func registerRemoteConnection(_ connection: RemoteConnection) {
-        remoteConnectionWorkspaceStore.removeWorkspace(for: connection.id)
-        if let index = remoteConnections.firstIndex(where: { $0.id == connection.id }) {
-            remoteConnections[index] = connection
-        } else {
-            remoteConnections.append(connection)
+    var remoteConnectionSaveHandler: (RemoteConnection) -> Void {
+        let account = resources.account
+        return { [weak self] connection in
+            guard let self, let account, resources.account == account else { return }
+            remoteConnectionWorkspaceStore.removeWorkspace(for: connection.id)
+            resources.saveRemote(connection)
+            selection = .remote(connection.id)
         }
-        remoteConnections.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        selection = .remote(connection.id)
     }
 
-    func deleteRemoteConnection(id: String) async throws {
-        try await remoteConnectionService.deleteConnection(id: id)
+    var remoteConnectionDeletionHandler: (String) -> Void {
+        let account = resources.account
+        return { [weak self] id in
+            guard let self, let account, resources.account == account else { return }
+            unregisterRemoteConnection(id: id)
+        }
+    }
+
+    private func unregisterRemoteConnection(id: String) {
         remoteConnectionWorkspaceStore.removeWorkspace(for: id)
-        remoteConnections.removeAll(where: { $0.id == id })
+        resources.removeRemote(id: id)
         if selection == .remote(id) {
             selection = projects.first.map { .project($0.id) }
                 ?? contacts.first.map { .contact($0.id) }
@@ -191,7 +164,7 @@ extension AppModel {
         if case let .project(id) = selection, projects.contains(where: { $0.id == id }) { return }
         if case let .contact(id) = selection, contacts.contains(where: { $0.id == id }) { return }
         if case let .remote(id) = selection,
-           remoteConnections.contains(where: { $0.id == id }) { return }
+           resources.remoteConnections.contains(where: { $0.id == id }) { return }
         if case let .terminal(id) = selection,
            terminals.contains(where: { $0.id == id }) { return }
         if selection == .localConnector
@@ -200,7 +173,7 @@ extension AppModel {
             || selection == .agentGroupChat { return }
         selection = projects.first.map { .project($0.id) }
             ?? contacts.first.map { .contact($0.id) }
-            ?? remoteConnections.first.map { .remote($0.id) }
+            ?? resources.remoteConnections.first.map { .remote($0.id) }
             ?? terminals.first.map { .terminal($0.id) }
     }
 
@@ -251,54 +224,115 @@ extension AppModel {
     }
 
     func prepareProjectConversationIfNeeded(projectID: String, force: Bool = false) {
-        guard !preparingProjectConversationIDs.contains(projectID) else { return }
-        guard force || projectConversationPreparationErrors[projectID] == nil else { return }
-        guard workspaceProject(id: projectID) != nil,
-              defaultProjectContact != nil else { return }
+        guard let ownerUserID = authenticatedUserID,
+              hostLifecycle.workspaceOwnerUserID == ownerUserID else { return }
+        guard !conversations.preparation.isPreparing(projectID: projectID) else { return }
+        if !force,
+           case .failed = conversations.preparation.phase(for: projectID) {
+            return
+        }
+        guard let project = workspaceProject(id: projectID),
+              let contact = defaultProjectContact,
+              let prepareProjectConversationUseCase else { return }
 
-        preparingProjectConversationIDs.insert(projectID)
-        projectConversationPreparationErrors[projectID] = nil
-        Task {
+        let accountGeneration = workspaceAccountGeneration
+        let token = conversations.preparation.begin(
+            projectID: projectID,
+            ownerUserID: ownerUserID,
+            accountGeneration: accountGeneration
+        )
+        let existingConversationID = projects.first(where: { $0.id == projectID })?.conversationID
+        conversations.prepare(projectID: projectID) { [weak self] in
+            let result: Result<(conversationID: String, shouldApply: Bool), Error>
             do {
-                _ = try await ensureProjectConversation(projectID: projectID)
-            } catch {
-                if workspaceProject(id: projectID) != nil {
-                    projectConversationPreparationErrors[projectID] = error.localizedDescription
+                if let existingConversationID {
+                    result = .success((existingConversationID, false))
+                } else {
+                    let conversationID = try await prepareProjectConversationUseCase.execute(
+                        ownerUserID: ownerUserID,
+                        project: project,
+                        contact: contact
+                    )
+                    result = .success((conversationID, true))
                 }
+            } catch {
+                result = .failure(error)
             }
-            preparingProjectConversationIDs.remove(projectID)
+
+            guard let self,
+                  self.authenticatedUserID == ownerUserID,
+                  self.workspaceProject(id: projectID) != nil,
+                  self.conversations.preparation.accepts(
+                      token,
+                      ownerUserID: self.authenticatedUserID,
+                      accountGeneration: self.workspaceAccountGeneration
+                  ) else { return }
+            switch result {
+            case let .success(prepared):
+                if prepared.shouldApply {
+                    self.applyPreparedConversation(
+                        prepared.conversationID,
+                        projectID: projectID,
+                        contactName: contact.name
+                    )
+                }
+                guard self.conversations.preparation.finish(token) else { return }
+            case let .failure(error):
+                let errorMessage = error is CancellationError ? nil : error.localizedDescription
+                guard self.conversations.preparation.finish(
+                    token,
+                    errorMessage: errorMessage
+                ) else { return }
+            }
         }
     }
 
-    func ensureProjectConversation(projectID: String) async throws -> String {
+    func cancelProjectConversationPreparation(
+        projectID: String,
+        ownerUserID: String? = nil
+    ) {
+        if let ownerUserID {
+            prepareProjectConversationUseCase?.cancel(
+                ownerUserID: ownerUserID,
+                projectID: projectID
+            )
+        }
+        conversations.preparation.cancel(projectID: projectID)
+        conversations.cancelPreparation(projectID: projectID)
+    }
+
+    func ensureProjectConversation(
+        projectID: String,
+        preparationToken: ProjectConversationPreparationToken? = nil
+    ) async throws -> String {
         if let existing = projects.first(where: { $0.id == projectID })?.conversationID {
             return existing
         }
-        if let task = projectConversationPreparationTasks[projectID] {
-            return try await task.value
-        }
         guard let owner = authenticatedUserID,
-              var project = workspaceProject(id: projectID),
-              let contact = defaultProjectContact else {
+              let project = workspaceProject(id: projectID),
+              let contact = defaultProjectContact,
+              let prepareProjectConversationUseCase else {
             throw LocalConnectorCompanionResourceError.unavailable
         }
         let accountGeneration = workspaceAccountGeneration
-        let task = Task { @MainActor [localProjectsService, projectConversationService] in
-            project.projectContext = try await localProjectsService.projectContext(
-                ownerUserID: owner,
-                projectID: projectID
+        let conversationID = try await prepareProjectConversationUseCase.execute(
+            ownerUserID: owner,
+            project: project,
+            contact: contact
+        )
+        let acceptsPreparation: Bool
+        if let preparationToken {
+            acceptsPreparation = conversations.preparation.accepts(
+                preparationToken,
+                ownerUserID: authenticatedUserID,
+                accountGeneration: workspaceAccountGeneration
             )
-            return try await projectConversationService.ensureConversation(
-                project: project,
-                contact: contact
-            )
+        } else {
+            acceptsPreparation = owner == authenticatedUserID
+                && accountGeneration == workspaceAccountGeneration
         }
-        projectConversationPreparationTasks[projectID] = task
-        defer { projectConversationPreparationTasks.removeValue(forKey: projectID) }
-        let conversationID = try await task.value
-        guard owner == authenticatedUserID,
-              accountGeneration == workspaceAccountGeneration,
-              workspaceProject(id: projectID) != nil else {
+        guard workspaceProject(id: projectID) != nil,
+              acceptsPreparation else {
             throw CancellationError()
         }
         applyPreparedConversation(
@@ -314,20 +348,8 @@ extension AppModel {
         projectID: String,
         contactName: String
     ) {
-        if let index = workspaceProjects.firstIndex(where: { $0.id == projectID }) {
-            workspaceProjects[index].latestConversationID = conversationID
-        }
-        if let index = projects.firstIndex(where: { $0.id == projectID }) {
-            let existing = projects[index]
-            projects[index] = ResourceItem(
-                id: existing.id,
-                title: existing.title,
-                subtitle: existing.subtitle,
-                conversationID: conversationID,
-                contactName: contactName
-            )
-        }
-        projectConversationPreparationErrors[projectID] = nil
+        directory.attach(conversationID, projectID: projectID, contactName: contactName)
+        conversations.preparation.clearFailure(projectID: projectID)
         if selection == .project(projectID) {
             let conversation = conversation(for: conversationID)
             conversation.activate()
@@ -338,81 +360,12 @@ extension AppModel {
     func conversation(
         for sessionID: String
     ) -> ConversationSessionViewModel {
-        if let cached = conversationCache[sessionID] {
-            touchConversationRecency(sessionID)
-            return cached
+        conversations.session(sessionID, protecting: [projectConversation?.sessionID, contactConversation?.sessionID]) {
+            conversationSessionFactory.makeSession(
+                sessionID: sessionID,
+                initialTurns: [],
+                localAgentRuntimeReady: localAgentRuntimeState.isReady(for: authenticatedUserID)
+            )
         }
-        let created = ConversationSessionViewModel(
-            sessionID: sessionID,
-            initialTurns: [],
-            historyStore: historyStore,
-            remoteService: conversationService,
-            realtimeService: realtimeService,
-            commandService: commandService,
-            turnProcessService: turnProcessService,
-            messageTaskGraphService: messageTaskGraphService,
-            runtimeSettingsService: runtimeSettingsService,
-            askUserPromptService: askUserPromptService
-        )
-        conversationCache[sessionID] = created
-        touchConversationRecency(sessionID)
-        return created
-    }
-
-    private func touchConversationRecency(_ sessionID: String) {
-        let protected = Set([
-            sessionID,
-            projectConversation?.sessionID,
-            contactConversation?.sessionID,
-        ].compactMap { $0 }).union(
-            conversationCache.values.lazy
-                .filter(\.isSending)
-                .map(\.sessionID)
-        )
-        evictConversations(conversationCacheRecency.touch(
-            sessionID,
-            protected: protected
-        ))
-    }
-
-    private func evictConversations(_ sessionIDs: [String]) {
-        let protected = Set([
-            projectConversation?.sessionID,
-            contactConversation?.sessionID,
-        ].compactMap { $0 })
-        for sessionID in sessionIDs where !protected.contains(sessionID) {
-            conversationCache.removeValue(forKey: sessionID)?.deactivate()
-        }
-    }
-}
-
-struct ConversationCacheRecency: Equatable {
-    let capacity: Int
-    private(set) var sessionIDs: [String] = []
-
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
-    }
-
-    mutating func touch(
-        _ sessionID: String,
-        protected: Set<String> = []
-    ) -> [String] {
-        sessionIDs.removeAll { $0 == sessionID }
-        sessionIDs.append(sessionID)
-        var evicted: [String] = []
-        while sessionIDs.count > capacity,
-              let index = sessionIDs.firstIndex(where: { !protected.contains($0) }) {
-            evicted.append(sessionIDs.remove(at: index))
-        }
-        return evicted
-    }
-
-    mutating func remove(_ sessionID: String) {
-        sessionIDs.removeAll { $0 == sessionID }
-    }
-
-    mutating func removeAll() {
-        sessionIDs.removeAll()
     }
 }

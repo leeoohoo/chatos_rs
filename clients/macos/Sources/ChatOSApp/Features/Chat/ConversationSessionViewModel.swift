@@ -1,59 +1,48 @@
 import ChatOSCore
+import ChatOSConnector
+import ChatOSMediaWorkerClient
 import Foundation
 
 @MainActor
-final class ConversationComposerState: ObservableObject {
-    @Published var draft = ""
-    @Published var attachments: [ConversationAttachmentDraft] = []
-    @Published var attachmentError: String?
-}
-
-@MainActor
-final class ConversationTimelineObservationState: ObservableObject {
-    private(set) var revision = 0
-
-    func invalidate() {
-        objectWillChange.send()
-        revision &+= 1
-    }
-}
-
-@MainActor
 final class ConversationSessionViewModel: ObservableObject {
-    private static let historyPageSize = 10
-    private static let realtimeRefreshDebounce: Duration = .milliseconds(250)
-
-    private enum LatestRefreshPresentation: Equatable {
-        case silent
-        case visible
-
-        func merged(with other: Self) -> Self {
-            self == .visible || other == .visible ? .visible : .silent
-        }
-    }
-
     let sessionID: String
 
     @Published private(set) var turns: [ConversationTurn]
     @Published private(set) var hasOlder = false
+    @Published private(set) var unavailableTurnCount = 0
+    @Published private(set) var historySource: ConversationHistorySource = .initial
+    @Published private(set) var pendingTurnCount: Int?
+    @Published var isLoadingLocalPreview = false
+    @Published private(set) var initialHistoryReadFailed = false
+    var localPreviewTask: Task<Void, Never>?
     @Published private(set) var unreadNewerCount = 0
     @Published private(set) var isRefreshing = false
     @Published private(set) var isLoadingOlder = false
-    @Published var isSending = false
-    @Published private(set) var isUpdatingRuntimeSettings = false
-    @Published private(set) var availableModels: [ConversationModelOption] = []
-    @Published private(set) var selectedModelID: String?
-    @Published private(set) var selectedRemoteConnectionID: String?
-    @Published private(set) var selectedThinkingLevel: String?
-    @Published private(set) var reasoningEnabled = false
+    let runtimeControls: ConversationRuntimeControls
+    var isSending: Bool {
+        get { composerState.isSending }
+        set { composerState.isSending = newValue }
+    }
+    var availableModels: [ConversationModelOption] { runtimeControls.availableModels }
+    var selectedModelID: String? { runtimeControls.selectedModelID }
+    var isUpdatingRuntimeSettings: Bool { runtimeControls.isUpdatingRuntimeSettings }
+    var runtimeSettingsLoadState: ConversationRuntimeSettingsLoadState { runtimeControls.runtimeSettingsLoadState }
+    func setSelectedModelID(_ id: String) { runtimeControls.setSelectedModelID(id) }
     @Published private(set) var taskGraphAvailability: [String: Bool] = [:]
     @Published var historyError: String?
-    @Published var runtimeSettingsError: String?
+    var runtimeSettingsError: String? {
+        get { runtimeControls.runtimeSettingsError }
+        set { runtimeControls.runtimeSettingsError = newValue }
+    }
     @Published var sendError: String?
     @Published var selectedTurnID: String?
     @Published var askUserPrompts: [AskUserPrompt] = []
     @Published var submittingAskUserPromptIDs: Set<String> = []
     @Published var askUserPromptErrors: [String: String] = [:]
+    @Published private(set) var cancellingTaskIDs: Set<String> = []
+    @Published private(set) var recoveringTaskIDs: Set<String> = []
+    @Published var taskCancellationError: String?
+    @Published var taskRecoveryError: String?
     @Published private(set) var focusRequest: ConversationFocusRequest?
 
     let composerState = ConversationComposerState()
@@ -76,40 +65,98 @@ final class ConversationSessionViewModel: ObservableObject {
         set { composerState.attachmentError = newValue }
     }
 
+    var selectedCapability: ConversationExplicitCapabilitySelection? {
+        get { composerState.selectedCapability }
+        set { composerState.selectedCapability = newValue }
+    }
+    var pluginDesignSelection: PluginDesignSelection? {
+        get { composerState.pluginDesignSelection }
+        set { composerState.pluginDesignSelection = newValue }
+    }
+
     let historyStore: any ConversationHistoryStoring
-    let commandService: (any ConversationCommandServicing)?
+    let pastedImageMediaWorker: any MediaWorkerImageNormalizing
+    let sendUseCase: ConversationSendUseCase?
+    let viewportUseCase: ConversationViewportUseCase
     let turnProcessService: (any TurnProcessServicing)?
     let messageTaskGraphService: (any MessageTaskGraphServicing)?
-    private let remoteService: (any ConversationRemoteServicing)?
+    let messageTaskGraphUseCase: MessageTaskGraphUseCase?
+    let historyUseCase: ConversationHistoryUseCase?
     let realtimeService: (any ConversationRealtimeStreaming)?
-    private let runtimeSettingsService: (any ConversationRuntimeSettingsServicing)?
-    let askUserPromptService: (any AskUserPromptServicing)?
+    let realtimeUseCase: ConversationRealtimeUseCase?
+    let askUserPromptUseCase: ConversationAskUserPromptUseCase?
     private var olderCursor: String?
-    private var requestGeneration: Int64 = 0
+    // History survives session eviction. A recreated view model must issue
+    // newer requests than the ones already accepted by the shared store.
+    private static var historyRequestSequence: Int64 = 0
+    func nextHistoryRequestGeneration() -> Int64 {
+        Self.historyRequestSequence += 1
+        return Self.historyRequestSequence
+    }
     private var inFlightOlderCursor: String?
-    private var realtimeTask: Task<Void, Never>?
+    var realtimeTask: Task<Void, Never>?
+    var liveHistoryTask: Task<Void, Never>?
+    var liveHistoryNeedsReconcile = false
+    var liveHistoryTurnIDs: Set<String> = []
+    private var presentedHistorySequence: UInt64 = 0
+    private var bootstrapTask: Task<Void, Never>?
+    var bootstrapState = ConversationBootstrapState()
     private var historyRetryTask: Task<Void, Never>?
     private var latestRefreshDebounceTask: Task<Void, Never>?
-    private var latestRefreshDebouncePresentation: LatestRefreshPresentation?
-    private var historyRetryAttempt = 0
-    private var latestRefreshInFlight = false
-    private var latestRefreshPending: LatestRefreshPresentation?
-    private var viewportUpdateGeneration: Int64 = 0
+    private var latestRefreshTask: Task<Void, Never>?
+    private var olderHistoryLoadTask: Task<Void, Never>?
+    private var latestRefreshState = ConversationLatestRefreshState()
+    var historyRetryState = ConversationHistoryRetryState()
+    var viewportMutationTasks: [
+        ConversationViewportMutationKind: Task<Void, Never>
+    ] = [:]
+    var viewportMutationState = ConversationViewportMutationState()
     private var taskGraphAvailabilityTasks: [String: Task<Void, Never>] = [:]
     private var taskGraphAvailabilityRevisions: [String: Int64] = [:]
+    private(set) var missingTaskGraphTurnIDs: Set<String> = []
+    var taskGraphAvailabilityState = ConversationTaskGraphAvailabilityState()
+    var attachmentFileLoadTasks: [UUID: Task<Void, Never>] = [:]
+    var pastedImageNormalizationTasks: [UUID: Task<Void, Never>] = [:]
+    var attachmentImportState = ConversationAttachmentImportState()
+    private var runtimeRecoveryTask: Task<Void, Never>?
+    var runtimeRecoveryState = ConversationRuntimeRecoveryState()
+    var sendTask: Task<Void, Never>?
+    var sendRecoveryTask: Task<Void, Never>?
+    var sendLifecycleState = ConversationSendLifecycleState()
+    var activeSendSubmission: ConversationDraftSubmission?
+    var activeSendOptimisticTurnID: String?
+    var askUserPromptLifecycleState = ConversationAskUserPromptLifecycleState()
+    var askUserPromptActivationTask: Task<Void, Never>?
+    var askUserPromptRefreshTask: Task<[AskUserPrompt], Error>?
+    var askUserPromptActionTasks: [String: Task<Void, Never>] = [:]
+    var taskCancellationTasks: [String: Task<Void, Never>] = [:]
+    var taskRecoveryTasks: [String: Task<Void, Never>] = [:]
+    var focusAfterPromptRefreshTask: Task<Void, Never>?
+    var focusRefreshState = ConversationFocusRefreshState()
+    var activationState = ConversationSessionActivationState()
     private var isActive = false
+    private(set) var isLocalAgentRuntimeReady: Bool
+
+    var taskGraphAvailabilityCacheEntryCount: Int {
+        Set(taskGraphAvailability.keys)
+            .union(taskGraphAvailabilityTasks.keys)
+            .union(taskGraphAvailabilityRevisions.keys)
+            .count
+    }
 
     init(
         sessionID: String,
         initialTurns: [ConversationTurn],
         historyStore: any ConversationHistoryStoring,
+        localAgentRuntimeReady: Bool = true,
         remoteService: (any ConversationRemoteServicing)? = nil,
         realtimeService: (any ConversationRealtimeStreaming)? = nil,
         commandService: (any ConversationCommandServicing)? = nil,
         turnProcessService: (any TurnProcessServicing)? = nil,
         messageTaskGraphService: (any MessageTaskGraphServicing)? = nil,
         runtimeSettingsService: (any ConversationRuntimeSettingsServicing)? = nil,
-        askUserPromptService: (any AskUserPromptServicing)? = nil
+        askUserPromptService: (any AskUserPromptServicing)? = nil,
+        pastedImageMediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
     ) {
         self.sessionID = sessionID
         self.turns = initialTurns
@@ -121,51 +168,240 @@ final class ConversationSessionViewModel: ObservableObject {
         self.timelineItemsBuildCount = 1
         self.selectedTurnID = initialTurns.last?.id
         self.historyStore = historyStore
-        self.remoteService = remoteService
+        self.pastedImageMediaWorker = pastedImageMediaWorker
+        self.viewportUseCase = ConversationViewportUseCase(historyStore: historyStore)
+        self.isLocalAgentRuntimeReady = localAgentRuntimeReady
+        self.historyUseCase = remoteService.map {
+            ConversationHistoryUseCase(
+                remoteService: $0,
+                historyStore: historyStore
+            )
+        }
         self.realtimeService = realtimeService
-        self.commandService = commandService
+        self.realtimeUseCase = realtimeService.map {
+            ConversationRealtimeUseCase(service: $0)
+        }
+        self.sendUseCase = commandService.map {
+            ConversationSendUseCase(
+                commandService: $0,
+                historyStore: historyStore
+            )
+        }
         self.turnProcessService = turnProcessService
         self.messageTaskGraphService = messageTaskGraphService
-        self.runtimeSettingsService = runtimeSettingsService
-        self.askUserPromptService = askUserPromptService
+        self.messageTaskGraphUseCase = messageTaskGraphService.map {
+            MessageTaskGraphUseCase(graphService: $0)
+        }
+        self.runtimeControls = ConversationRuntimeControls(sessionID: sessionID, service: runtimeSettingsService)
+        self.askUserPromptUseCase = askUserPromptService.map {
+            ConversationAskUserPromptUseCase(service: $0)
+        }
 
-        Task { await bootstrap(initialTurns: initialTurns) }
+        let bootstrapToken = bootstrapState.begin()
+        let shouldLoadRuntimeServices = localAgentRuntimeReady
+        let settingsRequest = shouldLoadRuntimeServices ? runtimeControls.beginLoad() : nil
+        let promptRequest = shouldLoadRuntimeServices ? beginAskUserPromptRefresh() : nil
+        let historyStore = historyStore
+        let sessionID = sessionID
+        bootstrapTask = Task { [weak self] in
+            async let settingsResult = awaitRuntimeSettingsLoadRequest(settingsRequest)
+            async let promptResult = awaitAskUserPromptRefreshRequest(promptRequest)
+            let (resolvedSettings, resolvedPrompts) = await (settingsResult, promptResult)
+
+            if let self {
+                if let settingsRequest, let resolvedSettings {
+                    self.runtimeControls.finishLoad(
+                        resolvedSettings,
+                        token: settingsRequest.token,
+                        presentErrors: false
+                    )
+                }
+                if let promptRequest, let resolvedPrompts {
+                    self.finishAskUserPromptRefresh(
+                        resolvedPrompts,
+                        token: promptRequest.token
+                    )
+                }
+            }
+
+            await historyStore.mergeCachedTurns(initialTurns, sessionID: sessionID)
+            let snapshot = await historyStore.snapshot(sessionID: sessionID)
+            guard let self else { return }
+            self.applyHistorySnapshot(snapshot)
+            let canFinish = self.bootstrapState.finish(bootstrapToken)
+            self.bootstrapTask = nil
+            if canFinish,
+               self.isActive,
+               self.isLocalAgentRuntimeReady,
+               let activation = self.activationState.activeSession {
+                self.refreshLatest()
+                self.startRealtime(activation: activation)
+            }
+        }
     }
 
     deinit {
+        localPreviewTask?.cancel()
         realtimeTask?.cancel()
+        liveHistoryTask?.cancel()
+        bootstrapTask?.cancel()
         historyRetryTask?.cancel()
         latestRefreshDebounceTask?.cancel()
+        latestRefreshTask?.cancel()
+        olderHistoryLoadTask?.cancel()
         taskGraphAvailabilityTasks.values.forEach { $0.cancel() }
+        askUserPromptActivationTask?.cancel()
+        askUserPromptRefreshTask?.cancel()
+        askUserPromptActionTasks.values.forEach { $0.cancel() }
+        taskCancellationTasks.values.forEach { $0.cancel() }
+        taskRecoveryTasks.values.forEach { $0.cancel() }
+        focusAfterPromptRefreshTask?.cancel()
+        runtimeRecoveryTask?.cancel()
+        viewportMutationTasks.values.forEach { $0.cancel() }
+        sendTask?.cancel()
+        sendRecoveryTask?.cancel()
+        attachmentFileLoadTasks.values.forEach { $0.cancel() }
+        pastedImageNormalizationTasks.values.forEach { $0.cancel() }
     }
 
     func refreshLatest() {
         historyRetryTask?.cancel()
         historyRetryTask = nil
-        historyRetryAttempt = 0
+        historyRetryState.reset()
         enqueueLatestRefresh(presentation: .visible, debounce: false)
     }
 
     func activate() {
         guard !isActive else { return }
         isActive = true
+        let activation = activationState.activate()
+        guard isLocalAgentRuntimeReady else { return }
+        preloadTaskGraphAvailability(for: turns)
         refreshLatestSilently()
-        startRealtime()
+        scheduleRealtimePromptRefresh(activation: activation)
+        startRealtime(activation: activation)
     }
 
     func deactivate() {
         guard isActive else { return }
         isActive = false
+        activationState.deactivate()
+        cancelLocalPreview()
         realtimeTask?.cancel()
         realtimeTask = nil
+        cancelLiveHistoryRefresh()
         historyRetryTask?.cancel()
         historyRetryTask = nil
+        historyRetryState.cancelScheduled()
         latestRefreshDebounceTask?.cancel()
         latestRefreshDebounceTask = nil
-        latestRefreshDebouncePresentation = nil
-        latestRefreshPending = nil
-        taskGraphAvailabilityTasks.values.forEach { $0.cancel() }
-        taskGraphAvailabilityTasks.removeAll()
+        latestRefreshState.cancelScheduledAndPending()
+        isRefreshing = false
+        olderHistoryLoadTask?.cancel()
+        olderHistoryLoadTask = nil
+        isLoadingOlder = false
+        inFlightOlderCursor = nil
+        askUserPromptActivationTask?.cancel()
+        askUserPromptActivationTask = nil
+        askUserPromptLifecycleState.invalidateRefresh()
+        askUserPromptRefreshTask?.cancel()
+        askUserPromptRefreshTask = nil
+        cancelViewportMutations()
+        cancelTaskGraphAvailabilityRequests()
+    }
+
+    func localAgentRuntimeDidBecomeReady() {
+        isLocalAgentRuntimeReady = true
+        bootstrapState.reset()
+        realtimeTask?.cancel()
+        realtimeTask = nil
+        cancelLiveHistoryRefresh()
+        historyRetryTask?.cancel()
+        historyRetryTask = nil
+        historyRetryState.reset()
+        runtimeSettingsError = nil
+        runtimeRecoveryTask?.cancel()
+        let token = runtimeRecoveryState.begin()
+        let settingsRequest = runtimeControls.beginLoad()
+        let promptRequest = beginAskUserPromptRefresh()
+        runtimeRecoveryTask = Task { [weak self] in
+            async let settingsResult = awaitRuntimeSettingsLoadRequest(settingsRequest)
+            async let promptResult = awaitAskUserPromptRefreshRequest(promptRequest)
+            let (resolvedSettings, resolvedPrompts) = await (settingsResult, promptResult)
+
+            guard let self else { return }
+            if let settingsRequest, let resolvedSettings {
+                self.runtimeControls.finishLoad(
+                    resolvedSettings,
+                    token: settingsRequest.token,
+                    presentErrors: true
+                )
+            }
+            if let promptRequest, let resolvedPrompts {
+                self.finishAskUserPromptRefresh(
+                    resolvedPrompts,
+                    token: promptRequest.token
+                )
+            }
+            guard !Task.isCancelled,
+                  self.runtimeRecoveryState.accepts(token) else { return }
+            guard self.runtimeSettingsError == nil,
+                  self.isLocalAgentRuntimeReady else {
+                self.finishRuntimeRecovery(token)
+                return
+            }
+            self.preloadTaskGraphAvailability(for: self.turns)
+            guard self.isActive,
+                  let activation = self.activationState.activeSession else {
+                self.finishRuntimeRecovery(token)
+                return
+            }
+            self.refreshLatest()
+            self.startRealtime(activation: activation)
+            self.finishRuntimeRecovery(token)
+        }
+    }
+
+    func localAgentRuntimeDidBecomeUnavailable() {
+        isLocalAgentRuntimeReady = false
+        cancelLocalPreview()
+        bootstrapState.reset()
+        runtimeRecoveryState.reset()
+        runtimeRecoveryTask?.cancel()
+        runtimeRecoveryTask = nil
+        cancelActiveSendForRuntimeUnavailable()
+        realtimeTask?.cancel()
+        realtimeTask = nil
+        cancelLiveHistoryRefresh()
+        historyRetryTask?.cancel()
+        historyRetryTask = nil
+        historyRetryState.cancelScheduled()
+        latestRefreshDebounceTask?.cancel()
+        latestRefreshDebounceTask = nil
+        latestRefreshState.cancelScheduledAndPending()
+        olderHistoryLoadTask?.cancel()
+        olderHistoryLoadTask = nil
+        runtimeControls.stop()
+        askUserPromptActivationTask?.cancel()
+        askUserPromptActivationTask = nil
+        askUserPromptLifecycleState.reset()
+        askUserPromptRefreshTask?.cancel()
+        askUserPromptRefreshTask = nil
+        askUserPromptActionTasks.values.forEach { $0.cancel() }
+        askUserPromptActionTasks.removeAll()
+        cancelTaskGraphAvailabilityRequests()
+        submittingAskUserPromptIDs = []
+        askUserPromptErrors = [:]
+        isRefreshing = false
+        isLoadingOlder = false
+        inFlightOlderCursor = nil
+        historyError = nil
+        runtimeSettingsError = nil
+    }
+
+    private func finishRuntimeRecovery(_ token: ConversationRuntimeRecoveryToken) {
+        guard runtimeRecoveryState.finish(token) else { return }
+        runtimeRecoveryTask = nil
     }
 
     func refreshLatestSilently() {
@@ -173,28 +409,33 @@ final class ConversationSessionViewModel: ObservableObject {
     }
 
     private func enqueueLatestRefresh(
-        presentation: LatestRefreshPresentation,
+        presentation: ConversationHistoryRefreshPresentation,
         debounce: Bool
     ) {
-        guard isActive, let remoteService else { return }
+        guard isActive,
+              isLocalAgentRuntimeReady,
+              let activation = activationState.activeSession,
+              let historyUseCase else { return }
 
         if debounce {
-            let scheduledPresentation = latestRefreshDebouncePresentation?
-                .merged(with: presentation) ?? presentation
-            latestRefreshDebouncePresentation = scheduledPresentation
+            let scheduledPresentation = latestRefreshState.scheduleDebounced(presentation)
             latestRefreshDebounceTask?.cancel()
             latestRefreshDebounceTask = Task { [weak self] in
                 do {
-                    try await Task.sleep(for: Self.realtimeRefreshDebounce)
+                    try await Task.sleep(for: ConversationLatestRefreshState.debounceDelay)
                 } catch {
                     return
                 }
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled,
+                      let self,
+                      self.activationState.accepts(activation),
+                      self.isLocalAgentRuntimeReady else { return }
                 self.latestRefreshDebounceTask = nil
-                self.latestRefreshDebouncePresentation = nil
+                self.latestRefreshState.consumeDebounced()
                 self.performLatestRefresh(
-                    using: remoteService,
-                    presentation: scheduledPresentation
+                    using: historyUseCase,
+                    presentation: scheduledPresentation,
+                    activation: activation
                 )
             }
             return
@@ -202,164 +443,152 @@ final class ConversationSessionViewModel: ObservableObject {
 
         latestRefreshDebounceTask?.cancel()
         latestRefreshDebounceTask = nil
-        latestRefreshDebouncePresentation = nil
-        performLatestRefresh(using: remoteService, presentation: presentation)
+        latestRefreshState.consumeDebounced()
+        performLatestRefresh(
+            using: historyUseCase,
+            presentation: presentation,
+            activation: activation
+        )
     }
 
     private func performLatestRefresh(
-        using remoteService: any ConversationRemoteServicing,
-        presentation: LatestRefreshPresentation
+        using historyUseCase: ConversationHistoryUseCase,
+        presentation: ConversationHistoryRefreshPresentation,
+        activation: ConversationSessionActivation
     ) {
-        guard !latestRefreshInFlight else {
-            latestRefreshPending = latestRefreshPending?
-                .merged(with: presentation) ?? presentation
-            return
-        }
+        guard activationState.accepts(activation),
+              latestRefreshState.beginOrQueue(presentation) else { return }
 
-        latestRefreshInFlight = true
-        latestRefreshPending = nil
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = nextHistoryRequestGeneration()
         if presentation == .visible {
             isRefreshing = true
             historyError = nil
         }
 
-        Task {
+        let sessionID = sessionID
+        latestRefreshTask = Task { [weak self] in
+            var resolvedSnapshot: ConversationHistorySnapshot?
+            var resolvedError: Error?
             do {
-                let page = try await remoteService.fetchHistory(
-                    ConversationHistoryQuery(
-                        sessionID: sessionID,
-                        limit: Self.historyPageSize,
-                        requestGeneration: generation
-                    )
+                resolvedSnapshot = try await historyUseCase.loadLatest(
+                    sessionID: sessionID,
+                    requestGeneration: generation
                 )
-                await historyStore.mergePage(page, sessionID: sessionID, origin: .latest)
-                await refreshSnapshot()
-                if historyError != nil {
-                    historyError = nil
-                }
-                historyRetryAttempt = 0
-                historyRetryTask?.cancel()
-                historyRetryTask = nil
             } catch {
-                if historyError != error.localizedDescription {
-                    historyError = error.localizedDescription
+                resolvedError = error
+            }
+            guard let self else { return }
+            if let snapshot = resolvedSnapshot {
+                if self.activationState.accepts(activation), self.isLocalAgentRuntimeReady {
+                    self.applyHistorySnapshot(snapshot)
+                    if self.initialHistoryReadFailed { self.initialHistoryReadFailed = false }
+                    if self.historyError != nil {
+                        self.historyError = nil
+                    }
+                    self.historyRetryState.reset()
+                    self.historyRetryTask?.cancel()
+                    self.historyRetryTask = nil
                 }
-                scheduleHistoryRetry()
+            } else if let resolvedError {
+                if self.activationState.accepts(activation), self.isLocalAgentRuntimeReady {
+                    if self.historySource == .initial { self.initialHistoryReadFailed = true }
+                    if self.historyError != resolvedError.localizedDescription {
+                        self.historyError = resolvedError.localizedDescription
+                    }
+                    self.scheduleHistoryRetry()
+                }
             }
-            if presentation == .visible {
-                isRefreshing = false
+            if presentation == .visible,
+               self.activationState.accepts(activation) {
+                self.isRefreshing = false
             }
-            latestRefreshInFlight = false
-            if let pending = latestRefreshPending {
-                latestRefreshPending = nil
-                enqueueLatestRefresh(presentation: pending, debounce: true)
+            let pending = self.latestRefreshState.complete()
+            self.latestRefreshTask = nil
+            if let pending {
+                self.enqueueLatestRefresh(presentation: pending, debounce: true)
             }
         }
     }
 
     private func scheduleHistoryRetry() {
-        let delays: [Duration] = [
-            .seconds(2),
-            .seconds(5),
-            .seconds(10),
-            .seconds(20),
-        ]
         guard isActive,
+              isLocalAgentRuntimeReady,
               historyRetryTask == nil,
-              historyRetryAttempt < delays.count else { return }
-        let delay = delays[historyRetryAttempt]
-        historyRetryAttempt += 1
+              let activation = activationState.activeSession,
+              let schedule = historyRetryState.schedule(
+                activation: activation
+              ) else { return }
         historyRetryTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            do {
+                try await Task.sleep(for: schedule.delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  self.isLocalAgentRuntimeReady,
+                  self.historyRetryState.accepts(
+                    schedule.token,
+                    activation: self.activationState.activeSession
+                  ),
+                  self.historyRetryState.finish(schedule.token) else { return }
             self.historyRetryTask = nil
             self.enqueueLatestRefresh(presentation: .silent, debounce: false)
         }
     }
 
     func loadOlder() {
-        guard let remoteService,
+        guard isActive,
+              isLocalAgentRuntimeReady,
+              let activation = activationState.activeSession,
+              let historyUseCase,
               let cursor = olderCursor,
               hasOlder,
               !isLoadingOlder,
               inFlightOlderCursor != cursor else { return }
 
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = nextHistoryRequestGeneration()
         inFlightOlderCursor = cursor
         isLoadingOlder = true
         historyError = nil
         timelineObservationState.invalidate()
 
-        Task {
+        let sessionID = sessionID
+        olderHistoryLoadTask = Task { [weak self] in
+            let result: Result<ConversationHistorySnapshot, Error>
             do {
-                let page = try await remoteService.fetchHistory(
-                    ConversationHistoryQuery(
+                result = .success(
+                    try await historyUseCase.loadOlder(
                         sessionID: sessionID,
-                        limit: Self.historyPageSize,
                         before: cursor,
                         requestGeneration: generation
                     )
                 )
-                await historyStore.mergePage(page, sessionID: sessionID, origin: .older)
-                await refreshSnapshot()
             } catch {
-                historyError = error.localizedDescription
+                result = .failure(error)
             }
-            if inFlightOlderCursor == cursor {
-                inFlightOlderCursor = nil
+
+            guard let self else { return }
+            switch result {
+            case let .success(snapshot):
+                guard !Task.isCancelled,
+                      self.activationState.accepts(activation),
+                      self.isLocalAgentRuntimeReady,
+                      self.inFlightOlderCursor == cursor else { return }
+                self.applyHistorySnapshot(snapshot)
+            case let .failure(error):
+                guard !Task.isCancelled,
+                      self.activationState.accepts(activation),
+                      self.isLocalAgentRuntimeReady,
+                      self.inFlightOlderCursor == cursor else { return }
+                self.historyError = error.localizedDescription
             }
-            isLoadingOlder = false
-            timelineObservationState.invalidate()
-        }
-    }
-
-    func markNewerContentRead() {
-        Task {
-            await historyStore.markNewerContentRead(sessionID: sessionID)
-            await refreshSnapshot()
-        }
-    }
-
-    func focus(
-        turnID: String?,
-        promptID: String?,
-        taskID: String?,
-        runID: String?
-    ) {
-        selectedTurnID = turnID
-        focusRequest = ConversationFocusRequest(
-            turnID: turnID,
-            promptID: promptID,
-            taskID: taskID,
-            runID: runID
-        )
-        timelineObservationState.invalidate()
-    }
-
-    func consumeFocusRequest(id: UUID) {
-        guard focusRequest?.id == id else { return }
-        focusRequest = nil
-        timelineObservationState.invalidate()
-    }
-
-    func setTimelinePinnedToBottom(_ isPinned: Bool) {
-        viewportUpdateGeneration += 1
-        let generation = viewportUpdateGeneration
-        let turnID = turns.last?.id ?? sessionID
-        Task {
-            await historyStore.setViewportAnchor(
-                ViewportAnchor(
-                    turnID: turnID,
-                    relativeOffset: 0,
-                    isPinnedToBottom: isPinned
-                ),
-                sessionID: sessionID
-            )
-            guard generation == viewportUpdateGeneration else { return }
-            await refreshSnapshot()
+            guard self.activationState.accepts(activation),
+                  self.inFlightOlderCursor == cursor else { return }
+            self.inFlightOlderCursor = nil
+            self.isLoadingOlder = false
+            self.olderHistoryLoadTask = nil
+            self.timelineObservationState.invalidate()
         }
     }
 
@@ -367,260 +596,95 @@ final class ConversationSessionViewModel: ObservableObject {
         taskGraphAvailability[turn.id] == true
     }
 
+    private func setGraphVisibility(_ visible: Bool, turnID: String) {
+        guard (taskGraphAvailability[turnID] == true) != visible else { return }
+        taskGraphAvailability[turnID] = visible ? true : nil
+        timelineObservationState.invalidate()
+    }
+
+    private func applyGraphAvailability(_ available: Bool, for turn: ConversationTurn) {
+        guard taskGraphAvailabilityRevisions[turn.id] != turn.revision
+                || taskGraphAvailabilityTasks[turn.id] != nil
+                || hasTaskGraph(for: turn) != available else { return }
+        taskGraphAvailabilityRevisions[turn.id] = turn.revision
+        taskGraphAvailabilityState.invalidate(turnID: turn.id)
+        taskGraphAvailabilityTasks.removeValue(forKey: turn.id)?.cancel()
+        setGraphVisibility(available, turnID: turn.id)
+    }
+
     func resolveTaskGraphAvailability(for turn: ConversationTurn) {
-        let isCandidate = turn.isTaskGraphAvailable && turn.messageTaskLookup != nil
-        guard isCandidate, let messageTaskGraphService else {
-            let hadVisibleGraph = taskGraphAvailability[turn.id] != nil
-            guard taskGraphAvailabilityRevisions[turn.id] != turn.revision
-                    || hadVisibleGraph
-                    || taskGraphAvailabilityTasks[turn.id] != nil else { return }
-            taskGraphAvailability.removeValue(forKey: turn.id)
-            taskGraphAvailabilityRevisions[turn.id] = turn.revision
+        guard turn.isTaskGraphAvailable, turn.messageTaskLookup != nil, let messageTaskGraphUseCase else {
+            applyGraphAvailability(false, for: turn)
+            return
+        }
+        guard isLocalAgentRuntimeReady else {
+            taskGraphAvailabilityState.invalidate(turnID: turn.id)
             taskGraphAvailabilityTasks[turn.id]?.cancel()
             taskGraphAvailabilityTasks[turn.id] = nil
-            if hadVisibleGraph {
-                timelineObservationState.invalidate()
-            }
+            taskGraphAvailabilityRevisions[turn.id] = nil
+            return
+        }
+        // A task can be created without a change to the conversation version.
+        if let available = turn.hasStoredTaskGraph {
+            applyGraphAvailability(available, for: turn)
             return
         }
         guard taskGraphAvailabilityRevisions[turn.id] != turn.revision else { return }
 
         taskGraphAvailabilityRevisions[turn.id] = turn.revision
-        let hadVisibleGraph = taskGraphAvailability.removeValue(forKey: turn.id) != nil
+        let token = taskGraphAvailabilityState.begin(
+            turnID: turn.id,
+            revision: turn.revision
+        )
         taskGraphAvailabilityTasks[turn.id]?.cancel()
-        if hadVisibleGraph {
-            timelineObservationState.invalidate()
-        }
+        setGraphVisibility(false, turnID: turn.id)
         taskGraphAvailabilityTasks[turn.id] = Task { [weak self] in
             do {
-                let graph = try await messageTaskGraphService.fetchGraph(
+                let graph = try await messageTaskGraphUseCase.loadGraph(
                     messageID: turn.userMessage.id,
-                    lookup: turn.resolvedMessageTaskLookup
+                    lookup: turn.resolvedMessageTaskLookup,
+                    preservingStable: nil
                 )
                 guard !Task.isCancelled,
-                      self?.taskGraphAvailabilityRevisions[turn.id] == turn.revision else {
+                      let self,
+                      self.isLocalAgentRuntimeReady,
+                      self.taskGraphAvailabilityState.accepts(token) else {
                     return
                 }
-                if graph.nodes.isEmpty {
-                    if self?.taskGraphAvailability.removeValue(forKey: turn.id) != nil {
-                        self?.timelineObservationState.invalidate()
-                    }
-                } else {
-                    if self?.taskGraphAvailability[turn.id] != true {
-                        self?.taskGraphAvailability[turn.id] = true
-                        self?.timelineObservationState.invalidate()
-                    }
-                }
+                self.setGraphVisibility(!graph.nodes.isEmpty, turnID: turn.id)
             } catch {
                 guard !Task.isCancelled,
-                      self?.taskGraphAvailabilityRevisions[turn.id] == turn.revision else {
+                      let self,
+                      self.isLocalAgentRuntimeReady,
+                      self.taskGraphAvailabilityState.accepts(token) else {
                     return
                 }
-                if self?.taskGraphAvailability.removeValue(forKey: turn.id) != nil {
-                    self?.timelineObservationState.invalidate()
-                }
+                self.setGraphVisibility(false, turnID: turn.id)
             }
-            self?.taskGraphAvailabilityTasks[turn.id] = nil
+            guard let self,
+                  self.taskGraphAvailabilityState.finish(token) else { return }
+            self.taskGraphAvailabilityTasks[turn.id] = nil
         }
     }
 
-    private func bootstrap(initialTurns: [ConversationTurn]) async {
-        async let runtimeSettings: Void = loadRuntimeSettings()
-        async let prompts: Void = refreshAskUserPrompts()
-        _ = await (runtimeSettings, prompts)
-        await historyStore.mergeCachedTurns(initialTurns, sessionID: sessionID)
-        await refreshSnapshot()
-        if isActive {
-            refreshLatest()
-            startRealtime()
-        }
-    }
-
-    var selectedModelDisplayName: String {
-        if let selectedModelID,
-           let selected = availableModels.first(where: { $0.id == selectedModelID }) {
-            return selected.displayName
-        }
-        return availableModels.first?.displayName ?? "选择模型"
-    }
-
-    var selectedModelOption: ConversationModelOption? {
-        guard let selectedModelID else { return availableModels.first }
-        return availableModels.first(where: { $0.id == selectedModelID })
-            ?? availableModels.first
-    }
-
-    var reasoningLevels: [String] {
-        guard let selectedModelOption, selectedModelOption.supportsReasoning else { return [] }
-        return selectedModelOption.thinkingLevels
-    }
-
-    var effectiveReasoningLevel: String {
-        guard reasoningEnabled else { return "none" }
-        if let selectedThinkingLevel, reasoningLevels.contains(selectedThinkingLevel) {
-            return selectedThinkingLevel
-        }
-        return enabledReasoningLevel
-    }
-
-    var defaultReasoningLevel: String {
-        if let configured = selectedModelOption?.thinkingLevel,
-           reasoningLevels.contains(configured) {
-            return configured
-        }
-        if reasoningLevels.contains("auto") { return "auto" }
-        if reasoningLevels.contains("medium") { return "medium" }
-        return reasoningLevels.first(where: { $0 != "none" }) ?? "none"
-    }
-
-    private var enabledReasoningLevel: String {
-        if defaultReasoningLevel != "none" { return defaultReasoningLevel }
-        if reasoningLevels.contains("auto") { return "auto" }
-        if reasoningLevels.contains("medium") { return "medium" }
-        return reasoningLevels.first(where: { $0 != "none" }) ?? "none"
-    }
-
-    func setSelectedModelID(_ modelID: String) {
-        guard let runtimeSettingsService,
-              availableModels.contains(where: { $0.id == modelID }),
-              selectedModelID != modelID else { return }
-        let previous = selectedModelID
-        selectedModelID = modelID
-        runtimeSettingsError = nil
-        isUpdatingRuntimeSettings = true
-        Task {
-            do {
-                let settings = try await runtimeSettingsService.updateModel(
-                    sessionID: sessionID,
-                    modelID: modelID
-                )
-                applyRuntimeSettings(settings)
-            } catch {
-                selectedModelID = previous
-                runtimeSettingsError = error.localizedDescription
-            }
-            isUpdatingRuntimeSettings = false
-        }
-    }
-
-    func setReasoningEnabled(_ enabled: Bool) {
-        setReasoningLevel(enabled ? enabledReasoningLevel : "none")
-    }
-
-    func resetReasoningLevel() {
-        setReasoningLevel(defaultReasoningLevel)
-    }
-
-    func setReasoningLevel(_ level: String) {
-        guard let runtimeSettingsService,
-              reasoningLevels.contains(level) else { return }
-        let enabled = level != "none"
-        guard selectedThinkingLevel != level || reasoningEnabled != enabled else { return }
-        let previousLevel = selectedThinkingLevel
-        let previous = reasoningEnabled
-        selectedThinkingLevel = level
-        reasoningEnabled = enabled
-        runtimeSettingsError = nil
-        isUpdatingRuntimeSettings = true
-        Task {
-            do {
-                let settings = try await runtimeSettingsService.updateReasoningLevel(
-                    sessionID: sessionID,
-                    level: level,
-                    enabled: enabled
-                )
-                applyRuntimeSettings(settings)
-            } catch {
-                selectedThinkingLevel = previousLevel
-                reasoningEnabled = previous
-                runtimeSettingsError = error.localizedDescription
-            }
-            isUpdatingRuntimeSettings = false
-        }
-    }
-
-    func setRemoteConnectionID(_ connectionID: String?) {
-        guard let runtimeSettingsService,
-              selectedRemoteConnectionID != connectionID else { return }
-        let previous = selectedRemoteConnectionID
-        selectedRemoteConnectionID = connectionID
-        runtimeSettingsError = nil
-        isUpdatingRuntimeSettings = true
-        Task {
-            do {
-                let settings = try await runtimeSettingsService.updateRemoteConnection(
-                    sessionID: sessionID,
-                    connectionID: connectionID
-                )
-                applyRuntimeSettings(settings)
-            } catch {
-                selectedRemoteConnectionID = previous
-                runtimeSettingsError = error.localizedDescription
-            }
-            isUpdatingRuntimeSettings = false
-        }
-    }
-
-    private func loadRuntimeSettings() async {
-        guard let runtimeSettingsService else { return }
-        do {
-            async let settings = runtimeSettingsService.fetchSettings(sessionID: sessionID)
-            async let models = runtimeSettingsService.fetchAvailableModels()
-            let (resolvedSettings, resolvedModels) = try await (settings, models)
-            availableModels = resolvedModels
-            applyRuntimeSettings(resolvedSettings)
-        } catch {
-            runtimeSettingsError = error.localizedDescription
-        }
-    }
-
-    private func applyRuntimeSettings(_ settings: ConversationRuntimeSettings) {
-        if let requestedID = settings.selectedModelID,
-           availableModels.contains(where: { $0.id == requestedID }) {
-            selectedModelID = requestedID
-        } else {
-            selectedModelID = availableModels.first?.id
-        }
-        selectedRemoteConnectionID = settings.remoteConnectionID
-        selectedThinkingLevel = settings.selectedThinkingLevel
-        reasoningEnabled = settings.reasoningEnabled
-    }
-
-    private func startRealtime() {
-        guard let realtimeService, realtimeTask == nil else { return }
-        let sessionID = sessionID
-
-        realtimeTask = Task { [weak self] in
-            let stream = await realtimeService.events(sessionID: sessionID)
-            do {
-                for try await signal in stream {
-                    guard let self else { return }
-                    if signal.askUserPromptUpdate != nil {
-                        await self.refreshAskUserPrompts()
-                        continue
-                    }
-                    switch signal.kind {
-                    case .failed:
-                        self.sendError = signal.processUpdate?.detail?.trimmingCharacters(
-                            in: .whitespacesAndNewlines
-                        ).nonEmptyValue ?? "AI 处理失败，请检查模型配置后重试。"
-                        self.refreshLatestSilently()
-                    case .reconcile, .persisted, .completed, .cancelled:
-                        self.refreshLatestSilently()
-                    case .started, .updated, .unknown:
-                        break
-                    }
-                }
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.historyError = error.localizedDescription
-            }
-            self?.realtimeTask = nil
+    private func cancelTaskGraphAvailabilityRequests() {
+        let activeTurnIDs = Set(taskGraphAvailabilityTasks.keys)
+        taskGraphAvailabilityTasks.values.forEach { $0.cancel() }
+        taskGraphAvailabilityTasks.removeAll()
+        taskGraphAvailabilityState.reset()
+        for turnID in activeTurnIDs {
+            taskGraphAvailabilityRevisions[turnID] = nil
         }
     }
 
     func refreshSnapshot() async {
         let snapshot = await historyStore.snapshot(sessionID: sessionID)
+        applyHistorySnapshot(snapshot)
+    }
+
+    func applyHistorySnapshot(_ snapshot: ConversationHistorySnapshot) {
+        guard snapshot.presentationSequence >= presentedHistorySequence else { return }
+        presentedHistorySequence = snapshot.presentationSequence
         var timelineChanged = false
         if turns != snapshot.turns {
             turns = snapshot.turns
@@ -629,6 +693,15 @@ final class ConversationSessionViewModel: ObservableObject {
         }
         preloadTaskGraphAvailability(for: snapshot.turns)
         olderCursor = snapshot.olderCursor
+        if historySource != snapshot.source {
+            historySource = snapshot.source
+            timelineChanged = true
+        }
+        if pendingTurnCount != snapshot.pendingTurnCount { pendingTurnCount = snapshot.pendingTurnCount }
+        if unavailableTurnCount != snapshot.unavailableTurnCount {
+            unavailableTurnCount = snapshot.unavailableTurnCount
+            timelineChanged = true
+        }
         if hasOlder != snapshot.hasOlder {
             hasOlder = snapshot.hasOlder
             timelineChanged = true
@@ -663,27 +736,59 @@ final class ConversationSessionViewModel: ObservableObject {
 
     private func preloadTaskGraphAvailability(for turns: [ConversationTurn]) {
         let currentTurnIDs = Set(turns.map(\.id))
-        let staleTurnIDs = taskGraphAvailabilityTasks.keys.filter {
-            !currentTurnIDs.contains($0)
-        }
+        let cachedTurnIDs = Set(taskGraphAvailability.keys)
+            .union(taskGraphAvailabilityTasks.keys)
+            .union(taskGraphAvailabilityRevisions.keys)
+        let staleTurnIDs = cachedTurnIDs.subtracting(currentTurnIDs)
         for turnID in staleTurnIDs {
             let hadVisibleGraph = taskGraphAvailability[turnID] != nil
             taskGraphAvailabilityTasks[turnID]?.cancel()
             taskGraphAvailabilityTasks[turnID] = nil
+            taskGraphAvailabilityState.invalidate(turnID: turnID)
             taskGraphAvailabilityRevisions[turnID] = nil
             taskGraphAvailability[turnID] = nil
             if hadVisibleGraph {
                 timelineObservationState.invalidate()
             }
         }
+        // Index negative observations once per snapshot. Task events can be
+        // frequent even when the conversation version never changes.
+        missingTaskGraphTurnIDs.removeAll(keepingCapacity: true)
         for turn in turns {
+            if turn.isTaskGraphAvailable, turn.messageTaskLookup != nil, turn.hasStoredTaskGraph == false {
+                missingTaskGraphTurnIDs.insert(turn.id)
+            }
             resolveTaskGraphAvailability(for: turn)
         }
     }
-}
 
-private extension String {
-    var nonEmptyValue: String? {
-        isEmpty ? nil : self
+    func setTaskCancelling(_ id: String, _ active: Bool) {
+        if active { cancellingTaskIDs.insert(id) } else { cancellingTaskIDs.remove(id) }
+    }
+
+    func setTaskRecovering(_ id: String, _ active: Bool) {
+        if active { recoveringTaskIDs.insert(id) } else { recoveringTaskIDs.remove(id) }
+    }
+
+    func focus(
+        turnID: String?,
+        promptID: String?,
+        taskID: String?,
+        runID: String?
+    ) {
+        selectedTurnID = turnID
+        focusRequest = ConversationFocusRequest(
+            turnID: turnID,
+            promptID: promptID,
+            taskID: taskID,
+            runID: runID
+        )
+        timelineObservationState.invalidate()
+    }
+
+    func consumeFocusRequest(id: UUID) {
+        guard focusRequest?.id == id else { return }
+        focusRequest = nil
+        timelineObservationState.invalidate()
     }
 }

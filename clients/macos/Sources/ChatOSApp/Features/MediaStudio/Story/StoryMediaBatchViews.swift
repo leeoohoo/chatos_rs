@@ -2,7 +2,7 @@ import ChatOSCore
 import SwiftUI
 
 struct StoryVideoRegenerationStartView: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(\.storyViewContext) private var appModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: StoryStudioViewModel
     let project: StoryProject
@@ -139,25 +139,25 @@ struct StoryVideoRegenerationStartView: View {
 }
 
 struct StoryMediaBatchStartView: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(\.storyViewContext) private var appModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: StoryStudioViewModel
     let project: StoryProject
     let models: [MediaGenerationModel]
-    @State private var kind: StoryMediaBatch.Kind = .pipeline
+    @State private var kind: StoryMediaBatchKind = .pipeline
     @State private var selected: Set<String> = []
     @State private var acceptsAutomaticVersions = false
     @State private var additionalIdeas = ""
     init(viewModel: StoryStudioViewModel, project: StoryProject, models: [MediaGenerationModel],
-         initialKind: StoryMediaBatch.Kind = .pipeline) {
+         initialKind: StoryMediaBatchKind = .pipeline) {
         self.viewModel = viewModel; self.project = project; self.models = models
         _kind = State(initialValue: initialKind)
     }
     private var currentProject: StoryProject {
         viewModel.projects.first(where: { $0.id == project.id }) ?? project
     }
-    private var candidates: [String] { StoryMediaBatch.candidates(currentProject, kind: kind) }
-    private var preview: StoryMediaBatch? {
+    private var candidates: [String] { viewModel.mediaBatchCandidates(kind: kind) }
+    private var preview: StoryMediaBatchPreparation? {
         try? viewModel.previewMediaBatch(kind: kind, targets: candidates.filter(selected.contains),
                                          models: models, userIdeas: additionalIdeas)
     }
@@ -191,11 +191,11 @@ struct StoryMediaBatchStartView: View {
             Text(appModel.localized("选择要制作的内容和目标。你可以只完成一个环节，也可以一次制作所选分段。", english: "Choose what to create and which items to include. Complete one stage or produce the selected segments in one go."))
                 .font(.callout).foregroundStyle(.secondary)
             Picker(appModel.localized("执行范围", english: "Production Stage"), selection: $kind) {
-                Text(appModel.localized("一键全流程", english: "Full Pipeline")).tag(StoryMediaBatch.Kind.pipeline)
-                Text(appModel.localized("素材图片", english: "Asset Images")).tag(StoryMediaBatch.Kind.assets)
-                Text(appModel.localized("分段首帧", english: "First Frames")).tag(StoryMediaBatch.Kind.frames)
-                Text(appModel.localized("分段尾帧", english: "Last Frames")).tag(StoryMediaBatch.Kind.lastFrames)
-                Text(appModel.localized("分段视频", english: "Videos")).tag(StoryMediaBatch.Kind.videos)
+                Text(appModel.localized("一键全流程", english: "Full Pipeline")).tag(StoryMediaBatchKind.pipeline)
+                Text(appModel.localized("素材图片", english: "Asset Images")).tag(StoryMediaBatchKind.assets)
+                Text(appModel.localized("分段首帧", english: "First Frames")).tag(StoryMediaBatchKind.frames)
+                Text(appModel.localized("分段尾帧", english: "Last Frames")).tag(StoryMediaBatchKind.lastFrames)
+                Text(appModel.localized("分段视频", english: "Videos")).tag(StoryMediaBatchKind.videos)
             }.pickerStyle(.segmented)
             StoryAdditionalIdeasField(
                 text: $additionalIdeas,
@@ -273,7 +273,14 @@ struct StoryMediaBatchStartView: View {
                 Button(videoOmitsTailFrame
                        ? appModel.localized("仅使用首帧，确认执行", english: "Confirm with First Frames Only")
                        : appModel.localized("确认并执行", english: "Confirm and Run")) {
-                    if let preview { viewModel.startMediaBatch(preview); dismiss() }
+                    if let preview {
+                        viewModel.startMediaBatch(
+                            preview,
+                            models: models,
+                            userIdeas: additionalIdeas
+                        )
+                        dismiss()
+                    }
                 }.buttonStyle(.borderedProminent).disabled(preview == nil || viewModel.isBusy || (kind == .pipeline && !acceptsAutomaticVersions))
             }
         }.padding(24).frame(width: 720)
@@ -287,7 +294,7 @@ struct StoryMediaBatchStartView: View {
 }
 
 struct StoryMediaBatchPanel: View {
-    @EnvironmentObject private var appModel: AppModel
+    @Environment(\.storyViewContext) private var appModel
     @ObservedObject var viewModel: StoryStudioViewModel
     @State private var history = false
     @State private var resumeID: UUID?
@@ -358,6 +365,21 @@ struct StoryMediaBatchPanel: View {
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                         }
+                        if viewModel.hasMoreMediaBatches {
+                            Button {
+                                viewModel.loadMoreMediaBatches()
+                            } label: {
+                                if viewModel.isLoadingMoreMediaBatches {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label(appModel.localized("加载更早制作记录", english: "Load Earlier Batches"),
+                                          systemImage: "clock.arrow.circlepath")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(viewModel.isLoadingMoreMediaBatches)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }.padding(24).frame(width: 700, height: 540)
             }
@@ -369,7 +391,7 @@ struct StoryMediaBatchPanel: View {
             } message: { Text(appModel.localized("图片提交结果不明时，请先核实失败或未创建；已生成的图片可手动导入。结束后可重新发起图片生成，可能再次计费。已有图片、视频和视频任务记录不会删除。", english: "For uncertain image submissions, verify failure or non-creation first; import successful results manually. Ending allows new image submissions that may incur another charge. Saved images, videos and video task records are retained.")) }
         }
     }
-    private func status(_ batch: StoryMediaBatch) -> String {
+    private func status(_ batch: StoryMediaBatchSnapshot) -> String {
         switch batch.status {
         case .completed: appModel.localized("完成", english: "Complete")
         case .abandoned: appModel.localized("已结束", english: "Ended")
@@ -377,7 +399,7 @@ struct StoryMediaBatchPanel: View {
         default: viewModel.isBusy ? appModel.localized("执行中", english: "Running") : appModel.localized("已暂停 / 中断", english: "Paused / Interrupted")
         }
     }
-    private func kind(_ kind: StoryMediaBatch.Kind) -> String {
+    private func kind(_ kind: StoryMediaBatchKind) -> String {
         switch kind {
         case .assets: appModel.localized("素材图片", english: "Asset Images")
         case .frames: appModel.localized("分段首帧", english: "First Frames")
@@ -386,7 +408,7 @@ struct StoryMediaBatchPanel: View {
         case .pipeline: appModel.localized("一键全流程", english: "Full Pipeline")
         }
     }
-    private func queueColor(_ batch: StoryMediaBatch) -> Color {
+    private func queueColor(_ batch: StoryMediaBatchSnapshot) -> Color {
         switch batch.status {
         case .completed: .green
         case .needsReview: .orange
@@ -394,7 +416,7 @@ struct StoryMediaBatchPanel: View {
         default: .blue
         }
     }
-    private func queueIcon(_ batch: StoryMediaBatch) -> String {
+    private func queueIcon(_ batch: StoryMediaBatchSnapshot) -> String {
         switch batch.status {
         case .completed: "checkmark.circle.fill"
         case .needsReview: "exclamationmark.triangle.fill"

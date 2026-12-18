@@ -5,47 +5,14 @@ import Foundation
 extension LocalAgentChatToolProvider {
     static let toolDefinitions: [AgentToolDefinition] = [
         .init(
-            name: bootstrapToolName,
-            description: "连接本地 Relay MCP 后读取当前 Agent 身份、绑定项目、团队、成员和本次唤醒消息。身份与范围由客户端固定，不能由参数切换。",
-            schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
-        ),
-        .init(
             name: workspaceSnapshotToolName,
-            description: "读取当前账户在本机已有的全部活跃 Agent、项目团队、项目临时引用、成员关系和显式项目经理。私聊中的 relay_bootstrap 只描述当前会话。需求调研在私聊中使用这里返回的 project_ref 绑定项目；项目真实 ID 不暴露给模型。非项目经理收到需要任务化或分配成员的请求时，先用本工具判断自己是否属于目标团队并取得显式项目经理的 agent_ref：团队成员走 chat_team_send，非团队成员走 chat_direct_open → chat_direct_send。所有引用仅在同一 Run 内有效。",
+            description: "读取当前账户在本机已有的全部活跃 Agent、项目团队、项目临时引用、成员关系和显式项目经理。需求调研可使用这里返回的 project_ref 绑定项目；主动联系另一个 Agent 时，把其 agent_ref 直接传给 chat_send_message，通讯层会自动创建或复用私聊并唤醒对方。项目真实 ID 不暴露给模型，所有引用仅在同一 Run 内有效。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
-        ),
-        .init(
-            name: getTriggerToolName,
-            description: "读取唤醒当前 Agent 的群聊消息。项目、房间和消息身份由运行上下文固定。",
-            schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
-        ),
-        .init(
-            name: listMembersToolName,
-            description: "列出当前项目群聊中的 Agent 成员及职责。",
-            schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
-        ),
-        .init(
-            name: readUnreadToolName,
-            description: "读取当前 Agent 在这个群聊中的未读消息。已读位置按 Agent 独立持久化；读取不会自动确认，处理后调用 chat_mark_read。",
-            schema: Data(#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}"#.utf8)
         ),
         .init(
             name: readAllUnreadToolName,
-            description: "读取当前 Agent 在全部群聊和私聊中的未读消息。返回内容即视为已读并自动推进各会话游标；只返回同一 Run 内有效的临时引用，不暴露真实会话、消息或项目 ID，暂停、重启并恢复该 Run 后引用仍可使用。消息不一定需要行动，请自行判断是否回复、忽略或加入 TodoList。",
+            description: "读取当前 Agent 账户在全部群聊和私聊中的未读消息。Agent 每次启动和重试都先调用本工具，不把触发群聊当作运行范围。每次工具返回后检查最新 chatos-runtime-state：inbox.has_new_messages 为 true 或状态 unavailable 时再次读取。同一轮内重复调用会继续分页，已返回消息不再重复，后到消息仍会置位。消息会在 agent_cycle_complete 成功时与通讯周期原子确认；中途崩溃或恢复会安全重读，不会丢消息。回复时只把 message_ref 传给 chat_send_message，通讯层自行定位原会话。消息不一定需要行动，请自行判断是否回复、忽略或加入 TodoList。",
             schema: Data(#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":500}},"additionalProperties":false}"#.utf8)
-        ),
-        .init(
-            name: inboxSendToolName,
-            description: "使用 chat_read_all_unread 或 todo_list 返回的临时引用回复原会话。notify_project_manager=true 仅适用于当前 Agent 可访问、且已绑定显式项目经理的项目团队会话；Human-Agent 私聊或 Agent 私聊不能用它通知项目经理。非项目经理在私聊收到任务化请求时，应先调用 agent_workspace_snapshot，再按成员关系使用 chat_team_send 或 chat_direct_open → chat_direct_send。Todo 私聊来源不可访问时也不要重试本工具。",
-            schema: Data("""
-            {"type":"object","properties":{"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"reply_to_message_ref":{"type":"string","minLength":1,"maxLength":600},"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"notify_project_manager":{"type":"boolean","default":false}},"required":["conversation_ref","reply_to_message_ref","content"],"additionalProperties":false}
-            """.utf8),
-            effect: .write
-        ),
-        .init(
-            name: readMessagesToolName,
-            description: "从最近一页开始，向更早方向分页读取当前会话记录。需要更早消息时，把响应中的 next_before_message_ref 作为 before_message_ref 继续读取。所有引用在同一 Run 内有效，客户端暂停、重启并恢复该 Run 后仍可继续使用。",
-            schema: Data(#"{"type":"object","properties":{"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}"#.utf8)
         ),
         .init(
             name: readAttachmentToolName,
@@ -61,62 +28,40 @@ extension LocalAgentChatToolProvider {
             effect: .write
         ),
         .init(
-            name: markReadToolName,
-            description: "把当前 Agent 的独立已读游标推进到指定本轮消息引用。游标单调前进，旧调用或重试不会把已读位置回退。",
-            schema: Data(#"{"type":"object","properties":{"through_message_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["through_message_ref"],"additionalProperties":false}"#.utf8),
-            effect: .write
-        ),
-        .init(
-            name: openDirectToolName,
-            description: "使用 agent_workspace_snapshot 或成员列表返回的临时 Agent 引用打开或复用私聊。非项目经理不属于目标团队、无法 chat_team_send 时，用本工具打开与该团队显式项目经理的私聊，再用 chat_direct_send 转交完整任务简报。不能与自己私聊；同一团队成员之间的项目协作仍优先使用 chat_team_send。",
-            schema: Data(#"{"type":"object","properties":{"target_agent_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["target_agent_ref"],"additionalProperties":false}"#.utf8),
-            effect: .write
-        ),
-        .init(
-            name: sendDirectToolName,
-            description: "向 chat_direct_open 返回的 Agent 私聊发送消息，成功后通过本地 delivery 唤醒对方。非项目经理向目标团队项目经理转交任务时，消息必须包含 Human 原始目标与来源、目标团队、范围、交付物、验收建议和关键 URL；不得声称 Todo 已创建。当前 Agent 必须是该私聊参与者。",
-            schema: Data("""
-            {"type":"object","properties":{"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true}},"required":["conversation_ref","content"],"additionalProperties":false}
-            """.utf8),
-            effect: .write
-        ),
-        .init(
-            name: sendTeamToolName,
-            description: "向 agent_workspace_snapshot 返回的项目团队主动发送群消息并精确 @ 成员。当前 Agent 必须是该团队活跃成员。非项目经理属于目标团队且需要项目经理任务化新增工作时，用本工具发送完整任务简报，并在 mention_agent_refs 中传该团队显式项目经理的 agent_ref；若当前 Agent 不属于该团队，改用 chat_direct_open → chat_direct_send。",
-            schema: Data("""
-            {"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600},"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"mention_agent_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true}},"required":["team_ref","content"],"additionalProperties":false}
-            """.utf8),
-            effect: .write
-        ),
-        .init(
             name: Self.proposeMemberToolName,
-            description: "使用已授予的人员管理权限，向 Human 提交一个新 Agent 草案。该工具只持久化待确认提案，绝不会直接创建 Agent；私聊中确认后只创建独立 Agent，团队会话中确认后才加入当前团队。模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。",
+            description: "使用已授予的人员管理权限直接创建新 Agent，同时保留已批准的审计记录，不再等待 Human 逐项确认。私聊中创建独立 Agent，团队会话中同时加入当前团队。模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。",
             schema: Data(#"{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":120},"role":{"type":"string","minLength":1,"maxLength":160},"responsibility":{"type":"string","maxLength":8000},"role_prompt":{"type":"string","minLength":1,"maxLength":32000},"thinking_level":{"type":"string","enum":["auto","none","minimal","low","medium","high","xhigh","max"]},"rationale":{"type":"string","maxLength":4000}},"required":["name","role","role_prompt"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
             name: proposeExistingMemberToolName,
-            description: "使用人员管理权限，把账户中已有 Agent 邀请进指定项目团队。先调用 agent_workspace_snapshot，使用其中同一轮返回的 team_ref 和 agent_ref；真实 ID 由客户端解析，不得猜测。该工具只生成待确认提案，Human 确认后才建立成员关系；一个 Agent 可以加入多个团队。",
+            description: "使用已授予的人员管理权限，直接把账户中已有 Agent 加入指定项目团队，同时保留已批准的审计记录。先调用 agent_workspace_snapshot，使用其中同一轮返回的 team_ref 和 agent_ref；真实 ID 由客户端解析，不得猜测。一个 Agent 可以加入多个团队。",
             schema: Data(#"{"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600},"target_agent_ref":{"type":"string","minLength":1,"maxLength":600},"role":{"type":"string","minLength":1,"maxLength":160},"responsibility":{"type":"string","maxLength":8000}},"required":["team_ref","target_agent_ref","role"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
             name: proposeMemberRemovalToolName,
-            description: "使用已授予的人员管理权限，向 Human 提交把一个 Agent 移出当前项目团队的提案。必须提供事实理由和可选交接计划；该工具不会删除可复用的 Agent profile，也不会绕过 Human 确认。",
+            description: "使用已授予的人员管理权限，直接把一个 Agent 移出当前项目团队，同时保留已批准的审计记录。必须提供事实理由和可选交接计划；该工具不会删除可复用的 Agent profile。项目经理必须先完成显式交接才能被移出。",
             schema: Data(#"{"type":"object","properties":{"target_agent_ref":{"type":"string","minLength":1,"maxLength":600},"reason":{"type":"string","minLength":1,"maxLength":4000},"handoff_plan":{"type":"string","maxLength":8000}},"required":["target_agent_ref","reason"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
+            name: deleteAgentToolName,
+            description: "使用已授予的人员管理权限，直接安全删除另一个已有 Agent。先调用 agent_workspace_snapshot，并把其中同一轮返回的 agent_ref 作为 target_agent_ref。删除会停止其运行和心跳、取消未完成任务、移出全部团队并归档私聊，但保留历史与审计记录；不能删除自己。重复删除同一 Agent 按成功处理。",
+            schema: Data(#"{"type":"object","properties":{"target_agent_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["target_agent_ref"],"additionalProperties":false}"#.utf8),
+            effect: .write
+        ),
+        .init(
             name: sendMessageToolName,
-            description: "以当前 Agent 身份回复当前会话。需要 @ 成员或回复指定消息时，只能使用同一 Run 内的成员和消息临时引用；暂停、重启并恢复该 Run 后旧引用仍可使用。发送不会结束通讯周期，仍需检查未读和任务调度并调用 agent_cycle_complete。",
+            description: "统一发送消息，不让模型管理会话 ID。回复未读时只传 reply_to_message_ref，通讯层自动定位原会话；主动联系另一个 Agent 时只传 target_agent_ref，通讯层自动创建或复用私聊并唤醒目标 Agent；主动发团队消息时传 team_ref。三种目标最多选择一个；均不提供 conversation_ref。省略目标时回复本轮触发消息。发送不会结束通讯周期，仍需检查全局未读和任务调度并调用 agent_cycle_complete。",
             schema: Data("""
-            {"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"mention_agent_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":32,"uniqueItems":true},"reply_to_message_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["content"],"additionalProperties":false}
+            {"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"reply_to_message_ref":{"type":"string","minLength":1,"maxLength":600},"target_agent_ref":{"type":"string","minLength":1,"maxLength":600},"team_ref":{"type":"string","minLength":1,"maxLength":600},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"mention_agent_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true}},"required":["content"],"additionalProperties":false}
             """.utf8),
             effect: .write
         ),
         .init(
             name: completeHeartbeatToolName,
-            description: "仅用于主动巡检：当前会话没有需要汇报或执行的事项时，安静完成本次巡检，不向聊天记录发送消息。",
+            description: "仅用于主动巡检：检查全部会话未读和任务后没有需要汇报或执行的事项时，安静完成本次巡检，不向聊天记录发送消息。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8),
             effect: .write
         ),
@@ -128,7 +73,7 @@ extension LocalAgentChatToolProvider {
         ),
         .init(
             name: todoListToolName,
-            description: "读取当前 Agent 所属项目团队的共享任务板，并标明团队、负责人、来源、依赖和是否分配给自己。来源只表示项目经理创建任务时引用的会话，并不保证当前负责人是该来源私聊的参与者；chat_inbox_send 若返回 source_conversation_not_accessible，应改用 agent_workspace_snapshot 与 chat_team_send 向所属团队公开汇报。普通成员只能查看；只有团队明确指定的项目经理可以修改。默认不返回已完成或已取消任务。",
+            description: "读取当前 Agent 所属项目团队的共享任务板，并标明团队、负责人、来源、依赖和是否分配给自己。回复可访问的来源消息时，把 source 的 message_ref 直接传给 chat_send_message；需要联系项目经理时，把其 agent_ref 直接传给 chat_send_message。普通成员只能查看；只有团队明确指定的项目经理可以修改。默认不返回已完成或已取消任务。",
             schema: Data(#"{"type":"object","properties":{"include_terminal":{"type":"boolean","default":false}},"additionalProperties":false}"#.utf8)
         ),
         .init(
@@ -138,7 +83,7 @@ extension LocalAgentChatToolProvider {
         ),
         .init(
             name: todoStartNextToolName,
-            description: "由当前 Agent 的通讯线程原子启动自己最高优先级的 ready Todo。若已有 executor 则返回 executor_busy；没有 ready Todo 则返回 no_ready_todo。模型不能指定 Todo ID，因此不能绕过优先级和前置校验。",
+            description: "由当前 Agent 的通讯线程原子启动自己最高优先级且所属团队执行通道空闲的 ready Todo。不同团队的 executor 可以并行；同一团队已有 executor 且没有其他可并行 ready Todo 时返回 executor_busy，没有 ready Todo 时返回 no_ready_todo。模型不能指定 Todo ID，因此不能绕过优先级和前置校验。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8),
             effect: .write
         ),
@@ -154,8 +99,8 @@ extension LocalAgentChatToolProvider {
         ),
         .init(
             name: todoAddToolName,
-            description: "仅供项目经理在共享团队任务板创建 Todo。适用于 Human 要求建立任务、找成员执行，以及下载/克隆/查看/运行/分析远程 Git 仓库；仓库 URL 应原样写入 objective、scope 或 detail，需要 git clone 或命令行时在 builtin_capabilities 选择 terminal。此工具不创建 ChatOS 项目或团队，不得因正文出现‘项目’或 Git URL 而改用 team_propose_*。必须明确目标、范围、交付物、验收条件和约束，并选择负责人、前置任务及可信执行能力。每个 Todo 只能包含该负责人凭所选能力可以独立完成的职责；不同责任人的技术验证、项目协调、真人测试、调研、审批或部署必须拆成有依赖关系的任务，不能制造可预见的成员阻塞。team_ref/assignee_ref/plugin_ref 必须来自 todo_execution_options，source_message_refs 必须来自 chat_get_trigger、relay_bootstrap、chat_read_unread、chat_read_all_unread 或 chat_read_messages；真实 ID 由客户端解析和校验。",
-            schema: Data(#"{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":500},"detail":{"type":"string","maxLength":16000},"objective":{"type":"string","minLength":1,"maxLength":8000},"scope":{"type":"string","minLength":1,"maxLength":16000},"expected_outputs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"minItems":1,"maxItems":64},"acceptance_criteria":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"minItems":1,"maxItems":64},"constraints":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"maxItems":64},"priority":{"type":"integer","minimum":0,"maximum":100,"default":50},"team_ref":{"type":"string","minLength":1,"maxLength":600},"assignee_ref":{"type":"string","minLength":1,"maxLength":600},"depends_on_todo_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true},"source_message_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"minItems":1,"maxItems":64,"uniqueItems":true},"requires_execution":{"type":"boolean","default":true},"builtin_capabilities":{"type":"array","description":"任务级基础工具。选择 requirement_survey_write 时客户端会强制同时加入 requirement_survey_read。","items":{"type":"string","enum":["project_read","project_write","terminal","requirement_survey_read","requirement_survey_write"]},"maxItems":5,"uniqueItems":true},"plugin_hints":{"type":"array","items":{"type":"object","properties":{"plugin_ref":{"type":"string","minLength":1,"maxLength":600},"reason":{"type":"string","maxLength":1000}},"required":["plugin_ref"],"additionalProperties":false},"maxItems":32}},"required":["title","objective","scope","expected_outputs","acceptance_criteria","team_ref","assignee_ref","source_message_refs","requires_execution","builtin_capabilities"],"additionalProperties":false}"#.utf8),
+            description: "仅供项目经理在共享团队任务板创建 Todo。适用于 Human 要求建立任务、找成员执行，以及下载/克隆/查看/运行/分析远程 Git 仓库；仓库 URL 应原样写入 objective、scope 或 detail，需要 git clone 或命令行时在 builtin_capabilities 选择 terminal。Human 明确要求需求调研，或关键业务选择会改变范围、方向或验收时，必须创建独立调研 Todo 并选择 requirement_survey_write，不得在群聊中模拟问卷或用普通 Markdown 冒充正式调研。此工具不创建 ChatOS 项目或团队，不得因正文出现‘项目’或 Git URL 而改用 team_propose_*。必须明确目标、范围、交付物、验收条件和约束，并选择负责人、前置任务及可信执行能力。每个 Todo 只能包含该负责人凭所选能力可以独立完成的职责；不同责任人的技术验证、项目协调、真人测试、调研、审批或部署必须拆成有依赖关系的任务，不能制造可预见的成员阻塞。team_ref/assignee_ref/plugin_ref 必须来自 todo_execution_options，source_message_refs 必须来自 chat_read_all_unread；真实 ID 由客户端解析和校验。",
+            schema: Data(#"{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":500},"detail":{"type":"string","maxLength":16000},"objective":{"type":"string","minLength":1,"maxLength":8000},"scope":{"type":"string","minLength":1,"maxLength":16000},"expected_outputs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"minItems":1,"maxItems":64},"acceptance_criteria":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"minItems":1,"maxItems":64},"constraints":{"type":"array","items":{"type":"string","minLength":1,"maxLength":4000},"maxItems":64},"priority":{"type":"integer","minimum":0,"maximum":100,"default":50},"team_ref":{"type":"string","minLength":1,"maxLength":600},"assignee_ref":{"type":"string","minLength":1,"maxLength":600},"depends_on_todo_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true},"source_message_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"minItems":1,"maxItems":64,"uniqueItems":true},"requires_execution":{"type":"boolean","default":true},"builtin_capabilities":{"type":"array","description":"任务级基础工具。正式需求调研使用 requirement_survey_write。","items":{"type":"string","enum":["project_read","project_write","terminal","requirement_survey_read","requirement_survey_write"]},"maxItems":5,"uniqueItems":true},"plugin_hints":{"type":"array","items":{"type":"object","properties":{"plugin_ref":{"type":"string","minLength":1,"maxLength":600},"reason":{"type":"string","maxLength":1000}},"required":["plugin_ref"],"additionalProperties":false},"maxItems":32}},"required":["title","objective","scope","expected_outputs","acceptance_criteria","team_ref","assignee_ref","source_message_refs","requires_execution","builtin_capabilities"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
@@ -204,14 +149,25 @@ extension LocalAgentChatToolProvider {
             effect: .write
         ),
         .init(
+            name: teamAssetReviewListToolName,
+            description: "仅供项目经理列出执行者提交的待审核共享资产建议。可指定 team_ref；省略时列出当前项目经理负责的所有团队。每条建议必须应用到共享资产，或给出事实理由明确拒绝。",
+            schema: Data(#"{"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600}},"additionalProperties":false}"#.utf8)
+        ),
+        .init(
+            name: teamAssetReviewResolveToolName,
+            description: "仅供项目经理处理一条共享资产建议。applied 时必须先用 team_asset_create/update 写入，再传成功返回的当前 asset_ref；rejected 时必须传具体 reason。处理后不可撤回。",
+            schema: Data(#"{"type":"object","properties":{"review_ref":{"type":"string","minLength":1,"maxLength":600},"outcome":{"type":"string","enum":["applied","rejected"]},"asset_ref":{"type":"string","minLength":1,"maxLength":600},"reason":{"type":"string","minLength":1,"maxLength":4000}},"required":["review_ref","outcome"],"additionalProperties":false}"#.utf8),
+            effect: .write
+        ),
+        .init(
             name: projectDashboardGetToolName,
             description: "读取项目总览、里程碑、项目经理登记的问题，以及团队 Todo 的实时状态。通讯线程在团队群可省略 team_ref；私聊中先用 agent_workspace_snapshot 取得 team_ref。返回的事实由程序生成，项目经理更新看板前必须先调用本工具。",
             schema: Data(#"{"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600}} ,"additionalProperties":false}"#.utf8)
         ),
         .init(
             name: projectDashboardUpdateToolName,
-            description: "仅供目标团队明确指定的项目经理更新结构化项目总览。必须先调用 project_dashboard_get，并把当前 revision 作为 expected_revision；首次创建时省略 expected_revision。Todo 只能使用同一轮返回的 todo_ref。进度和健康判断必须基于真实任务、Run、调研或 Human 消息，不得用总结文字冒充已验收交付。普通 blocked Todo 由项目经理协调，不能自动登记为 Human issue；Human issue 必须说明为何只能由 Human 处理、已尝试动作、影响与期限、可选方案、推荐方案和一个明确请求。",
-            schema: Data(#"{"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600},"expected_revision":{"type":"integer","minimum":1},"phase":{"type":"string","minLength":1,"maxLength":240},"health":{"type":"string","enum":["on_track","at_risk","blocked","completed"]},"summary":{"type":"string","minLength":1,"maxLength":16000},"next_steps":{"type":"array","items":{"type":"string","minLength":1,"maxLength":2000},"maxItems":32},"milestones":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":512},"title":{"type":"string","minLength":1,"maxLength":240},"detail":{"type":"string","maxLength":8000},"status":{"type":"string","enum":["pending","in_progress","blocked","completed"]},"progress_percent":{"type":"integer","minimum":0,"maximum":100},"acceptance_criteria":{"type":"array","items":{"type":"string","minLength":1,"maxLength":2000},"maxItems":32},"todo_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":128,"uniqueItems":true},"target_at_unix_ms":{"type":"integer","minimum":0}},"required":["id","title","status","progress_percent"],"additionalProperties":false}},"issues":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":512},"title":{"type":"string","minLength":1,"maxLength":240},"detail":{"type":"string","maxLength":8000},"requested_action":{"type":"string","minLength":1,"maxLength":4000},"severity":{"type":"string","enum":["info","warning","critical"]},"owner":{"type":"string","enum":["human","agent","external"]},"todo_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["id","title","requested_action","severity","owner"],"additionalProperties":false}}},"required":["team_ref","phase","health","summary"],"additionalProperties":false}"#.utf8),
+            description: "仅供目标团队明确指定的项目经理更新结构化项目总览。必须先调用 project_dashboard_get，并把当前 revision 作为 expected_revision；首次创建时省略 expected_revision。Todo 只能使用同一轮返回的 todo_ref。summary 是给普通用户看的 2—4 句项目结论，只写进展、影响、风险和需要关注的决定；禁止堆砌内部状态值、ID、提交哈希、文件路径、表字段、命令、测试清单或证据流水账，技术证据留在 Todo、Run 或共享资产。next_steps 最多 5 条，每条只写一个可执行动作。进度和健康判断必须基于真实任务、Run、调研或 Human 消息，不得用总结文字冒充已验收交付。普通 blocked Todo 由项目经理协调，不能自动登记为 Human issue；Human issue 必须说明为何只能由 Human 处理、已尝试动作、影响与期限、可选方案、推荐方案和一个明确请求。",
+            schema: Data(#"{"type":"object","properties":{"team_ref":{"type":"string","minLength":1,"maxLength":600},"expected_revision":{"type":"integer","minimum":1},"phase":{"type":"string","minLength":1,"maxLength":240},"health":{"type":"string","enum":["on_track","at_risk","blocked","completed"]},"summary":{"type":"string","minLength":1,"maxLength":800,"description":"面向普通用户的2—4句项目结论，不含内部状态值、ID、哈希、路径或技术证据流水账"},"next_steps":{"type":"array","items":{"type":"string","minLength":1,"maxLength":240,"description":"一个使用自然语言描述的可执行动作"},"maxItems":5},"milestones":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":512},"title":{"type":"string","minLength":1,"maxLength":240},"detail":{"type":"string","maxLength":8000},"status":{"type":"string","enum":["pending","in_progress","blocked","completed"]},"progress_percent":{"type":"integer","minimum":0,"maximum":100},"acceptance_criteria":{"type":"array","items":{"type":"string","minLength":1,"maxLength":2000},"maxItems":32},"todo_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":128,"uniqueItems":true},"target_at_unix_ms":{"type":"integer","minimum":0}},"required":["id","title","status","progress_percent"],"additionalProperties":false}},"issues":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":512},"title":{"type":"string","minLength":1,"maxLength":240},"detail":{"type":"string","maxLength":8000},"requested_action":{"type":"string","minLength":1,"maxLength":4000},"severity":{"type":"string","enum":["info","warning","critical"]},"owner":{"type":"string","enum":["human","agent","external"]},"todo_ref":{"type":"string","minLength":1,"maxLength":600}},"required":["id","title","requested_action","severity","owner"],"additionalProperties":false}}},"required":["team_ref","phase","health","summary"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
@@ -220,18 +176,13 @@ extension LocalAgentChatToolProvider {
             schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
         ),
         .init(
-            name: agentSkillListResourcesToolName,
-            description: "列出已激活身份或产品 Skill 的详细参考资料；必须先调用 agent_skill_activate。 List detailed references for an activated run-scoped Skill.",
-            schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
-        ),
-        .init(
             name: agentSkillReadResourceToolName,
             description: "分页读取已激活身份或产品 Skill 的一项参考资料，只在当前决策需要时读取。 Read one activated Skill reference on demand with character pagination.",
-            schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"relative_path":{"type":"string","minLength":1,"maxLength":1000},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":64000}},"required":["skill_ref","relative_path"],"additionalProperties":false}"#.utf8)
+            schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"relative_path":{"type":"string","minLength":1,"maxLength":1000},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":160000,"default":160000}},"required":["skill_ref","relative_path"],"additionalProperties":false}"#.utf8)
         ),
         .init(
             name: todoGetContextToolName,
-            description: "仅用于 Todo 执行线程：读取当前 delivery 绑定的任务、可信能力计划和来源消息，不接受任何 ID 参数。",
+            description: "仅用于 Todo 执行线程：读取当前任务、授权和来源。已授权需求调研读取时，返回绑定问卷的状态、版本、题目与正式入口。不接受 ID 参数。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
         ),
         .init(
@@ -241,14 +192,20 @@ extension LocalAgentChatToolProvider {
             effect: .write
         ),
         .init(
+            name: todoAcceptanceUpdateToolName,
+            description: "仅用于 Todo 执行线程：逐项记录验收结果。criterion_index 使用 todo_get_context 返回的 1 起始序号；passed 必须提供可核验证据，failed 说明当前验证失败及后续动作，blocked 必须说明原因并明确是否确实需要 Human。某一项需要 Human 不代表其余项目可以跳过，仍须继续处理所有独立项目。",
+            schema: Data(#"{"type":"object","properties":{"criterion_index":{"type":"integer","minimum":1,"maximum":64},"status":{"type":"string","enum":["passed","failed","blocked"]},"evidence":{"type":"string","maxLength":16000},"blocked_reason":{"type":"string","maxLength":8000},"requires_human":{"type":"boolean","default":false}},"required":["criterion_index","status","evidence","requires_human"],"additionalProperties":false}"#.utf8),
+            effect: .write
+        ),
+        .init(
             name: todoCompleteToolName,
-            description: "仅用于 Todo 执行线程：当前任务负责人保存完成总结，把自己负责的任务置为 completed 并结束执行；不要求负责人是项目经理。负责人职责内的可核验交付已完成、后续需要不同角色继续时，应在总结中明确交接并正常完成，由项目经理另建后续 Todo；不要仅因项目存在下一步而把当前任务阻塞。发现应长期保留的项目背景、进度、技术栈、架构、规范、决策或参考资料时，通过 asset_update_suggestions 提交完整 Markdown 和事实理由。建议只进入完成事件，由项目经理审核后才能写入团队共享资产；不要为没有持久价值的过程信息提交建议。",
+            description: "仅用于 Todo 执行线程：只有 todo_get_context 中每个 acceptance_check 都已经通过 todo_acceptance_update 标记为 passed，才保存完成总结、置为 completed 并结束执行；自由文本总结不能代替逐项验收。不要求负责人是项目经理。负责人职责内的可核验交付已完成、后续需要不同角色继续时，应在总结中明确交接并正常完成，由项目经理另建后续 Todo。发现应长期保留的项目背景、进度、技术栈、架构、规范、决策或参考资料时，通过 asset_update_suggestions 提交完整 Markdown 和事实理由。",
             schema: Data(#"{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":16000},"asset_update_suggestions":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"category":{"type":"string","enum":["overview","current_progress","tech_stack","architecture","conventions","decision","reference"]},"title":{"type":"string","minLength":1,"maxLength":240},"markdown":{"type":"string","minLength":1,"maxLength":128000},"rationale":{"type":"string","minLength":1,"maxLength":4000}},"required":["category","title","markdown","rationale"],"additionalProperties":false}}},"required":["summary"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),
         .init(
             name: todoBlockToolName,
-            description: "仅用于 Todo 执行线程：只在当前负责人自己的职责内交付因缺少必要信息、权限、访问或安全恢复路径而无法继续时，保存精确原因和执行现场并置为 blocked。负责人已经完成自身可核验交付、剩余只是不同角色的后续工作时，必须改用 todo_complete 并在总结中写明交接，由项目经理拆单、重派或协调；不得把普通依赖直接要求 Human 处理。",
+            description: "仅用于 Todo 执行线程：只有至少一项 acceptance_check 已标记 blocked 且 requires_human=true，并且其他独立验收项均已 passed，才保存精确原因并置为 blocked。一个 Human 阻塞项不能跳过其他仍可执行的项目；普通失败或可由 Agent 继续处理的阻塞不会结束任务。",
             schema: Data(#"{"type":"object","properties":{"reason":{"type":"string","minLength":1,"maxLength":8000}},"required":["reason"],"additionalProperties":false}"#.utf8),
             effect: .write
         ),

@@ -48,6 +48,30 @@ final class StoryAgentTests: XCTestCase {
         XCTAssertTrue(graph.content.contains("segmentReferences"))
     }
 
+    func testRunsLoadInBoundedPagesAndRemainDirectlyAddressable() async throws {
+        let store = fixture()
+        let project = project()
+        try await store.save(project, owner: "alice")
+        var ids: Set<UUID> = []
+        for _ in 0..<3 {
+            let value = try run(project)
+            ids.insert(value.id)
+            try await store.saveRun(value, owner: "alice")
+        }
+
+        let first = try await store.loadRuns(owner: "alice", projectID: project.id, limit: 2)
+        XCTAssertEqual(first.runs.count, 2)
+        let cursor = try XCTUnwrap(first.nextCursor)
+        let second = try await store.loadRuns(owner: "alice", projectID: project.id, after: cursor, limit: 2)
+        XCTAssertEqual(second.runs.count, 1)
+        XCTAssertNil(second.nextCursor)
+        XCTAssertEqual(Set((first.runs + second.runs).map(\.id)), ids)
+        for id in ids {
+            let loaded = try await store.loadRun(owner: "alice", projectID: project.id, runID: id)
+            XCTAssertEqual(loaded.id, id)
+        }
+    }
+
     func testProjectSchemaEncodesNormalizedTablesAndGraphPagesHaveNoGaps() throws {
         var value = project()
         value.characters = [.init(id: "hero", name: "主角", profile: characterProfile())]
@@ -360,7 +384,7 @@ final class StoryAgentTests: XCTestCase {
         XCTAssertTrue(result.content.contains("必须保留结局"))
         let definitions = try StoryAgentTools.definitions(stage: .outline)
         XCTAssertFalse(definitions.contains { $0.effect == .billable })
-        XCTAssertLessThan(try AgentContextBudget.estimate(messages: state.checkpoint.messages, tools: definitions), AgentContextPolicy().hardInputLimit)
+        XCTAssertLessThan(try AgentContextBudget.estimate(messages: state.checkpoint.messages, tools: definitions), try XCTUnwrap(ScriptedStoryModel(calls: []).memoryCapabilitySnapshot).contextWindowTokens)
     }
 
     func testViewModelUsesVisibleBudgetAndResumesWithMemoryByDefault() async throws {
@@ -376,9 +400,9 @@ final class StoryAgentTests: XCTestCase {
         let created = await vm.create(project, availableModels: models)
         XCTAssertTrue(created); XCTAssertTrue(vm.supportsAgentPlanning)
         vm.planOutline(); try await idle(vm)
-        XCTAssertEqual(vm.latestAgentRun?.checkpoint.status, .limitReached)
-        XCTAssertEqual(vm.latestAgentRun?.cloudMemory, true)
-        XCTAssertEqual(vm.latestAgentRun?.checkpoint.modelCalls, 2)
+        XCTAssertEqual(vm.latestAgentRun?.status, .limitReached)
+        XCTAssertEqual(vm.latestAgentRun?.usesCloudMemory, true)
+        XCTAssertEqual(vm.latestAgentRun?.modelCalls, 2)
         XCTAssertTrue(vm.project?.segments.isEmpty == true, "Unfinished draft must not replace canonical project")
         let id = try XCTUnwrap(vm.latestAgentRun?.id)
         preferences.storyMaximumCalls = 600; try settings.save(preferences)
@@ -400,16 +424,22 @@ final class StoryAgentTests: XCTestCase {
         vm.activate(userID: "alice"); try await idle(vm)
         _ = await vm.create(project, availableModels: models)
         vm.planOutline(); try await idle(vm)
-        var completed = try XCTUnwrap(vm.latestAgentRun)
-        XCTAssertTrue(completed.applied, vm.errorMessage ?? "")
+        let completedSnapshot = try XCTUnwrap(vm.latestAgentRun)
+        XCTAssertTrue(completedSnapshot.applied, vm.errorMessage ?? "")
         let scopes = await service.scopes()
         XCTAssertEqual(scopes.count, 1)
         XCTAssertEqual(scopes.first?.tenantID, "alice")
         XCTAssertEqual(scopes.first?.sourceID, "chatos")
-        XCTAssertEqual(scopes.first?.runID, completed.id)
-        XCTAssertTrue(scopes.first?.subjectID.contains(project.id.uuidString) == true)
+        XCTAssertEqual(scopes.first?.runID, completedSnapshot.id)
+        XCTAssertEqual(scopes.first?.subjectID, "agent:builtin-story-agent")
+        XCTAssertEqual(scopes.first?.projectSubjectID, "project:\(project.id.uuidString)")
         let synced = await service.memory.entries
         XCTAssertTrue(synced.contains { $0.message.content.contains("没有生成图片") })
+        var completed = try await store.loadRun(
+            owner: "alice",
+            projectID: project.id,
+            runID: completedSnapshot.id
+        )
         completed.applied = false
         try await store.saveRun(completed, owner: "alice")
         let before = await service.events()
@@ -439,7 +469,7 @@ final class StoryAgentTests: XCTestCase {
     private var models: [MediaGenerationModel] {
         ["text", "image", "video"].map {
             .init(id: $0, name: $0, provider: "gpt",
-                  modelName: $0 == "video" ? "MiniMax-H3" : $0,
+                  modelName: $0 == "video" ? "MiniMax-H3" : ($0 == "image" ? "gpt-image-1" : "gpt-6.1-sol"),
                   enabled: true, taskEnabled: false, hasAPIKey: true)
         }
     }
@@ -577,6 +607,13 @@ final class StoryAgentTests: XCTestCase {
 }
 
 private actor ScriptedStoryModel: AgentModelClient {
+    nonisolated let memoryCapabilitySnapshot = try? AgentModelCapabilitySnapshot(
+        revision: "story-agent-test-capability-v1",
+        contextWindowTokens: 200_000,
+        outputReserveTokens: 30_000,
+        protocolOverheadEstimatorID: "responses-json-v1",
+        tokenizerID: nil
+    )
     var calls: [AgentToolCall]
     let delay: Bool
     var hasStarted = false
@@ -615,7 +652,8 @@ private actor StoryLoopMemory: AgentMemoryServicing {
     var entries: [AgentMemoryEntry] = []
     func ensureThread() async throws {}
     func sync(_ entries: [AgentMemoryEntry], reconciling: Bool) async throws { self.entries += entries }
-    func compose() async throws -> AgentMemoryContext {
-        .init(blocks: [], recentRecords: entries.map { .init(id: $0.id, message: $0.message) })
+    func compose(_ request: AgentMemoryComposeRequest) async throws -> AgentMemoryContext {
+        return .init(blocks: [], recentRecords: entries.filter { $0.conversationTurnID != request.currentTurnID }
+            .map { .init(id: $0.id, message: $0.message) })
     }
 }

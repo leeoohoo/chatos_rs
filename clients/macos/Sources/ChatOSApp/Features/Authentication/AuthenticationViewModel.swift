@@ -3,6 +3,9 @@ import Foundation
 
 @MainActor
 final class AuthenticationViewModel: ObservableObject {
+    private static let minimumPasswordLength = 12
+    private static let maximumPasswordLength = 128
+
     enum Mode: Equatable {
         case signIn
         case register
@@ -20,6 +23,8 @@ final class AuthenticationViewModel: ObservableObject {
     @Published private(set) var registrationMessage: String?
     @Published private(set) var isSendingRegistrationCode = false
     @Published private(set) var registrationCodeCountdown = 0
+    @Published private(set) var weChatLoginTicket: WeChatDesktopLoginTicket?
+    @Published private(set) var weChatLoginSecondsRemaining = 0
     @Published var mode: Mode = .signIn
     @Published var username = ""
     @Published var password = ""
@@ -29,10 +34,23 @@ final class AuthenticationViewModel: ObservableObject {
 
     private let service: any AuthenticationServicing
     private var didStart = false
+    private var shouldRetrySessionRestore = false
+    private var authenticationTask: Task<Void, Never>?
+    private var authenticationGeneration: UInt64 = 0
+    private var registrationCodeTask: Task<Void, Never>?
+    private var registrationCodeGeneration: UInt64 = 0
     private var registrationCountdownTask: Task<Void, Never>?
+    private var logoutTask: Task<Void, Never>?
+    private var logoutGeneration: UInt64 = 0
 
     init(service: any AuthenticationServicing) {
         self.service = service
+    }
+
+    deinit {
+        authenticationTask?.cancel()
+        registrationCodeTask?.cancel()
+        registrationCountdownTask?.cancel()
     }
 
     var canLogin: Bool {
@@ -61,45 +79,173 @@ final class AuthenticationViewModel: ObservableObject {
     func start() {
         guard !didStart else { return }
         didStart = true
-        phase = .restoring
+        restoreSession()
+    }
 
-        Task {
+    func retrySessionRestoreIfNeeded() {
+        guard shouldRetrySessionRestore, phase == .signedOut else { return }
+        restoreSession()
+    }
+
+    private func restoreSession() {
+        cancelAuthenticationOperation()
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
+        phase = .restoring
+        errorMessage = nil
+        authenticationGeneration &+= 1
+        let generation = authenticationGeneration
+        let service = service
+        let pendingLogout = logoutTask
+
+        authenticationTask = Task { [weak self] in
             do {
+                await pendingLogout?.value
+                try Task.checkCancellation()
                 if let session = try await service.restoreSession() {
+                    guard !Task.isCancelled,
+                          let self,
+                          authenticationGeneration == generation else { return }
+                    shouldRetrySessionRestore = false
                     phase = .authenticated(session)
                 } else {
+                    guard !Task.isCancelled,
+                          let self,
+                          authenticationGeneration == generation else { return }
+                    shouldRetrySessionRestore = false
                     phase = .signedOut
                 }
             } catch {
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
+                shouldRetrySessionRestore = true
                 errorMessage = error.localizedDescription
                 phase = .signedOut
             }
+            guard let self, authenticationGeneration == generation else { return }
+            authenticationTask = nil
         }
     }
 
     func login() {
         guard canLogin else { return }
+        shouldRetrySessionRestore = false
         phase = .authenticating
         errorMessage = nil
         let submittedUsername = username
         let submittedPassword = password
+        cancelAuthenticationOperation()
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
+        authenticationGeneration &+= 1
+        let generation = authenticationGeneration
+        let service = service
+        let pendingLogout = logoutTask
 
-        Task {
+        authenticationTask = Task { [weak self] in
             do {
+                await pendingLogout?.value
+                try Task.checkCancellation()
                 let session = try await service.login(
                     username: submittedUsername,
                     password: submittedPassword
                 )
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
                 password = ""
                 phase = .authenticated(session)
             } catch {
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
                 errorMessage = error.localizedDescription
                 phase = .signedOut
             }
+            guard let self, authenticationGeneration == generation else { return }
+            authenticationTask = nil
         }
     }
 
+    func startWeChatLogin() {
+        guard phase != .authenticating else { return }
+        shouldRetrySessionRestore = false
+        cancelAuthenticationOperation()
+        phase = .authenticating
+        errorMessage = nil
+        registrationMessage = nil
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
+        authenticationGeneration &+= 1
+        let generation = authenticationGeneration
+        let service = service
+        let pendingLogout = logoutTask
+        let deviceName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+
+        authenticationTask = Task { [weak self] in
+            do {
+                await pendingLogout?.value
+                try Task.checkCancellation()
+                let ticket = try await service.beginWeChatDesktopLogin(deviceName: deviceName)
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
+                weChatLoginTicket = ticket
+                var failures = 0
+                while !Task.isCancelled {
+                    let remaining = max(
+                        0,
+                        ticket.expiresAtUnix - Int64(Date().timeIntervalSince1970)
+                    )
+                    weChatLoginSecondsRemaining = Int(remaining)
+                    guard remaining > 0 else { throw WeChatLoginError.expired }
+                    try await Task.sleep(for: .seconds(failures == 0 ? 2 : min(8, 1 << failures)))
+                    do {
+                        if let session = try await service.pollWeChatDesktopLogin(ticket) {
+                            guard !Task.isCancelled,
+                                  authenticationGeneration == generation else { return }
+                            weChatLoginTicket = nil
+                            weChatLoginSecondsRemaining = 0
+                            errorMessage = nil
+                            phase = .authenticated(session)
+                            return
+                        }
+                        failures = 0
+                        errorMessage = nil
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        failures = min(failures + 1, 3)
+                        errorMessage = "网络暂时不可用，仍在等待手机确认…"
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
+                weChatLoginTicket = nil
+                weChatLoginSecondsRemaining = 0
+                errorMessage = error.localizedDescription
+                phase = .signedOut
+            }
+            guard let self, authenticationGeneration == generation else { return }
+            authenticationTask = nil
+        }
+    }
+
+    func cancelWeChatLogin() {
+        cancelAuthenticationOperation()
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
+        errorMessage = nil
+        phase = .signedOut
+    }
+
     func showRegistration() {
+        cancelWeChatLogin()
         mode = .register
         password = ""
         confirmPassword = ""
@@ -108,6 +254,7 @@ final class AuthenticationViewModel: ObservableObject {
     }
 
     func showLogin() {
+        cancelRegistrationCodeRequest()
         mode = .signIn
         password = ""
         confirmPassword = ""
@@ -124,24 +271,36 @@ final class AuthenticationViewModel: ObservableObject {
             errorMessage = registrationValidationMessage(forCodeOnly: true)
             return
         }
+        cancelRegistrationCodeRequest()
         isSendingRegistrationCode = true
         errorMessage = nil
         registrationMessage = nil
         let email = username
         let submittedInviteCode = inviteCode
+        registrationCodeGeneration &+= 1
+        let generation = registrationCodeGeneration
+        let service = service
 
-        Task {
+        registrationCodeTask = Task { [weak self] in
             do {
                 let delivery = try await service.sendRegistrationCode(
                     email: email,
                     inviteCode: submittedInviteCode
                 )
+                guard !Task.isCancelled,
+                      let self,
+                      registrationCodeGeneration == generation else { return }
                 registrationMessage = "验证码已发送，请查看邮箱。"
                 startRegistrationCountdown(delivery.resendAfterSeconds)
             } catch {
+                guard !Task.isCancelled,
+                      let self,
+                      registrationCodeGeneration == generation else { return }
                 errorMessage = friendlyRegistrationError(error)
             }
+            guard let self, registrationCodeGeneration == generation else { return }
             isSendingRegistrationCode = false
+            registrationCodeTask = nil
         }
     }
 
@@ -155,7 +314,8 @@ final class AuthenticationViewModel: ObservableObject {
         guard isLikelyEmail(username),
               normalizedVerificationCode.count == 6,
               normalizedVerificationCode.allSatisfy(\.isNumber),
-              password.count >= 6,
+              password.count >= Self.minimumPasswordLength,
+              password.count <= Self.maximumPasswordLength,
               password == confirmPassword else {
             errorMessage = registrationValidationMessage(forCodeOnly: false)
             return
@@ -167,43 +327,98 @@ final class AuthenticationViewModel: ObservableObject {
         let submittedPassword = password
         let submittedInviteCode = inviteCode
         let submittedVerificationCode = verificationCode
+        cancelAuthenticationOperation()
+        authenticationGeneration &+= 1
+        let generation = authenticationGeneration
+        let service = service
+        let pendingLogout = logoutTask
 
-        Task {
+        authenticationTask = Task { [weak self] in
             do {
+                await pendingLogout?.value
+                try Task.checkCancellation()
                 let session = try await service.register(
                     email: submittedEmail,
                     password: submittedPassword,
                     inviteCode: submittedInviteCode,
                     verificationCode: submittedVerificationCode
                 )
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
                 registrationCountdownTask?.cancel()
                 password = ""
                 confirmPassword = ""
                 verificationCode = ""
                 phase = .authenticated(session)
             } catch {
+                guard !Task.isCancelled,
+                      let self,
+                      authenticationGeneration == generation else { return }
                 errorMessage = friendlyRegistrationError(error)
                 phase = .signedOut
             }
+            guard let self, authenticationGeneration == generation else { return }
+            authenticationTask = nil
         }
     }
 
     func logout() {
+        let pendingAuthentication = cancelAuthenticationOperation()
+        cancelRegistrationCodeRequest()
+        shouldRetrySessionRestore = false
         mode = .signIn
         password = ""
         confirmPassword = ""
         verificationCode = ""
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
         errorMessage = nil
         phase = .signedOut
-        Task { await service.logout() }
+        startLogout(after: pendingAuthentication)
     }
 
     func expireSession() {
         guard case .authenticated = phase else { return }
+        let pendingAuthentication = cancelAuthenticationOperation()
+        cancelRegistrationCodeRequest()
+        shouldRetrySessionRestore = false
         password = ""
+        weChatLoginTicket = nil
+        weChatLoginSecondsRemaining = 0
         errorMessage = "登录状态已失效，请重新登录。"
         phase = .signedOut
-        Task { await service.logout() }
+        startLogout(after: pendingAuthentication)
+    }
+
+    private func startLogout(after pendingAuthentication: Task<Void, Never>?) {
+        logoutGeneration &+= 1
+        let generation = logoutGeneration
+        let previousLogout = logoutTask
+        let service = service
+        logoutTask = Task { [weak self] in
+            await previousLogout?.value
+            await pendingAuthentication?.value
+            await service.logout()
+            guard let self, logoutGeneration == generation else { return }
+            logoutTask = nil
+        }
+    }
+
+    @discardableResult
+    private func cancelAuthenticationOperation() -> Task<Void, Never>? {
+        authenticationGeneration &+= 1
+        let task = authenticationTask
+        task?.cancel()
+        authenticationTask = nil
+        return task
+    }
+
+    private func cancelRegistrationCodeRequest() {
+        registrationCodeGeneration &+= 1
+        registrationCodeTask?.cancel()
+        registrationCodeTask = nil
+        isSendingRegistrationCode = false
     }
 
     private func startRegistrationCountdown(_ seconds: Int) {
@@ -234,7 +449,8 @@ final class AuthenticationViewModel: ObservableObject {
             || !normalizedVerificationCode.allSatisfy(\.isNumber) {
             return "请输入 6 位邮箱验证码。"
         }
-        if password.count < 6 { return "密码至少需要 6 个字符。" }
+        if password.count < Self.minimumPasswordLength { return "密码至少需要 12 个字符。" }
+        if password.count > Self.maximumPasswordLength { return "密码最多允许 128 个字符。" }
         if password != confirmPassword { return "两次输入的密码不一致。" }
         return "请检查注册信息。"
     }
@@ -258,4 +474,10 @@ final class AuthenticationViewModel: ObservableObject {
         ]
         return translations.first(where: { normalized.contains($0.0) })?.1 ?? message
     }
+}
+
+private enum WeChatLoginError: LocalizedError {
+    case expired
+
+    var errorDescription: String? { "登录二维码已过期，请重新生成。" }
 }

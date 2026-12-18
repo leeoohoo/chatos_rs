@@ -6,7 +6,10 @@ import Combine
 import Foundation
 import XCTest
 
+#if DEBUG
 /// Opt-in UI refresh baseline for the fixed-size Agent workspace fixture.
+/// This diagnostic requires Debug statement instrumentation to detect quiescence;
+/// it is not a Release UI latency acceptance test.
 ///
 /// Run explicitly with:
 /// `CHATOS_RUN_AGENT_UI_BASELINE=1 swift test --package-path clients/macos \
@@ -45,7 +48,7 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
         let fixture = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let store = try await fixture.service.store()
-        let viewModel = makeViewModel(fixture: fixture)
+        let viewModel = try makeViewModel(fixture: fixture)
         var publicationCount = 0
         let cancellable = viewModel.objectWillChange.sink {
             publicationCount += 1
@@ -96,10 +99,10 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
 
         // Freeze the trailing-edge coalesced refresh fan-out. A 500-event burst must settle as
         // one complete refresh; any higher result is a duplicate-refresh regression.
-        XCTAssertEqual(initialLoadPreparedStatements, 541)
+        XCTAssertEqual(initialLoadPreparedStatements, 27)
         // Initial hydration publishes only values that differ from their empty defaults.
         XCTAssertEqual(initialLoadPublications, 13)
-        XCTAssertEqual(burstRefreshPreparedStatements, 125)
+        XCTAssertEqual(burstRefreshPreparedStatements, 24)
         // A durable-state verification with no data changes must not invalidate SwiftUI.
         XCTAssertEqual(burstRefreshPublications, 0)
         XCTAssertGreaterThan(probe.sampleCount, 0)
@@ -192,8 +195,8 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
         return Fixture(rootURL: rootURL, service: service, projectID: rooms[0].projectID)
     }
 
-    private func makeViewModel(fixture: Fixture) -> AgentGroupChatViewModel {
-        let connector = NativeLocalConnectorService(
+    private func makeViewModel(fixture: Fixture) throws -> AgentGroupChatViewModel {
+        let connector = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "https://baseline.invalid")!,
                 stateURL: fixture.rootURL.appendingPathComponent("connector-state.json")
@@ -287,3 +290,10 @@ private struct RejectingAgentServices: AgentServiceProviding {
         throw BaselineDependencyError.unexpectedRequest
     }
 }
+#else
+final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
+    func testRepeatableWorkspaceRefreshBaseline() throws {
+        throw XCTSkip("This diagnostic uses Debug statement counters to detect quiescence; run it in Debug. Release UI latency requires a separate interaction benchmark.")
+    }
+}
+#endif

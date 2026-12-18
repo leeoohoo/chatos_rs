@@ -4,13 +4,69 @@
 use serde_json::json;
 
 use super::{
-    ModelRequest, ModelRuntimeConfig, RuntimeRecordOptions, SaveAssistantRecordInput,
-    SaveRecordInput,
+    ModelRuntimeConfig, RuntimeRecordOptions, SaveAssistantRecordInput, SaveRecordInput,
+    SaveToolRecordInput,
 };
 
 #[test]
+fn unspecified_output_limit_uses_the_published_reserve() {
+    let mut config =
+        ModelRuntimeConfig::openai_compatible("https://provider.example", "key", "test", "gpt");
+    config.model_capability_revision = "published-test".into();
+    config.context_window_tokens = 117_031;
+    config.output_reserve_tokens = 17_031;
+    config.protocol_overhead_estimator_id = "responses-json-v1".into();
+    config.validate_model_capability().unwrap();
+    assert_eq!(
+        config
+            .to_model_request(json!("input"), Vec::new())
+            .max_output_tokens,
+        Some(17_031)
+    );
+    config.max_output_tokens = Some(9_137);
+    assert_eq!(
+        config
+            .to_model_request(json!("input"), Vec::new())
+            .max_output_tokens,
+        Some(9_137)
+    );
+    config.max_output_tokens = Some(17_032);
+    assert!(config.validate_model_capability().is_err());
+}
+
+#[test]
+fn responses_defaults_compaction_to_the_published_input_limit() {
+    let mut config =
+        ModelRuntimeConfig::openai_compatible("https://provider.example", "key", "test", "gpt");
+    config.model_capability_revision = "published-test".into();
+    config.context_window_tokens = 400_000;
+    config.output_reserve_tokens = 128_000;
+    config.protocol_overhead_estimator_id = "responses-json-v1".into();
+
+    let request = config.to_model_request(json!("input"), Vec::new());
+    assert!(request.supports_responses);
+    assert_eq!(request.responses_compaction_threshold, Some(272_000));
+
+    config.responses_compaction_threshold = Some(250_000);
+    assert_eq!(
+        config
+            .to_model_request(json!("input"), Vec::new())
+            .responses_compaction_threshold,
+        Some(250_000)
+    );
+
+    config.responses_compaction_threshold = Some(300_000);
+    assert_eq!(
+        config
+            .to_model_request(json!("input"), Vec::new())
+            .responses_compaction_threshold,
+        Some(272_000)
+    );
+}
+
+#[test]
 fn model_runtime_config_builds_model_request() {
-    let config = ModelRuntimeConfig::openai_compatible(
+    let mut config = ModelRuntimeConfig::openai_compatible(
         "http://127.0.0.1:8080/v1",
         "secret",
         "gpt-test",
@@ -21,14 +77,13 @@ fn model_runtime_config_builds_model_request() {
     .with_temperature(Some(0.2))
     .with_max_output_tokens(Some(1024))
     .with_thinking_level(Some("medium".to_string()))
-    .with_prompt_cache_key(Some("task-1".to_string()))
-    .with_request_cwd(Some("/tmp/work".to_string()))
-    .with_prompt_cache_retention(true)
     .with_request_body_limit_bytes(Some(2048))
     .with_max_transient_retries(Some(7));
+    config.prompt_cache_key = Some("task-1".to_string());
+    config.request_cwd = Some("/tmp/work".to_string());
+    config.include_prompt_cache_retention = true;
 
-    let request =
-        ModelRequest::from_runtime_config(&config, json!("hello"), vec![json!({"name":"t"})]);
+    let request = config.to_model_request(json!("hello"), vec![json!({"name":"t"})]);
 
     assert_eq!(request.base_url, "http://127.0.0.1:8080/v1");
     assert_eq!(request.api_key, "secret");
@@ -45,9 +100,6 @@ fn model_runtime_config_builds_model_request() {
     assert_eq!(request.request_body_limit_bytes, Some(2048));
     assert_eq!(request.max_transient_retries, Some(7));
     assert_eq!(request.tools.len(), 1);
-
-    let tool_runtime = config.to_tool_caller_model_runtime();
-    assert_eq!(tool_runtime.max_transient_retries, Some(7));
 }
 
 #[test]
@@ -79,7 +131,7 @@ fn save_record_input_builders_pack_runtime_metadata() {
         .with_conversation_turn_id("run_1")
         .with_message_id("message_1")
         .with_message_mode("task")
-        .with_message_source("task_runner")
+        .with_message_source("task_execution")
         .with_metadata(json!({"task_id": "task_1"}));
 
     assert_eq!(input.role, "user");
@@ -90,22 +142,24 @@ fn save_record_input_builders_pack_runtime_metadata() {
     assert_eq!(metadata["task_id"].as_str(), Some("task_1"));
     assert_eq!(metadata["conversation_turn_id"].as_str(), Some("run_1"));
     assert_eq!(metadata["message_mode"].as_str(), Some("task"));
-    assert_eq!(metadata["message_source"].as_str(), Some("task_runner"));
+    assert_eq!(metadata["message_source"].as_str(), Some("task_execution"));
 }
 
 #[test]
 fn runtime_record_options_builders_configure_persistence() {
-    let options = RuntimeRecordOptions::default()
-        .with_persist_assistant_records(true)
-        .with_persist_tool_records(true)
-        .with_assistant_message_id("cloud-run:1:assistant")
-        .with_tool_message_id_prefix("cloud-run:1:tool")
-        .with_assistant_message_mode("task_assistant")
-        .with_assistant_message_source("task_runner")
-        .with_assistant_metadata(json!({"kind": "assistant"}))
-        .with_tool_message_mode("task_tool")
-        .with_tool_message_source("task_runner")
-        .with_tool_metadata(json!({"kind": "tool"}));
+    let options = RuntimeRecordOptions {
+        persist_assistant_records: true,
+        persist_tool_records: true,
+        ..RuntimeRecordOptions::default()
+    }
+    .with_assistant_message_id("cloud-run:1:assistant")
+    .with_tool_message_id_prefix("cloud-run:1:tool")
+    .with_assistant_message_mode("task_assistant")
+    .with_assistant_message_source("task_execution")
+    .with_assistant_metadata(json!({"kind": "assistant"}))
+    .with_tool_message_mode("task_tool")
+    .with_tool_message_source("task_execution")
+    .with_tool_metadata(json!({"kind": "tool"}));
 
     assert!(options.persist_assistant_records);
     assert!(options.persist_tool_records);
@@ -139,6 +193,108 @@ fn runtime_record_options_builders_configure_persistence() {
 }
 
 #[test]
+fn tool_records_omit_binary_payloads_and_duplicate_structured_metadata() {
+    let encoded_image = "a".repeat(400_000);
+    let structured = json!({
+        "content": [
+            {"type": "text", "text": "Active application: ChatOS"},
+            {"type": "image", "mimeType": "image/jpeg", "data": encoded_image}
+        ],
+        "structuredContent": {"activeApplication": {"name": "ChatOS"}}
+    });
+    let input = SaveToolRecordInput {
+        conversation_id: "conversation-1".to_string(),
+        tool_call_id: "call-1".to_string(),
+        tool_name: "capability_invoke".to_string(),
+        content: serde_json::to_string(&structured).expect("content"),
+        success: true,
+        structured_result: Some(structured),
+        ..SaveToolRecordInput::default()
+    };
+
+    let record: SaveRecordInput = input.into();
+    let encoded = serde_json::to_vec(&record).expect("record");
+
+    assert!(encoded.len() < 1_048_576);
+    assert!(record.content.contains("binary omitted from memory"));
+    assert!(!record.content.contains(&"a".repeat(8_192)));
+    assert_eq!(
+        record
+            .structured_payload
+            .as_ref()
+            .and_then(|value| value["content"][1]["data"].as_str())
+            .map(|value| value.starts_with("[binary omitted from memory")),
+        Some(true)
+    );
+    assert!(record
+        .metadata
+        .as_ref()
+        .and_then(|value| value.get("structured_result"))
+        .is_none());
+}
+
+#[test]
+fn tool_records_omit_nested_data_base64_screenshots() {
+    let screenshot = "a".repeat(621_248);
+    let structured = json!({
+        "normalized_result": {
+            "steps": [
+                {"artifacts": {"screenshot": {"value": {"data_base64": screenshot}}}},
+                {"artifacts": {"screenshot": {"value": {"dataBase64": screenshot}}}}
+            ]
+        }
+    });
+    let input = SaveToolRecordInput {
+        conversation_id: "conversation-1".to_string(),
+        tool_call_id: "call-browser".to_string(),
+        tool_name: "capability_invoke".to_string(),
+        content: "browser scenario result".to_string(),
+        success: true,
+        structured_result: Some(structured),
+        ..SaveToolRecordInput::default()
+    };
+
+    let record: SaveRecordInput = input.into();
+    let encoded = serde_json::to_vec(&record).expect("record");
+    let payload = record.structured_payload.expect("structured payload");
+
+    assert!(encoded.len() < 8_000);
+    assert!(
+        payload["normalized_result"]["steps"][0]["artifacts"]["screenshot"]["value"]["data_base64"]
+            .as_str()
+            .unwrap()
+            .starts_with("[binary omitted from memory")
+    );
+    assert!(
+        payload["normalized_result"]["steps"][1]["artifacts"]["screenshot"]["value"]["dataBase64"]
+            .as_str()
+            .unwrap()
+            .starts_with("[binary omitted from memory")
+    );
+    assert!(!serde_json::to_string(&payload)
+        .unwrap()
+        .contains(&"a".repeat(8_192)));
+}
+
+#[test]
+fn tool_records_preserve_complete_large_text_for_durable_memory() {
+    let content = "方案".repeat(160_001);
+    let input = SaveToolRecordInput {
+        conversation_id: "conversation-1".to_string(),
+        tool_call_id: "call-large".to_string(),
+        tool_name: "solution.read".to_string(),
+        content: content.clone(),
+        success: true,
+        ..SaveToolRecordInput::default()
+    };
+
+    let record: SaveRecordInput = input.into();
+
+    assert_eq!(record.content, content);
+    assert!(!record.content.contains("truncated"));
+}
+
+#[test]
 fn assistant_record_input_preserves_structured_payload_and_tool_calls() {
     let tool_calls = json!([{
         "id": "call_1",
@@ -160,10 +316,7 @@ fn assistant_record_input_preserves_structured_payload_and_tool_calls() {
         response_id: Some("resp_1".to_string()),
         response_status: Some("tool_calls".to_string()),
         message_mode: Some("task_run".to_string()),
-        message_source: Some("task_runner".to_string()),
-        summary_status: None,
-        summary_id: None,
-        summarized_at: None,
+        message_source: Some("task_execution".to_string()),
         created_at: None,
     }
     .into();

@@ -17,16 +17,23 @@ struct ConversationTimelineView: View {
 
             Divider()
             ConversationHistoryStatusView(conversation: conversation)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    if conversation.historySource == .localPreview {
+                        conversation.refreshLatestSilently()
+                    }
+                }
             ConversationTimelineContentView(
                 conversation: conversation,
                 projectRootPath: projectRootPath
             )
+            .id(conversation.sessionID)
             .workspaceFill()
             ComposerView(conversation: conversation)
                 .padding(16)
         }
         .workspaceFill()
         .background(Color(nsColor: .textBackgroundColor))
+        .conversationFileLinks(conversationID: conversation.sessionID, projectRootPath: projectRootPath)
     }
 }
 
@@ -37,12 +44,10 @@ private struct ConversationTimelineContentView: View {
     let conversation: ConversationSessionViewModel
     let projectRootPath: String?
     @ObservedObject private var timelineObservationState: ConversationTimelineObservationState
-    @Environment(\.locale) private var locale
-    @State private var selectedProcessTurn: ConversationTurn?
-    @State private var selectedTaskTurn: ConversationTurn?
+    @Environment(\.chatLanguage) private var language
+    @State private var turnProcessPresentation: TurnProcessPresentation?
+    @State private var taskWorkspacePresentation: TaskWorkspacePresentation?
     @State private var selectedTaskReply: TaskReplySelection?
-    @State private var requestedTaskID: String?
-    @State private var requestedRunID: String?
     @State private var hasPositionedInitialTimeline = false
     @State private var initialPositionTask: Task<Void, Never>?
     @State private var isPinnedToBottom = true
@@ -57,22 +62,53 @@ private struct ConversationTimelineContentView: View {
 
     var body: some View {
         let _ = timelineObservationState.revision
-        timeline
-        .sheet(item: $selectedProcessTurn) { turn in
-            if let service = conversation.turnProcessService {
-                TurnProcessSheet(turn: turn, service: service)
+        GeometryReader { viewport in
+            ZStack {
+                // Keep the chat mounted while inspecting a task. Replacing it
+                // tears down ScrollViewReader and loses its viewport on return.
+                timeline
+                    .opacity(isInspectingWorkspace ? 0 : 1)
+                    .allowsHitTesting(!isInspectingWorkspace)
+                    .accessibilityHidden(isInspectingWorkspace)
+
+                if let presentation = taskWorkspacePresentation {
+                    MessageTaskWorkspaceSheet(viewModel: presentation.viewModel) {
+                        taskWorkspacePresentation = nil
+                    }
+                    .id(presentation.turnID)
+                } else if let presentation = turnProcessPresentation {
+                    TurnProcessSheet(viewModel: presentation.viewModel) {
+                        turnProcessPresentation = nil
+                    }
+                    .id(presentation.turnID)
+                }
             }
+            // Detail content must fit the existing chat viewport, never resize
+            // the parent AppKit window through its intrinsic minimum size.
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
         }
-        .sheet(item: $selectedTaskTurn) { turn in
-            if let graphService = conversation.messageTaskGraphService {
-                MessageTaskWorkspaceSheet(
-                    turn: turn,
-                    graphService: graphService,
-                    realtimeService: conversation.realtimeService,
-                    initialTaskID: requestedTaskID,
-                    initialRunID: requestedRunID
-                )
+        .alert(
+            language.localized("任务操作失败", english: "Task Action Failed"),
+            isPresented: Binding(
+                get: {
+                    conversation.taskCancellationError != nil
+                        || conversation.taskRecoveryError != nil
+                },
+                set: {
+                    if !$0 {
+                        conversation.taskCancellationError = nil
+                        conversation.taskRecoveryError = nil
+                    }
+                }
+            )
+        ) {
+            Button(language.localized("好", english: "OK")) {
+                conversation.taskCancellationError = nil
+                conversation.taskRecoveryError = nil
             }
+        } message: {
+            Text(conversation.taskRecoveryError ?? conversation.taskCancellationError ?? "")
         }
     }
 
@@ -84,7 +120,7 @@ private struct ConversationTimelineContentView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             if conversation.hasOlder {
                                 if conversation.isLoadingOlder {
-                                    ProgressView(localized(
+                                    ProgressView(language.localized(
                                         "正在加载更早消息…",
                                         english: "Loading earlier messages…"
                                     ))
@@ -92,7 +128,7 @@ private struct ConversationTimelineContentView: View {
                                         .frame(maxWidth: .infinity)
                                 } else {
                                     Button(
-                                        localized("加载更早消息", english: "Load Earlier Messages"),
+                                        language.localized("加载更早消息", english: "Load Earlier Messages"),
                                         systemImage: "arrow.up"
                                     ) {
                                         conversation.loadOlder()
@@ -102,16 +138,17 @@ private struct ConversationTimelineContentView: View {
                                 }
                             }
 
-                            if conversation.turns.isEmpty {
+                            if conversation.turns.isEmpty && conversation.unavailableTurnCount == 0 {
+                                let preview = conversation.historySource == .localPreview
                                 ContentUnavailableView(
-                                    localized(
-                                        "开始一段新对话",
-                                        english: "Start a new conversation"
+                                    language.localized(
+                                        preview ? "本机暂无历史记录" : "开始一段新对话",
+                                        english: preview ? "No local history" : "Start a new conversation"
                                     ),
                                     systemImage: "bubble.left.and.bubble.right",
-                                    description: Text(localized(
-                                        "这个会话还没有消息。",
-                                        english: "This conversation has no messages yet."
+                                    description: Text(language.localized(
+                                        preview ? "重连后可查看云端记录。" : "这个会话还没有消息。",
+                                        english: preview ? "Reconnect to view cloud history." : "This conversation has no messages yet."
                                     ))
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 300)
@@ -147,7 +184,7 @@ private struct ConversationTimelineContentView: View {
 
                     if conversation.unreadNewerCount > 0 {
                         Button(
-                            localized(
+                            language.localized(
                                 "\(conversation.unreadNewerCount) 条新任务动态",
                                 english: "\(conversation.unreadNewerCount) new task updates"
                             ),
@@ -164,7 +201,7 @@ private struct ConversationTimelineContentView: View {
                         HStack {
                             Spacer()
                             Button(
-                                localized("收起详情", english: "Collapse Details"),
+                                language.localized("收起详情", english: "Collapse Details"),
                                 systemImage: "chevron.up"
                             ) {
                                 withAnimation(.easeInOut(duration: 0.18)) {
@@ -173,7 +210,7 @@ private struct ConversationTimelineContentView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(AppPalette.ai)
-                            .help(localized(
+                            .help(language.localized(
                                 "收起当前任务详情或执行过程",
                                 english: "Collapse the current task details or execution process"
                             ))
@@ -186,12 +223,14 @@ private struct ConversationTimelineContentView: View {
                     positionInitialTimeline(using: proxy)
                     applyFocusRequest(using: proxy)
                 }
-                .onChange(of: timelineUpdateToken) {
+                .onChange(of: timelineUpdateToken) { previous, current in
+                    guard !isInspectingWorkspace else { return }
                     guard hasPositionedInitialTimeline else {
                         positionInitialTimeline(using: proxy)
                         return
                     }
-                    guard conversation.unreadNewerCount == 0 else { return }
+                    guard conversation.unreadNewerCount == 0,
+                          previous.id != current.id || isPinnedToBottom else { return }
                     scrollToBottomAfterLayout(using: proxy)
                 }
                 .onChange(of: conversation.selectedTurnID) { _, selectedTurnID in
@@ -202,8 +241,13 @@ private struct ConversationTimelineContentView: View {
                     applyFocusRequest(using: proxy)
                 }
                 .onPreferenceChange(ConversationTimelineBottomPreferenceKey.self) { bottomY in
+                    guard !isInspectingWorkspace else { return }
                     let nextPinned = bottomY <= viewport.size.height + 28
-                    guard nextPinned != isPinnedToBottom else { return }
+                    guard ConversationViewportPolicy.shouldPublishPinnedState(
+                        currentIsPinned: isPinnedToBottom,
+                        detectedIsPinned: nextPinned,
+                        unreadNewerCount: conversation.unreadNewerCount
+                    ) else { return }
                     isPinnedToBottom = nextPinned
                     conversation.setTimelinePinnedToBottom(nextPinned)
                 }
@@ -214,12 +258,18 @@ private struct ConversationTimelineContentView: View {
         }
     }
 
-    private var timelineUpdateToken: String {
-        guard let turn = conversation.turns.last else { return "empty" }
-        let replyID = turn.assistantReplies.last?.id
-            ?? turn.finalAssistantMessage?.id
-            ?? "none"
-        return "\(turn.id)|\(turn.revision)|\(turn.assistantReplies.count)|\(replyID)"
+    private struct TimelineUpdate: Equatable {
+        var id: String?
+        var revision: Int64?
+    }
+
+    private var timelineUpdateToken: TimelineUpdate {
+        let item = conversation.timelineItems.last
+        let revision: Int64? = switch item {
+        case let .reply(turn, _), let .additionalUser(turn, _), let .user(turn, _): turn.revision
+        case .prompt, nil: nil
+        }
+        return TimelineUpdate(id: item?.id, revision: revision)
     }
 
     @ViewBuilder
@@ -229,12 +279,19 @@ private struct ConversationTimelineContentView: View {
             UserTurnMessageView(
                 turn: turn,
                 showsTaskGraph: conversation.hasTaskGraph(for: turn),
-                onOpenProcess: { selectedProcessTurn = turn },
+                onOpenProcess: { openTurnProcess(for: turn) },
                 onOpenTaskGraph: {
-                    requestedTaskID = nil
-                    requestedRunID = nil
-                    selectedTaskTurn = turn
+                    openTaskWorkspace(for: turn)
                 }
+            )
+
+        case let .additionalUser(turn, message):
+            UserTurnMessageView(
+                turn: turn,
+                showsTaskGraph: false,
+                onOpenProcess: {},
+                onOpenTaskGraph: {},
+                messageOverride: message
             )
 
         case let .reply(turn, reply):
@@ -249,11 +306,13 @@ private struct ConversationTimelineContentView: View {
                         }
                     )
                     if let selection = expandedSelection(for: turn, reply: reply),
-                       let taskGraphService = conversation.messageTaskGraphService {
+                       let viewModel = conversation.makeTaskReplyInspectorViewModel(
+                           selection: selection
+                       ) {
                         TaskReplyInlineInspectorView(
                             selection: selection,
                             requestedSection: selection.initialSection,
-                            service: taskGraphService
+                            viewModel: viewModel
                         )
                         .padding(.leading, 30)
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -261,7 +320,11 @@ private struct ConversationTimelineContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                AssistantReplyView(reply: reply, projectRootPath: projectRootPath)
+                if reply.id.hasPrefix("task-graph:") {
+                    TaskGraphDeliveryReplyView(reply: reply)
+                } else {
+                    AssistantReplyView(reply: reply, projectRootPath: projectRootPath)
+                }
             }
 
         case let .prompt(prompt):
@@ -355,9 +418,11 @@ private struct ConversationTimelineContentView: View {
         if let targetTurn {
             scrollToTurn(targetTurn.id, using: proxy)
             if request.taskID != nil || request.runID != nil {
-                requestedTaskID = request.taskID
-                requestedRunID = request.runID
-                selectedTaskTurn = targetTurn
+                openTaskWorkspace(
+                    for: targetTurn,
+                    initialTaskID: request.taskID,
+                    initialRunID: request.runID
+                )
             }
             conversation.consumeFocusRequest(id: request.id)
             return
@@ -371,6 +436,35 @@ private struct ConversationTimelineContentView: View {
                   request.runID == nil {
             conversation.consumeFocusRequest(id: request.id)
         }
+    }
+
+    private func openTaskWorkspace(
+        for turn: ConversationTurn,
+        initialTaskID: String? = nil,
+        initialRunID: String? = nil
+    ) {
+        guard let viewModel = conversation.makeMessageTaskWorkspaceViewModel(
+            for: turn,
+            initialTaskID: initialTaskID,
+            initialRunID: initialRunID
+        ) else { return }
+        initialPositionTask?.cancel()
+        turnProcessPresentation = nil
+        taskWorkspacePresentation = TaskWorkspacePresentation(
+            turnID: turn.id,
+            viewModel: viewModel
+        )
+    }
+
+    private var isInspectingWorkspace: Bool {
+        taskWorkspacePresentation != nil || turnProcessPresentation != nil
+    }
+
+    private func openTurnProcess(for turn: ConversationTurn) {
+        guard let viewModel = conversation.makeTurnProcessViewModel(for: turn) else { return }
+        initialPositionTask?.cancel()
+        taskWorkspacePresentation = nil
+        turnProcessPresentation = TurnProcessPresentation(turnID: turn.id, viewModel: viewModel)
     }
 
     private func scrollToBottom(using proxy: ScrollViewProxy) {
@@ -388,9 +482,6 @@ private struct ConversationTimelineContentView: View {
         }
     }
 
-    private func localized(_ chinese: String, english: String) -> String {
-        locale.identifier.lowercased().hasPrefix("en") ? english : chinese
-    }
 }
 
 private struct ConversationTimelineBottomPreferenceKey: PreferenceKey {
@@ -399,4 +490,16 @@ private struct ConversationTimelineBottomPreferenceKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
     }
+}
+
+private struct TaskWorkspacePresentation: Identifiable {
+    let turnID: String
+    let viewModel: MessageTaskWorkspaceViewModel
+
+    var id: String { turnID }
+}
+
+private struct TurnProcessPresentation {
+    let turnID: String
+    let viewModel: TurnProcessViewModel
 }

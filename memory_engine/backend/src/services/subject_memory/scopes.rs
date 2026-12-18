@@ -77,7 +77,7 @@ async fn run_registered_subject_memory_scopes_internal(
             let source_id = scope.source_id.clone();
             let scope_key = scope.scope_key.clone();
             match run_scope_once(&config, &db, &scope).await {
-                Ok(result) => match scope_has_pending_work(&db, &scope).await {
+                Ok(result) => match scope_has_pending_work(&config, &db, &scope).await {
                     Ok(true) => match subject_memory_scopes::rearm_subject_memory_dispatch(
                         &db,
                         scope.tenant_id.as_str(),
@@ -196,10 +196,11 @@ pub(crate) async fn run_scope_once(
 }
 
 pub(crate) async fn scope_has_pending_work(
+    config: &AppConfig,
     db: &Db,
     scope: &EngineSubjectMemoryScope,
 ) -> Result<bool, String> {
-    subject_memory_job_has_work(db, &scope_job_request(scope)).await
+    subject_memory_job_has_work(config, db, &scope_job_request(scope)).await
 }
 
 pub(crate) fn scope_job_request(scope: &EngineSubjectMemoryScope) -> RunSubjectMemoryJobRequest {
@@ -207,20 +208,21 @@ pub(crate) fn scope_job_request(scope: &EngineSubjectMemoryScope) -> RunSubjectM
         tenant_id: scope.tenant_id.clone(),
         source_id: scope.source_id.clone(),
         subject_id: scope.subject_id.clone(),
-        memory_type: scope.memory_type.clone(),
+        memory_type: canonical_scope_memory_type(scope.memory_type.as_str()).to_string(),
         source_thread_label: scope.source_thread_label.clone(),
         relation_subject_id: scope.relation_subject_id.clone(),
         source_summary_type: scope.source_summary_type.clone(),
-        summary_prompt: None,
-        rollup_summary_prompt: None,
         prompt_title: scope.prompt_title.clone(),
-        token_limit: None,
-        target_summary_tokens: None,
-        count_limit: None,
-        keep_level0_count: None,
-        max_level: None,
         memory_metadata: scope.memory_metadata.clone(),
         scope_key: Some(scope.scope_key.clone()),
+    }
+}
+
+fn canonical_scope_memory_type(memory_type: &str) -> &str {
+    match memory_type {
+        // Legacy scope rows used the derivation kind as their stored memory type.
+        "project_memory" => "project_summary",
+        value => value,
     }
 }
 
@@ -228,4 +230,18 @@ fn subject_memory_scope_concurrency(config: &AppConfig, limit: i64) -> usize {
     limit
         .max(1)
         .min(config.worker_subject_memory_concurrency.max(1) as i64) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canonical_scope_memory_type;
+
+    #[test]
+    fn legacy_project_scope_uses_the_canonical_memory_type() {
+        assert_eq!(
+            canonical_scope_memory_type("project_memory"),
+            "project_summary"
+        );
+        assert_eq!(canonical_scope_memory_type("agent_memory"), "agent_memory");
+    }
 }

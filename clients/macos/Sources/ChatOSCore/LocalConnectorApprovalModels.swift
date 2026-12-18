@@ -6,10 +6,17 @@ public enum LocalConnectorApprovalMode: String, Codable, CaseIterable, Sendable 
     case fullControl = "full_control"
 }
 
+public enum LocalConnectorApprovalDecision: String, Codable, CaseIterable, Sendable {
+    case decline
+    case accept
+    case acceptForSession
+}
+
 public struct LocalConnectorPendingApproval: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var requestID: String
     public var command: String
+    public var purpose: String?
     public var cwd: String
     public var source: String
     public var risk: String
@@ -21,6 +28,7 @@ public struct LocalConnectorPendingApproval: Codable, Identifiable, Sendable, Eq
         id: String,
         requestID: String,
         command: String,
+        purpose: String? = nil,
         cwd: String,
         source: String,
         risk: String,
@@ -31,6 +39,7 @@ public struct LocalConnectorPendingApproval: Codable, Identifiable, Sendable, Eq
         self.id = id
         self.requestID = requestID
         self.command = command
+        self.purpose = purpose
         self.cwd = cwd
         self.source = source
         self.risk = risk
@@ -38,11 +47,16 @@ public struct LocalConnectorPendingApproval: Codable, Identifiable, Sendable, Eq
         self.createdAt = createdAt
         self.availableDecisions = availableDecisions
     }
+
+    public func allows(_ decision: LocalConnectorApprovalDecision) -> Bool {
+        availableDecisions.contains(decision.rawValue)
+    }
 }
 
 public struct LocalConnectorApprovalHistoryEntry: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var command: String
+    public var purpose: String?
     public var cwd: String
     public var source: String
     public var mode: LocalConnectorApprovalMode
@@ -54,6 +68,7 @@ public struct LocalConnectorApprovalHistoryEntry: Codable, Identifiable, Sendabl
     public init(
         id: String,
         command: String,
+        purpose: String? = nil,
         cwd: String,
         source: String,
         mode: LocalConnectorApprovalMode,
@@ -64,6 +79,7 @@ public struct LocalConnectorApprovalHistoryEntry: Codable, Identifiable, Sendabl
     ) {
         self.id = id
         self.command = command
+        self.purpose = purpose
         self.cwd = cwd
         self.source = source
         self.mode = mode

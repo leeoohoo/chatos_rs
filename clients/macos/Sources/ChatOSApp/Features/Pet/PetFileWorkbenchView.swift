@@ -1,12 +1,13 @@
 import AppKit
 import ChatOSCore
-import ImageIO
+import ChatOSMediaWorkerClient
 import SwiftUI
 
 struct PetFileWorkbenchView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var store: PetFileWorkbenchStore
     @ObservedObject var defaultHandlerPrompt: PetDefaultFileHandlerPromptController
+    @StateObject private var fullScreen = WindowFullscreenCoordinator()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,12 +40,22 @@ struct PetFileWorkbenchView: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .background(WindowFullscreenReader(coordinator: fullScreen))
+        .clipShape(RoundedRectangle(cornerRadius: fullScreen.isFullScreen ? 0 : 16))
         .overlay {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: fullScreen.isFullScreen ? 0 : 16)
                 .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.3), radius: 22, y: 12)
+        .shadow(
+            color: .black.opacity(fullScreen.isFullScreen ? 0 : 0.3),
+            radius: fullScreen.isFullScreen ? 0 : 22,
+            y: fullScreen.isFullScreen ? 0 : 12
+        )
+        .onChange(of: store.isPresented) { _, isPresented in
+            if !isPresented {
+                fullScreen.exitFullScreen()
+            }
+        }
         .alert(
             closeAlertTitle,
             isPresented: closeAlertPresented,
@@ -136,6 +147,19 @@ struct PetFileWorkbenchView: View {
                     .foregroundStyle(.orange)
             }
             Spacer()
+            Button {
+                fullScreen.toggle()
+            } label: {
+                Image(systemName: fullScreen.isFullScreen
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f", modifiers: [.control, .command])
+            .help(fullScreen.isFullScreen
+                ? model.localized("退出全屏", english: "Exit Full Screen")
+                : model.localized("全屏", english: "Full Screen"))
             Button {
                 store.requestDismiss()
             } label: {
@@ -290,8 +314,17 @@ struct PetFileWorkbenchView: View {
         } else if ["md", "markdown"].contains(
             URL(fileURLWithPath: file.name).pathExtension.lowercased()
         ), tab.targetLine == nil {
-            MarkdownReaderView(markdown: file.content)
-                .padding(24)
+            if case let .projectLink(projectID) = tab.access {
+                MarkdownReaderView(markdown: file.content)
+                    .projectFileLinks(
+                        projectIDs: [projectID],
+                        relativeTo: URL(fileURLWithPath: tab.path).deletingLastPathComponent()
+                    )
+                    .padding(24)
+            } else {
+                MarkdownReaderView(markdown: file.content)
+                    .padding(24)
+            }
         } else {
             CodePreviewView(
                 content: file.content,
@@ -510,57 +543,86 @@ private struct PetFileImagePreviewLoader: View {
                     .workspaceFill()
             }
         }
-        .task(id: PetFileImagePreviewCache.key(for: file)) {
+        .task(id: "\(model.authenticatedUserID ?? "signed-out")|\(PetFileImagePreviewCache.key(for: file))") {
             failed = false
-            image = await PetFileImagePreviewCache.image(for: file)
+            guard let ownerUserID = model.authenticatedUserID else {
+                image = nil
+                failed = true
+                return
+            }
+            image = await PetFileImagePreviewCache.image(
+                for: file,
+                ownerUserID: ownerUserID
+            )
+            guard !Task.isCancelled,
+                  model.authenticatedUserID == ownerUserID else { return }
             failed = image == nil
         }
     }
 }
 
 @MainActor
-private enum PetFileImagePreviewCache {
+enum PetFileImagePreviewCache {
+    private static let maximumDisplayPixelSize = 2_048
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 8
-        cache.totalCostLimit = 64 * 1_024 * 1_024
+        cache.countLimit = 48
+        cache.totalCostLimit = 96 * 1_024 * 1_024
         return cache
     }()
+    private static let taskPool = AppSharedThumbnailTaskPool()
 
     static func key(for file: ProjectFileContent) -> String {
         let modified = file.modifiedAt?.timeIntervalSince1970 ?? 0
         return "\(file.path)|\(modified)|\(file.size)"
     }
 
-    static func image(for file: ProjectFileContent) async -> NSImage? {
-        let cacheKey = key(for: file) as NSString
-        if let cached = cache.object(forKey: cacheKey) {
+    static func image(
+        for file: ProjectFileContent,
+        ownerUserID: String,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        availableCapacityOverride: Int64? = nil,
+        mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
+    ) async -> NSImage? {
+        guard !ownerUserID.isEmpty else { return nil }
+        let cacheKey = "\(ownerUserID)|\(key(for: file))"
+        if let cached = cache.object(forKey: cacheKey as NSString) {
             return cached
         }
-        let data = file.binaryData ?? Data(file.content.utf8)
-        guard !data.isEmpty else { return nil }
-        let cgImage = await Task.detached(priority: .userInitiated) {
-            thumbnail(from: data)
-        }.value
-        guard !Task.isCancelled, let cgImage else { return nil }
-        let image = NSImage(cgImage: cgImage, size: .zero)
-        let cost = cgImage.width * cgImage.height * 4
-        cache.setObject(image, forKey: cacheKey, cost: cost)
-        return image
-    }
+        let displayPixelSize = maximumDisplayPixelSize
 
-    nonisolated private static func thumbnail(from data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [
-            kCGImageSourceShouldCache: false,
-        ] as CFDictionary) else {
-            return nil
+        let decoded = await taskPool.value(for: cacheKey) {
+            if let sourceFileURL = file.sourceFileURL {
+                return try? await AppImageThumbnailLoader.loadLocalFileUsingWorker(
+                    sourceFileURL,
+                    ownerUserID: ownerUserID,
+                    maximumBytes: Int(NativePetLocalFileService.maximumImagePreviewBytes),
+                    maximumSourcePixelCount: Int(
+                        NativePetLocalFileService.maximumImagePreviewPixels
+                    ),
+                    maximumDisplayPixelSize: displayPixelSize,
+                    temporaryDirectory: temporaryDirectory,
+                    availableCapacityOverride: availableCapacityOverride,
+                    mediaWorker: mediaWorker
+                )
+            }
+            let data = file.binaryData ?? Data(file.content.utf8)
+            guard !data.isEmpty,
+                  data.count <= Int(NativePetLocalFileService.maximumImagePreviewBytes) else {
+                return nil
+            }
+            return AppImageThumbnailLoader.decode(
+                data,
+                maximumSourcePixelCount: Int(
+                    NativePetLocalFileService.maximumImagePreviewPixels
+                ),
+                maximumDisplayPixelSize: displayPixelSize
+            )
         }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2_048,
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary)
+        guard let decoded else { return nil }
+        let image = decoded.makeNSImage()
+        cache.setObject(image, forKey: cacheKey as NSString, cost: decoded.memoryCost)
+        return image
     }
 }
 

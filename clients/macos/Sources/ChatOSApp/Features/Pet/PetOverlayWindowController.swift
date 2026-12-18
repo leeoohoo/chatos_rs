@@ -29,7 +29,9 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
     var lastDragOriginX: CGFloat?
     private var isPetRequestedVisible = false
     private var isScreenAwake = true
-    private var applicationBeforeMessageInput: NSRunningApplication?
+    var applicationBeforeMessageInput: NSRunningApplication?
+    var activationPolicyBeforeMessageInput: NSApplication.ActivationPolicy?
+    weak var pendingMessageInputResponder: NSResponder?
     var isMessageInputActive = false
 
     init(
@@ -77,7 +79,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
             ),
             modelProvider: { [weak model] in
                 guard let model else { throw CancellationError() }
-                return try await model.localConnectorControl.availableTaskModels()
+                return try await model.localConnectorControl.availableModels()
             }
         )
         self.notepadViewModel = NotepadViewModel(service: model.notepadService)
@@ -92,7 +94,10 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
         fileWorkbenchPanel.title = "ChatOS File Workbench"
 
         (messagePanel as? PetMessagePanel)?.onTextInputFocusRequest = { [weak self] responder in
-            self?.activateApplicationForMessageInput(responder)
+            self?.focusMessageInput(responder)
+        }
+        (messageInputPanel as? PetMessagePanel)?.onTextInputFocusRequest = { [weak self] responder in
+            self?.focusMessageInput(responder)
         }
 
         petPanel.delegate = self
@@ -113,8 +118,8 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
                     interactionState: interactionState,
                     translationViewModel: translationViewModel,
                     notepadViewModel: notepadViewModel,
-                    onInspectTaskReply: { [weak self] selection, service in
-                        self?.presentTaskInspector(selection: selection, service: service)
+                    onInspectTaskReply: { [weak self] viewModel in
+                        self?.presentTaskInspector(viewModel: viewModel)
                     }
                 )
             )
@@ -423,7 +428,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
 
         if let model {
             Publishers.CombineLatest(
-                model.$projects.map(\.count).removeDuplicates(),
+                model.directory.projectsPublisher.map(\.count).removeDuplicates(),
                 preferences.$favoriteProjectIDs.map(\.count).removeDuplicates()
             )
             .receive(on: RunLoop.main)
@@ -504,6 +509,16 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.clampToVisibleScreen() }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.finishMessageInputActivationIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
     }
 
     private func applyCollectionBehavior() {
@@ -512,11 +527,9 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
             : [.managed, .ignoresCycle]
         window?.collectionBehavior = behavior
         messagePanel.collectionBehavior = behavior
-        // The activating editor is transient. Giving it `.managed` moves it to
-        // the Space that owns ChatOS's main window instead of the Space where
-        // the user clicked the pet.
         messageInputPanel.collectionBehavior = [
             .canJoinAllSpaces,
+            .canJoinAllApplications,
             .fullScreenAuxiliary,
             .transient,
             .ignoresCycle,
@@ -545,77 +558,14 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
         }
         positionMessagePanel()
         if isMessageInputActive {
+            messagePanel.orderOut(nil)
+            attachMessageInputPanelIfNeeded()
             messageInputPanel.orderFrontRegardless()
         } else {
             attachMessagePanelIfNeeded()
-            messagePanel.orderFrontRegardless()
-        }
-    }
-
-    private func activateApplicationForMessageInput(_ responder: NSResponder) {
-        guard interactionState.isQuickChatPresented,
-              messagePanel.isVisible,
-              messagePanel.firstResponder === responder else { return }
-
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            != Bundle.main.bundleIdentifier {
-            applicationBeforeMessageInput = NSWorkspace.shared.frontmostApplication
-        }
-
-        guard let contentView = messagePanel.contentView else { return }
-        let panelFrame = messagePanel.frame
-        dismissTaskInspector()
-        if let parent = messagePanel.parent {
-            parent.removeChildWindow(messagePanel)
-        }
-        messagePanel.makeFirstResponder(nil)
-        messagePanel.contentView = nil
-        messageInputPanel.setFrame(panelFrame, display: false)
-        messageInputPanel.contentMinSize = messagePanel.contentMinSize
-        messageInputPanel.contentMaxSize = messagePanel.contentMaxSize
-        contentView.frame = NSRect(origin: .zero, size: panelFrame.size)
-        messageInputPanel.contentView = contentView
-        isMessageInputActive = true
-
-        // This panel was created as an ordinary activating window before any
-        // input method session began. Put it on the current Space and make it
-        // key before process activation so macOS selects it instead of a main
-        // ChatOS window that may live on another Space.
-        messageInputPanel.orderFrontRegardless()
-        messageInputPanel.makeKey()
-        NSApp.activate(ignoringOtherApps: true)
-        messageInputPanel.makeKeyAndOrderFront(nil)
-        messageInputPanel.makeFirstResponder(responder)
-        if messageInputPanel.isVisible, messageInputPanel.isOnActiveSpace {
-            messagePanel.orderOut(nil)
-        } else {
-            restoreApplicationAfterMessageInput()
-            messagePanel.orderFrontRegardless()
-        }
-    }
-
-    private func restoreApplicationAfterMessageInput() {
-        let previousApplication = applicationBeforeMessageInput
-        let wasMessageInputActive = isMessageInputActive
-        applicationBeforeMessageInput = nil
-        if wasMessageInputActive {
-            messageInputPanel.makeFirstResponder(nil)
-            let contentView = messageInputPanel.contentView
             messageInputPanel.orderOut(nil)
-            messageInputPanel.contentView = nil
-            messagePanel.contentView = contentView
-            contentView?.frame = NSRect(origin: .zero, size: messagePanel.frame.size)
-            isMessageInputActive = false
-            attachMessagePanelIfNeeded()
+            messagePanel.orderFrontRegardless()
         }
-
-        // If the user has already switched to a different application, preserve
-        // that choice. Only return focus when ChatOS still owns activation.
-        guard NSApp.isActive,
-              let previousApplication,
-              !previousApplication.isTerminated,
-              !previousApplication.isActive else { return }
-        previousApplication.activate()
     }
 
     private func updateFileWorkbenchVisibility() {
@@ -667,7 +617,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
         activityPanel.orderFrontRegardless()
     }
 
-    private func attachMessagePanelIfNeeded() {
+    func attachMessagePanelIfNeeded() {
         guard let window, messagePanel.parent !== window else { return }
         window.addChildWindow(messagePanel, ordered: .above)
     }
@@ -688,14 +638,14 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private static func isRunningActivity(_ activity: PetActivity) -> Bool {
-        activity.kind == .working || activity.kind == .reviewing
+        activity.kind == .working
     }
 
     private func presentTaskInspector(
-        selection: TaskReplySelection,
-        service: any MessageTaskGraphServicing
+        viewModel: TaskReplyInspectorViewModel
     ) {
         guard let model, let petWindow = window else { return }
+        let selection = viewModel.selection
         dismissTaskInspector()
         let conversationPanel = isMessageInputActive ? messageInputPanel : messagePanel
 
@@ -717,7 +667,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
         panel.contentView = NSHostingView(
             rootView: PetQuickChatTaskInspectorView(
                 selection: selection,
-                service: service,
+                viewModel: viewModel,
                 onClose: { [weak self] in self?.dismissTaskInspector() }
             )
             .environmentObject(model)
@@ -738,7 +688,7 @@ final class PetOverlayWindowController: NSWindowController, NSWindowDelegate {
         taskInspectorPanel = panel
     }
 
-    private func dismissTaskInspector() {
+    func dismissTaskInspector() {
         guard let panel = taskInspectorPanel else { return }
         if let parent = panel.parent {
             parent.removeChildWindow(panel)

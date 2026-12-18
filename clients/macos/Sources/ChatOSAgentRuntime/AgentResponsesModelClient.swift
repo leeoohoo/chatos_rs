@@ -1,3 +1,4 @@
+import ChatOSModelCapabilities
 import Foundation
 
 /// Official OpenAI Responses adapter for native Agents.
@@ -8,10 +9,13 @@ import Foundation
 public actor AgentResponsesModelClient: AgentModelClient {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
     public typealias StreamTransport = @Sendable (URLRequest) async throws -> AgentHTTPStreamResponse
+    private nonisolated let rust: AgentRustModelPipe?
+    public nonisolated var usesServerSideCompaction: Bool {
+        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses")
+    }
+    public nonisolated var usesRuntimeCompaction: Bool { rust != nil && !usesServerSideCompaction }
+    public nonisolated var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { capabilitySnapshot }
 
-    public nonisolated let usesServerSideCompaction = true
-
-    private static let compactionThreshold = 200_000
     private let endpoint: URL
     private let model: String
     private let apiKey: String
@@ -19,8 +23,9 @@ public actor AgentResponsesModelClient: AgentModelClient {
     private let maximumOutputTokens: Int?
     private let temperature: Double?
     private let promptCacheKey: String
-    private let transport: Transport
-    private let streamTransport: StreamTransport
+    private nonisolated let compactionThreshold: Int?
+    private nonisolated let capabilitySnapshot: AgentModelCapabilitySnapshot?
+    private let httpTransport: AgentModelHTTPTransport
     fileprivate struct ParsedResponse {
         let id: String
         let message: AgentMessage
@@ -30,19 +35,24 @@ public actor AgentResponsesModelClient: AgentModelClient {
         baseURL: URL, model: String, apiKey: String, thinking: String? = nil,
         maximumOutputTokens: Int? = nil, temperature: Double? = nil,
         promptCacheKey: String? = nil,
-        transport: @escaping Transport = { request in
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let response = response as? HTTPURLResponse else {
-                throw AgentRuntimeError.invalidResponse
-            }
-            return (data, response.statusCode)
-        },
+        compactionThreshold: Int? = nil,
+        capabilitySnapshot: AgentModelCapabilitySnapshot? = nil,
+        provider: String? = nil,
+        transport: Transport? = nil,
         streamTransport: StreamTransport? = nil
     ) throws {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""),
               baseURL.host != nil, baseURL.user == nil, baseURL.password == nil,
-              !apiKey.isEmpty, !model.isEmpty else {
+              !apiKey.isEmpty, !model.isEmpty,
+              compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
             throw AgentRuntimeError.invalidResponse
+        }
+        if AgentRustModelPipe.enabled(provider), let provider {
+            guard let capabilitySnapshot else { throw AgentRuntimeError.modelConfigurationUnavailable }
+            self.rust = AgentRustModelPipe(provider: provider, baseURL: baseURL, apiKey: apiKey,
+                thinking: thinking, threshold: compactionThreshold, capability: capabilitySnapshot)
+        } else {
+            self.rust = nil
         }
         var endpoint = baseURL
         if endpoint.path.hasSuffix("/chat/completions") {
@@ -60,8 +70,9 @@ public actor AgentResponsesModelClient: AgentModelClient {
         self.temperature = temperature
         self.promptCacheKey = promptCacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nonEmpty ?? "chatos-native:\(model)"
-        self.transport = transport
-        self.streamTransport = streamTransport ?? Self.urlSessionStream
+        self.compactionThreshold = compactionThreshold
+        self.capabilitySnapshot = capabilitySnapshot
+        self.httpTransport = AgentModelHTTPTransport(data: transport, stream: streamTransport)
     }
 
     public nonisolated static func shouldUse(
@@ -75,8 +86,21 @@ public actor AgentResponsesModelClient: AgentModelClient {
     public func complete(
         messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval
     ) async throws -> AgentMessage {
-        let request = try request(messages: messages, tools: tools, timeout: timeout, stream: false)
-        let (data, status) = try await transport(request)
+        let prepared = try request(
+            messages: messages,
+            tools: tools,
+            timeout: timeout,
+            stream: false
+        )
+        defer { prepared.bodyFile?.removeIfNeeded() }
+        if let rust {
+            let data = try await rust.send(prepared, timeout: timeout) { _ in }
+            return try Self.decodeResponse(data).message
+        }
+        let (data, status) = try await httpTransport.send(
+            prepared.request,
+            bodyFile: prepared.bodyFile
+        )
         try validate(status: status, errorBody: data)
         return try Self.decodeResponse(data).message
     }
@@ -85,8 +109,25 @@ public actor AgentResponsesModelClient: AgentModelClient {
         messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
         onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void
     ) async throws -> AgentMessage {
-        let response = try await streamTransport(
-            try request(messages: messages, tools: tools, timeout: timeout, stream: true)
+        let prepared = try request(
+            messages: messages,
+            tools: tools,
+            timeout: timeout,
+            stream: true
+        )
+        defer { prepared.bodyFile?.removeIfNeeded() }
+        if let rust {
+            let data = try await rust.send(prepared, timeout: timeout, onEvent: onEvent)
+            let message = try Self.decodeResponse(data).message
+            for (index, call) in message.toolCalls.enumerated() {
+                await onEvent(.toolCallDelta(index: index, id: call.id, name: call.name, argumentsDelta: call.arguments))
+            }
+            await onEvent(.completed)
+            return message
+        }
+        let response = try await httpTransport.openStream(
+            prepared.request,
+            bodyFile: prepared.bodyFile
         )
         await onEvent(.responseCreated)
         if !(200..<300).contains(response.statusCode) {
@@ -119,27 +160,29 @@ public actor AgentResponsesModelClient: AgentModelClient {
     private func request(
         messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
         stream: Bool
-    ) throws -> URLRequest {
+    ) throws -> AgentPreparedModelRequest {
+        var sources: [AgentModelRequestBodyFileWriter.Source] = []
         var payload: [String: Any] = [
             "model": model,
-            "input": try Self.inputItems(messages),
+            "input": try Self.inputItems(messages, sources: &sources),
             "stream": stream,
             "store": false,
             "prompt_cache_key": promptCacheKey,
-            "context_management": [[
-                "type": "compaction",
-                "compact_threshold": Self.compactionThreshold,
-            ]],
         ]
+        if let compactionThreshold, usesServerSideCompaction {
+            payload["context_management"] = [[
+                "type": "compaction",
+                "compact_threshold": compactionThreshold,
+            ]]
+        }
         if !tools.isEmpty {
             payload["tools"] = try tools.map(Self.responseTool)
             payload["tool_choice"] = "auto"
         }
         if let maximumOutputTokens { payload["max_output_tokens"] = maximumOutputTokens }
         if let temperature { payload["temperature"] = temperature }
-        if let thinking = thinking?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !thinking.isEmpty, thinking.lowercased() != "auto" {
-            payload["reasoning"] = ["effort": thinking.lowercased()]
+        if let effort = ModelReasoningCapabilities.requestEffort(model: model, selected: thinking) {
+            payload["reasoning"] = ["effort": effort]
             payload["include"] = ["reasoning.encrypted_content"]
         }
 
@@ -149,13 +192,26 @@ public actor AgentResponsesModelClient: AgentModelClient {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(stream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        return request
+        if sources.isEmpty {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return .init(request: request, bodyFile: nil)
+        }
+        let bodyFile = try AgentModelRequestBodyFileWriter.write(
+            payload: payload,
+            sources: sources
+        )
+        request.setValue(String(bodyFile.byteCount), forHTTPHeaderField: "Content-Length")
+        return .init(request: request, bodyFile: bodyFile)
     }
 
-    private static func inputItems(_ messages: [AgentMessage]) throws -> [[String: Any]] {
+    private static func inputItems(
+        _ messages: [AgentMessage],
+        sources: inout [AgentModelRequestBodyFileWriter.Source]
+    ) throws -> [[String: Any]] {
+        // Stop at the newest compaction before reading older text attachments or
+        // registering binary sources whose placeholders would be discarded.
         var items: [[String: Any]] = []
-        for message in messages {
+        history: for message in messages.reversed() {
             switch message.role {
             case .system, .user:
                 if message.attachmentItems.isEmpty {
@@ -163,7 +219,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
                 } else {
                     items.append([
                         "role": message.role.rawValue,
-                        "content": try inputContent(message),
+                        "content": try inputContent(message, sources: &sources),
                     ])
                 }
             case .assistant:
@@ -171,26 +227,29 @@ public actor AgentResponsesModelClient: AgentModelClient {
                     guard let output = try JSONSerialization.jsonObject(with: raw) as? [[String: Any]] else {
                         throw AgentRuntimeError.invalidResponse
                     }
-                    items.append(contentsOf: output)
-                } else if !message.content.isEmpty {
-                    items.append(["role": "assistant", "content": message.content])
-                    items.append(contentsOf: message.toolCalls.map { call in
-                        [
-                            "type": "function_call",
-                            "call_id": call.id,
-                            "name": call.name,
-                            "arguments": call.arguments,
-                        ]
-                    })
+                    for item in output.reversed() {
+                        if item["type"] as? String == "chatos_compacted_input" {
+                            guard let effective = item["items"] as? [[String: Any]], !effective.isEmpty else {
+                                throw AgentRuntimeError.invalidResponse
+                            }
+                            items.append(contentsOf: effective.reversed())
+                            break history
+                        }
+                        items.append(item)
+                        if item["type"] as? String == "compaction" { break history }
+                    }
                 } else {
-                    items.append(contentsOf: message.toolCalls.map { call in
-                        [
+                    for call in message.toolCalls.reversed() {
+                        items.append([
                             "type": "function_call",
                             "call_id": call.id,
                             "name": call.name,
                             "arguments": call.arguments,
-                        ]
-                    })
+                        ])
+                    }
+                    if !message.content.isEmpty {
+                        items.append(["role": "assistant", "content": message.content])
+                    }
                 }
             case .tool:
                 guard let callID = message.toolCallID, !callID.isEmpty else {
@@ -203,40 +262,52 @@ public actor AgentResponsesModelClient: AgentModelClient {
                 ])
             }
         }
-        if let compactedAt = items.lastIndex(where: { $0["type"] as? String == "compaction" }),
-           compactedAt > 0 {
-            items.removeFirst(compactedAt)
-        }
         guard !items.isEmpty else { throw AgentRuntimeError.invalidResponse }
+        items.reverse()
         return items
     }
 
-    private static func inputContent(_ message: AgentMessage) throws -> [[String: Any]] {
+    private static func inputContent(
+        _ message: AgentMessage,
+        sources: inout [AgentModelRequestBodyFileWriter.Source]
+    ) throws -> [[String: Any]] {
         var content: [[String: Any]] = []
         if !message.content.isEmpty {
             content.append(["type": "input_text", "text": message.content])
         }
         for attachment in message.attachmentItems {
-            let data = try validatedAttachmentData(attachment)
-            let dataURL = "data:\(attachment.mimeType);base64,\(data.base64EncodedString())"
             switch attachment.kind {
             case .image:
+                let placeholder = "chatos-agent-source-\(UUID().uuidString.lowercased())"
+                sources.append(.init(
+                    placeholder: placeholder,
+                    url: attachment.localFileURL,
+                    mimeType: attachment.mimeType
+                ))
                 content.append([
                     "type": "input_image",
-                    "image_url": dataURL,
+                    "image_url": placeholder,
                     "detail": "auto",
                 ])
             case .file where attachment.mimeType == "application/pdf":
+                let placeholder = "chatos-agent-source-\(UUID().uuidString.lowercased())"
+                sources.append(.init(
+                    placeholder: placeholder,
+                    url: attachment.localFileURL,
+                    mimeType: attachment.mimeType
+                ))
                 content.append([
                     "type": "input_file",
                     "filename": attachment.name,
-                    "file_data": dataURL,
+                    "file_data": placeholder,
                 ])
             case .file, .audio:
-                if let text = boundedText(data) {
+                if let preview = try AgentAttachmentDataLoader.textPreview(
+                    attachment.localFileURL
+                ) {
                     content.append([
                         "type": "input_text",
-                        "text": "<attachment name=\"\(attachment.name)\" mime_type=\"\(attachment.mimeType)\">\n\(text)\n</attachment>",
+                        "text": "<attachment name=\"\(attachment.name)\" mime_type=\"\(attachment.mimeType)\">\n\(boundedText(preview))\n</attachment>",
                     ])
                 } else {
                     content.append([
@@ -249,21 +320,10 @@ public actor AgentResponsesModelClient: AgentModelClient {
         return content
     }
 
-    private static func validatedAttachmentData(_ attachment: AgentMessageAttachment) throws -> Data {
-        guard attachment.localFileURL.isFileURL else { throw AgentRuntimeError.invalidAttachment }
-        let data = try Data(contentsOf: attachment.localFileURL, options: [.mappedIfSafe])
-        guard !data.isEmpty, data.count <= 20 * 1_024 * 1_024 else {
-            throw AgentRuntimeError.invalidAttachment
-        }
-        return data
-    }
-
-    private static func boundedText(_ data: Data) -> String? {
-        guard !data.prefix(8_000).contains(0),
-              let text = String(data: data.prefix(512 * 1_024), encoding: .utf8) else { return nil }
-        return data.count > 512 * 1_024
-            ? text + "\n[附件内容已截断；可通过 Relay 分段读取]"
-            : text
+    private static func boundedText(_ preview: AgentAttachmentDataLoader.TextPreview) -> String {
+        preview.isTruncated
+            ? preview.text + "\n[附件内容已截断；可通过 Relay 分段读取]"
+            : preview.text
     }
 
     private static func responseTool(_ tool: AgentToolDefinition) throws -> [String: Any] {
@@ -292,10 +352,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
             )
         }
         if status == "failed" {
-            let error = root["error"] as? [String: Any]
-            throw AgentRuntimeError.responsesFailed(
-                safeProtocolToken(error?["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesFailed(responseErrorCode(root))
         }
         guard let id = root["id"] as? String, !id.isEmpty,
               (status ?? "completed") == "completed",
@@ -341,6 +398,13 @@ public actor AgentResponsesModelClient: AgentModelClient {
         return value
     }
 
+    fileprivate static func responseErrorCode(_ event: [String: Any]) -> String {
+        let error = event["error"] as? [String: Any]
+        return [event["code"], error?["code"], error?["type"]].lazy
+            .map { safeProtocolToken($0, fallback: "unknown") }
+            .first { $0.lowercased() != "unknown" } ?? "unknown"
+    }
+
     private func validate(status: Int, errorBody data: Data) throws {
         guard !(200..<300).contains(status) else { return }
         if data.count <= 2 * 1_024 * 1_024,
@@ -368,32 +432,6 @@ public actor AgentResponsesModelClient: AgentModelClient {
         )
     }
 
-    private static func urlSessionStream(_ request: URLRequest) async throws -> AgentHTTPStreamResponse {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let response = response as? HTTPURLResponse else {
-            throw AgentRuntimeError.invalidResponse
-        }
-        let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, entry in
-            result[String(describing: entry.key).lowercased()] = String(describing: entry.value)
-        }
-        let body = AsyncThrowingStream<Data, Error> { continuation in
-            let task = Task {
-                do {
-                    var chunk = Data(); chunk.reserveCapacity(4_096)
-                    for try await byte in bytes {
-                        chunk.append(byte)
-                        if byte == 10 || chunk.count >= 4_096 {
-                            continuation.yield(chunk); chunk.removeAll(keepingCapacity: true)
-                        }
-                    }
-                    if !chunk.isEmpty { continuation.yield(chunk) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-        return .init(statusCode: response.statusCode, headers: headers, body: body)
-    }
 }
 
 private extension String {
@@ -483,14 +521,9 @@ private struct ResponsesSSEParser {
             )
         case "response.failed":
             let response = root["response"] as? [String: Any]
-            let error = response?["error"] as? [String: Any]
-            throw AgentRuntimeError.responsesFailed(
-                AgentResponsesModelClient.safeProtocolToken(error?["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesFailed(AgentResponsesModelClient.responseErrorCode(response ?? root))
         case "error":
-            throw AgentRuntimeError.responsesStreamError(
-                AgentResponsesModelClient.safeProtocolToken(root["code"], fallback: "unknown")
-            )
+            throw AgentRuntimeError.responsesStreamError(AgentResponsesModelClient.responseErrorCode(root))
         default:
             return []
         }

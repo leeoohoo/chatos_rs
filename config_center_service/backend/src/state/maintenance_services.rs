@@ -9,33 +9,11 @@ impl AppState {
         if defaults.len() != PLATFORM_PRESSURE_CONFIG_KEYS.len() {
             return Err("platform pressure configuration definitions are incomplete".to_string());
         }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys = ensure_platform_pressure_values(&mut release.values, &defaults);
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                defaults
-                    .iter()
-                    .map(|(key, default)| {
-                        (
-                            key.clone(),
-                            release
-                                .values
-                                .get(key)
-                                .cloned()
-                                .unwrap_or_else(|| default.clone()),
-                        )
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
+        let values_by_release = self
+            .migrate_release_default_values(&defaults, |values, defaults| {
+                Ok(ensure_platform_pressure_values(values, defaults))
+            })
+            .await?;
 
         for mut snapshot in self.store.list_all_snapshots().await? {
             let snapshot_defaults = values_by_release
@@ -77,44 +55,17 @@ impl AppState {
                 "internal request security configuration definitions are incomplete".to_string(),
             );
         }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys =
-                ensure_internal_request_security_values(&mut release.values, &defaults);
-            let effective_values = defaults
-                .iter()
-                .map(|(key, fallback)| {
-                    (
-                        key.clone(),
-                        release
-                            .values
-                            .get(key)
-                            .cloned()
-                            .unwrap_or_else(|| fallback.clone()),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                effective_values,
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
+        let values_by_release = self
+            .migrate_release_default_values(&defaults, |values, defaults| {
+                Ok(ensure_internal_request_security_values(values, defaults))
+            })
+            .await?;
 
         for mut snapshot in self.store.list_all_snapshots().await? {
             if ![
                 "local-connector-service",
-                "mcp-management-service",
                 "plugin-management-service",
                 "memory-engine",
-                "task-runner",
-                "chatos-backend",
                 "user-service",
             ]
             .contains(&snapshot.service_name.as_str())
@@ -178,10 +129,6 @@ impl AppState {
         .await?;
 
         tracing::info!(
-            local_connector_key = LOCAL_CONNECTOR_REQUIRE_SIGNED_INTERNAL_REQUESTS_CONFIG_KEY,
-            mcp_management_key = MCP_MANAGEMENT_REQUIRE_SIGNED_INTERNAL_REQUESTS_CONFIG_KEY,
-            plugin_management_key = PLUGIN_MANAGEMENT_REQUIRE_SIGNED_INTERNAL_REQUESTS_CONFIG_KEY,
-            memory_engine_key = MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS_CONFIG_KEY,
             "Internal request security configuration is present in configuration center releases and snapshots"
         );
         Ok(())
@@ -193,34 +140,11 @@ impl AppState {
         if defaults.len() != 6 {
             return Err("user service SMTP configuration definitions are incomplete".to_string());
         }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys = ensure_user_service_smtp_values(&mut release.values, &defaults);
-            let effective_values = defaults
-                .iter()
-                .map(|(key, fallback)| {
-                    (
-                        key.clone(),
-                        release
-                            .values
-                            .get(key)
-                            .cloned()
-                            .unwrap_or_else(|| fallback.clone()),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                effective_values,
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
+        let values_by_release = self
+            .migrate_release_default_values(&defaults, |values, defaults| {
+                Ok(ensure_user_service_smtp_values(values, defaults))
+            })
+            .await?;
 
         for mut snapshot in self.store.list_all_snapshots().await? {
             if snapshot.service_name != "user-service" {
@@ -272,34 +196,9 @@ impl AppState {
                 "user service runtime configuration definitions are incomplete".to_string(),
             );
         }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys = ensure_user_service_startup_values(&mut release.values, &defaults)?;
-            let effective_values = defaults
-                .iter()
-                .map(|(key, fallback)| {
-                    (
-                        key.clone(),
-                        release
-                            .values
-                            .get(key)
-                            .cloned()
-                            .unwrap_or_else(|| fallback.clone()),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                effective_values,
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
+        let values_by_release = self
+            .migrate_release_default_values(&defaults, ensure_user_service_startup_values)
+            .await?;
 
         for mut snapshot in self.store.list_all_snapshots().await? {
             if snapshot.service_name != "user-service" {
@@ -334,7 +233,6 @@ impl AppState {
 
         tracing::info!(
             internal_mtls_port_key = USER_SERVICE_INTERNAL_MTLS_PORT_CONFIG_KEY,
-            task_runner_base_url_key = USER_SERVICE_TASK_RUNNER_BASE_URL_CONFIG_KEY,
             harness_enabled_key = USER_SERVICE_HARNESS_PROVISIONING_ENABLED_CONFIG_KEY,
             "User Service runtime configuration is present in configuration center releases and snapshots"
         );
@@ -351,34 +249,11 @@ impl AppState {
                 "Plugin Management runtime configuration definitions are incomplete".to_string(),
             );
         }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys =
-                ensure_plugin_management_runtime_values(&mut release.values, &defaults);
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                defaults
-                    .iter()
-                    .map(|(key, fallback)| {
-                        (
-                            key.clone(),
-                            release
-                                .values
-                                .get(key)
-                                .cloned()
-                                .unwrap_or_else(|| fallback.clone()),
-                        )
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
+        let values_by_release = self
+            .migrate_release_default_values(&defaults, |values, defaults| {
+                Ok(ensure_plugin_management_runtime_values(values, defaults))
+            })
+            .await?;
 
         for mut snapshot in self.store.list_all_snapshots().await? {
             let release_defaults = values_by_release
@@ -430,112 +305,12 @@ impl AppState {
 
         tracing::info!(
             user_service_base_url_key = PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL_CONFIG_KEY,
-            task_runner_base_url_key = PLUGIN_MANAGEMENT_TASK_RUNNER_BASE_URL_CONFIG_KEY,
             catalog_request_timeout_key = PLUGIN_MANAGEMENT_CATALOG_REQUEST_TIMEOUT_MS_CONFIG_KEY,
             shared_service_url_key = SHARED_PLUGIN_MANAGEMENT_SERVICE_URL_CONFIG_KEY,
             shared_internal_service_url_key =
                 SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY,
             shared_request_timeout_key = SHARED_PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS_CONFIG_KEY,
             "Plugin Management runtime configuration is present in releases and snapshots"
-        );
-        Ok(())
-    }
-
-    pub(in crate::state) async fn migrate_chatos_ui_config(&self) -> Result<(), String> {
-        let definitions = self.store.list_definitions().await?;
-        let defaults = chatos_service_default_values(&definitions);
-        if defaults.is_empty() {
-            return Err("ChatOS runtime configuration definitions are incomplete".to_string());
-        }
-        let mut values_by_release = BTreeMap::new();
-
-        for mut release in self.store.list_all_releases().await? {
-            let changed_keys = ensure_chatos_runtime_values(&mut release.values, &defaults);
-            values_by_release.insert(
-                (release.environment.clone(), release.revision),
-                defaults
-                    .iter()
-                    .map(|(key, fallback)| {
-                        (
-                            key.clone(),
-                            release
-                                .values
-                                .get(key)
-                                .cloned()
-                                .unwrap_or_else(|| fallback.clone()),
-                        )
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-            );
-            if !changed_keys.is_empty() {
-                for key in changed_keys {
-                    ensure_changed_key(&mut release.changed_keys, key.as_str());
-                }
-                self.store.save_release(&release).await?;
-            }
-        }
-
-        for mut snapshot in self.store.list_all_snapshots().await? {
-            if snapshot.service_name != "chatos-backend" {
-                continue;
-            }
-            let snapshot_defaults = values_by_release
-                .get(&(snapshot.environment.clone(), snapshot.revision))
-                .cloned()
-                .unwrap_or_else(|| defaults.clone());
-            let changed =
-                !ensure_chatos_runtime_values(&mut snapshot.values, &snapshot_defaults).is_empty();
-            let previous_env = snapshot.env.clone();
-            snapshot.env = compatibility_env(&definitions, &snapshot.values, |definition| {
-                definition.scope == "shared"
-                    || definition.service_name.as_deref() == Some(snapshot.service_name.as_str())
-            });
-            if changed || snapshot.env != previous_env {
-                snapshot.checksum = checksum(&json!({
-                    "values": snapshot.values,
-                    "env": snapshot.env,
-                }))?;
-                self.store.save_snapshot(&snapshot).await?;
-            }
-        }
-
-        for mut draft in self.store.list_drafts().await? {
-            let replacement = defaults
-                .get(CHATOS_MEMORY_ENGINE_BASE_URL_CONFIG_KEY)
-                .ok_or_else(|| "ChatOS Memory Engine HTTPS default is missing".to_string())?;
-            if migrate_https_url_draft(
-                &mut draft.changes,
-                CHATOS_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
-                replacement,
-            ) | migrate_service_url_draft(
-                &mut draft.changes,
-                CHATOS_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY,
-                defaults
-                    .get(CHATOS_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY)
-                    .ok_or_else(|| {
-                        "ChatOS User Service internal HTTPS default is missing".to_string()
-                    })?,
-                &["https://127.0.0.1:39192", "https://localhost:39192"],
-            ) {
-                draft.validation_status = "pending".to_string();
-                draft.validation_errors.clear();
-                draft.updated_at = Utc::now().to_rfc3339();
-                self.store.save_draft(&draft).await?;
-            }
-        }
-
-        self.republish_active_releases_to_consul(
-            &definitions,
-            "refresh ChatOS runtime configuration",
-        )
-        .await?;
-
-        tracing::info!(
-            user_service_base_url_key = CHATOS_USER_SERVICE_BASE_URL_CONFIG_KEY,
-            user_service_internal_base_url_key = CHATOS_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY,
-            task_runner_base_url_key = CHATOS_TASK_RUNNER_BASE_URL_CONFIG_KEY,
-            memory_engine_base_url_key = CHATOS_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
-            "ChatOS runtime configuration is present in releases and snapshots"
         );
         Ok(())
     }

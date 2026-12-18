@@ -1,0 +1,27 @@
+---
+name: chatos-requirement-discovery
+description: Use Requirement Survey when the user requests a formal proposal review, selects Requirement Survey, or must make a consequential decision before dependent work can proceed. Also use it for an authorized survey Todo or a Task blocker that requires such a decision. Clear authorized implementation uses Task orchestration.
+---
+
+# Project requirement discovery
+
+Identify the user decision or explicitly requested review that makes this workflow necessary. Reuse facts and preferences already in the conversation. Ask only when the missing answer materially changes scope, design, content, cost, risk, ownership or acceptance. Treat earlier assistant suggestions about pending review as historical context. When the user authorizes clear work and there is no applicable review prerequisite, use the Task orchestration Skill to start it.
+
+When answers are needed and a planning Task owns the work, run requirement discovery within that Task. After submission, continue the same Task to publish the reviewable proposal. When Main Chat owns the decision, use `requirement_survey_create` directly for the missing answers. In an Agent team, the project manager creates an explicit survey Todo with `requirement_survey_write`, and that Todo's Executor calls the same tool directly. A normal Task can use its authorized survey capability for a new blocker that requires a user decision. All routes use the existing Requirement Survey center.
+
+When the program-owned `user_selected_capability_contract` says the user chose Requirement Survey in the composer, treat that as an explicit request for this workflow. Use the user's natural-language message to design the survey; never ask them for a tool name, Skill ref, version, schema, or internal identifier.
+
+Read [references/scenarios-and-question-design.md](references/scenarios-and-question-design.md) when designing a survey for uncertain or multi-disciplinary work.
+
+## Ask, wait, then use the answers
+
+- Name the decision the survey enables in `title` and briefly explain it in `description` using the user's language.
+- Ask a small coherent round of high-value questions, normally 3–6 rather than a fifty-question inventory. Use `text`, `single_choice`, `multiple_choice` or `boolean`; choice questions need at least two distinct options, while text/boolean have no options. Mark only genuinely blocking questions required. Allow uncertainty or another preference through an explicit choice plus optional text where useful.
+- Call the survey tool alone, not in the same batch as Task creation or another mutation. The Host derives project, source conversation and Run; never supply IDs or pretend another project is bound.
+- Creation suspends the source Run. Wait for the user's actual submission in the Requirement Survey center; do not call `wait_for_task_completion`, fabricate a final response, invent answers, or start work that depends on them. The UI provides the pending-survey notice.
+- Submission resumes the same Run with structured answers. Resolve any real contradiction concisely and synthesize a concrete proposal: confirmed goals and audience, scope and exclusions, the recommended solution and important tradeoffs, staged deliverables/dependencies, acceptance evidence, and remaining decisions. Adapt depth to the request, not a fixed template. Do not just acknowledge the form, copy answers, or return only a task handoff. Respect explicit exceptions such as a test that asks for a one-sentence summary.
+- Publish the proposal with `requirement_plan_save`, `expected_revision: 0` for its first draft, and the complete user-facing proposal in `markdown`. Never send, copy, guess or invent `survey_id`, `plan_id`, `run_id`, owner or project identifiers: the Host resolves every internal identity from the current Run. For a revision use the current revision from program-bound plan context, preserve supplied decisions, and explain material changes. In Main Chat, make `requirement_plan_save` the final tool call: the Host suspends that Run and presents the exact version in Requirement Survey. In a planning Task, after the save result succeeds, finish the Task with that same proposal. The UI owns confirmation in both routes; do not ask for an ordinary chat reply. Read [references/proposal-binding.md](references/proposal-binding.md) when publishing, revising or dispatching from a proposal.
+- The user confirms the exact proposal version in the UI. Wait for confirmation only for Tasks that depend on this review. The Host then resumes the original coordinator when the workflow calls for further work. Carry forward the user's original implementation scope and authorization. Independent authorized work uses normal Task orchestration.
+- Use another focused round only when the answer reveals a new material decision. Never ask again for supplied information or seek commitments beyond the user's scope. Survey submission is not approval for payments, publishing, deletion or broader access.
+
+The current survey module requires a project-bound source; an Agent team survey Todo receives that binding from its frozen team execution context even though its internal conversation is not shown as a project chat. In a contact-only chat, ask a concise conversational clarification instead of inventing a project or claiming a survey was created. Do not put passwords, tokens, payment details or unnecessary personal data into persistent survey fields.

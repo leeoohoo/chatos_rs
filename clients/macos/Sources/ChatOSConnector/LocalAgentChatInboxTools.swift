@@ -73,17 +73,19 @@ extension LocalAgentChatToolProvider {
             includeArchived: false
         )
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let allowedProjects = context.selectedProjects.map { Set($0.map(\.id)) }
         let rooms = try await store.listRooms(
             ownerUserID: context.ownerUserID,
             includeArchived: false
-        )
+        ).filter { room in
+            allowedProjects?.contains(room.projectID) ?? true
+        }
+        let activeMembers = try await store.listActiveMembers(ownerUserID: context.ownerUserID)
+        let membersByRoomID = Dictionary(grouping: activeMembers, by: \.roomID)
         var teamResponses: [WorkspaceTeamResponse] = []
         var teamNamesByAgentID: [String: [String]] = [:]
         for room in rooms {
-            let members = try await store.listMembers(
-                ownerUserID: context.ownerUserID,
-                roomID: room.id
-            ).filter { $0.status == .active }
+            let members = membersByRoomID[room.id] ?? []
             var memberResponses: [WorkspaceTeamMemberResponse] = []
             for member in members {
                 let profile = profilesByID[member.agentID]
@@ -93,6 +95,7 @@ extension LocalAgentChatToolProvider {
                     name: profile?.draft.name ?? "Agent",
                     profession: profile?.draft.professionKey ?? LocalAgentSkillCatalog.legacyProfessionKey,
                     role: member.draft.role,
+                    responsibility: member.draft.responsibility,
                     isProjectManager: room.projectManagerAgentID == member.agentID
                 ))
             }
@@ -220,7 +223,9 @@ extension LocalAgentChatToolProvider {
 
     func messageResponse(
         _ message: ProjectAgentMessage,
-        profiles: [String: LocalAgentProfile]
+        profiles: [String: LocalAgentProfile],
+        history: LocalAgentHistoryEntry? = nil,
+        contentLimit: Int? = nil
     ) async -> MessageResponse {
         let senderName: String
         let senderAgentReference: String?
@@ -263,32 +268,69 @@ extension LocalAgentChatToolProvider {
             ),
             sender: senderName,
             senderAgentReference: senderAgentReference,
-            content: message.content,
+            content: contentLimit.map { String(message.content.prefix($0)) } ?? message.content,
             replyToMessageReference: replyToReference,
             attachments: attachments,
-            createdAtUnixMs: message.createdAtUnixMs
+            createdAtUnixMs: message.createdAtUnixMs,
+            historyConversation: history?.conversationName,
+            historyConversationReference: history == nil ? nil : await references.conversationReference(roomID: message.roomID),
+            historyProjectAssigned: history?.projectAssigned,
+            historyProjectNames: history?.projectNames
         )
+    }
+
+    func restoreManagerInbox(from checkpoint: AgentRunCheckpoint) async throws {
+        for call in checkpoint.messages.flatMap(\.toolCalls) where call.name == inboxToolForRun {
+            guard let receipt = checkpoint.receipts[call.id], !receipt.isError else { continue }
+            let inbox = try JSONDecoder().decode(InboxResponse.self, from: Data(receipt.content.utf8))
+            var boundaries: [String: String] = [:]
+            for conversation in inbox.conversations {
+                guard let reference = conversation.messages.last?.messageReference,
+                      let authority = await references.messageAuthority(reference: reference) else { continue }
+                boundaries[authority.roomID] = authority.messageID
+            }
+            await managerInboxSession.record(boundaries: boundaries)
+        }
     }
 
     func readAllUnread(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
         let limit = try Self.optionalInteger(arguments, key: "limit").map(Int.init) ?? 200
-        let conversations = try await store.readAllUnreadMessagesAndMarkRead(
-            ownerUserID: context.ownerUserID,
-            agentID: context.agentID,
-            limit: limit,
-            nowUnixMs: now()
+        let receipt = await managerInboxSession.completionReceipt()
+        let trigger = try await store.message(
+            ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
         )
+        let conversations: [LocalAgentUnreadConversation]
+        if context.selectedProjects != nil {
+            if receipt.didRead {
+                conversations = []
+            } else {
+                guard let room = try await store.room(ownerUserID: context.ownerUserID, roomID: context.roomID),
+                      let trigger, trigger.selectedProjects == context.selectedProjects else {
+                    throw AgentGroupChatError.conflict
+                }
+                conversations = [.init(room: room, messages: [trigger])]
+            }
+        } else {
+            conversations = try await store.listInboxMessagesAfter(
+                ownerUserID: context.ownerUserID,
+                agentID: context.agentID,
+                readThrough: receipt.readThrough,
+                limit: limit
+            )
+        }
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
             includeArchived: true
         )
-        let names = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.draft.name) })
+        let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let wakeContext = if context.lane == .manager, let trigger {
+            try await inboxWakeContext(trigger: trigger, profiles: profilesByID)
+        } else {
+            nil as InboxWakeContext?
+        }
         var response: [InboxConversationResponse] = []
         for conversation in conversations {
-            let conversationReference = await references.conversationReference(
-                roomID: conversation.room.id
-            )
             var messages: [InboxMessageResponse] = []
             for message in conversation.messages {
                 let messageReference = await references.messageReference(
@@ -297,7 +339,7 @@ extension LocalAgentChatToolProvider {
                 )
                 let sender = switch message.senderKind {
                 case .human: "Human"
-                case .agent: names[message.senderID] ?? "Agent"
+                case .agent: profilesByID[message.senderID]?.draft.name ?? "Agent"
                 case .system: "System"
                 }
                 var attachments: [AttachmentResponse] = []
@@ -323,126 +365,85 @@ extension LocalAgentChatToolProvider {
                 ))
             }
             response.append(.init(
-                conversationReference: conversationReference,
                 name: conversation.room.draft.name,
                 kind: conversation.room.conversationKind.rawValue,
-                messages: messages
+                messages: messages,
+                conversationReference: progressiveCommunication
+                    ? await references.conversationReference(roomID: conversation.room.id) : nil
             ))
         }
+        await managerInboxSession.record(conversations: conversations)
+        let hasMore: Bool?
+        if progressiveCommunication, context.selectedProjects == nil,
+           let durableStore = store as? SQLiteAgentGroupChatStore {
+            let boundary = await managerInboxSession.completionReceipt()
+            hasMore = try? await durableStore.hasNewInboxMessages(
+                ownerUserID: context.ownerUserID, agentID: context.agentID,
+                readThrough: boundary.readThrough
+            )
+        } else {
+            hasMore = progressiveCommunication ? false : nil
+        }
         return try Self.outcome(InboxResponse(
-            conversations: response,
-            messageCount: response.reduce(0) { $0 + $1.messages.count },
-            markedRead: true
+            conversations: response, messageCount: response.reduce(0) { $0 + $1.messages.count },
+            markedRead: false, hasMore: hasMore, wakeContext: wakeContext
         ))
     }
 
-    func sendInboxMessage(_ call: AgentToolCall) async throws -> AgentToolOutcome {
-        if let replayed = await replayedSendOutcome(call) { return replayed }
-        let arguments = try Self.arguments(call)
-        let content = try Self.requiredString(arguments, key: "content")
-        let lengthFailure = Self.messageLengthFailure(content)
-        await recordMessageAttempt(content, rejected: lengthFailure != nil)
-        if let lengthFailure { return lengthFailure }
-        let conversationReference = try Self.requiredString(
-            arguments,
-            key: "conversation_ref"
+    private func inboxWakeContext(
+        trigger: ProjectAgentMessage,
+        profiles: [String: LocalAgentProfile]
+    ) async throws -> InboxWakeContext? {
+        guard let store = store as? SQLiteAgentGroupChatStore,
+              try await store.canReadAgentHistory(context: context, roomID: trigger.roomID) else { return nil }
+        let before = AgentMessageRepository.Cursor(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id)
+        let includeUnassigned = context.selectedProjects?.isEmpty != false
+        let history = try await store.agentHistory(
+            context: context, roomID: trigger.roomID, before: before,
+            includeUnassigned: includeUnassigned, limit: 8
         )
-        let replyReference = try Self.requiredString(arguments, key: "reply_to_message_ref")
-        guard let roomID = await references.roomID(
-            conversationReference: conversationReference
-        ), let source = await references.messageAuthority(reference: replyReference),
-           source.roomID == roomID,
-           let replyMessage = try await store.message(
-               ownerUserID: context.ownerUserID,
-               roomID: roomID,
-               messageID: source.messageID
-           ) else {
-            // Reference validation is a recoverable model-input error, including when a Run
-            // created by the pre-sealed-reference client resumes after an application update.
-            // Never turn it into an interrupted write that requires Human review: no side effect
-            // has started yet, and the model can refresh durable Todo sources and retry safely.
-            return Self.structuredFailure(
-                code: "invalid_inbox_reference",
-                field: "inbox_reference",
-                message: "会话或回复消息引用不是当前 Run 的有效工具签发值。若引用来自 Todo 来源，请重新调用 todo_list 并使用其 sources 中的新 conversation_ref 与 message_ref；若回复当前触发消息，请调用 relay_bootstrap；不要重复提交旧引用。",
-                retryable: true,
-                nextTool: Self.todoListToolName
-            )
-        }
-        let notifyProjectManager = try Self.optionalBoolean(
-            arguments,
-            key: "notify_project_manager"
-        ) ?? false
-        var mentionedAgentIDs: [String] = []
-        if notifyProjectManager {
-            guard let room = try await store.room(
-                ownerUserID: context.ownerUserID,
-                roomID: roomID
-            ), room.conversationKind == .projectTeam,
-            let projectManagerAgentID = room.projectManagerAgentID else {
-                return Self.structuredFailure(
-                    code: "project_manager_unavailable",
-                    field: "notify_project_manager",
-                    message: "该会话不是项目团队，或团队尚未明确指定项目经理。",
-                    retryable: false
-                )
+        var recent: [MessageResponse] = []
+        var quote: MessageResponse?
+        for entry in history.reversed() {
+            let message = await messageResponse(entry.message, profiles: profiles, history: entry, contentLimit: 600)
+            if entry.message.id == trigger.replyToMessageID {
+                quote = message
+            } else {
+                recent.append(message)
             }
-            mentionedAgentIDs = [projectManagerAgentID]
         }
-        let resolution = try await resolveDocumentDrafts(arguments: arguments, callID: call.id)
-        guard case let .ready(documentReferences, attachmentDrafts) = resolution else {
-            if case let .failure(failure) = resolution { return failure }
-            fatalError("unreachable document resolution")
+        if quote == nil, let quotedID = trigger.replyToMessageID,
+           let entry = try await store.agentHistory(
+               context: context, roomID: trigger.roomID, before: before,
+               includeUnassigned: includeUnassigned, onlyMessageID: quotedID, limit: 1
+           ).first {
+            quote = await messageResponse(entry.message, profiles: profiles, history: entry, contentLimit: 600)
         }
-        let post: AgentGroupChatPostResult
-        do {
-            post = try await store.postMessage(
-                ownerUserID: context.ownerUserID,
-                roomID: roomID,
-                draft: .init(
-                    senderKind: .agent,
-                    senderID: context.agentID,
-                    content: content,
-                    mentionedAgentIDs: mentionedAgentIDs,
-                    replyToMessageID: replyMessage.id,
-                    sourceRunID: context.runID,
-                    causationID: context.deliveryID,
-                    rootMessageID: replyMessage.rootMessageID,
-                    hopCount: min(64, replyMessage.hopCount + 1),
-                    attachments: attachmentDrafts
-                ),
-                limits: limits
-            )
-        } catch AgentGroupChatError.notMember {
-            await references.releaseDocuments(references: documentReferences, callID: call.id)
-            // A Todo source records where its manager originally captured the work. The
-            // assignee is intentionally allowed to read that source reference from the shared
-            // board even when it was captured from a private conversation the assignee cannot
-            // join. Treat that topology as a recoverable routing choice, not an interrupted
-            // write requiring Human review.
-            return Self.structuredFailure(
-                code: "source_conversation_not_accessible",
-                field: "conversation_ref",
-                message: "当前 Agent 不是该 Todo 来源会话的参与者，不能向该私聊回报。请调用 agent_workspace_snapshot 获取 Todo 所属团队和项目经理的临时引用，再使用 chat_team_send 在团队群公开汇报；不要重复调用 chat_inbox_send。",
-                retryable: true,
-                nextTool: Self.workspaceSnapshotToolName
-            )
-        } catch {
-            await references.releaseDocuments(references: documentReferences, callID: call.id)
-            throw error
-        }
-        await references.consumeDocuments(references: documentReferences, callID: call.id)
-        await recordSuccessfulMessage(content, documentCount: attachmentDrafts.count)
-        await roomChangeHandler(roomID)
-        let outcome = try Self.outcome(InboxSendResponse(
-            sent: true,
-            notifiedProjectManager: notifyProjectManager,
-            conversationReference: conversationReference,
-            replyToMessageReference: replyReference,
-            spawnedDeliveryCount: post.deliveries.count,
-            routingStopReason: post.routingStopReason
-        ))
-        await recordSendOutcome(outcome, call: call)
-        return outcome
+        return .init(
+            trigger: await messageResponse(trigger, profiles: profiles),
+            recentHistory: recent,
+            quotedMessage: quote
+        )
+    }
+
+}
+
+actor LocalAgentManagerInboxSession {
+    private var didReadAllUnread = false
+    private var readThroughMessageIDsByRoom: [String: String] = [:]
+
+    func record(conversations: [LocalAgentUnreadConversation]) {
+        record(boundaries: Dictionary(uniqueKeysWithValues: conversations.compactMap { conversation in
+            conversation.messages.last.map { (conversation.room.id, $0.id) }
+        }))
+    }
+
+    func record(boundaries: [String: String]) {
+        didReadAllUnread = true
+        readThroughMessageIDsByRoom.merge(boundaries) { _, updated in updated }
+    }
+
+    func completionReceipt() -> (didRead: Bool, readThrough: [String: String]) {
+        (didReadAllUnread, readThroughMessageIDsByRoom)
     }
 }

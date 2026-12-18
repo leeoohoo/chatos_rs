@@ -1,10 +1,10 @@
+import AppKit
 import ChatOSCore
 import SwiftUI
 
 struct ProjectRunSettingsView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: ProjectRunSettingsViewModel
-    @ObservedObject private var petPreferences: PetPreferencesStore
     @State private var projectDeletionAlert: ProjectSettingsDeletionAlert?
     @State private var isDeletingProject = false
     let projectID: String
@@ -21,8 +21,11 @@ struct ProjectRunSettingsView: View {
         self.projectID = projectID
         self.projectName = projectName
         self.rootPath = rootPath
-        self.petPreferences = petPreferences
-        _viewModel = StateObject(wrappedValue: ProjectRunSettingsViewModel(projectID: projectID, service: service))
+        _viewModel = StateObject(wrappedValue: ProjectRunSettingsViewModel(
+            projectID: projectID,
+            service: service,
+            favoritePreferences: petPreferences
+        ))
     }
 
     var body: some View {
@@ -32,6 +35,9 @@ struct ProjectRunSettingsView: View {
                 petQuickAccessSection
                 if let error = viewModel.catalog?.errorMessage { notice(error, color: .red, icon: "exclamationmark.triangle.fill") }
                 if let error = viewModel.errorMessage { notice(error, color: .red, icon: "exclamationmark.triangle.fill") }
+                if let warning = viewModel.refreshWarning {
+                    notice(refreshWarningText(warning), color: .orange, icon: "arrow.triangle.2.circlepath")
+                }
                 if let statusNotice = viewModel.notice {
                     notice(noticeText(statusNotice), color: .green, icon: "checkmark.circle.fill")
                 }
@@ -48,9 +54,9 @@ struct ProjectRunSettingsView: View {
         }
         .workspaceFill(alignment: .top)
         .task {
-            await viewModel.load()
             await viewModel.monitorRuns()
         }
+        .onDisappear { viewModel.deactivate() }
         .overlay { if viewModel.isLoading { ProgressView().controlSize(.large) } }
         .alert(item: $projectDeletionAlert) { alert in
             switch alert {
@@ -103,8 +109,8 @@ struct ProjectRunSettingsView: View {
 
     private var favoriteBinding: Binding<Bool> {
         Binding(
-            get: { petPreferences.isFavorite(projectID: projectID) },
-            set: { petPreferences.setFavorite($0, projectID: projectID) }
+            get: { viewModel.isFavoriteProject },
+            set: { viewModel.setFavoriteProject($0) }
         )
     }
 
@@ -112,10 +118,7 @@ struct ProjectRunSettingsView: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(projectName).appFont(.title2.weight(.semibold))
-                Text(rootPath ?? model.localized("未配置项目目录", english: "Project Folder Not Configured"))
-                    .appFont(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                directoryLabel
                 HStack {
                     StatusCapsule(title: runStatusTitle, color: runStatusColor)
                     StatusCapsule(
@@ -135,12 +138,36 @@ struct ProjectRunSettingsView: View {
         }
     }
 
+    private var directoryLabel: some View {
+        let directory = ProjectDirectoryPresentation(
+            rootPath, workspaces: model.localConnectorControl.status?.workspaces ?? []
+        )
+        let fallback = (rootPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            ? model.localized("未配置项目目录", english: "Project Folder Not Configured")
+            : model.localized("本机项目目录", english: "Project Folder")
+        return Label(directory.name ?? fallback, systemImage: "folder")
+            .appFont(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(directory.path ?? fallback)
+            .contextMenu {
+                if let path = directory.path {
+                    Button(model.localized("复制目录路径", english: "Copy Folder Path")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(path, forType: .string)
+                    }
+                }
+            }
+    }
+
     private var preflightSection: some View {
         SettingsCard(title: "运行预检", systemImage: "checklist") {
-            let issues = viewModel.environment?.validationIssues ?? []
-            if issues.isEmpty {
-                Label("没有发现阻塞问题", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
+            if let environment = viewModel.environment {
+                let issues = environment.validationIssues
+                if issues.isEmpty {
+                    Label("没有发现阻塞问题", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
                 ForEach(issues) { issue in
                     VStack(alignment: .leading, spacing: 5) {
                         Label(issue.message, systemImage: issue.kind == "warning" ? "exclamationmark.triangle" : "xmark.octagon")
@@ -150,6 +177,25 @@ struct ProjectRunSettingsView: View {
                     }
                     .padding(.vertical, 5)
                 }
+                if let repair = environment.javaRepair {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(model.localized(
+                            "使用 JDK \(repair.javaVersion)，切换到 \(repair.targetLabel)",
+                            english: "Use JDK \(repair.javaVersion) with \(repair.targetLabel)"
+                        )).appFont(.callout.weight(.medium))
+                        if repair.rebuildsMavenDependencies {
+                            Text(model.localized(
+                                "下次启动时会使用此 JDK 重建项目内的 Maven 依赖。",
+                                english: "The next launch rebuilds this project's Maven dependencies with the selected JDK."
+                            )).appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(model.localized("应用修复方案", english: "Apply Repair"), systemImage: "wrench") {
+                            Task { await viewModel.applyJavaRepair(repair) }
+                        }.disabled(viewModel.isMutating)
+                    }
+                }
+            } else {
+                ProgressView().controlSize(.small)
             }
         }
     }
@@ -163,6 +209,7 @@ struct ProjectRunSettingsView: View {
                 Picker("默认目标", selection: targetBinding) {
                     ForEach(viewModel.targets) { target in Text(target.label).tag(Optional(target.id)) }
                 }
+                .disabled(viewModel.isMutating)
                 if let target = viewModel.selectedTarget {
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
                         settingRow(model.localized("命令", english: "Command"), target.command)
@@ -189,7 +236,7 @@ struct ProjectRunSettingsView: View {
                             systemImage: "play.fill"
                         ) { Task { await viewModel.start() } }
                             .buttonStyle(.borderedProminent)
-                            .disabled(viewModel.isMutating || !(viewModel.environment?.validationIssues.isEmpty ?? true))
+                            .disabled(viewModel.isMutating || (viewModel.environment?.hasBlockingIssues ?? false))
                     }
                 }
             }
@@ -229,7 +276,7 @@ struct ProjectRunSettingsView: View {
                         .appFont(.headline)
                     Text(model.localized(
                         "只删除项目记录和运行状态，不会删除本机项目文件夹。",
-                        english: "Removes the project record and run state without deleting the local project folder."
+                        english: "Removes the project record and run state without deleting the project folder."
                     ))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
@@ -297,12 +344,24 @@ struct ProjectRunSettingsView: View {
             model.localized("默认运行目标已保存。", english: "The default run target was saved.")
         case .environmentSaved:
             model.localized("工具链和环境变量已保存。", english: "Toolchains and environment variables were saved.")
+        case .javaRepairApplied:
+            model.localized("已应用 JDK 和运行目标设置，可以重新启动项目。", english: "The JDK and run target were updated. You can now start the project again.")
         case .instanceStarted:
             model.localized("运行实例已启动。", english: "The run instance was started.")
         case .stopRequested:
             model.localized("已向实例发送停止信号。", english: "A stop signal was sent to the instance.")
         case .instanceDeleted:
             model.localized("运行实例已删除。", english: "The run instance was deleted.")
+        }
+    }
+
+    private func refreshWarningText(_ warning: ProjectRunSettingsViewModel.RefreshWarning) -> String {
+        switch warning {
+        case .committedWithoutRefresh:
+            model.localized(
+                "操作已完成，但最新运行状态暂时无法刷新。",
+                english: "The operation completed, but the latest runtime state could not be refreshed."
+            )
         }
     }
 }

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+//! Private, one-request pipe used by the macOS Agent and Worker. The first
+//! record contains credentials, the remainder is a credential-free request.
+use chatos_ai_runtime::{
+    AiRuntime, AiRuntimeOptions, AiSingleStepOutcome, AiSingleStepRequest, ModelRuntimeConfig,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::Arc,
+    time::Duration,
+};
+
+#[derive(Deserialize)]
+struct Config {
+    provider: String,
+    base_url: String,
+    api_key: String,
+    revision: String,
+    window: usize,
+    reserve: usize,
+    estimator: String,
+    threshold: Option<usize>,
+    thinking: Option<String>,
+    timeout_ms: u64,
+}
+fn emit(event: Value) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{event}");
+    let _ = out.flush();
+}
+pub async fn serve() {
+    let result = run()
+        .await
+        .unwrap_or_else(|_| json!({"error":"invalid_request"}));
+    emit(result);
+}
+async fn run() -> Result<Value, Box<dyn std::error::Error>> {
+    let (conf, body): (Config, Value) = {
+        let mut input = io::stdin().lock();
+        let mut first = String::new();
+        (&mut input).take(65536).read_line(&mut first)?;
+        (
+            serde_json::from_str(&first)?,
+            serde_json::from_reader(input.take(128 * 1024 * 1024))?,
+        )
+    };
+    let model = body["model"].as_str().ok_or("model")?;
+    let mut cfg =
+        ModelRuntimeConfig::openai_compatible(conf.base_url, conf.api_key, model, conf.provider);
+    cfg.context_window_tokens = conf.window;
+    cfg.output_reserve_tokens = conf.reserve;
+    cfg.model_capability_revision = conf.revision;
+    cfg.protocol_overhead_estimator_id = conf.estimator;
+    cfg.responses_compaction_threshold = conf.threshold;
+    cfg.max_output_tokens = body["max_output_tokens"].as_i64();
+    cfg.temperature = body["temperature"].as_f64();
+    cfg.thinking_level = conf.thinking;
+    cfg.prompt_cache_key = body["prompt_cache_key"].as_str().map(str::to_owned);
+    cfg.validate_model_capability()?;
+    let mut options = AiRuntimeOptions::default();
+    if body["stream"] == true {
+        options.callbacks.on_chunk = Some(Arc::new(|text| emit(json!({"delta":text}))));
+        options.callbacks.on_thinking = Some(Arc::new(|_| emit(json!({"activity":true}))));
+    }
+    let request = cfg.to_model_request(
+        body["input"].clone(),
+        body["tools"].as_array().cloned().unwrap_or_default(),
+    );
+    let mut step = AiSingleStepRequest::new(request, options);
+    let runtime = AiRuntime::default();
+    let result = tokio::time::timeout(Duration::from_millis(conf.timeout_ms), async {
+        loop {
+            let outcome = runtime.execute_once(step.clone()).await?;
+            if let AiSingleStepOutcome::Retry {
+                retry_input_items: Some(items),
+                next_model_attempt,
+                backoff_ms,
+                ..
+            } = outcome
+            {
+                step.model_request.input = Value::Array(items);
+                step.model_attempt = next_model_attempt;
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            } else {
+                return Ok::<_, String>(outcome);
+            }
+        }
+    })
+    .await;
+    let response = match result {
+        Ok(Ok(
+            AiSingleStepOutcome::Final(response)
+            | AiSingleStepOutcome::ToolCommand { response, .. },
+        )) => response,
+        Ok(Ok(AiSingleStepOutcome::Retry { .. })) => return Ok(json!({"error":"retryable"})),
+        Ok(Ok(AiSingleStepOutcome::Failed { error }))
+            if error.contains("context budget") || error.contains("context_length") =>
+        {
+            return Ok(json!({"error":"context_overflow"}))
+        }
+        Err(_) => return Ok(json!({"error":"timeout"})),
+        _ => return Ok(json!({"error":"model_request_failed"})),
+    };
+    let mut output = response.response_output_items;
+    if response
+        .usage
+        .as_ref()
+        .and_then(|u| u.get("compaction_usage"))
+        .is_some()
+    {
+        output.insert(
+            0,
+            json!({"type":"chatos_compacted_input","items":response.request_input_items}),
+        );
+    }
+    Ok(
+        json!({"id":response.response_id.unwrap_or_else(||uuid::Uuid::new_v4().to_string()),
+        "output":output,"status":"completed","usage":response.usage}),
+    )
+}

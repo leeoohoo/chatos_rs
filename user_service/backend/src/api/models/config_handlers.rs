@@ -12,7 +12,9 @@ use crate::state::AppState;
 use crate::store::now_rfc3339;
 
 use super::super::{bad_request, internal_error, not_found, ApiResult, ApiStatusResult};
-use super::access::{ensure_model_access, ensure_owner_user_exists, resolve_target_user_id};
+use super::access::{
+    ensure_create_id_owner, ensure_model_access, ensure_owner_user_exists, resolve_target_user_id,
+};
 use super::contracts::{ModelConfigGetQuery, UserScopeQuery};
 use super::model_values::model_config_public_value;
 use super::normalization::{
@@ -27,24 +29,15 @@ pub(in crate::api) async fn list_model_configs(
     Query(query): Query<UserScopeQuery>,
 ) -> ApiResult<Vec<serde_json::Value>> {
     let owner_user_id = resolve_target_user_id(&principal, query.user_id.as_deref())?;
-    let items = if principal.is_super_admin() && owner_user_id.is_none() {
-        state.store.list_user_model_configs(None).await
-    } else {
-        state
-            .store
-            .list_user_model_configs(owner_user_id.as_deref())
-            .await
-    }
-    .map_err(internal_error)?;
-    let providers = if principal.is_super_admin() && owner_user_id.is_none() {
-        state.store.list_user_model_providers(None).await
-    } else {
-        state
-            .store
-            .list_user_model_providers(owner_user_id.as_deref())
-            .await
-    }
-    .map_err(internal_error)?;
+    let items = state
+        .store
+        .list_public_user_model_configs(
+            owner_user_id.as_deref(),
+            query.limit.unwrap_or(500),
+            query.offset.unwrap_or(0),
+        )
+        .await
+        .map_err(internal_error)?;
 
     Ok(Json(
         items
@@ -52,7 +45,7 @@ pub(in crate::api) async fn list_model_configs(
             .filter(|item| {
                 !item.model.trim().is_empty() && is_supported_provider(item.provider.as_str())
             })
-            .filter(|item| model_config_has_backing_provider(item, providers.as_slice()))
+            .filter(|item| crate::model_catalog::is_selectable_model(&item.model))
             .map(|item| model_config_public_value(item, false, None))
             .collect::<Vec<_>>(),
     ))
@@ -74,7 +67,11 @@ pub(in crate::api) async fn create_model_config(
     let prompt_vendor = normalize_prompt_vendor_input(input.prompt_vendor, provider.as_str())?;
     let api_key = normalize_api_key_input(input.api_key)?;
     let api_key_present = api_key.is_some();
-    let base_url = normalize_optional_string(input.base_url);
+    let (base_url, supports_responses) = super::normalization::connection_options(
+        &provider,
+        normalize_optional_string(input.base_url),
+        input.supports_responses,
+    )?;
     let task_thinking_level =
         normalize_thinking_level_input(provider.as_str(), input.task_thinking_level.as_deref())?;
     let task_usage_scenario = normalize_optional_string(input.task_usage_scenario);
@@ -99,6 +96,10 @@ pub(in crate::api) async fn create_model_config(
         .find_user_model_config_by_id(id.as_str())
         .await
         .map_err(internal_error)?;
+    ensure_create_id_owner(
+        owner_user_id.as_str(),
+        existing.as_ref().map(|item| item.owner_user_id.as_str()),
+    )?;
     let record = UserModelConfigRecord {
         id,
         owner_user_id: owner_user_id.clone(),
@@ -126,6 +127,12 @@ pub(in crate::api) async fn create_model_config(
         temperature: temperature.or_else(|| existing.as_ref().and_then(|item| item.temperature)),
         max_output_tokens: max_output_tokens
             .or_else(|| existing.as_ref().and_then(|item| item.max_output_tokens)),
+        model_capability_revision: None,
+        context_window_tokens: None,
+        output_reserve_tokens: None,
+        protocol_overhead_estimator_id: None,
+        tokenizer_id: None,
+        responses_compaction_threshold: None,
         api_key: api_key.or_else(|| existing.as_ref().and_then(|item| item.api_key.clone())),
         has_api_key: input.has_api_key.unwrap_or_else(|| {
             api_key_present || existing.as_ref().is_some_and(|item| item.has_api_key)
@@ -138,7 +145,7 @@ pub(in crate::api) async fn create_model_config(
             .or(Some(true)),
         supports_images: input.supports_images.unwrap_or(false),
         supports_reasoning: input.supports_reasoning.unwrap_or(false),
-        supports_responses: input.supports_responses.unwrap_or(false),
+        supports_responses,
         created_at: existing
             .as_ref()
             .map(|item| item.created_at.clone())
@@ -146,6 +153,7 @@ pub(in crate::api) async fn create_model_config(
         updated_at: now,
     };
 
+    validate_model_output_budget(&record)?;
     let saved = state
         .store
         .save_user_model_config(&record)
@@ -262,9 +270,11 @@ pub(in crate::api) async fn update_model_config(
     if let Some(supports_reasoning) = input.supports_reasoning {
         record.supports_reasoning = supports_reasoning;
     }
-    if let Some(supports_responses) = input.supports_responses {
-        record.supports_responses = supports_responses;
-    }
+    (record.base_url, record.supports_responses) = super::normalization::connection_options(
+        &record.provider,
+        record.base_url.take(),
+        input.supports_responses.or(Some(record.supports_responses)),
+    )?;
     if input.thinking_level.is_some() {
         record.thinking_level = normalize_thinking_level_input(
             record.provider.as_str(),
@@ -292,6 +302,7 @@ pub(in crate::api) async fn update_model_config(
     }
     record.updated_at = now_rfc3339();
 
+    validate_model_output_budget(&record)?;
     let saved = state
         .store
         .save_user_model_config(&record)
@@ -327,6 +338,37 @@ fn validate_max_output_tokens(
         Some(value) if value <= 0 => Err(bad_request("max_output_tokens must be positive")),
         value => Ok(value),
     }
+}
+
+fn validate_model_output_budget(
+    record: &UserModelConfigRecord,
+) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
+    use chatos_service_runtime::{model_capability, model_workload::ModelWorkload};
+    if !crate::model_catalog::is_selectable_model(&record.model) {
+        return Err(bad_request(
+            "model has been removed from the selectable catalog",
+        ));
+    }
+    if ModelWorkload::for_model(&record.model) != ModelWorkload::Chat {
+        return Ok(());
+    }
+    let Some((_, capability)) =
+        model_capability::for_model_from_env(&record.id, &record.provider, &record.model)
+            .map_err(internal_error)?
+    else {
+        return Err(bad_request(
+            "model budget has not been published in Configuration Center",
+        ));
+    };
+    if record
+        .max_output_tokens
+        .is_some_and(|output| output as u64 > capability.output_reserve_tokens as u64)
+    {
+        return Err(bad_request(
+            "max_output_tokens exceeds the published model output reserve",
+        ));
+    }
+    Ok(())
 }
 
 pub(in crate::api) async fn delete_model_config(

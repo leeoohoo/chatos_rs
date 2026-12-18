@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Product-owned limits shared by local Agent communication tools, prompts and tests.
+/// Product-owned limits shared by Agent communication tools, prompts and tests.
 /// Callers must use `standard` instead of duplicating numeric thresholds.
 public struct AgentCommunicationPolicy: Codable, Sendable, Equatable {
     public let recommendedMessageCharacters: Int
@@ -71,10 +71,10 @@ public struct LocalAgentCommunicationSkillSnapshot: Codable, Sendable, Equatable
     }
 }
 
-/// Immutable product Skill used by every local Agent communication run.
+/// Immutable product Skill used by every Agent communication run.
 public enum LocalAgentCompactCommunicationSkill {
     public static let name = "chatos-compact-communication"
-    public static let version = 2
+    public static let version = 3
 
     public static func snapshot(
         language: ChatOSLanguage,
@@ -106,11 +106,11 @@ public enum LocalAgentCompactCommunicationSkill {
         case (.executor, .english): resource = "EXECUTOR.en"
         }
         let subdirectory = "Skills/chatos-compact-communication"
-        guard let url = Bundle.module.url(
+        guard let url = ChatOSCoreResourceBundle.bundle.url(
             forResource: resource,
             withExtension: "md",
             subdirectory: subdirectory
-        ) ?? Bundle.module.url(forResource: resource, withExtension: "md"),
+        ) ?? ChatOSCoreResourceBundle.bundle.url(forResource: resource, withExtension: "md"),
         let value = try? String(contentsOf: url, encoding: .utf8) else {
             fatalError("Bundled compact communication Skill is missing: \(resource)")
         }

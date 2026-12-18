@@ -7,12 +7,12 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
 use axum::{Extension, Json};
 use chrono::Utc;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::auth::{
-    encode_user_token, hash_password, normalize_display_name, normalize_username, verify_password,
+    decode_user_service_token_for_refresh, encode_user_token, hash_password_async,
+    normalize_display_name, normalize_username, renew_user_service_token, verify_password_async,
     CurrentPrincipal,
 };
 use crate::email::send_registration_code;
@@ -21,18 +21,23 @@ use crate::integrations::{
 };
 use crate::models::{
     CurrentUserResponse, ExchangeLocalConnectorTicketRequest, IssueLocalConnectorTicketResponse,
-    LocalConnectorAuthTicketRecord, LoginRequest, LoginResponse, RegisterRequest,
-    RegistrationEmailCodeRecord, SendRegisterEmailCodeRequest, SendRegisterEmailCodeResponse,
+    LocalConnectorAuthTicketRecord, LoginRequest, LoginResponse, RefreshTokenResponse,
+    RegisterRequest, SendRegisterEmailCodeRequest, SendRegisterEmailCodeResponse,
     TokenVerifyResponse, UserRecord, VerifiedPrincipal, USER_ROLE_USER,
 };
 use crate::state::AppState;
 use crate::store::now_rfc3339;
+use crate::store::{RegistrationEmailCodeReservationError, RegistrationTransactionError};
 
-use super::{bad_request, internal_error, not_found, ApiResult, ApiStatusResult};
+use super::{
+    bad_request, internal_error, not_found, refresh_principal_identity, unauthorized, ApiResult,
+    ApiStatusResult,
+};
 
 const LOCAL_CONNECTOR_TICKET_AUDIENCE: &str = "local_connector_client";
 const LOCAL_CONNECTOR_TICKET_SCOPE: &str = "local_connector_pair";
 const LOCAL_CONNECTOR_TICKET_TTL_SECONDS: i64 = 60;
+const ACCESS_TOKEN_REFRESH_GRACE_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 pub async fn login(
     State(state): State<AppState>,
@@ -47,75 +52,14 @@ pub async fn login(
 
     let now_unix = Utc::now().timestamp();
     let source = crate::login_throttle::request_source(&headers, addr);
-    if state
-        .login_throttle
-        .is_locked(
-            username.as_str(),
-            Some(source.as_str()),
-            now_unix,
-            &state.config,
-        )
-        .await
-        .map_err(internal_error)?
-    {
-        return Err(unauthorized("invalid username or password"));
-    }
-
-    let Some(user) = state
-        .store
-        .find_user_by_username(username.as_str())
-        .await
-        .map_err(internal_error)?
-    else {
-        state
-            .login_throttle
-            .record_failure(
-                username.as_str(),
-                Some(source.as_str()),
-                now_unix,
-                &state.config,
-            )
-            .await
-            .map_err(internal_error)?;
-        return Err(unauthorized("invalid username or password"));
-    };
-    if !user.enabled {
-        state
-            .login_throttle
-            .record_failure(
-                username.as_str(),
-                Some(source.as_str()),
-                now_unix,
-                &state.config,
-            )
-            .await
-            .map_err(internal_error)?;
-        return Err(unauthorized("invalid username or password"));
-    }
-    if !verify_password(input.password.as_str(), user.password_hash.as_str()) {
-        state
-            .login_throttle
-            .record_failure(
-                username.as_str(),
-                Some(source.as_str()),
-                now_unix,
-                &state.config,
-            )
-            .await
-            .map_err(internal_error)?;
-        return Err(unauthorized("invalid username or password"));
-    }
-    state
-        .login_throttle
-        .record_success(username.as_str(), Some(source.as_str()))
-        .await
-        .map_err(internal_error)?;
-
-    state
-        .store
-        .touch_user_last_login(user.id.as_str())
-        .await
-        .map_err(internal_error)?;
+    let user = authenticate_password_user(
+        &state,
+        username.as_str(),
+        input.password.as_str(),
+        source.as_str(),
+        now_unix,
+    )
+    .await?;
     let _ = ensure_harness_user_public_register_on_login(&state, &user).await;
     let token = encode_user_token(&state.config, &user).map_err(internal_error)?;
 
@@ -132,20 +76,113 @@ pub async fn login(
     }))
 }
 
+/// Renews a desktop login session after its short-lived access token expires. The old token is
+/// accepted only during a bounded grace period and still has to pass signature, revocation,
+/// session, account-enabled, and credential-version checks.
+pub async fn refresh(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<RefreshTokenResponse> {
+    let token =
+        crate::auth::bearer_token_from_headers(&headers).map_err(|err| unauthorized(&err))?;
+    let claims = decode_user_service_token_for_refresh(token.as_str(), &state.config)
+        .map_err(|_| unauthorized("invalid refresh credential"))?;
+    let now = Utc::now().timestamp();
+    let expires_at = i64::try_from(claims.exp).unwrap_or(i64::MAX);
+    if expires_at.saturating_add(ACCESS_TOKEN_REFRESH_GRACE_SECONDS) < now {
+        return Err(unauthorized("login session refresh window has expired"));
+    }
+    if state
+        .store
+        .is_token_revoked(claims.jti.as_str())
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(unauthorized("token has been revoked"));
+    }
+    let is_wechat_companion = claims
+        .scopes
+        .iter()
+        .any(|scope| scope == "wechat_companion");
+    if is_wechat_companion {
+        return Err(unauthorized(
+            "device-bound client sessions must use the device proof refresh flow",
+        ));
+    }
+    if state
+        .store
+        .is_client_session_invalid(claims.jti.as_str(), false)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(unauthorized("client session has been revoked or expired"));
+    }
+
+    let mut principal = CurrentPrincipal::from(claims);
+    refresh_principal_identity(&state, &mut principal).await?;
+    let token = renew_user_service_token(&state.config, &principal).map_err(internal_error)?;
+    Ok(Json(RefreshTokenResponse { token }))
+}
+
+pub(super) async fn authenticate_password_user(
+    state: &AppState,
+    username: &str,
+    password: &str,
+    source: &str,
+    now_unix: i64,
+) -> Result<UserRecord, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    if state
+        .login_throttle
+        .is_locked(username, Some(source), now_unix, &state.config)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(super::unauthorized("invalid username or password"));
+    }
+
+    let user = state
+        .store
+        .find_user_by_username(username)
+        .await
+        .map_err(internal_error)?;
+    let valid = match user.as_ref() {
+        Some(user) if user.enabled => verify_password_async(
+            &state.password_worker,
+            password,
+            user.password_hash.as_str(),
+        )
+        .await
+        .map_err(internal_error)?,
+        _ => false,
+    };
+    if !valid {
+        state
+            .login_throttle
+            .record_failure(username, Some(source), now_unix, &state.config)
+            .await
+            .map_err(internal_error)?;
+        return Err(super::unauthorized("invalid username or password"));
+    }
+
+    let user = user.expect("validated password user must exist");
+    state
+        .login_throttle
+        .record_success(username, Some(source))
+        .await
+        .map_err(internal_error)?;
+    state
+        .store
+        .touch_user_last_login(user.id.as_str())
+        .await
+        .map_err(internal_error)?;
+    Ok(user)
+}
+
 pub async fn send_register_email_code(
     State(state): State<AppState>,
     Json(input): Json<SendRegisterEmailCodeRequest>,
 ) -> ApiResult<SendRegisterEmailCodeResponse> {
     let email = normalize_email(input.email.as_str()).map_err(bad_request)?;
-    if state
-        .store
-        .find_user_by_username(email.as_str())
-        .await
-        .map_err(internal_error)?
-        .is_some()
-    {
-        return Err(bad_request("email already registered"));
-    }
     let invite_code_hash =
         invite_code_hash(input.invite_code.as_str(), state.config.jwt_secret.as_str())
             .map_err(bad_request)?;
@@ -158,52 +195,54 @@ pub async fn send_register_email_code(
     validate_invite_code(&invite).map_err(bad_request)?;
 
     let now_unix = Utc::now().timestamp();
-    let existing = state
-        .store
-        .find_registration_email_code(email.as_str())
-        .await
-        .map_err(internal_error)?;
-    if let Some(existing) = existing.as_ref() {
-        if existing.consumed_at.is_none() && existing.resend_after_unix > now_unix {
-            return Err(bad_request(
-                "verification code was sent recently; retry later",
-            ));
-        }
-    }
-    let (window_start_unix, send_count) = next_send_window(
-        existing.as_ref(),
-        now_unix,
-        state.config.registration_code_hourly_limit,
-    )
-    .map_err(bad_request)?;
     let code = format!("{:06}", rand::random_range(0..1_000_000));
-    let record = RegistrationEmailCodeRecord {
-        email: email.clone(),
-        code_hash: registration_code_hash(
-            email.as_str(),
-            code.as_str(),
-            state.config.jwt_secret.as_str(),
-        ),
-        invite_code_hash,
-        expires_at_unix: now_unix + state.config.registration_code_ttl_seconds,
-        resend_after_unix: now_unix + state.config.registration_code_resend_seconds,
-        attempts: 0,
-        send_count,
-        window_start_unix,
-        consumed_at: None,
-        created_at: existing
-            .map(|value| value.created_at)
-            .unwrap_or_else(now_rfc3339),
-        updated_at: now_rfc3339(),
-    };
-    send_registration_code(&state.config, email.as_str(), code.as_str())
-        .await
-        .map_err(internal_error)?;
-    state
+    let reservation = state
         .store
-        .save_registration_email_code(&record)
+        .reserve_registration_email_code_send(
+            email.as_str(),
+            registration_code_hash(
+                email.as_str(),
+                code.as_str(),
+                state.config.jwt_secret.as_str(),
+            ),
+            invite_code_hash,
+            now_unix,
+            now_rfc3339(),
+            state.config.registration_code_ttl_seconds,
+            state.config.registration_code_resend_seconds,
+            state.config.registration_code_hourly_limit,
+        )
         .await
-        .map_err(internal_error)?;
+        .map_err(|error| match error {
+            RegistrationEmailCodeReservationError::ResendTooSoon => {
+                bad_request("verification code was sent recently; retry later")
+            }
+            RegistrationEmailCodeReservationError::HourlyLimitReached => {
+                bad_request("too many verification emails; retry later")
+            }
+            RegistrationEmailCodeReservationError::Store(error) => internal_error(error),
+        })?;
+    let Some(reservation) = reservation else {
+        return Ok(Json(SendRegisterEmailCodeResponse {
+            ok: true,
+            expires_in_seconds: state.config.registration_code_ttl_seconds,
+            resend_after_seconds: state.config.registration_code_resend_seconds,
+        }));
+    };
+    if let Err(error) = send_registration_code(&state.config, email.as_str(), code.as_str()).await {
+        if let Err(restore_error) = state
+            .store
+            .restore_registration_email_code_reservation(&reservation)
+            .await
+        {
+            tracing::error!(
+                email = email.as_str(),
+                error = restore_error.as_str(),
+                "restore registration email quota after delivery failure failed"
+            );
+        }
+        return Err(internal_error(error));
+    }
     Ok(Json(SendRegisterEmailCodeResponse {
         ok: true,
         expires_in_seconds: state.config.registration_code_ttl_seconds,
@@ -242,56 +281,49 @@ pub async fn register(
         .ok_or_else(|| bad_request("verification_code is required"))?;
     let invite_hash =
         invite_code_hash(invite_code, state.config.jwt_secret.as_str()).map_err(bad_request)?;
-    let invite = state
-        .store
-        .find_invite_code_by_hash(invite_hash.as_str())
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| bad_request("invite code is invalid"))?;
-    validate_invite_code(&invite).map_err(bad_request)?;
-    verify_registration_email_code(
-        &state,
-        email.as_str(),
-        verification_code,
-        invite_hash.as_str(),
-    )
-    .await?;
-    let invite_used_at = now_rfc3339();
-    let invite_consumed = state
-        .store
-        .consume_invite_code(
-            invite.id.as_str(),
-            Utc::now().timestamp(),
-            invite_used_at.as_str(),
-        )
-        .await
-        .map_err(internal_error)?;
-    if !invite_consumed {
-        return Err(bad_request("invite code is invalid or no longer available"));
-    }
-
     let now = now_rfc3339();
     let user = UserRecord {
         id: uuid::Uuid::new_v4().to_string(),
         username: email.clone(),
         display_name: normalize_display_name(input.display_name.as_deref(), &email),
-        password_hash: hash_password(input.password.as_str()).map_err(bad_request)?,
+        password_hash: hash_password_async(&state.password_worker, input.password.as_str())
+            .await
+            .map_err(bad_request)?,
+        credential_version: 0,
         role: USER_ROLE_USER.to_string(),
         enabled: true,
         created_at: now.clone(),
-        updated_at: now,
+        updated_at: now.clone(),
         last_login_at: None,
     };
+    let expected_code_hash = registration_code_hash(
+        email.as_str(),
+        verification_code,
+        state.config.jwt_secret.as_str(),
+    );
     state
         .store
-        .insert_user_record(&user)
+        .register_user_with_invite_and_email_code(
+            &user,
+            invite_hash.as_str(),
+            expected_code_hash.as_str(),
+            Utc::now().timestamp(),
+            now.as_str(),
+            state.config.registration_code_max_attempts,
+        )
         .await
-        .map_err(internal_error)?;
-    state
-        .store
-        .mark_registration_email_code_consumed(email.as_str())
-        .await
-        .map_err(internal_error)?;
+        .map_err(|error| match error {
+            RegistrationTransactionError::InvalidVerificationCode => {
+                bad_request("verification code is invalid or expired")
+            }
+            RegistrationTransactionError::InvalidInvite => {
+                bad_request("invite code is invalid or no longer available")
+            }
+            RegistrationTransactionError::EmailAlreadyRegistered => {
+                bad_request("email already registered")
+            }
+            RegistrationTransactionError::Store(error) => internal_error(error),
+        })?;
     let _ = provision_harness_user_public_register(&state, &user).await;
     state
         .store
@@ -438,59 +470,6 @@ fn normalize_email(value: &str) -> Result<String, String> {
     Ok(email)
 }
 
-fn next_send_window(
-    existing: Option<&RegistrationEmailCodeRecord>,
-    now_unix: i64,
-    hourly_limit: i64,
-) -> Result<(i64, i64), String> {
-    let Some(existing) = existing else {
-        return Ok((now_unix, 1));
-    };
-    if now_unix - existing.window_start_unix >= 3600 {
-        return Ok((now_unix, 1));
-    }
-    if existing.send_count >= hourly_limit {
-        return Err("too many verification emails; retry later".to_string());
-    }
-    Ok((existing.window_start_unix, existing.send_count + 1))
-}
-
-async fn verify_registration_email_code(
-    state: &AppState,
-    email: &str,
-    code: &str,
-    invite_code_hash: &str,
-) -> ApiStatusResult {
-    let mut record = state
-        .store
-        .find_registration_email_code(email)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| bad_request("verification code is invalid or expired"))?;
-    let now_unix = Utc::now().timestamp();
-    if record.consumed_at.is_some()
-        || record.expires_at_unix < now_unix
-        || record.invite_code_hash != invite_code_hash
-    {
-        return Err(bad_request("verification code is invalid or expired"));
-    }
-    if record.attempts >= state.config.registration_code_max_attempts {
-        return Err(bad_request("verification code is invalid or expired"));
-    }
-    let expected = registration_code_hash(email, code, state.config.jwt_secret.as_str());
-    if record.code_hash != expected {
-        record.attempts += 1;
-        record.updated_at = now_rfc3339();
-        state
-            .store
-            .save_registration_email_code(&record)
-            .await
-            .map_err(internal_error)?;
-        return Err(bad_request("verification code is invalid or expired"));
-    }
-    Ok(axum::http::StatusCode::NO_CONTENT)
-}
-
 pub(crate) fn invite_code_hash(code: &str, secret: &str) -> Result<String, String> {
     let code = normalize_invite_code(code)?;
     Ok(hash_text(format!("invite:{secret}:{code}").as_str()))
@@ -601,13 +580,6 @@ pub async fn logout(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-fn unauthorized(message: &str) -> (axum::http::StatusCode, Json<serde_json::Value>) {
-    (
-        axum::http::StatusCode::UNAUTHORIZED,
-        Json(json!({ "error": message })),
-    )
-}
-
 fn current_auth_user(
     id: String,
     username: String,
@@ -625,6 +597,7 @@ fn current_auth_user(
         username: Some(username),
         display_name: Some(display_name),
         role: Some(role),
+        credential_version: None,
         agent_account_id: None,
         owner_user_id: None,
         owner_username: None,
@@ -638,25 +611,6 @@ fn current_auth_user(
 mod tests {
     use super::*;
 
-    fn registration_code_record(
-        window_start_unix: i64,
-        send_count: i64,
-    ) -> RegistrationEmailCodeRecord {
-        RegistrationEmailCodeRecord {
-            email: "user@example.com".to_string(),
-            code_hash: "hash".to_string(),
-            invite_code_hash: "invite".to_string(),
-            expires_at_unix: window_start_unix + 600,
-            resend_after_unix: window_start_unix + 60,
-            attempts: 0,
-            send_count,
-            window_start_unix,
-            consumed_at: None,
-            created_at: now_rfc3339(),
-            updated_at: now_rfc3339(),
-        }
-    }
-
     #[test]
     fn invite_code_normalization_trims_and_uppercases() {
         let normalized = normalize_invite_code("  chatos-abcd-ef12  ").unwrap();
@@ -666,19 +620,5 @@ mod tests {
     #[test]
     fn invite_code_normalization_rejects_whitespace_inside_code() {
         assert!(normalize_invite_code("CHATOS ABCD EF12").is_err());
-    }
-
-    #[test]
-    fn next_send_window_enforces_hourly_limit() {
-        let record = registration_code_record(1_000, 5);
-        let err = next_send_window(Some(&record), 1_100, 5).unwrap_err();
-        assert_eq!(err, "too many verification emails; retry later");
-    }
-
-    #[test]
-    fn next_send_window_resets_after_hour_window() {
-        let record = registration_code_record(1_000, 5);
-        let next = next_send_window(Some(&record), 4_700, 5).unwrap();
-        assert_eq!(next, (4_700, 1));
     }
 }

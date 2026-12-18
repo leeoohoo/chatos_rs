@@ -31,7 +31,7 @@ extension SQLiteAgentGroupChatStore {
 
         let messageID = UUID().uuidString.lowercased()
         let content = """
-        你已被明确指定为“\(room.draft.name)”的项目经理。请先调用 project_dashboard_get 读取系统事实，再用 project_dashboard_update 建立或更新结构化项目总览、里程碑、风险、下一步和需要 Human 处理的事项。普通成员阻塞由项目经理先行调查、拆单、重派和协调，不得原样转给 Human；只有权限、预算、凭据、产品方向决策或外部动作确实只能由 Human 完成时，才整理为带已尝试动作、影响与期限、方案、推荐和明确请求的升级事项。项目背景、技术栈、架构与长期决策仍通过 team_asset_* 维护。信息不足或需要 Human 回答多个问题时，创建一个选择 requirement_survey_write 的 Todo（程序会自动加入 requirement_survey_read）来完成需求调研；不要写空模板、臆测进度或用总结文字冒充已验收交付。完成本轮实际处理后再结束通讯周期。
+        你已被明确指定为“\(room.draft.name)”的项目经理。请先调用 project_dashboard_get 读取系统事实，再用 project_dashboard_update 建立或更新结构化项目总览、里程碑、风险、下一步和需要 Human 处理的事项。普通成员阻塞由项目经理先行调查、拆单、重派和协调，不得原样转给 Human；只有权限、预算、凭据、产品方向决策或外部动作确实只能由 Human 完成时，才整理为带已尝试动作、影响与期限、方案、推荐和明确请求的升级事项。项目背景、技术栈、架构与长期决策仍通过 team_asset_* 维护。信息不足时，在项目总览中记录需要 Human 处理的明确事项；不要写空模板、臆测进度或用总结文字冒充已验收交付。完成本轮实际处理后再结束通讯周期。
         """
         try execute(
             """
@@ -146,17 +146,24 @@ extension SQLiteAgentGroupChatStore {
     func validateSender(
         ownerUserID: String,
         roomID: String,
-        draft: ProjectAgentMessageDraft
+        draft: ProjectAgentMessageDraft,
+        activeMemberIDs: Set<String>?
     ) throws {
         switch draft.senderKind {
         case .human:
             guard draft.senderID == ownerUserID else { throw AgentGroupChatError.permissionDenied }
         case .agent:
-            guard try readMember(
-                ownerUserID: ownerUserID,
-                roomID: roomID,
-                agentID: draft.senderID
-            )?.status == .active else { throw AgentGroupChatError.notMember }
+            if let activeMemberIDs {
+                guard activeMemberIDs.contains(draft.senderID) else {
+                    throw AgentGroupChatError.notMember
+                }
+            } else {
+                guard try readMember(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    agentID: draft.senderID
+                )?.status == .active else { throw AgentGroupChatError.notMember }
+            }
         case .system:
             guard draft.senderID == "system" else { throw AgentGroupChatError.permissionDenied }
         }
@@ -205,7 +212,8 @@ extension SQLiteAgentGroupChatStore {
             sourceRunID: Self.optionalString(statement, 7),
             causationID: Self.optionalString(statement, 8),
             rootMessageID: Self.string(statement, 9),
-            hopCount: Int(sqlite3_column_int64(statement, 10))
+            hopCount: Int(sqlite3_column_int64(statement, 10)),
+            selectedProjects: try readMessageProjects(statement)
         )
         return ProjectAgentMessage(
             id: messageID,
@@ -216,6 +224,76 @@ extension SQLiteAgentGroupChatStore {
             attachments: attachments,
             createdAtUnixMs: sqlite3_column_int64(statement, 11)
         )
+    }
+
+    /// Maps only the columns carried by the message row. Relation-backed fields are hydrated in
+    /// bulk after the page query completes, so row mapping never performs nested SQLite queries.
+    func readMessageBase(_ statement: OpaquePointer) throws -> ProjectAgentMessage {
+        guard let senderKind = ProjectAgentMessageSenderKind(rawValue: Self.string(statement, 3)) else {
+            throw AgentGroupChatError.storage("invalid message sender kind")
+        }
+        let draft = ProjectAgentMessageDraft(
+            senderKind: senderKind,
+            senderID: Self.string(statement, 4),
+            content: Self.string(statement, 5),
+            replyToMessageID: Self.optionalString(statement, 6),
+            sourceRunID: Self.optionalString(statement, 7),
+            causationID: Self.optionalString(statement, 8),
+            rootMessageID: Self.string(statement, 9),
+            hopCount: Int(sqlite3_column_int64(statement, 10)),
+            selectedProjects: try readMessageProjects(statement)
+        )
+        return ProjectAgentMessage(
+            id: Self.string(statement, 1),
+            ownerUserID: Self.string(statement, 0),
+            roomID: Self.string(statement, 2),
+            draft: draft,
+            rootMessageID: Self.string(statement, 9),
+            createdAtUnixMs: sqlite3_column_int64(statement, 11)
+        )
+    }
+
+    private func readMessageProjects(_ statement: OpaquePointer) throws -> [ProjectAgentMessageProject]? {
+        guard let json = Self.optionalString(statement, 12) else { return nil }
+        let projects = try JSONDecoder().decode([ProjectAgentMessageProject].self, from: Data(json.utf8))
+        try ProjectAgentMessageProject.validate(projects)
+        return projects
+    }
+
+    func hydrateMessageRelations(
+        _ messages: [ProjectAgentMessage],
+        ownerUserID: String
+    ) throws -> [ProjectAgentMessage] {
+        guard !messages.isEmpty else { return [] }
+        let relations = try AgentMessageRepository.relations(
+            database,
+            ownerUserID: ownerUserID,
+            messageIDs: messages.map(\.id),
+            preparedStatement: recordPreparedStatement
+        )
+        return messages.map { message in
+            let draft = ProjectAgentMessageDraft(
+                senderKind: message.senderKind,
+                senderID: message.senderID,
+                content: message.content,
+                mentionedAgentIDs: relations.mentionsByMessageID[message.id] ?? [],
+                replyToMessageID: message.replyToMessageID,
+                sourceRunID: message.sourceRunID,
+                causationID: message.causationID,
+                rootMessageID: message.rootMessageID,
+                hopCount: message.hopCount,
+                selectedProjects: message.selectedProjects
+            )
+            return ProjectAgentMessage(
+                id: message.id,
+                ownerUserID: message.ownerUserID,
+                roomID: message.roomID,
+                draft: draft,
+                rootMessageID: message.rootMessageID,
+                attachments: relations.attachmentsByMessageID[message.id] ?? [],
+                createdAtUnixMs: message.createdAtUnixMs
+            )
+        }
     }
 
     func persistMessageAttachments(
@@ -232,6 +310,7 @@ extension SQLiteAgentGroupChatStore {
             attributes: [.posixPermissions: 0o700]
         )
         var attachments: [ProjectAgentMessageAttachment] = []
+        var records: [NewMessageAttachmentRecord] = []
         for (position, draft) in drafts.enumerated() {
             let attachmentID = UUID().uuidString.lowercased()
             let relativePath = "\(messageID)/\(attachmentID)"
@@ -258,24 +337,20 @@ extension SQLiteAgentGroupChatStore {
                 sha256: sha256,
                 syncStatus: syncStatus
             )
-            try execute(
-                """
-                INSERT INTO project_agent_message_attachments (
-                    owner_user_id, message_id, id, position, name, mime_type,
-                    size_bytes, kind, origin, relative_path, sha256, sync_status,
-                    upload_attempt, next_retry_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
-                """,
-                [
-                    .text(ownerUserID), .text(messageID), .text(attachmentID),
-                    .integer(Int64(position)), .text(draft.name), .text(draft.mimeType),
-                    .integer(Int64(draft.data.count)), .text(draft.kind.rawValue),
-                    .text(draft.origin.rawValue), .text(relativePath), .text(sha256),
-                    .text(syncStatus.rawValue),
-                ]
-            )
             attachments.append(attachment)
+            records.append(.init(
+                attachment: attachment,
+                relativePath: relativePath,
+                position: position
+            ))
         }
+        try AgentAttachmentRepository.insert(
+            database,
+            ownerUserID: ownerUserID,
+            messageID: messageID,
+            records: records,
+            preparedStatement: recordPreparedStatement
+        )
         return attachments
     }
 

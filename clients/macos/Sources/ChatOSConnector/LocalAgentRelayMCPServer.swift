@@ -6,13 +6,32 @@ import Foundation
 /// mapped from a run-scoped opaque reference before a Todo execution plan is persisted.
 public struct LocalAgentTodoPluginOption: Sendable, Equatable {
     public let pluginID: String
+    public let componentKey: String
     public let displayName: String
     public let description: String
+    public let pluginKey: String
+    public let releaseID: String
+    public let version: String
+    public let artifactSHA256: String
 
-    public init(pluginID: String, displayName: String, description: String) {
+    public init(
+        pluginID: String,
+        componentKey: String,
+        displayName: String,
+        description: String,
+        pluginKey: String = "",
+        releaseID: String = "",
+        version: String = "",
+        artifactSHA256: String = ""
+    ) {
         self.pluginID = pluginID
+        self.componentKey = componentKey
         self.displayName = displayName
         self.description = description
+        self.pluginKey = pluginKey
+        self.releaseID = releaseID
+        self.version = version
+        self.artifactSHA256 = artifactSHA256
     }
 }
 
@@ -29,6 +48,7 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
     public let runID: String
     public let hopCount: Int
     public let lane: LocalAgentRunLane
+    public let selectedProjects: [ProjectAgentMessageProject]?
 
     public init(
         ownerUserID: String,
@@ -40,7 +60,8 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         rootMessageID: String,
         runID: String,
         hopCount: Int,
-        lane: LocalAgentRunLane = .manager
+        lane: LocalAgentRunLane = .manager,
+        selectedProjects: [ProjectAgentMessageProject]? = nil
     ) throws {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(projectID, field: "projectID")
@@ -62,12 +83,14 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         self.rootMessageID = rootMessageID
         self.runID = runID
         self.hopCount = hopCount
+        if let selectedProjects { try ProjectAgentMessageProject.validate(selectedProjects) }
         self.lane = lane
+        self.selectedProjects = selectedProjects
     }
 
     private enum CodingKeys: String, CodingKey {
         case ownerUserID, projectID, roomID, agentID, deliveryID, triggerMessageID
-        case rootMessageID, runID, hopCount, lane
+        case rootMessageID, runID, hopCount, lane, selectedProjects
     }
 
     public init(from decoder: Decoder) throws {
@@ -82,7 +105,8 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
             rootMessageID: values.decode(String.self, forKey: .rootMessageID),
             runID: values.decode(String.self, forKey: .runID),
             hopCount: values.decode(Int.self, forKey: .hopCount),
-            lane: values.decodeIfPresent(LocalAgentRunLane.self, forKey: .lane) ?? .manager
+            lane: values.decodeIfPresent(LocalAgentRunLane.self, forKey: .lane) ?? .manager,
+            selectedProjects: values.decodeIfPresent([ProjectAgentMessageProject].self, forKey: .selectedProjects)
         )
     }
 }
@@ -115,6 +139,7 @@ public actor LocalAgentRelayMCPServer {
         context: LocalAgentChatRunContext,
         professions: [LocalAgentProfessionDefinition] = LocalAgentSkillCatalog.professions,
         progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
+        progressiveCommunication: Bool = false,
         todoPluginOptions: [LocalAgentTodoPluginOption] = [],
         productSkillSession: ProductToolSkillSession = .init()
     ) async throws -> LocalAgentChatToolProvider {
@@ -125,6 +150,7 @@ public actor LocalAgentRelayMCPServer {
             context: context,
             professions: professions,
             progressiveSkillSnapshot: progressiveSkillSnapshot,
+            progressiveCommunication: progressiveCommunication,
             productSkillSession: productSkillSession,
             todoPluginOptions: todoPluginOptions,
             limits: limits,

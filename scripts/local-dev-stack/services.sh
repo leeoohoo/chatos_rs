@@ -52,20 +52,8 @@ start_backend() {
       export CONFIG_CENTER_CALLER_SIGNING_SECRET="$config_center_secret"
       export CONFIG_CENTER_MTLS_CLIENT_IDENTITY_PATH="$(config_center_client_identity_path "$service_name")"
     fi
-    if mcp_management_identity="$(mcp_management_client_identity_path "$service_name")"; then
-      export MCP_MANAGEMENT_MTLS_CLIENT_IDENTITY_PATH="$mcp_management_identity"
-    fi
-    if task_runner_identity="$(task_runner_client_identity_path "$service_name")"; then
-      export TASK_RUNNER_MTLS_CLIENT_IDENTITY_PATH="$task_runner_identity"
-    fi
     if memory_engine_identity="$(memory_engine_client_identity_path "$service_name")"; then
       export MEMORY_ENGINE_MTLS_CLIENT_IDENTITY_PATH="$memory_engine_identity"
-    fi
-    if chatos_identity="$(chatos_client_identity_path "$service_name")"; then
-      export CHATOS_MTLS_CLIENT_IDENTITY_PATH="$chatos_identity"
-    fi
-    if local_connector_identity="$(local_connector_identity_path "$service_name")"; then
-      export LOCAL_CONNECTOR_MTLS_CLIENT_IDENTITY_PATH="$local_connector_identity"
     fi
     if user_service_identity="$(user_service_client_identity_path "$service_name")"; then
       export USER_SERVICE_MTLS_CLIENT_IDENTITY_PATH="$user_service_identity"
@@ -77,16 +65,6 @@ start_backend() {
       export MEMORY_ENGINE_MTLS_SERVER_CERT_PATH="$MEMORY_ENGINE_MTLS_DIR/server.crt"
       export MEMORY_ENGINE_MTLS_SERVER_KEY_PATH="$MEMORY_ENGINE_MTLS_DIR/server.key"
       export MEMORY_ENGINE_MTLS_CLIENT_CA_CERT_PATH="$MEMORY_ENGINE_MTLS_DIR/ca.crt"
-    fi
-    if [[ "$name" == "chatos-backend" ]]; then
-      export CHATOS_MTLS_SERVER_CERT_PATH="$CHATOS_MTLS_DIR/server.crt"
-      export CHATOS_MTLS_SERVER_KEY_PATH="$CHATOS_MTLS_DIR/server.key"
-      export CHATOS_MTLS_CLIENT_CA_CERT_PATH="$CHATOS_MTLS_DIR/ca.crt"
-    fi
-    if [[ "$name" == "local-connector-service-backend" ]]; then
-      export LOCAL_CONNECTOR_MTLS_SERVER_CERT_PATH="$LOCAL_CONNECTOR_MTLS_DIR/server.crt"
-      export LOCAL_CONNECTOR_MTLS_SERVER_KEY_PATH="$LOCAL_CONNECTOR_MTLS_DIR/server.key"
-      export LOCAL_CONNECTOR_MTLS_CLIENT_CA_CERT_PATH="$LOCAL_CONNECTOR_MTLS_DIR/ca.crt"
     fi
     if [[ "$name" == "user-service-backend" ]]; then
       export USER_SERVICE_MTLS_SERVER_CERT_PATH="$USER_SERVICE_MTLS_DIR/server.crt"
@@ -112,22 +90,6 @@ start_backend() {
 
 ensure_config_center_mtls_material() {
   "$ROOT_DIR/scripts/generate-config-center-mtls.sh" "$CONFIG_CENTER_MTLS_DIR"
-}
-
-ensure_mcp_management_mtls_material() {
-  "$ROOT_DIR/scripts/generate-mcp-management-mtls.sh" "$MCP_MANAGEMENT_MTLS_DIR"
-}
-
-ensure_task_runner_mtls_material() {
-  "$ROOT_DIR/scripts/generate-task-runner-mtls.sh" "$TASK_RUNNER_MTLS_DIR"
-}
-
-ensure_chatos_mtls_material() {
-  "$ROOT_DIR/scripts/generate-chatos-mtls.sh" "$CHATOS_MTLS_DIR"
-}
-
-ensure_local_connector_mtls_material() {
-  "$ROOT_DIR/scripts/generate-local-connector-mtls.sh" "$LOCAL_CONNECTOR_MTLS_DIR"
 }
 
 ensure_user_service_mtls_material() {
@@ -220,26 +182,11 @@ for definition in catalog:
         continue
     desired[definition["key"]] = parse_value(raw, definition.get("value_type") or "string")
 
-rabbitmq_user = os.environ.get("RABBITMQ_DEFAULT_USER", "chatos")
-rabbitmq_password = os.environ.get("RABBITMQ_DEFAULT_PASS", "change_me_rabbitmq_password")
-rabbitmq_port = os.environ.get("RABBITMQ_PORT", "5672")
-rabbitmq_url = f"amqp://{rabbitmq_user}:{rabbitmq_password}@127.0.0.1:{rabbitmq_port}/%2f"
 valkey_password = os.environ.get("VALKEY_PASSWORD", "change_me_valkey_password")
 valkey_port = os.environ.get("VALKEY_PORT", "6379")
 valkey_url = f"redis://:{valkey_password}@127.0.0.1:{valkey_port}/0"
 desired.update({
-    "chatos.mcp.result_rabbitmq_url": rabbitmq_url,
-    "memory_engine.queue.rabbitmq_url": rabbitmq_url,
-    "plugin_management.catalog.rabbitmq_url": rabbitmq_url,
-    "task_runner.queue.callback_delivery_mode": "rabbitmq",
-    "task_runner.queue.rabbitmq_url": rabbitmq_url,
-    "task_runner.observability.otlp_endpoint": "http://127.0.0.1:4317",
     "user_service.observability.otlp_endpoint": "http://127.0.0.1:4317",
-    "mcp_management.observability.otlp_endpoint": "http://127.0.0.1:4317",
-    "mcp_management.async_tool.dispatch_mode": "rabbitmq",
-    "mcp_management.async_tool.rabbitmq_url": rabbitmq_url,
-    "mcp_management.invocation.quota_valkey_url": valkey_url,
-    "mcp_management.security.allowed_internal_callers": "chatos,task-runner,configuration-center",
     "local_connector.coordination.valkey_url": valkey_url,
     "chatos.observability.otlp_endpoint": "http://127.0.0.1:4317",
 })
@@ -520,50 +467,6 @@ PY
   echo "[INFO] published local connector managed relay trust settings to configuration center"
 }
 
-ensure_managed_queue_consumers() {
-  local timeout_seconds="${CHATOS_LOCAL_DEV_QUEUE_TIMEOUT_SECONDS:-60}"
-  local elapsed=0
-  local queue_table
-  local rabbitmq_container="${COMPOSE_PROJECT_NAME}-rabbitmq-1"
-  local -a required_queues=(
-    "mcp_management.async.dispatch"
-    "cloud_agent.task_runner.runtime"
-    "task_runner.run.post_process"
-    "task_runner.callback.delivery"
-  )
-
-  while (( elapsed < timeout_seconds )); do
-    queue_table="$(
-      docker exec "$rabbitmq_container" \
-        rabbitmqctl -q list_queues name consumers 2>/dev/null || true
-    )"
-    if python3 - "$queue_table" "${required_queues[@]}" <<'PY'
-import sys
-
-rows = {}
-for line in sys.argv[1].splitlines():
-    parts = line.split("\t")
-    if len(parts) == 2:
-        try:
-            rows[parts[0]] = int(parts[1])
-        except ValueError:
-            pass
-missing = [name for name in sys.argv[2:] if rows.get(name, 0) < 1]
-raise SystemExit(0 if not missing else 1)
-PY
-    then
-      echo "[OK] RabbitMQ managed queues have active consumers"
-      return 0
-    fi
-    sleep 1
-    elapsed=$((elapsed + 1))
-  done
-
-  echo "[ERROR] RabbitMQ managed queues did not acquire consumers within ${timeout_seconds}s" >&2
-  printf '%s\n' "$queue_table" >&2
-  return 1
-}
-
 ensure_frontend_dependencies() {
   local app_dir="$1"
   local app_path="$ROOT_DIR/$app_dir"
@@ -615,10 +518,6 @@ start_all() {
   export_local_env
   ensure_dirs
   ensure_config_center_mtls_material
-  ensure_mcp_management_mtls_material
-  ensure_task_runner_mtls_material
-  ensure_chatos_mtls_material
-  ensure_local_connector_mtls_material
   ensure_user_service_mtls_material
   ensure_memory_engine_mtls_material
   ensure_plugin_management_mtls_material
@@ -649,9 +548,6 @@ start_all() {
         echo "[INFO] restarting user-service-backend after managed configuration publication"
         start_backend "$name" "$service_name" "$package" "$health_path" "$port" "$bin" "$env_overrides"
       fi
-    fi
-    if [[ "$name" == "task-runner-scheduler" ]]; then
-      ensure_managed_queue_consumers
     fi
   done
   for item in "${FRONTEND_SERVICES[@]}"; do
@@ -767,10 +663,8 @@ Unified gateway:          http://localhost:${APISIX_GATEWAY_PORT:-9080}
 Prometheus:               http://127.0.0.1:${PROMETHEUS_PORT:-9090}
 Alertmanager:             http://127.0.0.1:${ALERTMANAGER_PORT:-9093}
 Grafana:                  http://127.0.0.1:${GRAFANA_PORT:-3001}
-Main backend:             http://localhost:3997
 Harness:                  http://localhost:3000
 Local Connector Service:  http://localhost:39230
-MCP Management Service:   http://localhost:39280
 
 Status:  $0 status
 Logs:    $0 logs <service-name>

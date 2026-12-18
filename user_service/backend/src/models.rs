@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod wechat;
+pub use wechat::*;
+
 pub const DEFAULT_MODEL_REQUEST_MAX_RETRIES: i64 = 5;
 pub const MAX_MODEL_REQUEST_MAX_RETRIES: i64 = 10;
 
@@ -28,6 +31,8 @@ pub struct UserRecord {
     pub username: String,
     pub display_name: String,
     pub password_hash: String,
+    #[serde(default)]
+    pub credential_version: i64,
     pub role: String,
     pub enabled: bool,
     pub created_at: String,
@@ -60,6 +65,12 @@ pub struct UserOptionRecord {
     pub id: String,
     pub username: String,
     pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserOptionPageResponse {
+    pub items: Vec<UserOptionRecord>,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +135,26 @@ pub struct WeChatBindTicketRecord {
     pub claim_id: Option<String>,
     pub claim_secret_hash: Option<String>,
     pub confirmed_external_identity_id: Option<String>,
+    pub expires_at_unix: i64,
+    pub claimed_at: Option<String>,
+    pub confirmed_at: Option<String>,
+    pub consumed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeChatDesktopLoginTicketRecord {
+    pub id: String,
+    pub ticket_hash: String,
+    pub poll_secret_hash: String,
+    pub source_hash: String,
+    pub app_id: String,
+    pub status: String,
+    pub user_id: Option<String>,
+    pub external_identity_id: Option<String>,
+    pub device_name: String,
+    pub confirmation_secret_hash: Option<String>,
     pub expires_at_unix: i64,
     pub claimed_at: Option<String>,
     pub confirmed_at: Option<String>,
@@ -334,6 +365,18 @@ pub struct UserModelConfigRecord {
     pub task_thinking_level: Option<String>,
     pub temperature: Option<f64>,
     pub max_output_tokens: Option<i64>,
+    #[serde(default, skip_serializing)]
+    pub model_capability_revision: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub context_window_tokens: Option<i64>,
+    #[serde(default, skip_serializing)]
+    pub output_reserve_tokens: Option<i64>,
+    #[serde(default, skip_serializing)]
+    pub protocol_overhead_estimator_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub tokenizer_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub responses_compaction_threshold: Option<i64>,
     pub api_key: Option<String>,
     #[serde(default)]
     pub has_api_key: bool,
@@ -407,102 +450,6 @@ pub struct LoginRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WeChatMiniProgramLoginRequest {
-    pub code: String,
-    pub device_id: String,
-    pub device_public_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WeChatMiniProgramDevelopmentLoginRequest {
-    pub username: String,
-    pub password: String,
-    pub device_id: String,
-    pub device_public_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum WeChatMiniProgramLoginResponse {
-    Authenticated {
-        token: String,
-        user: AuthUser,
-        client_session_id: String,
-    },
-    BindingRequired,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IssueWeChatBindTicketResponse {
-    pub ticket_id: String,
-    pub bind_ticket: String,
-    pub scene: String,
-    pub expires_in_seconds: i64,
-    pub expires_at_unix: i64,
-    pub qr_code_data_url: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaimWeChatBindTicketRequest {
-    pub code: String,
-    pub bind_ticket: String,
-    pub device_id: String,
-    pub device_public_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceProofVerificationRequest {
-    pub surface: String,
-    pub method: String,
-    pub target: String,
-    pub body_sha512: String,
-    pub client_session_id: String,
-    pub device_id: String,
-    pub timestamp: i64,
-    pub nonce: String,
-    pub signature_algorithm: String,
-    pub signature: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaimWeChatBindTicketResponse {
-    pub status: String,
-    pub claim_id: String,
-    pub claim_secret: String,
-    pub expires_at_unix: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WeChatBindClaimResultRequest {
-    pub claim_secret: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum WeChatBindClaimResultResponse {
-    PendingDesktopConfirmation,
-    Authenticated {
-        token: String,
-        user: AuthUser,
-        client_session_id: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConfirmWeChatBindTicketResponse {
-    pub status: String,
-    pub external_identity_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WeChatBindTicketStatusResponse {
-    pub ticket_id: String,
-    pub status: String,
-    pub expires_at_unix: i64,
-    pub claimed_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendRegisterEmailCodeRequest {
     pub email: String,
     pub invite_code: String,
@@ -559,6 +506,11 @@ pub struct LoginResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshTokenResponse {
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CurrentUserResponse {
     pub user: AuthUser,
 }
@@ -598,9 +550,19 @@ pub struct CreateUserRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateUserRequest {
     pub display_name: Option<String>,
-    pub password: Option<String>,
     pub role: Option<String>,
     pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ResetUserPasswordRequest {
+    pub password: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -630,6 +592,7 @@ pub struct ResetAgentPasswordRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateUserModelConfigRequest {
     pub id: Option<String>,
     pub owner_user_id: Option<String>,
@@ -671,6 +634,7 @@ pub struct CreateUserModelProviderRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateUserModelConfigRequest {
     pub name: Option<String>,
     pub provider: Option<String>,
@@ -718,29 +682,6 @@ pub struct UpdateUserModelSettingsRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskRunnerTokenExchangeRequest {
-    #[serde(alias = "agent_account_id")]
-    pub task_runner_agent_account_id: String,
-    pub contact_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TokenExchangePrincipalSummary {
-    pub principal_type: String,
-    pub agent_account_id: String,
-    pub owner_user_id: String,
-    pub owner_username: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskRunnerTokenExchangeResponse {
-    pub access_token: String,
-    pub token_type: String,
-    pub expires_in: i64,
-    pub principal: TokenExchangePrincipalSummary,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
     pub service: String,
@@ -752,10 +693,14 @@ pub struct SystemConfigResponse {
     pub service: String,
     pub issuer: String,
     pub user_service_audience: String,
-    pub task_runner_audience: String,
-    pub database_url: String,
+    pub database: SystemDatabaseStatus,
     pub user_access_ttl_seconds: i64,
-    pub task_runner_access_ttl_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemDatabaseStatus {
+    pub kind: String,
+    pub configured: bool,
 }
 
 mod harness_credentials;

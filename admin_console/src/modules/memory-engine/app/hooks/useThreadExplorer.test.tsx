@@ -297,6 +297,7 @@ describe('useThreadExplorer', () => {
     await waitFor(() => {
       expect(result.current.selectedThread?.id).toBe('thread-a');
     });
+    expect(result.current.threadSummariesLoaded).toBe(false);
 
     await act(async () => {
       result.current.setDetailTab('summaries');
@@ -305,6 +306,7 @@ describe('useThreadExplorer', () => {
     await waitFor(() => {
       expect(listThreadSummaries).toHaveBeenCalledTimes(1);
       expect(result.current.threadSummaries[0]?.thread_id).toBe('thread-a');
+      expect(result.current.threadSummariesLoaded).toBe(true);
     });
 
     await act(async () => {
@@ -313,6 +315,7 @@ describe('useThreadExplorer', () => {
 
     await waitFor(() => {
       expect(result.current.selectedThread?.id).toBe('thread-b');
+      expect(result.current.threadSummariesLoaded).toBe(true);
     });
 
     expect(listThreadSummaries).toHaveBeenCalledTimes(2);

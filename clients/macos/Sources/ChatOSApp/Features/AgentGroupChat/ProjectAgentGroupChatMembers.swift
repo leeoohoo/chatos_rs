@@ -25,7 +25,7 @@ extension ProjectAgentGroupChatView {
                     .background(AppPalette.aiSoft, in: Capsule())
             }
             if viewModel.activeMembers.isEmpty {
-                Text("还没有 Agent。创建第一个成员后，它会成为默认 Agent。")
+                Text("还没有 Agent。添加成员后可以指定项目经理。")
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -179,9 +179,6 @@ extension ProjectAgentGroupChatView {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    if viewModel.room?.defaultAgentID == item.member.agentID {
-                        memberBadge("默认", color: AppPalette.ai)
-                    }
                     if viewModel.room?.projectManagerAgentID == item.member.agentID {
                         memberBadge("项目经理", color: AppPalette.terminalGreen)
                     }

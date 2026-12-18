@@ -1,6 +1,16 @@
 import ChatOSCore
 import SwiftUI
 
+enum PetTaskProcessRefreshPolicy {
+    static func fallbackInterval(hasRealtimeIdentity: Bool) -> Duration {
+        // Pet activity events describe durable task changes, but an in-flight MCP
+        // progress notification does not increment that durable version. Poll the
+        // projection briefly while the task is active so tool progress stays live.
+        _ = hasRealtimeIdentity
+        return .seconds(2)
+    }
+}
+
 struct PetTaskProcessInlineView: View {
     @EnvironmentObject private var model: AppModel
     let activity: PetActivity
@@ -9,6 +19,10 @@ struct PetTaskProcessInlineView: View {
     @State private var task: MessageTask?
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var isRecovering = false
+    @State private var isCancelling = false
+    @State private var confirmsRecovery = false
+    @State private var confirmsCancellation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -38,13 +52,53 @@ struct PetTaskProcessInlineView: View {
                                 )
                         }
 
-                        if timelineItems.isEmpty {
+                        if timelineItems.isEmpty, task.lastRun?.activity == nil {
                             processFallback(task)
                         } else {
                             TaskProcessTimelineView(
                                 items: timelineItems,
-                                allowsTextSelection: false
+                                allowsTextSelection: false,
+                                liveActivity: task.lastRun?.activity,
+                                taskStatus: task.status,
+                                runID: task.lastRun?.id
                             )
+                            .conversationFileLinks(conversationID: activity.route.conversationID ?? task.sourceSessionID)
+                        }
+
+                        stalledToolNotice(task)
+
+                        if task.canCancelExecution
+                            || MessageTaskRecoveryPolicy.canForceRestart(task) {
+                            HStack {
+                                Spacer()
+                                Menu {
+                                    if MessageTaskRecoveryPolicy.canForceRestart(task) {
+                                        Button {
+                                            confirmsRecovery = true
+                                        } label: {
+                                            Label("恢复执行", systemImage: "arrow.clockwise.circle")
+                                        }
+                                    }
+                                    if task.canCancelExecution {
+                                        Button(role: .destructive) {
+                                            confirmsCancellation = true
+                                        } label: {
+                                            Label("停止任务", systemImage: "stop.circle")
+                                        }
+                                    }
+                                } label: {
+                                    if isRecovering || isCancelling {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "ellipsis.circle")
+                                    }
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .disabled(isRecovering || isCancelling)
+                                .help(model.localized("任务操作", english: "Task Actions"))
+                            }
+                            .controlSize(.small)
                         }
 
                         if let errorMessage {
@@ -72,13 +126,52 @@ struct PetTaskProcessInlineView: View {
             }
         }
         .padding(13)
-        .task(id: activity.id) {
+        .task(id: activityRefreshIdentity) {
             repeat {
                 await refresh()
                 guard !Task.isCancelled, shouldContinueRefreshing else { return }
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: PetTaskProcessRefreshPolicy.fallbackInterval(
+                    hasRealtimeIdentity: activity.activityVersion != nil
+                        || activity.eventSequence != nil
+                ))
             } while !Task.isCancelled
         }
+        .confirmationDialog(
+            "恢复执行这个任务？",
+            isPresented: $confirmsRecovery,
+            titleVisibility: .visible
+        ) {
+            Button("终止当前运行并重新执行", role: .destructive) {
+                recover()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("之前的浏览器点击、导出、授权或文件修改可能已经发生，请确认重复执行是安全的。")
+        }
+        .confirmationDialog(
+            "停止这个任务？",
+            isPresented: $confirmsCancellation,
+            titleVisibility: .visible
+        ) {
+            Button("停止任务", role: .destructive) {
+                cancel()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("任务和正在运行的插件进程会被终止；已经发生的外部操作不会自动撤销。")
+        }
+    }
+
+    private var activityRefreshIdentity: String {
+        [
+            activity.id,
+            activity.activityVersion,
+            activity.eventID,
+            activity.eventSequence.map(String.init),
+            String(activity.updatedAt.timeIntervalSince1970),
+        ]
+        .compactMap { $0 }
+        .joined(separator: "|")
     }
 
     private var shouldContinueRefreshing: Bool {
@@ -110,11 +203,40 @@ struct PetTaskProcessInlineView: View {
         }
     }
 
+    private func recover() {
+        guard !isRecovering, !isCancelling else { return }
+        isRecovering = true
+        errorMessage = nil
+        Task {
+            do {
+                try await model.recoverPetActivity(activity)
+                await refresh()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isRecovering = false
+        }
+    }
+
+    private func cancel() {
+        guard !isRecovering, !isCancelling else { return }
+        isCancelling = true
+        errorMessage = nil
+        Task {
+            do {
+                try await model.cancelPetActivity(activity)
+                await refresh()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isCancelling = false
+        }
+    }
+
     private var timelineItems: [TaskProcessTimelineItem] {
         guard let task else { return [] }
         return TaskProcessTimelineBuilder.build(
-            processLog: task.processLog,
-            taskStatus: task.status
+            processLog: task.processLog
         )
     }
 
@@ -145,6 +267,37 @@ struct PetTaskProcessInlineView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func stalledToolNotice(_ task: MessageTask) -> some View {
+        if let activity = task.lastRun?.activity,
+           let lastObservedAt = activity.lastObservableActivityAt,
+           activity.kind == .waitingTool {
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                if MessageTaskRecoveryPolicy.shouldOfferDiagnosis(task, now: context.date) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(
+                            model.localized("工具耗时较长", english: "Tool Is Taking Longer Than Expected"),
+                            systemImage: "clock.badge.exclamationmark"
+                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        Text(activity.terminal != nil ? model.localized(
+                            "近期没有新的终端输出。可以点「检查当前执行」，让 Agent 查看进程和已有结果。",
+                            english: "No recent terminal output. Inspect current execution to let the Agent check the process and existing results."
+                        ) : model.localized(
+                            "最近一次观测到活动在 \(lastObservedAt.formatted(date: .omitted, time: .standard))。",
+                            english: "Last observed activity was at \(lastObservedAt.formatted(date: .omitted, time: .standard))."
+                        ))
+                        .font(.system(size: 10))
+                    }
+                    .foregroundStyle(.orange)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
     }
 
     private func fallbackDetail(_ task: MessageTask) -> String {

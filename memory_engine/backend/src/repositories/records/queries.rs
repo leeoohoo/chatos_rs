@@ -7,7 +7,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, QueryBuilder};
 
 use crate::db::Db;
-use crate::models::{EngineRecord, ThreadRecordsPageResponse, TurnRecordSlice};
+use crate::models::{CompactTurnsResponse, EngineRecord, ThreadRecordsPageResponse};
 use crate::repositories::postgres::decode;
 
 use super::common::{build_record_query, decode_records};
@@ -42,25 +42,52 @@ pub async fn list_records_page(
     db: &Db,
     values: ListRecordsQuery<'_>,
 ) -> Result<ThreadRecordsPageResponse, String> {
-    let total = count_records(
-        db,
-        values.thread_id,
-        values.tenant_id,
-        values.source_id,
-        values.role,
-        values.record_type,
-        values.summary_status,
-    )
-    .await?;
-    let mut query = build_record_query(
-        "SELECT data FROM engine_records",
-        values.thread_id,
-        values.tenant_id,
-        values.source_id,
-        values.role,
-        values.record_type,
-        values.summary_status,
-    );
+    let base_query = |select| {
+        let mut query = build_record_query(
+            select,
+            values.thread_id,
+            values.tenant_id,
+            values.source_id,
+            values.role,
+            values.record_type,
+            values.summary_status,
+        );
+        if let Some(conversation_id) = values
+            .conversation_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            query
+                .push(" AND BTRIM(COALESCE(data #>> '{metadata,conversation_id}',''))=")
+                .push_bind(conversation_id);
+        }
+        if values.conversation_id_missing {
+            query.push(" AND BTRIM(COALESCE(data->'metadata'->>'conversation_id',''))=''");
+        }
+        if let Some(project_id) = values
+            .project_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let raw_project_id = project_id.strip_prefix("project:").unwrap_or(project_id);
+            query
+                .push(" AND (BTRIM(COALESCE(data->'metadata'->>'memory_project_id',''))=")
+                .push_bind(project_id)
+                .push(" OR BTRIM(COALESCE(data->'metadata'->>'memory_project_id',''))=")
+                .push_bind(raw_project_id)
+                .push(")");
+        }
+        if values.project_id_missing {
+            query.push(" AND BTRIM(COALESCE(data->'metadata'->>'memory_project_id',''))=''");
+        }
+        query
+    };
+    let total = base_query("SELECT count(*) FROM engine_records")
+        .build_query_scalar::<i64>()
+        .fetch_one(db)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut query = base_query("SELECT data FROM engine_records");
     if let Some(cursor) = values.cursor()? {
         query
             .push(" AND (created_at,id)")
@@ -106,7 +133,8 @@ pub async fn get_record_by_id(
         .push(" AND tenant_id=")
         .push_bind(tenant_id)
         .push(" AND source_id=")
-        .push_bind(source_id);
+        .push_bind(source_id)
+        .push(" AND recall_eligible");
     if let Some(value) = normalized(thread_id) {
         query.push(" AND thread_id=").push_bind(value);
     }
@@ -130,8 +158,16 @@ pub(crate) async fn list_records_by_ids(
         return Ok(Vec::new());
     }
     let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
-        "SELECT data FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND id=ANY($4)"
-    ).bind(tenant_id).bind(source_id).bind(thread_id).bind(record_ids).fetch_all(db).await.map_err(|error| error.to_string())?;
+        "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+         AND id=ANY($4) AND recall_eligible",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(record_ids)
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())?;
     let records = decode_records(rows)?;
     let mut by_id = records
         .into_iter()
@@ -155,7 +191,7 @@ pub async fn list_pending_records(
     limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
     let mut query = build_record_query(
-        "SELECT data FROM engine_records",
+        "SELECT data FROM engine_memory_input_records",
         thread_id,
         Some(tenant_id),
         Some(source_id),
@@ -169,15 +205,140 @@ pub async fn list_pending_records(
     fetch(db, query).await
 }
 
-pub async fn list_context_records(
+pub async fn list_pending_records_for_partition(
     db: &Db,
     tenant_id: &str,
     source_id: &str,
     thread_id: &str,
-    limit: Option<i64>,
+    project_partition_key: &str,
+    limit: i64,
 ) -> Result<Vec<EngineRecord>, String> {
-    let mut query =
-        QueryBuilder::<Postgres>::new("SELECT data FROM engine_records WHERE tenant_id=");
+    let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+        "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+         AND project_partition_key=$4 AND summary_status='pending' AND recall_eligible \
+         ORDER BY created_at,id LIMIT $5",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(project_partition_key)
+    .bind(limit.max(1))
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    decode_records(rows)
+}
+
+pub(crate) async fn find_first_pending_terminal_record(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+) -> Result<Option<EngineRecord>, String> {
+    const PAGE_SIZE: i64 = 1_000;
+    let mut offset = 0_i64;
+    loop {
+        let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+            "SELECT data FROM engine_memory_input_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+             AND project_partition_key=$4 AND summary_status='pending' AND recall_eligible \
+             ORDER BY created_at,id LIMIT $5 OFFSET $6",
+        )
+        .bind(tenant_id)
+        .bind(source_id)
+        .bind(thread_id)
+        .bind(project_partition_key)
+        .bind(PAGE_SIZE)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|error| error.to_string())?;
+        let row_count = rows.len();
+        for record in decode_records(rows)? {
+            if crate::models::record_summary_policy::classify_record(&record).is_terminal() {
+                return Ok(Some(record));
+            }
+        }
+        if row_count < PAGE_SIZE as usize {
+            return Ok(None);
+        }
+        offset = offset.saturating_add(PAGE_SIZE);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn list_pending_records_for_partition_conversation_through_record(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+    conversation_id: &str,
+    boundary_record_id: &str,
+    limit: i64,
+) -> Result<Vec<EngineRecord>, String> {
+    let rows = sqlx::query_scalar::<_, Json<serde_json::Value>>(
+        "SELECT record.data FROM engine_memory_input_records record \
+         JOIN engine_memory_input_records boundary ON boundary.tenant_id=record.tenant_id \
+          AND boundary.source_id=record.source_id AND boundary.thread_id=record.thread_id \
+          AND boundary.project_partition_key=record.project_partition_key AND boundary.id=$6 \
+         WHERE record.tenant_id=$1 AND record.source_id=$2 AND record.thread_id=$3 \
+          AND record.project_partition_key=$4 AND record.summary_status='pending' \
+          AND record.recall_eligible AND NULLIF(BTRIM(record.data #>> '{metadata,conversation_id}'),'')=$5 \
+          AND (record.created_at,record.id)<=(boundary.created_at,boundary.id) \
+         ORDER BY record.created_at,record.id LIMIT $7",
+    )
+    .bind(tenant_id)
+    .bind(source_id)
+    .bind(thread_id)
+    .bind(project_partition_key)
+    .bind(conversation_id)
+    .bind(boundary_record_id)
+    .bind(limit.max(1))
+    .fetch_all(db)
+    .await
+    .map_err(|error| error.to_string())?;
+    decode_records(rows)
+}
+
+#[cfg(test)]
+pub async fn list_context_records_for_project(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_subject_id: Option<&str>,
+    excluded_turn_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<EngineRecord>, String> {
+    read_context_records(
+        db,
+        tenant_id,
+        source_id,
+        thread_id,
+        project_subject_id,
+        true,
+        excluded_turn_id,
+        limit,
+    )
+    .await
+    .map(|(records, _)| records)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_context_records(
+    db: &Db,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_subject_id: Option<&str>,
+    filter_project: bool,
+    excluded_turn_id: Option<&str>,
+    limit: i64,
+) -> Result<(Vec<EngineRecord>, i64), String> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "WITH recent AS (SELECT data,created_at,id FROM engine_memory_input_records WHERE tenant_id=",
+    );
     query
         .push_bind(tenant_id)
         .push(" AND source_id=")
@@ -185,40 +346,94 @@ pub async fn list_context_records(
         .push(" AND thread_id=")
         .push_bind(thread_id)
         .push(" AND summary_status IN ('pending','summarizing','')");
-    let reverse = limit.is_some();
-    if let Some(limit) = limit {
+    if filter_project {
+        append_context_project_filter(&mut query, project_subject_id);
+    }
+    if let Some(turn_id) = normalized(excluded_turn_id) {
         query
-            .push(" ORDER BY created_at DESC,id DESC LIMIT ")
-            .push_bind(limit.max(1));
-    } else {
-        query.push(" ORDER BY created_at ASC,id ASC");
+            .push(" AND COALESCE(data #>> '{metadata,conversation_turn_id}','')<>")
+            .push_bind(turn_id);
     }
-    let mut records = fetch(db, query).await?;
-    if reverse {
-        records.reverse();
-    }
-    Ok(records)
+    query
+        .push(" ORDER BY created_at DESC,id DESC LIMIT ")
+        .push_bind(limit.max(1))
+        .push(
+            ") SELECT COALESCE(jsonb_agg(data ORDER BY created_at,id),'[]'::jsonb), \
+               COALESCE((SELECT revision FROM engine_memory_recall_epochs WHERE tenant_id=",
+        )
+        .push_bind(tenant_id)
+        .push(" AND source_id=")
+        .push_bind(source_id)
+        .push("),0) FROM recent");
+    let (records, epoch) = query
+        .build_query_as::<(Json<Vec<EngineRecord>>, i64)>()
+        .fetch_one(db)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((records.0, epoch))
 }
 
+fn append_context_project_filter(
+    query: &mut QueryBuilder<Postgres>,
+    project_subject_id: Option<&str>,
+) {
+    let partition = project_subject_id.unwrap_or("__none__");
+    query
+        .push(" AND project_partition_key=")
+        .push_bind(partition);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn list_compact_turn_slices(
     db: &Db,
     thread_id: &str,
     tenant_id: Option<&str>,
     source_id: Option<&str>,
+    conversation_id: Option<&str>,
     record_type: Option<&str>,
     limit: i64,
     before_turn_id: Option<&str>,
-) -> Result<(Vec<TurnRecordSlice>, bool, Option<String>), String> {
-    compact_turns::list_compact_turn_slices(
+    include_transcript: bool,
+) -> Result<CompactTurnsResponse, String> {
+    let mut unavailable_turn_ids = Vec::new();
+    let scoped = include_transcript && normalized(conversation_id).is_some();
+    let (mut items, has_more, next_before) = compact_turns::list_compact_turn_slices(
         db,
         thread_id,
         tenant_id,
         source_id,
+        conversation_id,
         record_type,
         limit,
         before_turn_id,
+        scoped.then_some(&mut unavailable_turn_ids),
     )
-    .await
+    .await?;
+    if scoped && !items.is_empty() {
+        if let (Some(tenant), Some(source), Some(conversation)) = (
+            normalized(tenant_id),
+            normalized(source_id),
+            normalized(conversation_id),
+        ) {
+            super::transcript::complete_page(
+                db,
+                thread_id,
+                tenant,
+                source,
+                conversation,
+                normalized(record_type).unwrap_or("message"),
+                &mut items,
+                &mut unavailable_turn_ids,
+            )
+            .await?;
+        }
+    }
+    Ok(CompactTurnsResponse {
+        items,
+        has_more,
+        next_before,
+        unavailable_turn_ids,
+    })
 }
 
 pub async fn list_turn_process_records(
@@ -272,10 +487,7 @@ pub async fn list_turn_process_records(
     Ok(items)
 }
 
-async fn fetch(
-    db: &Db,
-    mut query: QueryBuilder<'_, Postgres>,
-) -> Result<Vec<EngineRecord>, String> {
+async fn fetch(db: &Db, mut query: QueryBuilder<Postgres>) -> Result<Vec<EngineRecord>, String> {
     let rows = query
         .build_query_scalar::<Json<serde_json::Value>>()
         .fetch_all(db)

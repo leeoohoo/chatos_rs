@@ -308,20 +308,6 @@ impl AppState {
                 .unwrap_or(&definition.default_value);
             validate_definition(definition, value, &mut errors);
         }
-        let single = values
-            .get(TASK_RUNNER_TOOL_RESULT_MAX_CHARS_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let total = values
-            .get(TASK_RUNNER_TOOL_RESULTS_TOTAL_MAX_CHARS_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if let (Some(single), Some(total)) = (single, total) {
-            if total < single {
-                errors.push(
-                    "task_runner.ai.tool_results_total_max_chars must be greater than or equal to task_runner.ai.tool_result_max_chars"
-                        .to_string(),
-                );
-            }
-        }
         let elevated = values
             .get(MEMORY_ENGINE_PRESSURE_QUEUE_ELEVATED_MESSAGES_CONFIG_KEY)
             .and_then(Value::as_i64);
@@ -352,105 +338,25 @@ impl AppState {
             }
         }
         validate_postgres_pool_budget(values, &mut errors);
-        for key in [
-            SHARED_MCP_MANAGEMENT_SERVICE_BASE_URL_CONFIG_KEY,
-            CONFIGURATION_CENTER_MCP_MANAGEMENT_BASE_URL_CONFIG_KEY,
-        ] {
-            let is_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !is_https {
-                errors.push(format!(
-                    "{key} must use https:// because MCP Management internal APIs require mTLS"
-                ));
-            }
-        }
-        for key in [
-            TASK_RUNNER_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY,
+        validate_model_capability_config(values, &mut errors);
+        validate_mtls_url(
+            values,
             MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY,
-        ] {
-            let is_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !is_https {
-                errors.push(format!(
-                    "{key} must use https:// because User Service internal APIs require mTLS"
-                ));
-            }
-        }
-        for key in [
-            MCP_MANAGEMENT_PLUGIN_MANAGEMENT_SERVICE_BASE_URL_CONFIG_KEY,
+            "User Service",
+            &mut errors,
+        );
+        validate_mtls_url(
+            values,
             SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY,
-        ] {
-            let is_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !is_https {
-                errors.push(format!(
-                    "{key} must use https:// because Plugin Management internal APIs require mTLS"
-                ));
-            }
-        }
-        for key in [
-            CHATOS_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
+            "Plugin Management",
+            &mut errors,
+        );
+        validate_mtls_url(
+            values,
             CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
-            TASK_RUNNER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
-        ] {
-            let is_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !is_https {
-                errors.push(format!(
-                    "{key} must use https:// because Memory Engine internal APIs require mTLS"
-                ));
-            }
-        }
-        for key in [
-            CHATOS_TASK_RUNNER_INTERNAL_BASE_URL_CONFIG_KEY,
-            MCP_MANAGEMENT_TASK_RUNNER_SERVICE_BASE_URL_CONFIG_KEY,
-            USER_SERVICE_TASK_RUNNER_BASE_URL_CONFIG_KEY,
-        ] {
-            let is_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !is_https {
-                errors.push(format!(
-                    "{key} must use https:// because Task Runner internal APIs require mTLS"
-                ));
-            }
-        }
-        validate_chatos_mtls_invariants(values, &mut errors);
-        let public_port = values
-            .get(MCP_MANAGEMENT_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let internal_mtls_port = values
-            .get(MCP_MANAGEMENT_INTERNAL_MTLS_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if public_port.is_some() && public_port == internal_mtls_port {
-            errors.push(
-                "mcp_management.runtime.internal_mtls_port must differ from mcp_management.runtime.port"
-                    .to_string(),
-            );
-        }
-        let task_runner_public_port = values
-            .get(TASK_RUNNER_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let task_runner_internal_mtls_port = values
-            .get(TASK_RUNNER_INTERNAL_MTLS_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if task_runner_public_port.is_some()
-            && task_runner_public_port == task_runner_internal_mtls_port
-        {
-            errors.push(
-                "task_runner.runtime.internal_mtls_port must differ from task_runner.runtime.port"
-                    .to_string(),
-            );
-        }
+            "Memory Engine",
+            &mut errors,
+        );
         let memory_engine_public_port = values
             .get(MEMORY_ENGINE_PORT_CONFIG_KEY)
             .and_then(Value::as_i64);
@@ -497,16 +403,70 @@ impl AppState {
     }
 }
 
+fn validate_mtls_url(
+    values: &BTreeMap<String, Value>,
+    key: &str,
+    service_name: &str,
+    errors: &mut Vec<String>,
+) {
+    let is_https = values
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.trim().starts_with("https://"));
+    if !is_https {
+        errors.push(format!(
+            "{key} must use https:// because {service_name} internal APIs require mTLS"
+        ));
+    }
+}
+
+fn validate_model_capability_config(values: &BTreeMap<String, Value>, errors: &mut Vec<String>) {
+    use chatos_service_runtime::model_capability::{
+        parse_bindings, parse_catalog, ACTIVE_MODEL_CAPABILITY_CONFIG_KEY,
+        MODEL_CAPABILITIES_CONFIG_KEY, MODEL_CAPABILITY_BINDINGS_CONFIG_KEY,
+    };
+    let Some(raw) = values.get(MODEL_CAPABILITIES_CONFIG_KEY) else {
+        return;
+    };
+    let catalog = match parse_catalog(&raw.to_string()) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            errors.push(error);
+            return;
+        }
+    };
+    if let Some(raw) = values.get(MODEL_CAPABILITY_BINDINGS_CONFIG_KEY) {
+        match parse_bindings(&raw.to_string()) {
+            Err(error) => errors.push(error),
+            Ok(bindings) => {
+                for (key, rev) in bindings {
+                    if !catalog.contains_key(&rev) {
+                        errors.push(format!("{MODEL_CAPABILITY_BINDINGS_CONFIG_KEY}: {key} references unpublished revision {rev}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(active) = values
+        .get(ACTIVE_MODEL_CAPABILITY_CONFIG_KEY)
+        .and_then(Value::as_str)
+        .filter(|revision| !revision.is_empty())
+    {
+        if !catalog.contains_key(active) {
+            errors.push(format!(
+                "{ACTIVE_MODEL_CAPABILITY_CONFIG_KEY}: revision {active} is not published"
+            ));
+        }
+    }
+}
+
 fn validate_postgres_pool_budget(values: &BTreeMap<String, Value>, errors: &mut Vec<String>) {
     let mut pool_budget = 0_i64;
     for namespace in [
         "configuration_center",
-        "chatos",
         "user_service",
         "plugin_management",
         "local_connector",
-        "mcp_management",
-        "task_runner",
         "memory_engine",
     ] {
         let max_key = format!("{namespace}.postgres.pool.max_connections");
@@ -589,38 +549,6 @@ pub(super) fn preserve_user_service_secret_rotation(
     }
 }
 
-pub(super) fn validate_chatos_mtls_invariants(
-    values: &BTreeMap<String, Value>,
-    errors: &mut Vec<String>,
-) {
-    for key in [
-        TASK_RUNNER_CHATOS_CALLBACK_URL_CONFIG_KEY,
-        MCP_MANAGEMENT_CHATOS_SERVICE_BASE_URL_CONFIG_KEY,
-    ] {
-        let is_https = values
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.trim().starts_with("https://"));
-        if !is_https {
-            errors.push(format!(
-                "{key} must use https:// because ChatOS internal APIs require mTLS"
-            ));
-        }
-    }
-
-    let public_port = values
-        .get(CHATOS_BACKEND_PORT_CONFIG_KEY)
-        .and_then(Value::as_i64);
-    let internal_mtls_port = values
-        .get(CHATOS_INTERNAL_MTLS_PORT_CONFIG_KEY)
-        .and_then(Value::as_i64);
-    if public_port.is_some() && public_port == internal_mtls_port {
-        errors.push(
-            "chatos.runtime.internal_mtls_port must differ from chatos.runtime.port".to_string(),
-        );
-    }
-}
-
 pub(super) fn overlay_pressure_state(
     snapshot: &mut ConfigSnapshot,
     pressure: &PlatformPressureStateRecord,
@@ -653,12 +581,9 @@ mod postgres_budget_tests {
         ]);
         for (namespace, replicas) in [
             ("configuration_center", 1),
-            ("chatos", 1),
             ("user_service", 1),
             ("plugin_management", 1),
             ("local_connector", 1),
-            ("mcp_management", 1),
-            ("task_runner", 3),
             ("memory_engine", 2),
         ] {
             values.insert(
@@ -688,12 +613,12 @@ mod postgres_budget_tests {
     fn rejects_over_budget_and_invalid_minimum() {
         let mut values = values_with_pool_defaults();
         values.insert(
-            "task_runner.postgres.pool.max_connections".to_string(),
-            json!(60),
+            "memory_engine.postgres.pool.max_connections".to_string(),
+            json!(61),
         );
         values.insert(
-            "task_runner.postgres.pool.min_connections".to_string(),
-            json!(61),
+            "memory_engine.postgres.pool.min_connections".to_string(),
+            json!(62),
         );
         let mut errors = Vec::new();
         validate_postgres_pool_budget(&values, &mut errors);
@@ -701,5 +626,71 @@ mod postgres_budget_tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("connection budget requires")));
+    }
+}
+
+#[cfg(test)]
+mod model_capability_tests {
+    use super::*;
+    #[test]
+    fn publication_rejects_unpublished_or_incomplete_model_budgets() {
+        use chatos_service_runtime::model_capability::{
+            ACTIVE_MODEL_CAPABILITY_CONFIG_KEY, MODEL_CAPABILITIES_CONFIG_KEY,
+        };
+        let mut values = BTreeMap::from([
+            (MODEL_CAPABILITIES_CONFIG_KEY.into(), json!({})),
+            (ACTIVE_MODEL_CAPABILITY_CONFIG_KEY.into(), json!("missing")),
+        ]);
+        let mut errors = Vec::new();
+        validate_model_capability_config(&values, &mut errors);
+        assert_eq!(errors.len(), 1);
+        values.insert(
+            MODEL_CAPABILITIES_CONFIG_KEY.into(),
+            json!({ "missing": {} }),
+        );
+        errors.clear();
+        validate_model_capability_config(&values, &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn publication_rejects_missing_bound_model_revision() {
+        use chatos_service_runtime::model_capability::{
+            MODEL_CAPABILITIES_CONFIG_KEY, MODEL_CAPABILITY_BINDINGS_CONFIG_KEY,
+        };
+        let values = BTreeMap::from([
+            (MODEL_CAPABILITIES_CONFIG_KEY.into(), json!({})),
+            (
+                MODEL_CAPABILITY_BINDINGS_CONFIG_KEY.into(),
+                json!({"kimi_chat/kimi-k3":"missing"}),
+            ),
+        ]);
+        let mut errors = Vec::new();
+        validate_model_capability_config(&values, &mut errors);
+        assert!(errors
+            .iter()
+            .any(|e| e.contains("unpublished revision missing")));
+    }
+
+    #[test]
+    fn publication_accepts_capacity_without_model_exclusions_or_documentation_urls() {
+        use chatos_service_runtime::model_capability::{
+            ACTIVE_MODEL_CAPABILITY_CONFIG_KEY, MODEL_CAPABILITIES_CONFIG_KEY,
+        };
+        let values = BTreeMap::from([
+            (
+                MODEL_CAPABILITIES_CONFIG_KEY.into(),
+                json!({"common": {
+                    "context_window_tokens": 9137,
+                    "output_reserve_tokens": 1137,
+                    "protocol_overhead_estimator_id": "responses-json-v1",
+                    "tokenizer_id": null
+                }}),
+            ),
+            (ACTIVE_MODEL_CAPABILITY_CONFIG_KEY.into(), json!("common")),
+        ]);
+        let mut errors = Vec::new();
+        validate_model_capability_config(&values, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }

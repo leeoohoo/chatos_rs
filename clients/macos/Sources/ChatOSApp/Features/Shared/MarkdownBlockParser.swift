@@ -6,6 +6,7 @@ enum MarkdownBlock: Equatable, Sendable {
     case list([MarkdownListItem])
     case quote(String)
     case image(altText: String, url: String)
+    case svg(String)
     case code(language: String?, content: String)
     case divider
     case table(headers: [String], rows: [[String]])
@@ -18,11 +19,21 @@ struct MarkdownListItem: Equatable, Sendable {
 }
 
 enum MarkdownBlockParser {
+    // Compiling this expression is substantially more expensive than matching a normal prose
+    // line. Large model responses can contain tens of thousands of lines, so constructing the
+    // same immutable regex inside `splitInlineOrderedList` turned an otherwise linear parse into
+    // repeated Foundation setup/allocation work.
+    private static let inlineOrderedListExpression = try? NSRegularExpression(
+        pattern: #"(?<![0-9])([0-9]{1,2})[\)）][ \t]*"#
+    )
+
     static func parse(_ source: String) -> [MarkdownBlock] {
+        guard !Task.isCancelled else { return [] }
         let normalized = source
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let lines = expandedMarkdownLines(normalized)
+        guard !Task.isCancelled else { return [] }
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var listItems: [MarkdownListItem] = []
@@ -49,6 +60,7 @@ enum MarkdownBlockParser {
         }
 
         while index < lines.count {
+            guard !Task.isCancelled else { return [] }
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
@@ -64,11 +76,17 @@ enum MarkdownBlockParser {
                 var codeLines: [String] = []
                 index += 1
                 while index < lines.count, !isCodeFence(lines[index]) {
+                    guard !Task.isCancelled else { return [] }
                     codeLines.append(lines[index])
                     index += 1
                 }
                 if index < lines.count { index += 1 }
-                blocks.append(.code(language: language, content: codeLines.joined(separator: "\n")))
+                let content = codeLines.joined(separator: "\n")
+                if language?.lowercased() == "svg" {
+                    blocks.append(.svg(content))
+                } else {
+                    blocks.append(.code(language: language, content: content))
+                }
                 continue
             }
 
@@ -106,6 +124,7 @@ enum MarkdownBlockParser {
                       !lines[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       let row = tableRow(lines[index]),
                       row.count == headers.count {
+                    guard !Task.isCancelled else { return [] }
                     rows.append(row)
                     index += 1
                 }
@@ -117,6 +136,7 @@ enum MarkdownBlockParser {
                 flushTextBlocks()
                 var quoteLines: [String] = []
                 while index < lines.count {
+                    guard !Task.isCancelled else { return [] }
                     let quoteLine = lines[index].trimmingCharacters(in: .whitespaces)
                     guard quoteLine.hasPrefix(">") else { break }
                     quoteLines.append(
@@ -293,7 +313,12 @@ enum MarkdownBlockParser {
 
     private static func expandedMarkdownLines(_ source: String) -> [String] {
         let rawLines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // The compatibility expansion only applies to compact model-authored `1) ... 2) ...`
+        // lists. Return the already split storage directly for normal Markdown instead of
+        // allocating a transient one-element Array for every line and copying it into `result`.
+        guard source.contains(")") || source.contains("）") else { return rawLines }
         var result: [String] = []
+        result.reserveCapacity(rawLines.count)
         var isInsideCodeFence = false
 
         for line in rawLines {
@@ -310,8 +335,11 @@ enum MarkdownBlockParser {
     }
 
     private static func splitInlineOrderedList(_ line: String) -> [String] {
-        let pattern = #"(?<![0-9])([0-9]{1,2})[\)）][ \t]*"#
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [line] }
+        // Almost every Markdown line is ordinary prose, a table row, or code. Avoid entering
+        // Foundation's regex engine unless the line can contain the supported `1)` / `1）`
+        // markers; this is the hot path for large tables and streaming transcripts.
+        guard line.contains(")") || line.contains("）") else { return [line] }
+        guard let expression = inlineOrderedListExpression else { return [line] }
         let fullRange = NSRange(line.startIndex..<line.endIndex, in: line)
         let matches = expression.matches(in: line, range: fullRange)
         guard matches.count >= 2 else { return [line] }

@@ -2,35 +2,6 @@
 # Required Notice: Copyright (c) 2025 AI Chat Team
 
 groups:
-  - name: chatos-backend-api
-    rules:
-      - alert: ChatosBackendMetricsUnavailable
-        expr: up{job="chatos-backend"} == 0
-        for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "ChatOS backend metrics are unavailable"
-          description: "Prometheus has been unable to scrape the ChatOS backend for more than 2 minutes."
-
-      - alert: ChatosBackendServerErrorRateHigh
-        expr: sum(rate(chatos_http_requests_total{service="chatos-backend",status_class="5xx"}[5m])) / clamp_min(sum(rate(chatos_http_requests_total{service="chatos-backend"}[5m])), 0.001) > 0.05
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "ChatOS backend server error rate is high"
-          description: "More than 5% of ChatOS backend requests have returned 5xx responses for 5 minutes."
-
-      - alert: ChatosBackendRequestLatencyHigh
-        expr: histogram_quantile(0.95, sum by (le) (rate(chatos_http_request_duration_seconds_bucket{service="chatos-backend"}[5m]))) > 2
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "ChatOS backend p95 request latency is high"
-          description: "The ChatOS backend p95 request latency has exceeded 2 seconds for 10 minutes."
-
   - name: chatos-container-resources
     rules:
       - record: chatos_container_restarts_15m
@@ -71,78 +42,48 @@ groups:
           summary: "ChatOS container restart detected"
           description: "{{ $labels.container_label_com_docker_compose_service }} restarted {{ $value }} time(s) within the last 15 minutes."
 
-  - name: chatos-rabbitmq-queues
+  - name: chatos-memory-reliability
     rules:
-      - alert: ChatosRabbitMqQueueInspectionUnavailable
-        expr: chatos_rabbitmq_queue_observability_enabled == 1 and chatos_rabbitmq_queue_observability_available == 0
+      - alert: MemoryReliabilityAuditUnavailable
+        expr: chatos_memory_reliability_audit_success == 0
         for: 2m
         labels:
-          severity: warning
+          severity: critical
         annotations:
-          summary: "ChatOS RabbitMQ queue inspection is unavailable"
-          description: "{{ $labels.service }} has been unable to inspect RabbitMQ queues for more than 2 minutes."
+          summary: "Memory Engine reliability audit is unavailable"
+          description: "The Memory Engine could not evaluate coverage, lineage, queue, and runtime readiness invariants."
 
-      - alert: ChatosRabbitMqDeadLetterQueueNotEmpty
-        expr: chatos_rabbitmq_queue_messages{role=~".*dead_letter"} > 0
+      - alert: MemoryReliabilityInvariantBroken
+        expr: sum by (kind) (chatos_memory_reliability_findings{severity="critical"}) > 0
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "ChatOS RabbitMQ dead-letter queue is not empty"
-          description: "{{ $labels.service }} queue {{ $labels.queue }} contains {{ $value }} dead-letter messages."
+          summary: "Memory Engine reliability invariant is broken"
+          description: "Invariant {{ $labels.kind }} has {{ $value }} active finding(s). Follow the Memory Engine reliability runbook before resuming writes."
 
-      - alert: ChatosRabbitMqQueueBacklogHigh
-        expr: chatos_rabbitmq_queue_messages{role!~".*(retry|dead_letter|schedule).*"} > 1000
+      - alert: MemoryReliabilityDeadLetterPresent
+        expr: sum(chatos_memory_reliability_findings{kind=~"derived_event_dead_letter|partition_rebuild_failed"}) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "ChatOS RabbitMQ queue backlog is high"
-          description: "{{ $labels.service }} queue {{ $labels.queue }} has {{ $value }} ready messages for more than 5 minutes."
+          summary: "Memory Engine has failed durable work"
+          description: "A derived event or partition rebuild remains failed. Repair the cause and use the audited Admin rearm operation."
 
-      - alert: ChatosRabbitMqQueueHasNoConsumers
-        expr: chatos_rabbitmq_queue_messages{role!~".*(retry|dead_letter|schedule).*"} > 0 and chatos_rabbitmq_queue_consumers{role!~".*(retry|dead_letter|schedule).*"} == 0
-        for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "ChatOS RabbitMQ queue has messages but no consumers"
-          description: "{{ $labels.service }} queue {{ $labels.queue }} has pending messages and no active consumers."
-
-  - name: chatos-mcp-runtime-cache
-    rules:
-      - alert: ChatosMcpRuntimeSessionMetricsUnavailable
-        expr: chatos_mcp_runtime_session_metrics_available == 0
-        for: 2m
-        labels:
-          severity: warning
-        annotations:
-          summary: "ChatOS MCP Runtime Session metrics are unavailable"
-          description: "MCP Runtime Session cache and active-session metrics have been unavailable for more than 2 minutes."
-
-      - alert: ChatosMcpRuntimeSessionCacheNearEntryLimit
-        expr: chatos_mcp_runtime_session_cache_entry_limit > 0 and chatos_mcp_runtime_session_cache_entries / chatos_mcp_runtime_session_cache_entry_limit > 0.9
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "ChatOS MCP Runtime Session cache is near its entry limit"
-          description: "The MCP Runtime Session cache has remained above 90% of its configured entry limit for 10 minutes."
-
-      - alert: ChatosMcpRuntimeSessionCacheNearByteLimit
-        expr: chatos_mcp_runtime_session_cache_byte_limit > 0 and chatos_mcp_runtime_session_cache_bytes / chatos_mcp_runtime_session_cache_byte_limit > 0.9
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "ChatOS MCP Runtime Session cache is near its byte limit"
-          description: "The MCP Runtime Session cache has remained above 90% of its configured byte limit for 10 minutes."
-
-      - alert: ChatosMcpRuntimeSessionCacheEvictingRapidly
-        expr: increase(chatos_mcp_runtime_session_cache_capacity_evictions_total[10m]) > 100
+      - alert: MemorySummaryDispatchDeadLettered
+        expr: chatos_memory_reliability_backlog{kind="summary_dispatch_dead_lettered"} > 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "ChatOS MCP Runtime Session cache is evicting rapidly"
-          description: "More than 100 capacity evictions occurred within 10 minutes."
+          summary: "Memory summary dispatch is dead-lettered"
+          description: "At least one project partition summary dispatch is dead-lettered."
+
+      - alert: MemoryProviderOverflowOutputsIncreasing
+        expr: delta(chatos_memory_reliability_backlog{kind="provider_overflow_outputs"}[30m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory generation provider overflow is increasing"
+          description: "New outputs required provider overflow recovery during the last 30 minutes; verify frozen capability budgets and estimator revision."

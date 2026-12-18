@@ -52,11 +52,14 @@ final class PetOverlayStore: ObservableObject {
 
     func replaceApprovals(_ approvals: [LocalConnectorPendingApproval]) {
         let pendingActivities = approvals.map { approval in
-            PetActivity(
+            let automaticHandoff = approval.reason?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .hasPrefix("AI 自动审批已转人工：") == true
+            return PetActivity(
                 id: "local-approval:\(approval.id)",
                 source: .localApproval,
                 kind: .waitingForApproval,
-                title: "有本机操作等待审批",
+                title: automaticHandoff ? "AI 审批需要你确认" : "有本机操作等待审批",
                 detail: approvalDetail(approval),
                 updatedAt: Self.parseDate(approval.createdAt) ?? Date()
             )
@@ -85,9 +88,11 @@ final class PetOverlayStore: ObservableObject {
         case (.user, true): title = "你已允许本机操作"
         case (.user, false): title = "你已拒绝本机操作"
         }
+        let purpose = event.purpose?.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = event.command.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = event.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = [command.isEmpty ? nil : command, reason?.isEmpty == false ? reason : nil]
+        let primary = purpose?.isEmpty == false ? purpose : (command.isEmpty ? nil : command)
+        let detail = [primary, reason?.isEmpty == false ? reason : nil]
             .compactMap { $0 }
             .joined(separator: "\n")
         apply(.upsert(PetActivity(
@@ -134,7 +139,7 @@ final class PetOverlayStore: ObservableObject {
     }
 
     func removeProcessActivities() {
-        reducer.remove(kinds: [.working, .reviewing])
+        reducer.remove(kinds: [.working])
         bumpAllCloudVersions()
         publishPresentation()
     }
@@ -249,7 +254,7 @@ final class PetOverlayStore: ObservableObject {
         .askUserPrompt,
         .chat,
         .taskBoard,
-        .taskRunner,
+        .taskExecution,
     ]
 
     private static func source(forActivityID id: String) -> PetActivitySource? {
@@ -259,7 +264,7 @@ final class PetOverlayStore: ObservableObject {
         }
         if id.hasPrefix("chat:") { return .chat }
         if id.hasPrefix("task-review:") || id.hasPrefix("task-board:") { return .taskBoard }
-        if id.hasPrefix("task-runner:") { return .taskRunner }
+        if id.hasPrefix("task-execution:") { return .taskExecution }
         return nil
     }
 
@@ -270,9 +275,21 @@ final class PetOverlayStore: ObservableObject {
         case "medium": risk = "中风险"
         default: risk = "低风险"
         }
+        let purpose = approval.purpose?.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = approval.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = approval.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let metadata = "\(risk) · \(approval.source)"
-        return command.isEmpty ? metadata : "\(command)\n\(metadata)"
+        let primary = if let purpose, !purpose.isEmpty {
+            purpose
+        } else if !command.isEmpty {
+            command
+        } else {
+            metadata
+        }
+        return [primary, metadata, reason].compactMap { value in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }.joined(separator: "\n")
     }
 
     private static func parseDate(_ value: String) -> Date? {

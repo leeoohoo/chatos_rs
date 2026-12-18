@@ -5,6 +5,7 @@ import {
   MAX_OOXML_UNPACKED_BYTES
 } from '../constants.js';
 import { DocumentError } from '../errors.js';
+import { isSafeOoxmlArchiveEntryName } from '../security/ooxml-archive.js';
 import { attributeValues, countTags, firstTagText } from './xml.js';
 
 type OoxmlKind = 'docx' | 'xlsx' | 'pptx';
@@ -12,14 +13,10 @@ type OoxmlKind = 'docx' | 'xlsx' | 'pptx';
 const TEXT_DECODER = new TextDecoder('utf-8', { fatal: false });
 const ALWAYS_READ = new Set(['[Content_Types].xml', 'docProps/core.xml', 'docProps/app.xml']);
 
-function safeArchiveName(name: string): boolean {
-  if (!name || name.includes('\\') || name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false;
-  return !name.split('/').some((component) => !component || component === '.' || component === '..');
-}
-
 function shouldRead(name: string): boolean {
   return ALWAYS_READ.has(name)
     || name === 'word/document.xml'
+    || name === 'word/styles.xml'
     || name === 'xl/workbook.xml'
     || name === 'ppt/presentation.xml';
 }
@@ -74,7 +71,7 @@ export function inspectOoxml(data: Uint8Array, extension: string): {
         if (entryCount > MAX_OOXML_ENTRIES) {
           throw new DocumentError('UNSAFE_ARCHIVE', 'The OOXML archive contains too many entries.');
         }
-        if (!safeArchiveName(file.name)) {
+        if (!isSafeOoxmlArchiveEntryName(file.name)) {
           throw new DocumentError('UNSAFE_ARCHIVE', 'The OOXML archive contains an unsafe entry path.');
         }
         names.push(file.name);
@@ -105,10 +102,33 @@ export function inspectOoxml(data: Uint8Array, extension: string): {
 
   if (kind === 'docx') {
     const documentXml = xml(entries, 'word/document.xml');
+    const stylesXml = xml(entries, 'word/styles.xml');
     if (!documentXml) throw new DocumentError('INVALID_DOCUMENT', 'The DOCX document body is missing or too large to inspect.');
+    const paragraphStyles = attributeValues(documentXml, 'w:pStyle', 'w:val');
+    const pageWidth = attributeValues(documentXml, 'w:pgSz', 'w:w')[0];
+    const pageHeight = attributeValues(documentXml, 'w:pgSz', 'w:h')[0];
+    const marginTop = attributeValues(documentXml, 'w:pgMar', 'w:top')[0];
+    const marginBottom = attributeValues(documentXml, 'w:pgMar', 'w:bottom')[0];
+    const marginLeft = attributeValues(documentXml, 'w:pgMar', 'w:left')[0];
+    const marginRight = attributeValues(documentXml, 'w:pgMar', 'w:right')[0];
     structure = {
       paragraphs: countTags(documentXml, 'w:p'),
       tables: countTags(documentXml, 'w:tbl'),
+      headings: paragraphStyles.filter((style) => /^Heading[1-6]$/i.test(style)).length,
+      listItems: countTags(documentXml, 'w:numPr'),
+      sections: countTags(documentXml, 'w:sectPr'),
+      headers: names.filter((name) => /^word\/header\d+\.xml$/i.test(name)).length,
+      footers: names.filter((name) => /^word\/footer\d+\.xml$/i.test(name)).length,
+      paragraphStyles: [...new Set(paragraphStyles)].slice(0, 100),
+      definedStyles: attributeValues(stylesXml, 'w:style', 'w:styleId').slice(0, 200),
+      pageLayoutTwips: {
+        ...(pageWidth ? { width: pageWidth } : {}),
+        ...(pageHeight ? { height: pageHeight } : {}),
+        ...(marginTop ? { marginTop } : {}),
+        ...(marginBottom ? { marginBottom } : {}),
+        ...(marginLeft ? { marginLeft } : {}),
+        ...(marginRight ? { marginRight } : {})
+      },
       embeddedMediaFiles: names.filter((name) => name.startsWith('word/media/')).length
     };
     mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';

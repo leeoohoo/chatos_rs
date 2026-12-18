@@ -19,6 +19,7 @@ pub(super) fn build_client_config(
         "User Service runtime model is required for Memory Engine AI execution".to_string()
     })?;
     let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|err| err.to_string())?;
@@ -34,14 +35,15 @@ pub(super) fn build_client_config(
     let temperature = profile.temperature.unwrap_or(0.2).clamp(0.0, 2.0);
     let disable_thinking = false;
 
+    let budget = crate::services::model_budget::MemoryModelBudget::from_profile(config, profile)?;
     Ok(AiClient {
+        budget,
         http,
         api_key,
         base_url: normalize_base_url(base_url.as_str()),
         model,
         temperature,
         timeout_secs: config.ai_request_timeout_secs,
-        supports_responses: true,
         disable_thinking,
         max_transient_retries: profile.model_request_max_retries,
     })

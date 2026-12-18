@@ -1,0 +1,182 @@
+import ChatOSAgentRuntime
+@testable import ChatOSConnector
+import ChatOSCore
+import Foundation
+import XCTest
+
+enum NativeBrowserPluginUsageFixture {
+    static func installedRecord(at installation: URL) throws -> NativeInstalledPluginRecord {
+        let statePath = try XCTUnwrap(ProcessInfo.processInfo.environment["CHATOS_PLUGIN_TEST_STATE_PATH"],
+                                     "Activated installed-plugin tests require the original installation record")
+        let state = try NativeConnectorStateStore(stateURL: URL(fileURLWithPath: statePath)).load()
+        return try XCTUnwrap(state.installedPluginRecords?.values.first {
+            URL(fileURLWithPath: $0.installationPath).standardizedFileURL == installation.standardizedFileURL
+        }, "No matching installation integrity record; do not fabricate trust for an installed package")
+    }
+    static let openArguments = NativeJSONValue.object([
+        "session_name": .string("ChatOS isolated browser usage test"),
+    ])
+    static let navigationArguments = NativeJSONValue.object([
+        "timeout_ms": .number(30_000),
+        "url": .string("https://example.com"),
+    ])
+}
+
+final class NativeBrowserPluginUsageContractTests: XCTestCase {
+    func testRepositoryBrowserCatalogWithoutBrowserActions() async throws {
+        guard let executable = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE"],
+              let package = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_PACKAGE_ROOT"] else {
+            if ProcessInfo.processInfo.environment["CHATOS_REQUIRE_NATIVE_HOST_TESTS"] == "1" {
+                XCTFail("Required Browser catalog executable/package is missing from native CI")
+                return
+            }
+            throw XCTSkip("Use native-platform verification to build and check the repository Browser catalog")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installation = root.appendingPathComponent("package")
+        let bin = installation.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: executable, toPath: bin.appendingPathComponent("chatos-browser-cdp").path)
+        var manifest = try JSONDecoder().decode(NativePluginManifest.self, from: Data(contentsOf:
+            URL(fileURLWithPath: package).appendingPathComponent("chatos.plugin.json")))
+        manifest.mcpServers[NativeBrowserPluginIdentity.componentKey]?.env["CHATOS_BROWSER_EXTENSION_ID"] = ""
+        // This is a fresh CI fixture, not a replacement integrity record for an installed release.
+        let launch = try NativePluginManifestLoader.prepare(
+            record: try nativePluginTestRecord(installationURL: installation, version: manifest.version), manifest: manifest,
+            componentKey: NativeBrowserPluginIdentity.componentKey, serverKey: nil,
+            adapterSessionID: UUID().uuidString, ownerUserID: "fixture-user", deviceID: "fixture-device",
+            workspaceRoot: nil, permissionSnapshot: Set(manifest.permissions.map(\.permission)),
+            runtimeRootURL: root.appendingPathComponent("runtime")
+        )
+        try await verifyUsageSchemas(launch)
+        try await verifyDirectChatDiscovery(
+            package: URL(fileURLWithPath: package), installation: installation, version: manifest.version
+        )
+    }
+
+    private func verifyDirectChatDiscovery(package: URL, installation: URL, version: String) async throws {
+        // Private fixture only. Disable Chrome bridge registration and never open a browser.
+        let file = "chatos.plugin.json"
+        let source = try Data(contentsOf: package.appendingPathComponent(file))
+        var manifest = try JSONDecoder().decode([String: NativeJSONValue].self, from: source)
+        let component = NativeBrowserPluginIdentity.componentKey
+        var servers = try XCTUnwrap(manifest["mcpServers"]?.jsonObject)
+        var server = try XCTUnwrap(servers[component]?.jsonObject)
+        server["env"] = .object(["CHATOS_BROWSER_EXTENSION_ID": .string("")])
+        servers[component] = .object(server)
+        manifest["mcpServers"] = .object(servers)
+        try JSONEncoder().encode(manifest).write(to: installation.appendingPathComponent(file))
+        try FileManager.default.copyItem(at: package.appendingPathComponent("skills"),
+                                         to: installation.appendingPathComponent("skills"))
+        let record = try nativePluginTestRecord(installationURL: installation, version: version)
+        let stateURL = installation.deletingLastPathComponent().appendingPathComponent("state.json")
+        var state = NativeConnectorPersistentState.empty
+        state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
+        state.deviceID = "device"
+        state.installedPluginIDs = [record.pluginID]
+        state.installedPluginRecords = [record.pluginID: record]
+        try JSONEncoder().encode(state).write(to: stateURL)
+        let service = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL),
+            ticketProvider: AgentPluginTestTicketProvider()
+        )
+        let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
+        let plugin = try XCTUnwrap(installed.first)
+        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.directChat(
+            service: service, context: .init(
+                ownerUserID: "alice", projectID: "direct:room", roomID: "room", agentID: "agent",
+                deliveryID: "d", triggerMessageID: "m", rootMessageID: "m", runID: "r", hopCount: 0,
+                selectedProjects: []
+            ), profile: .init(id: "agent", ownerUserID: "alice",
+                              draft: .init(name: "Agent", rolePrompt: "Read", modelConfigID: "model"),
+                              createdAtUnixMs: 1, updatedAtUnixMs: 1),
+            member: .init(ownerUserID: "alice", roomID: "room", agentID: "agent",
+                          draft: .init(role: "agent"), joinedAtUnixMs: 1),
+            catalog: [.init(pluginID: plugin.pluginID, componentKey: plugin.componentKey,
+                            displayName: plugin.displayName, description: plugin.description,
+                            pluginKey: plugin.pluginKey, releaseID: plugin.releaseID, version: plugin.version,
+                            artifactSHA256: plugin.artifactSHA256)]
+        ))
+        func call(_ name: String, _ arguments: String) async throws -> [String: NativeJSONValue] {
+            let outcome = try await broker.execute(.init(id: UUID().uuidString, name: name, arguments: arguments))
+            XCTAssertFalse(outcome.isError, outcome.content)
+            return try JSONDecoder().decode([String: NativeJSONValue].self, from: Data(outcome.content.utf8))
+        }
+        let found = try await call("capability_search", #"{"query":"联网搜索"}"#)
+        let token = try XCTUnwrap(found["matches"]?.jsonArray?.first?.jsonObject?["plugin_option"]?.jsonString)
+        let index = try await call("capability_describe", #"{"plugin_option":"\#(token)","query":"browser_session_open"}"#)
+        let open = try XCTUnwrap(index["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertEqual(open["name"], .string("browser_session_open"))
+        XCTAssertNil(open["input_schema"])
+        let tool = try XCTUnwrap(open["tool_option"]?.jsonString)
+        let detail = try await call("capability_describe", #"{"plugin_option":"\#(token)","tool_option":"\#(tool)"}"#)
+        let definition = try XCTUnwrap(detail["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertNotNil(definition["input_schema"])
+        let refs = try XCTUnwrap(definition["required_skill_refs"]?.jsonArray)
+        XCTAssertFalse(refs.isEmpty)
+        let blocked = try await broker.execute(.init(
+            id: "gate", name: "capability_invoke",
+            arguments: #"{"plugin_option":"\#(token)","tool_option":"\#(tool)","arguments":{}}"#
+        ))
+        XCTAssertTrue(blocked.isError)
+        XCTAssertTrue(blocked.content.contains("capability_skill_activate"), blocked.content)
+        _ = try await call("capability_skill_activate", NativeJSONValue.object(["skill_refs": .array(refs)]).canonicalJSONString)
+    }
+
+    func testUsageRequestsAgainstActualInstalledCatalogWithoutBrowserActions() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_ROOT"] else {
+            throw XCTSkip("Set CHATOS_BROWSER_CDP_CATALOG_ROOT to verify an actual Browser catalog")
+        }
+        let installation = URL(fileURLWithPath: path, isDirectory: true)
+        var manifest = try JSONDecoder().decode(
+            NativePluginManifest.self,
+            from: Data(contentsOf: installation.appendingPathComponent("chatos.plugin.json"))
+        )
+        // tools/list does not open a browser; also prevent test process bridge setup
+        // from registering a native host in the user's existing Chrome.
+        manifest.mcpServers[NativeBrowserPluginIdentity.componentKey]?.env["CHATOS_BROWSER_EXTENSION_ID"] = ""
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let launch = try NativePluginManifestLoader.prepare(
+            record: try NativeBrowserPluginUsageFixture.installedRecord(at: installation),
+            manifest: manifest, componentKey: NativeBrowserPluginIdentity.componentKey,
+            serverKey: nil, adapterSessionID: UUID().uuidString, ownerUserID: "fixture-user",
+            deviceID: "fixture-device", workspaceRoot: nil,
+            permissionSnapshot: Set(manifest.permissions.map(\.permission)), runtimeRootURL: root
+        )
+        try await verifyUsageSchemas(launch)
+    }
+
+    private func verifyUsageSchemas(_ launch: NativePreparedPluginLaunch) async throws {
+        let client = NativePluginStdioClient(launch: launch)
+        do {
+            try await client.start()
+            let initialized = try await client.initialize()
+            func schema(_ name: String) throws -> Data {
+                let tool = try XCTUnwrap(initialized.tools.first { $0.jsonObject?["name"]?.jsonString == name })
+                return try JSONEncoder().encode(XCTUnwrap(tool.jsonObject?["inputSchema"]))
+            }
+            let openSchema = try schema("browser_session_open")
+            try AgentExternalToolSchemaValidator.validate(
+                arguments: NativeBrowserPluginUsageFixture.openArguments.canonicalJSONString, schema: openSchema
+            )
+            for field in ["mode", "headless", "persistent_profile"] {
+                XCTAssertThrowsError(try AgentExternalToolSchemaValidator.validate(
+                    arguments: "{\"\(field)\":true}", schema: openSchema
+                ), "Obsolete \(field) must not be sent by native smoke tests")
+            }
+            let navigationSchema = try schema("browser_navigate")
+            try AgentExternalToolSchemaValidator.validate(
+                arguments: NativeBrowserPluginUsageFixture.navigationArguments.canonicalJSONString, schema: navigationSchema
+            )
+            for invalid in ["{}", "{\"url\":12}", "{\"url\":\"https://example.test\",\"timeout_ms\":0}"] {
+                XCTAssertThrowsError(try AgentExternalToolSchemaValidator.validate(arguments: invalid, schema: navigationSchema))
+            }
+            await client.terminate()
+        } catch {
+            await client.terminate()
+            throw error
+        }
+    }
+}

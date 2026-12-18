@@ -11,7 +11,6 @@ import {
   Form,
   Input,
   Modal,
-  Select,
   Space,
   Switch,
   Table,
@@ -29,8 +28,8 @@ import type {
   CreateAgentAccountPayload,
   ResetAgentPasswordPayload,
   UpdateAgentAccountPayload,
-  UserOptionRecord,
 } from '../types';
+import { UserOptionSelect } from './UserOptionSelect';
 
 type AgentFormValues = {
   username: string;
@@ -54,25 +53,22 @@ export function AgentAccountsPage() {
   const [form] = Form.useForm<AgentFormValues>();
   const [resetPasswordForm] = Form.useForm<ResetPasswordValues>();
 
-  const usersQuery = useQuery({
-    queryKey: ['user-service', 'user-options'],
-    queryFn: () => api.listUserOptions(),
-    enabled: currentUser.role === 'super_admin' && drawerOpen,
-  });
   const agentsQuery = useQuery({
     queryKey: ['user-service', 'agent-accounts'],
     queryFn: () => api.listAgentAccounts(),
   });
 
   const isSuperAdmin = currentUser.role === 'super_admin';
-  const availableUsers = new Map<string, UserOptionRecord>([
-    [currentUser.id, currentUser],
-    ...(usersQuery.data || []).map((item): [string, UserOptionRecord] => [item.id, item]),
-  ]);
-  const userOptions = [...availableUsers.values()].map((item) => ({
-    label: `${item.display_name || item.username} (${item.username})`,
-    value: item.id,
-  }));
+  const ownerUserSeeds = editingAgent
+    ? [
+        currentUser,
+        {
+          id: editingAgent.owner_user_id,
+          username: editingAgent.owner_username,
+          display_name: editingAgent.owner_display_name,
+        },
+      ]
+    : [currentUser];
 
   const createAgentMutation = useMutation({
     mutationFn: (payload: CreateAgentAccountPayload) => api.createAgentAccount(payload),
@@ -258,7 +254,7 @@ export function AgentAccountsPage() {
             Agent 账号管理
           </Typography.Title>
           <Typography.Text type="secondary">
-            每个真实用户都可以创建和管理自己名下的 Task Runner Agent 账号。
+            每个真实用户都可以创建和管理自己名下的执行 Agent 账号。
           </Typography.Text>
         </Space>
         <Space>
@@ -322,7 +318,11 @@ export function AgentAccountsPage() {
             <Form.Item
               name="password"
               label="初始密码"
-              rules={[{ required: true, message: '请输入初始密码' }]}
+              rules={[
+                { required: true, message: '请输入初始密码' },
+                { min: 12, message: '密码至少需要 12 个字符' },
+                { max: 128, message: '密码最多允许 128 个字符' },
+              ]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>
@@ -332,10 +332,9 @@ export function AgentAccountsPage() {
             label="归属用户"
             rules={[{ required: true, message: '请选择归属用户' }]}
           >
-            <Select
+            <UserOptionSelect
               disabled={!isSuperAdmin}
-              options={userOptions}
-              loading={usersQuery.isLoading}
+              seedOptions={ownerUserSeeds}
               placeholder="选择真实用户"
             />
           </Form.Item>
@@ -362,7 +361,11 @@ export function AgentAccountsPage() {
           <Form.Item
             name="password"
             label="新密码"
-            rules={[{ required: true, message: '请输入新密码' }]}
+            rules={[
+              { required: true, message: '请输入新密码' },
+              { min: 12, message: '密码至少需要 12 个字符' },
+              { max: 128, message: '密码最多允许 128 个字符' },
+            ]}
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>

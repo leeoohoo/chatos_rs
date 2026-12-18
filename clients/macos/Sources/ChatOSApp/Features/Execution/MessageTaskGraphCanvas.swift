@@ -5,6 +5,8 @@ struct MessageTaskGraphCanvas: View {
     let graph: MessageTaskGraphSnapshot
     let selectedTaskID: String?
     let onSelect: (MessageTask, MessageTaskWorkspaceViewModel.InspectorSection?) -> Void
+    let onStop: (MessageTask) -> Void
+    var onStartWithoutTerminal: (MessageTask) -> Void = { _ in }
     @State private var zoom = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var previousViewportSize: CGSize = .zero
@@ -32,7 +34,9 @@ struct MessageTaskGraphCanvas: View {
                             onSelect: { onSelect(node.task, nil) },
                             onOpenProcess: { onSelect(node.task, .process) },
                             onOpenDetail: { onSelect(node.task, .detail) },
-                            onOpenRun: { onSelect(node.task, .run) }
+                            onOpenRun: { onSelect(node.task, .run) },
+                            onStop: { onStop(node.task) },
+                            onStartWithoutTerminal: { onStartWithoutTerminal(node.task) }
                         )
                         .position(scaled(layout.positions[node.id] ?? .zero))
                     }
@@ -46,6 +50,7 @@ struct MessageTaskGraphCanvas: View {
                     y: panOffset.height + dragTranslation.height
                 )
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
             .clipped()
             .background(Color(nsColor: .textBackgroundColor))
@@ -178,12 +183,13 @@ struct MessageTaskGraphCanvas: View {
             Button("适应") {
                 fitGraph(container: container, content: content)
             }
+            .help("显示全部节点")
         }
         .controlSize(.small)
         .padding(7)
-        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 9))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).stroke(AppPalette.border.opacity(0.8)) }
-        .overlay { RoundedRectangle(cornerRadius: 9).stroke(.separator) }
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
     }
 
     private func positionGraphIfNeeded(

@@ -51,7 +51,7 @@ impl AiSingleStepRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum AiSingleStepOutcome {
     Final(AiRuntimeResult),
     ToolCommand {
@@ -64,6 +64,9 @@ pub enum AiSingleStepOutcome {
         reason: String,
     },
     Retry {
+        /// Compacted input only. Persist with the same run and step, never in diagnostics.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_input_items: Option<Vec<Value>>,
         error: String,
         retry_kind: String,
         next_model_attempt: usize,
@@ -75,10 +78,15 @@ pub enum AiSingleStepOutcome {
     Cancelled,
 }
 
-pub(super) async fn execute_once(
+pub(super) async fn execute_once<E, F>(
     runtime: &AiRuntime,
     request: AiSingleStepRequest,
-) -> Result<AiSingleStepOutcome, String> {
+    before_dispatch: impl FnOnce() -> F,
+) -> Result<AiSingleStepOutcome, E>
+where
+    E: From<String>,
+    F: std::future::Future<Output = Result<(), E>>,
+{
     request.validate()?;
     if request.runtime_options.is_aborted() {
         return Ok(AiSingleStepOutcome::Cancelled);
@@ -99,16 +107,23 @@ pub(super) async fn execute_once(
     } = request;
     model_request.supports_responses = true;
     model_request.previous_response_id = None;
-    if let Some(executor) = &runtime.tool_executor {
-        let tools = executor.available_tools();
-        if !tools.is_empty() {
-            model_request.tools = tools;
-        }
-    }
     let (mut iteration_request, lifecycle_before) =
         prepare_iteration_request(&model_request, &runtime_options, iteration, reason.as_str())
             .await?;
     iteration_request.previous_response_id = None;
+    before_dispatch().await?;
+    let compaction_usage = match super::compaction::prepare(
+        &runtime.request_handler,
+        &mut iteration_request,
+        &runtime_options,
+    )
+    .await
+    {
+        _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+        Ok(usage) => usage,
+        Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+    };
+    // Checkpoint the effective history, never the discarded prefix.
     let request_input_items = crate::turn::input_value_to_items(iteration_request.input.clone());
     let response = dispatch_model_request(
         &runtime.request_handler,
@@ -125,9 +140,33 @@ pub(super) async fn execute_once(
         force_identity_encoding,
     )
     .await;
-    let mut response = match response {
-        Ok(response) => response,
-        Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+    let response = match response {
+        Ok(mut response) => {
+            if let Some(usage) = compaction_usage {
+                super::compaction::include_usage(&mut response, usage);
+            }
+            response
+        }
+        Err(error) => {
+            let mut outcome = retry_or_fail(error, &iteration_request, model_attempt);
+            if let (
+                AiSingleStepOutcome::Retry {
+                    retry_input_items, ..
+                },
+                Some(usage),
+            ) = (&mut outcome, compaction_usage)
+            {
+                let mut input = request_input_items;
+                if let Some(summary) = input
+                    .iter_mut()
+                    .find(|v| v.pointer("/_meta/chatos_compaction") == Some(&Value::Bool(true)))
+                {
+                    summary["_meta"]["pending_usage"] = usage;
+                    *retry_input_items = Some(input);
+                }
+            }
+            return Ok(outcome);
+        }
     };
     if runtime_options.is_aborted() {
         return Ok(AiSingleStepOutcome::Cancelled);
@@ -175,6 +214,26 @@ pub(super) async fn execute_once(
         });
     }
 
+    finish_final_response(
+        runtime,
+        response,
+        &runtime_options,
+        iteration,
+        reason,
+        request_input_items,
+    )
+    .await
+    .map_err(E::from)
+}
+
+async fn finish_final_response(
+    runtime: &AiRuntime,
+    mut response: crate::request::AiResponse,
+    runtime_options: &AiRuntimeOptions,
+    iteration: usize,
+    reason: String,
+    request_input_items: Vec<Value>,
+) -> Result<AiSingleStepOutcome, String> {
     if let Some(hook) = &runtime_options.lifecycle_hook {
         match hook
             .after_final_response(RuntimeFinalResponseContext {
@@ -229,7 +288,7 @@ pub(super) async fn execute_once(
     };
     runtime
         .save_assistant_record(
-            &runtime_options,
+            runtime_options,
             &response,
             response.tool_calls.clone(),
             None,
@@ -246,6 +305,11 @@ fn retry_or_fail(
     request: &ModelRequest,
     model_attempt: usize,
 ) -> AiSingleStepOutcome {
+    if error.starts_with("Chat output interrupted after streaming began:")
+        || error.starts_with("Native output interrupted after streaming began:")
+    {
+        return AiSingleStepOutcome::Failed { error };
+    }
     let completed_retries = model_attempt.saturating_sub(1);
     let max_retries = request
         .max_transient_retries
@@ -256,6 +320,7 @@ fn retry_or_fail(
             next_retry_count,
             backoff_ms,
         }) => AiSingleStepOutcome::Retry {
+            retry_input_items: None,
             error: error.clone(),
             retry_kind: retry_kind.to_string(),
             next_model_attempt: next_retry_count.saturating_add(1),

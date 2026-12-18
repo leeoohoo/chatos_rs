@@ -20,15 +20,20 @@ use super::protocol::effective_request_temperature;
 
 pub(crate) const SUMMARY_SYSTEM_PROMPT: &str = "You summarize conversation increments for a memory engine. Produce a concise, high-signal summary with concrete user intent, assistant response, and notable constraints. Do not use markdown bullets unless useful.";
 
+pub(crate) struct GeneratedMemoryPayload {
+    pub text: String,
+    pub usage: Option<chatos_ai_runtime::UsageSnapshot>,
+}
+
 #[derive(Clone)]
 pub struct AiClient {
     http: Client,
+    budget: crate::services::model_budget::MemoryModelBudget,
     api_key: Option<String>,
     base_url: String,
     model: String,
     temperature: f64,
     timeout_secs: u64,
-    supports_responses: bool,
     disable_thinking: bool,
     max_transient_retries: usize,
 }
@@ -56,12 +61,12 @@ impl AiClient {
     pub(crate) fn for_test(base_url: String, max_transient_retries: usize) -> Self {
         Self {
             http: Client::new(),
+            budget: crate::services::model_budget::test_budget(100_000),
             api_key: Some("test-key".to_string()),
             base_url,
             model: "test-model".to_string(),
             temperature: 0.0,
             timeout_secs: 5,
-            supports_responses: true,
             disable_thinking: false,
             max_transient_retries,
         }
@@ -82,39 +87,61 @@ impl AiClient {
             .is_some()
     }
 
+    pub(crate) fn budget(&self) -> &crate::services::model_budget::MemoryModelBudget {
+        &self.budget
+    }
+
+    pub(crate) fn payload_source_capacity(
+        &self,
+        system: &str,
+        prompt: &str,
+        format: &serde_json::Value,
+    ) -> Result<i64, String> {
+        let overhead = request::payload_request_tokens(self, system, prompt, format)?;
+        self.budget
+            .input_limit()?
+            .checked_sub(overhead)
+            .filter(|remaining| *remaining > 0)
+            .ok_or_else(|| {
+                "model input capacity is exhausted by the Memory prompt and schema".into()
+            })
+    }
+
     pub(crate) fn max_transient_retries(&self) -> usize {
         self.max_transient_retries
     }
 
-    pub async fn generate_text(
+    pub(crate) fn transient_retry_limit(&self, error: &str) -> usize {
+        chatos_ai_runtime::effective_transient_retry_limit(error, self.max_transient_retries)
+    }
+
+    pub(crate) async fn generate_memory_payload_once(
         &self,
         system_prompt: &str,
         user_prompt: &str,
         max_tokens: Option<i64>,
         input_chars: Option<usize>,
-        title_present: bool,
-    ) -> Result<String, String> {
-        self.generate_text_once(
+        response_format: &serde_json::Value,
+    ) -> Result<String, AiGenerateTextError> {
+        self.generate_memory_payload_with_usage(
             system_prompt,
             user_prompt,
             max_tokens,
             input_chars,
-            title_present,
+            response_format,
         )
         .await
-        .map_err(|error| error.to_string())
+        .map(|payload| payload.text)
     }
 
-    /// Performs one provider request. Queue consumers own delayed retry and
-    /// must end the current delivery when this returns `Retryable`.
-    pub async fn generate_text_once(
+    pub(crate) async fn generate_memory_payload_with_usage(
         &self,
         system_prompt: &str,
         user_prompt: &str,
         max_tokens: Option<i64>,
         input_chars: Option<usize>,
-        title_present: bool,
-    ) -> Result<String, AiGenerateTextError> {
+        response_format: &serde_json::Value,
+    ) -> Result<GeneratedMemoryPayload, AiGenerateTextError> {
         let api_key = self
             .api_key
             .as_deref()
@@ -126,7 +153,7 @@ impl AiClient {
                 )
             })?;
         let started_at = Instant::now();
-        let requested_max_tokens = max_tokens.map(|value| value.clamp(128, 4000));
+        let requested_max_tokens = managed_output_target(max_tokens);
         let requested_max_tokens_label = requested_max_tokens
             .map(|value| value.to_string())
             .unwrap_or_else(|| "provider_default".to_string());
@@ -136,28 +163,28 @@ impl AiClient {
             self.model.as_str(),
             self.temperature,
         );
-        let request_kind = request_kind(self.supports_responses);
+        let request_kind = request_kind(&self.budget.provider);
         info!(
-            "[MEMORY-ENGINE-AI] request-start model={} base_url={} request_kind={} timeout_secs={} max_tokens={} input_chars={} title_present={} requested_temperature={} effective_temperature={} disable_thinking={}",
+            "[MEMORY-ENGINE-AI] request-start model={} base_url={} request_kind={} timeout_secs={} max_tokens={} input_chars={} title_present=true requested_temperature={} effective_temperature={} disable_thinking={}",
             self.model,
             self.base_url,
             request_kind,
             self.timeout_secs,
             requested_max_tokens_label,
             input_chars,
-            title_present,
             self.temperature,
             effective_temperature,
             self.disable_thinking
         );
 
-        let text = send_text_request(
+        let response = send_text_request(
             self,
             api_key,
             system_prompt,
             user_prompt,
             requested_max_tokens,
             effective_temperature,
+            Some(response_format),
         )
         .await
         .map_err(|err| {
@@ -179,9 +206,17 @@ impl AiClient {
             );
             classify_generate_text_error(err, self.max_transient_retries)
         })?;
-        validate_summary_text(self, request_kind, started_at, text)
-            .map_err(AiGenerateTextError::Fatal)
+        let text = validate_summary_text(self, request_kind, started_at, response.text)
+            .map_err(|error| classify_generate_text_error(error, self.max_transient_retries))?;
+        Ok(GeneratedMemoryPayload {
+            text,
+            usage: response.usage,
+        })
     }
+}
+
+fn managed_output_target(max_tokens: Option<i64>) -> Option<i64> {
+    max_tokens.map(|value| value.max(128))
 }
 
 fn classify_generate_text_error(err: String, max_transient_retries: usize) -> AiGenerateTextError {
@@ -217,5 +252,12 @@ mod tests {
             }
             other => panic!("expected retryable error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn managed_output_target_is_not_silently_capped_at_four_thousand() {
+        assert_eq!(managed_output_target(Some(8_000)), Some(8_000));
+        assert_eq!(managed_output_target(Some(64)), Some(128));
+        assert_eq!(managed_output_target(None), None);
     }
 }

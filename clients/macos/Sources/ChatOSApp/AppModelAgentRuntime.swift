@@ -1,168 +1,45 @@
-import ChatOSAPI
-import ChatOSAgentRuntime
 import ChatOSConnector
-import ChatOSCore
-import AppKit
-import Combine
 import Foundation
-import SwiftUI
 
 @MainActor
 extension AppModel {
-    /// Runs independently of the Agent workspace UI. A due Agent gets one account-level wake-up;
-    /// Relay reads its complete unread inbox and its durable TodoList in that single run.
+    func ensureAgentRuntimeCoordinators() {
+        if agentRuntimeCoordinator.needsRestart {
+            restartAgentHeartbeatCoordinator()
+        }
+    }
+
     func restartAgentHeartbeatCoordinator() {
-        agentHeartbeatTask?.cancel()
-        agentCommunicationTask?.cancel()
-        guard let ownerUserID = authenticatedUserID else {
-            agentHeartbeatTask = nil
-            agentCommunicationTask = nil
-            return
-        }
-        let service = agentGroupChatService
-        let scheduler = agentGroupChatScheduler
-        agentCommunicationTask = Task { [weak self] in
-            let batchSize = 64
-            let changes = await service.changes(ownerUserID: ownerUserID)
-            let wakeups = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-                // Subscribe before the startup wake so a write racing with recovery remains buffered.
-                continuation.yield()
-                let changeTask = Task {
-                    for await change in changes {
-                        guard !Task.isCancelled else { break }
-                        switch change.kind {
-                        case .roomUpdated, .runUpdated:
-                            continuation.yield()
-                        case .deliveryClaimed:
-                            break
-                        }
-                    }
-                }
-                let fallbackTask = Task {
-                    while !Task.isCancelled {
-                        do {
-                            try await Task.sleep(for: .seconds(300))
-                        } catch {
-                            break
-                        }
-                        guard !Task.isCancelled else { break }
-                        continuation.yield()
-                    }
-                }
-                continuation.onTermination = { _ in
-                    changeTask.cancel()
-                    fallbackTask.cancel()
-                }
-            }
-            for await _ in wakeups {
-                guard !Task.isCancelled, self?.authenticatedUserID == ownerUserID else { return }
-                var shouldContinue = true
-                while shouldContinue, !Task.isCancelled {
-                    do {
-                        let results = try await scheduler.drainCommunications(
-                            ownerUserID: ownerUserID,
-                            maximumRuns: batchSize
-                        )
-                        // A full batch may leave more durable work behind; drain it without waiting
-                        // for another event. An empty/partial batch returns to the wake stream.
-                        shouldContinue = results.count == batchSize
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        try? await Task.sleep(for: .seconds(10))
-                    }
-                }
-            }
-        }
-        agentHeartbeatTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    let store = try await service.store()
-                    let now = Int64(Date().timeIntervalSince1970 * 1_000)
-                    _ = try await store.enqueueDueAgentHeartbeats(
-                        ownerUserID: ownerUserID,
-                        nowUnixMs: now
-                    )
-                    // Communication has its own coordinator above. This pass recovers and drains
-                    // durable executor work left pending by an app crash after enqueue.
-                    _ = try await scheduler.drainAccount(ownerUserID: ownerUserID)
-                    guard !Task.isCancelled, self?.authenticatedUserID == ownerUserID else {
-                        return
-                    }
-                    let nextDue = try await store.nextAgentHeartbeatDue(
-                        ownerUserID: ownerUserID
-                    )
-                    let delayMilliseconds: Int64
-                    if let nextDue {
-                        delayMilliseconds = min(60_000, max(1_000, nextDue - now))
-                    } else {
-                        delayMilliseconds = 60_000
-                    }
-                    try await Task.sleep(for: .milliseconds(delayMilliseconds))
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    try? await Task.sleep(for: .seconds(10))
-                }
-            }
-        }
+        agentRuntimeCoordinator.restart(
+            ownerUserID: authenticatedUserID, service: agentGroupChatService,
+            scheduler: agentGroupChatScheduler, directTasks: directProjectTasks, hub: localAgentEventHub
+        )
     }
 
-    func ensureAgentArtifactSyncCoordinator() {
-        startAgentArtifactSyncCoordinator(forceRestart: false)
+    func ensureAgentArtifactStorageCoordinator() {
+        artifactStorageCoordinator.start(
+            ownerUserID: authenticatedUserID, service: agentGroupChatService, forceRestart: false
+        )
     }
 
-    func restartAgentArtifactSyncCoordinator() {
-        startAgentArtifactSyncCoordinator(forceRestart: true)
+    func restartAgentArtifactStorageCoordinator() {
+        artifactStorageCoordinator.start(
+            ownerUserID: authenticatedUserID, service: agentGroupChatService, forceRestart: true
+        )
     }
-
-    private func startAgentArtifactSyncCoordinator(forceRestart: Bool) {
-        guard let ownerUserID = authenticatedUserID else {
-            agentArtifactSyncTask?.cancel()
-            agentArtifactSyncTask = nil
-            agentArtifactSyncOwnerUserID = nil
-            return
-        }
-        let hasLiveTask = agentArtifactSyncTask.map { !$0.isCancelled } ?? false
-        guard AgentArtifactSyncCoordinatorPolicy.shouldStart(
-            existingOwnerUserID: agentArtifactSyncOwnerUserID,
-            requestedOwnerUserID: ownerUserID,
-            hasLiveTask: hasLiveTask,
-            forceRestart: forceRestart
-        ) else { return }
-
-        agentArtifactSyncTask?.cancel()
-        agentArtifactSyncOwnerUserID = ownerUserID
-        let service = agentGroupChatService
-        agentArtifactSyncTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    _ = try await service.syncPendingAgentArtifacts(ownerUserID: ownerUserID)
-                    guard !Task.isCancelled, self?.authenticatedUserID == ownerUserID else {
-                        return
-                    }
-                    let store = try await service.store()
-                    let nextDue = try await store.nextAgentArtifactSyncDue(ownerUserID: ownerUserID)
-                    let now = Int64(Date().timeIntervalSince1970 * 1_000)
-                    let delayMilliseconds = nextDue.map {
-                        min(Int64(60_000), max(Int64(1_000), $0 - now))
-                    } ?? 60_000
-                    try await Task.sleep(for: .milliseconds(delayMilliseconds))
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    try? await Task.sleep(for: .seconds(10))
-                }
-            }
-        }
-    }
-
 }
 
-enum AgentArtifactSyncCoordinatorPolicy {
+enum AgentRuntimeCoordinatorPolicy {
+    static func shouldStart(
+        hasHeartbeatTask: Bool,
+        hasCommunicationTask: Bool,
+        hasExecutorRecoveryTask: Bool
+    ) -> Bool {
+        !hasHeartbeatTask || !hasCommunicationTask || !hasExecutorRecoveryTask
+    }
+}
+
+enum AgentArtifactStorageCoordinatorPolicy {
     static func shouldStart(
         existingOwnerUserID: String?,
         requestedOwnerUserID: String,
@@ -172,5 +49,77 @@ enum AgentArtifactSyncCoordinatorPolicy {
         forceRestart
             || !hasLiveTask
             || existingOwnerUserID != requestedOwnerUserID
+    }
+}
+
+enum AgentRuntimePollingPolicy {
+    static let minimumHeartbeatDelayMilliseconds: Int64 = 1_000
+    static let maximumHeartbeatDelayMilliseconds: Int64 = 300_000
+    static let idleHeartbeatDelayMilliseconds: Int64 = 1_800_000
+    static let communicationRecoveryInterval: Duration = .seconds(30)
+    static let executorRecoveryInterval: Duration = .seconds(30)
+    static let minimumArtifactStorageDelayMilliseconds: Int64 = 1_000
+    static let maximumArtifactStorageDelayMilliseconds: Int64 = 300_000
+    static let idleArtifactStorageDelayMilliseconds: Int64 = 1_800_000
+
+    static func shouldContinueDraining(processedCount: Int, batchSize: Int) -> Bool {
+        batchSize > 0 && processedCount >= batchSize
+    }
+
+    static func heartbeatDelayMilliseconds(
+        nextDueUnixMs: Int64?,
+        nowUnixMs: Int64
+    ) -> Int64 {
+        // Profile saves, authentication changes and system wake all restart the coordinator.
+        // With no scheduled heartbeat, this timer is only a crash-recovery safety net.
+        guard let nextDueUnixMs else { return idleHeartbeatDelayMilliseconds }
+        return min(
+            maximumHeartbeatDelayMilliseconds,
+            max(minimumHeartbeatDelayMilliseconds, nextDueUnixMs - nowUnixMs)
+        )
+    }
+
+    static func artifactStorageDelayMilliseconds(
+        nextDueUnixMs: Int64?,
+        nowUnixMs: Int64
+    ) -> Int64 {
+        // Room/run changes wake storage immediately; nil means this is only a recovery sweep.
+        guard let nextDueUnixMs else { return idleArtifactStorageDelayMilliseconds }
+        return min(
+            maximumArtifactStorageDelayMilliseconds,
+            max(minimumArtifactStorageDelayMilliseconds, nextDueUnixMs - nowUnixMs)
+        )
+    }
+
+    static func shouldWakeArtifactStorage(
+        for changeKind: NativeAgentGroupChatChange.Kind
+    ) -> Bool {
+        switch changeKind {
+        case .roomUpdated: true
+        case .deliveryClaimed, .runUpdated: false
+        }
+    }
+
+    static func shouldWakeCommunicationRecovery(
+        for changeKind: NativeAgentGroupChatChange.Kind
+    ) -> Bool {
+        switch changeKind {
+        case .roomUpdated: true
+        // Model/tool checkpoints do not create communication work. Chat and Todo mutations
+        // publish roomUpdated, while startup and the fallback timer reconcile missed signals.
+        case .deliveryClaimed, .runUpdated: false
+        }
+    }
+
+    static func shouldWakeExecutorRecovery(
+        for changeKind: NativeAgentGroupChatChange.Kind
+    ) -> Bool {
+        switch changeKind {
+        case .roomUpdated: true
+        // A running Agent persists several checkpoints per model/tool turn. Those updates belong
+        // to the live owner in this process and must not launch an interrupted-Run scan. Queue
+        // mutations publish roomUpdated; startup and the fallback timer cover crash recovery.
+        case .deliveryClaimed, .runUpdated: false
+        }
     }
 }

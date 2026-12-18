@@ -14,122 +14,55 @@ enum AgentProfileEditorTarget: Identifiable {
         }
     }
 }
-struct AgentManagementView: View {
+struct AgentManagementView<Chat: View>: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
+    let agent: LocalAgentProfile
     let ownerUserID: String
     let skillLibrary: LocalAgentSkillLibrary
-    let openDirect: (LocalAgentProfile) -> Void
+    @ViewBuilder let chat: ([LocalAgentDirectTaskActivity]) -> Chat
+
+    private enum Tab: Hashable {
+        case chat, activity, details
+    }
+
+    @State private var selectedTab = Tab.chat
     @State private var editorTarget: AgentProfileEditorTarget?
     @State private var preparingEditorTargetID: String?
-    @State private var showsSkillManager = false
     @State private var skillRevision = 0
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
-    @State private var agentPage = 0
-    @State private var agentPageSize = 20
-    @State private var runPage = 0
-    @State private var runPageSize = 20
-
-    private var pagedAgents: [LocalAgentProfile] {
-        viewModel.agents.agentPage(index: agentPage, size: agentPageSize)
-    }
-
-    private var pagedTriggerRuns: [AgentGroupChatWorkspaceViewModel.TriggerRunPresentation] {
-        viewModel.triggerRuns.agentPage(index: runPage, size: runPageSize)
-    }
+    @State private var agentPendingDeletion: LocalAgentProfile?
+    @State private var expandedRunIDs: Set<UUID> = []
+    @State private var directTasks: [LocalAgentDirectTaskActivity] = []
+    @State private var directTaskPage = 0
+    @State private var triggerRunPage = 0
+    @State private var taskStatusUnavailable = false
+    @State private var taskRefreshGeneration = 0
+    private let activityPageSize = 10
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Agent 管理")
-                        .font(.title3.weight(.semibold))
-                    Text("管理 Agent、模型和权限。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Skill 管理", systemImage: "books.vertical") {
-                    showsSkillManager = true
-                }
-                .buttonStyle(.bordered)
-                Button {
-                    openEditor(.create)
-                } label: {
-                    Label("创建 Agent", systemImage: "person.badge.plus")
-                        .opacity(preparingEditorTargetID == AgentProfileEditorTarget.create.id ? 0 : 1)
-                        .overlay {
-                            if preparingEditorTargetID == AgentProfileEditorTarget.create.id {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(preparingEditorTargetID == AgentProfileEditorTarget.create.id)
+        TabView(selection: $selectedTab) {
+            chat(directTasks)
+                .tabItem { Text("聊天") }
+                .tag(Tab.chat)
+
+            triggerRunsPanel
+                .task { await viewModel.selectAgent(agent.id) }
+                .tabItem { Text("运行状态") }
+                .tag(Tab.activity)
+
+            ScrollView {
+                agentDetails
+                    .frame(maxWidth: 650)
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(18)
-
-            Divider()
-
-            if viewModel.agents.isEmpty {
-                ContentUnavailableView {
-                    Label("还没有 Agent", systemImage: "person.crop.rectangle.stack")
-                } description: {
-                    Text("创建后可以直接私聊，也可以加入项目团队。")
-                } actions: {
-                    Button {
-                        openEditor(.create)
-                    } label: {
-                        Text("创建 Agent")
-                            .opacity(
-                                preparingEditorTargetID == AgentProfileEditorTarget.create.id
-                                    ? 0 : 1
-                            )
-                            .overlay {
-                                if preparingEditorTargetID == AgentProfileEditorTarget.create.id {
-                                    ProgressView().controlSize(.small)
-                                }
-                            }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(preparingEditorTargetID == AgentProfileEditorTarget.create.id)
-                }
-            } else {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 280, maximum: 420), spacing: 14)],
-                            alignment: .leading,
-                            spacing: 14
-                        ) {
-                            ForEach(pagedAgents) { agent in
-                                agentCard(agent)
-                            }
-                        }
-                        .padding(18)
-                    }
-                    .frame(maxHeight: viewModel.selectedAgentID == nil ? .infinity : 320)
-
-                    AgentListPaginationBar(
-                        totalCount: viewModel.agents.count,
-                        page: $agentPage,
-                        pageSize: $agentPageSize
-                    )
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 10)
-
-                    if viewModel.selectedAgentID != nil {
-                        Spacer(minLength: 24)
-                        Divider()
-                        triggerRunsPanel
-                            .frame(height: 340)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
+            .task { await viewModel.loadModelCatalogIfNeeded() }
+            .tabItem { Text("详情") }
+            .tag(Tab.details)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await observeDirectTasks() }
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
@@ -137,22 +70,28 @@ struct AgentManagementView: View {
                 professions: professions
             )
         }
-        .sheet(isPresented: $showsSkillManager) {
-            AgentSkillManagementSheet(
-                ownerUserID: ownerUserID,
-                skillLibrary: skillLibrary,
-                initialLanguage: model.contextLanguage,
-                onLanguageChange: { model.contextLanguage = $0 }
-            )
-        }
         .onReceive(NotificationCenter.default.publisher(for: .agentSkillLibraryDidChange)) { _ in
             skillRevision += 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .agentGroupChatRoomsDidChange)) { _ in
-            Task { await viewModel.loadTriggerRuns() }
-        }
-        .onChange(of: viewModel.selectedAgentID) { _, _ in
-            runPage = 0
+        .confirmationDialog(
+            "删除这个 Agent？",
+            isPresented: Binding(
+                get: { agentPendingDeletion != nil },
+                set: { if !$0 { agentPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(model.localized("删除 Agent", english: "Delete Agent"), role: .destructive) {
+                guard let agent = agentPendingDeletion else { return }
+                agentPendingDeletion = nil
+                Task { await viewModel.deleteAgent(agent) }
+            }
+            Button("取消", role: .cancel) { agentPendingDeletion = nil }
+        } message: {
+            Text(model.localized(
+                "Agent 会从列表和现有团队中移除，未完成的任务与运行会停止，主动巡检会关闭；历史消息、运行记录和审计数据仍保留在本机。",
+                english: "The Agent will be removed from the list and existing teams. Unfinished tasks and runs will stop, and proactive checks will be disabled. Messages, run history, and audit data remain on this Mac."
+            ))
         }
         .confirmationDialog(
             "结束这次运行？",
@@ -169,7 +108,7 @@ struct AgentManagementView: View {
                 Task {
                     await viewModel.abandonRun(
                         deliveryID: deliveryID,
-                        projectID: item.run.context.projectID
+                        projectID: item.summary.projectID
                     )
                 }
             }
@@ -179,130 +118,38 @@ struct AgentManagementView: View {
         }
     }
 
-    private func agentCard(_ agent: LocalAgentProfile) -> some View {
-        let canManageStaff = LocalAgentPermission.canManageStaff(agent.draft.defaultSkillIDs)
-        let canAccessLocalProjects = LocalAgentPermission.canAccessLocalProjects(
-            agent.draft.defaultSkillIDs
+    private var agentDetails: some View {
+        AgentProfileDetails(
+            agent: agent,
+            modelAvailability: .resolve(
+                id: agent.draft.modelConfigID, models: viewModel.availableModels,
+                catalogStatus: viewModel.modelCatalogStatus
+            ),
+            professionLabel: professions.first(where: { $0.key == agent.draft.professionKey })?.label
+                ?? agent.draft.professionKey,
+            isPreparingEditor: preparingEditorTargetID == agent.id,
+            isDeleting: viewModel.deletingAgentIDs.contains(agent.id),
+            onEdit: { openEditor(.edit(agent)) },
+            onDelete: { agentPendingDeletion = agent }
         )
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                AgentAvatarView(
-                    name: agent.draft.name,
-                    data: agent.draft.avatarData,
-                    size: AgentAvatarMetrics.managementCard,
-                    cornerRadius: 26
-                )
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(agent.draft.name)
-                        .font(.headline)
-                    Text(canManageStaff ? "可招募和解雇成员" : "无人员管理权限")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            if !agent.draft.description.isEmpty {
-                Text(agent.draft.description)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            HStack(spacing: 10) {
-                Button("私聊", systemImage: "bubble.left.and.bubble.right") {
-                    openDirect(agent)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .fixedSize()
-                Spacer(minLength: 0)
-                Button {
-                    openEditor(.edit(agent))
-                } label: {
-                    Text("编辑")
-                        .opacity(preparingEditorTargetID == agent.id ? 0 : 1)
-                        .overlay {
-                            if preparingEditorTargetID == agent.id {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(preparingEditorTargetID == agent.id)
-            }
-            Divider()
-            LabeledContent("模型") {
-                Text(modelName(agent.draft.modelConfigID))
-                    .lineLimit(1)
-            }
-            .font(.caption)
-            LabeledContent("思考等级") {
-                Text(agent.draft.thinkingLevel ?? "跟随模型默认")
-            }
-            .font(.caption)
-            LabeledContent("职业") {
-                Text(professions.first(where: { $0.key == agent.draft.professionKey })?.label
-                    ?? agent.draft.professionKey)
-            }
-            .font(.caption)
-            LabeledContent("主动巡检") {
-                Text(
-                    agent.draft.heartbeatEnabled
-                        ? Self.heartbeatIntervalLabel(agent.draft.heartbeatIntervalSeconds)
-                        : "关闭"
-                )
-            }
-            .font(.caption)
-            if canManageStaff || canAccessLocalProjects {
-                HStack(spacing: 6) {
-                    if canManageStaff {
-                        Label("人员管理", systemImage: "person.2.badge.gearshape")
-                    }
-                    if canAccessLocalProjects {
-                        Label("项目与团队", systemImage: "folder.badge.gearshape")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    viewModel.selectedAgentID == agent.id
-                        ? Color.accentColor : Color.primary.opacity(0.08),
-                    lineWidth: viewModel.selectedAgentID == agent.id ? 2 : 1
-                )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onTapGesture {
-            Task { await viewModel.selectAgent(agent.id) }
-        }
+        .equatable()
     }
-
     @ViewBuilder
     private var triggerRunsPanel: some View {
-        if let selectedAgentID = viewModel.selectedAgentID,
-           let agent = viewModel.agents.first(where: { $0.id == selectedAgentID }) {
+        if viewModel.selectedAgentID == agent.id {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(agent.draft.name) · 运行动态")
-                            .font(.headline)
-                        Text("最近的消息处理、主动巡检和任务执行")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(agent.draft.name)
+                        .font(.headline)
                     Spacer()
                     if viewModel.isLoadingTriggerRuns {
                         ProgressView().controlSize(.small)
                     }
                     Button("刷新", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.loadTriggerRuns() }
+                        Task {
+                            await viewModel.loadTriggerRuns()
+                            await reloadDirectTasks()
+                        }
                     }
                     .buttonStyle(.borderless)
                 }
@@ -322,7 +169,13 @@ struct AgentManagementView: View {
                     )
                 }
 
-                if viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
+                if taskStatusUnavailable {
+                    Label("暂时无法读取后台任务状态", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if directTasks.isEmpty, viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
                     ContentUnavailableView(
                         "还没有运行记录",
                         systemImage: "bolt.horizontal.circle",
@@ -331,15 +184,22 @@ struct AgentManagementView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(pagedTriggerRuns) { item in
-                                triggerRunCard(item)
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if !directTasks.isEmpty {
+                                activitySectionHeader("后台任务", count: directTasks.count, page: $directTaskPage)
+                                ForEach(directTasks.agentPage(index: directTaskPage, size: activityPageSize)) { task in
+                                    AgentDirectTaskActivityCard(task: task)
+                                }
                             }
-                            AgentListPaginationBar(
-                                totalCount: viewModel.triggerRuns.count,
-                                page: $runPage,
-                                pageSize: $runPageSize
-                            )
+                            if !viewModel.triggerRuns.isEmpty {
+                                activitySectionHeader(
+                                    "通讯与团队运行", count: viewModel.triggerRuns.count, page: $triggerRunPage
+                                )
+                                .padding(.top, directTasks.isEmpty ? 0 : 8)
+                                ForEach(viewModel.triggerRuns.agentPage(index: triggerRunPage, size: activityPageSize)) { item in
+                                    triggerRunCard(item)
+                                }
+                            }
                         }
                     }
                 }
@@ -347,12 +207,81 @@ struct AgentManagementView: View {
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
-            ContentUnavailableView(
-                "选择一个 Agent",
-                systemImage: "person.crop.circle.badge.questionmark",
-                description: Text("点击上方 Agent 卡片查看它的运行动态。")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func activitySectionHeader(_ title: LocalizedStringKey, count: Int, page: Binding<Int>) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Spacer()
+            if count > activityPageSize {
+                AgentListPaginationBar(
+                    totalCount: count,
+                    page: page,
+                    pageSize: .constant(activityPageSize),
+                    pageSizeOptions: [activityPageSize]
+                )
+                .fixedSize()
+            }
+        }
+        .onChange(of: count, initial: true) { _, count in
+            if count <= activityPageSize, page.wrappedValue != 0 {
+                page.wrappedValue = 0
+            }
+        }
+    }
+
+    private func observeDirectTasks() async {
+        guard model.directProjectTasks != nil else { return }
+        guard let eventHub = model.localAgentEventHub else {
+            await reloadDirectTasks()
+            return
+        }
+        let changes = await model.agentGroupChatService.changes(ownerUserID: ownerUserID)
+        let updates = await eventHub.updates()
+        let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(280)) {
+            await reloadDirectTasks()
+        }
+        let chatChanges = Task {
+            for await change in changes where change.kind == .roomUpdated && change.agentID == agent.id {
+                coalescer.signal()
+            }
+        }
+        defer {
+            chatChanges.cancel()
+            coalescer.cancel()
+        }
+        await reloadDirectTasks()
+        for await update in updates where update.ownerUserID == ownerUserID {
+            switch update.kind {
+            case .reconcile:
+                coalescer.signal()
+            case let .events(events):
+                let runIDs = Set(directTasks.compactMap { $0.activity?.route.runID })
+                if events.contains(where: {
+                    runIDs.contains($0.runID)
+                    || ["task_run_created", "task_graph_written_back", "task_state_reconciled"].contains($0.eventType)
+                }) {
+                    coalescer.signal()
+                }
+            }
+        }
+    }
+
+    private func reloadDirectTasks() async {
+        guard let service = model.directProjectTasks else { return }
+        taskRefreshGeneration += 1
+        let generation = taskRefreshGeneration
+        do {
+            let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id)
+            guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
+            directTasks = activities
+            taskStatusUnavailable = false
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled, taskRefreshGeneration == generation { taskStatusUnavailable = true }
         }
     }
 
@@ -360,70 +289,35 @@ struct AgentManagementView: View {
         _ item: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 18) {
-                    runFact("运行通道", laneLabel(item.run.context.lane))
-                    runFact("状态", runStatusLabel(item.run.checkpoint.status))
-                    runFact("唤醒来源", triggerLabel(item))
-                    runFact("耗时", durationLabel(item.run.checkpoint.elapsedSeconds))
-                    runFact("模型请求", "\(item.run.checkpoint.modelCalls) 次")
-                    Spacer(minLength: 0)
-                }
-                if let content = item.triggerMessage?.content,
-                   !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    GroupBox("收到的内容") {
-                        Text(content)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .lineLimit(3)
-                            .textSelection(.enabled)
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedRunIDs.contains(item.id) },
+                set: { isExpanded in
+                    if isExpanded {
+                        expandedRunIDs.insert(item.id)
+                        Task { await viewModel.loadTriggerRunDetails(item.id) }
+                    } else {
+                        expandedRunIDs.remove(item.id)
+                        viewModel.releaseTriggerRunDetails(item.id)
                     }
                 }
-                if let reason = displayedStopReason(item) {
-                    Label(userFacingStopReason(reason), systemImage: "exclamationmark.circle")
-                        .font(.callout)
-                        .foregroundStyle(triggerColor(item.run.checkpoint.status))
-                        .textSelection(.enabled)
+            )) {
+                if let details = viewModel.triggerRunDetailsByID[item.id] {
+                    triggerRunDetails(item, details: details)
+                        .padding(.top, 8)
+                } else {
+                    ProgressView("正在读取运行详情…")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
+                        .task { await viewModel.loadTriggerRunDetails(item.id) }
                 }
-                if let result = item.run.checkpoint.result ?? item.run.checkpoint.completionResult,
-                   !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    GroupBox("处理结果") {
-                        Text(LocalizedStringKey(result))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .lineLimit(5)
-                            .textSelection(.enabled)
-                    }
-                }
-                if !item.run.events.isEmpty {
-                    DisclosureGroup("技术诊断 · \(item.run.events.count) 条") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(item.run.events.suffix(12)) { event in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(diagnosticEventLabel(event.kind))
-                                        .font(.caption.weight(.medium))
-                                    Text(event.detail)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(3)
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                }
-                .padding(.top, 8)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: triggerIcon(item.delivery?.triggerKind))
-                        .foregroundStyle(triggerColor(item.run.checkpoint.status))
+                        .foregroundStyle(triggerColor(item.summary.status))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(laneLabel(item.run.context.lane)) · \(runStatusLabel(item.run.checkpoint.status))")
+                        Text("\(laneLabel(item.summary.lane)) · \(runStatusLabel(item.summary.status))")
                             .font(.callout.weight(.medium))
-                        Text("\(triggerLabel(item)) · \(item.room?.draft.name ?? "来源会话已移除") · \(formattedTime(item.run.updatedAtUnixMs))")
+                        Text("\(triggerLabel(item)) · \(item.room?.draft.name ?? "来源会话已移除") · \(formattedTime(item.summary.updatedAtUnixMs))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -447,18 +341,18 @@ struct AgentManagementView: View {
                        viewModel.runActionDeliveryIDs.contains(deliveryID) {
                         ProgressView().controlSize(.small)
                     } else if let deliveryID = item.delivery?.id {
-                        Button(item.run.checkpoint.status == .needsReview
+                        Button(item.summary.status == .needsReview
                                ? "重试中断步骤" : "继续运行") {
                             Task {
-                                if item.run.checkpoint.status == .needsReview {
+                                if item.summary.status == .needsReview {
                                     await viewModel.retryInterruptedRun(
                                         deliveryID: deliveryID,
-                                        projectID: item.run.context.projectID
+                                        projectID: item.summary.projectID
                                     )
                                 } else {
                                     await viewModel.resumeRun(
                                         deliveryID: deliveryID,
-                                        projectID: item.run.context.projectID
+                                        projectID: item.summary.projectID
                                     )
                                 }
                             }
@@ -476,6 +370,68 @@ struct AgentManagementView: View {
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func triggerRunDetails(
+        _ item: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation,
+        details: AgentGroupChatWorkspaceViewModel.TriggerRunDetails
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 18) {
+                runFact("运行通道", laneLabel(item.summary.lane))
+                runFact("状态", runStatusLabel(item.summary.status))
+                runFact("唤醒来源", triggerLabel(item))
+                runFact("耗时", durationLabel(item.summary.elapsedSeconds))
+                runFact("模型请求", "\(item.summary.modelCalls) 次")
+                Spacer(minLength: 0)
+            }
+            if let content = details.triggerMessage?.content,
+               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                GroupBox("收到的内容") {
+                    Text(content)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                }
+            }
+            if let reason = displayedStopReason(item) {
+                Label(userFacingStopReason(reason), systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(triggerColor(item.summary.status))
+                    .textSelection(.enabled)
+            }
+            if let result = details.run.checkpoint.result
+                ?? details.run.checkpoint.completionResult,
+               !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                GroupBox("处理结果") {
+                    Text(LocalizedStringKey(result))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(5)
+                        .textSelection(.enabled)
+                }
+            }
+            if !details.run.events.isEmpty {
+                DisclosureGroup("技术诊断 · \(details.run.events.count) 条") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(details.run.events.suffix(12)) { event in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(diagnosticEventLabel(event.kind))
+                                    .font(.caption.weight(.medium))
+                                Text(event.detail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func triggerLabel(
@@ -513,21 +469,21 @@ struct AgentManagementView: View {
         subtitle: String,
         systemImage: String
     ) -> some View {
-        let latest = viewModel.triggerRuns.first(where: { $0.run.context.lane == lane })
+        let latest = viewModel.triggerRuns.first(where: { $0.summary.lane == lane })
         return HStack(spacing: 10) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(latest.map { triggerColor($0.run.checkpoint.status) } ?? .secondary)
+                .foregroundStyle(latest.map { triggerColor($0.summary.status) } ?? .secondary)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(title).font(.callout.weight(.semibold))
-                    Text(latest.map { runStatusLabel($0.run.checkpoint.status) } ?? "暂无运行")
+                    Text(latest.map { runStatusLabel($0.summary.status) } ?? "暂无运行")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 Text(latest.map {
-                    "\(subtitle) · \(formattedTime($0.run.updatedAtUnixMs))"
+                    "\(subtitle) · \(formattedTime($0.summary.updatedAtUnixMs))"
                 } ?? subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -547,11 +503,10 @@ struct AgentManagementView: View {
     private func runSummary(
         _ item: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation
     ) -> String {
-        if let result = item.run.checkpoint.result ?? item.run.checkpoint.completionResult,
-           !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if item.summary.hasResult {
             return "已有处理结果"
         }
-        switch item.run.checkpoint.status {
+        switch item.summary.status {
         case .running: return "正在处理"
         case .paused, .needsReview, .limitReached: return "等待处理"
         case .completed: return "处理完成"
@@ -589,14 +544,12 @@ struct AgentManagementView: View {
     private func displayedStopReason(
         _ item: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation
     ) -> String? {
-        if let reason = item.run.checkpoint.stopReason?.trimmingCharacters(
+        if let reason = item.summary.stopReason?.trimmingCharacters(
             in: .whitespacesAndNewlines
         ), !reason.isEmpty {
             return reason
         }
-        return item.run.events.last(where: {
-            $0.kind == "needs_review" || $0.kind == "resume_failed"
-        })?.detail
+        return item.summary.diagnosticReason
     }
 
     private func diagnosticEventLabel(_ kind: String) -> String {
@@ -622,7 +575,7 @@ struct AgentManagementView: View {
         _ item: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation
     ) -> Bool {
         guard item.delivery?.status == .running else { return false }
-        return switch item.run.checkpoint.status {
+        return switch item.summary.status {
         case .paused, .needsReview, .limitReached:
             true
         case .ready, .running, .completed, .failed:
@@ -666,24 +619,6 @@ struct AgentManagementView: View {
             date: .abbreviated,
             time: .shortened
         )
-    }
-
-    private static func heartbeatIntervalLabel(_ seconds: Int) -> String {
-        switch seconds {
-        case 60: "每分钟"
-        case 300: "每 5 分钟"
-        case 900: "每 15 分钟"
-        case 1_800: "每 30 分钟"
-        case 3_600: "每小时"
-        default: "每 \(seconds / 60) 分钟"
-        }
-    }
-
-    private func modelName(_ id: String) -> String {
-        guard let model = viewModel.availableModels.first(where: { $0.id == id }) else {
-            return "已配置"
-        }
-        return "\(model.name) · \(model.modelName)"
     }
 
     private func openEditor(_ target: AgentProfileEditorTarget) {

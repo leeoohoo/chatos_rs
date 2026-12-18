@@ -15,7 +15,7 @@ final class ScreenRecordingCoordinator {
         case finishing
     }
 
-    private weak var model: AppModel?
+    private weak var context: (any GlobalUtilityContext)?
     private let service = NativeScreenRecordingService()
     private lazy var pickerViewModel = RecordingTargetPickerViewModel(service: service)
     private let pickerPanel = GlobalCommandPanelController(size: NSSize(width: 620, height: 500))
@@ -24,17 +24,19 @@ final class ScreenRecordingCoordinator {
     private var state: State = .idle
     private var temporaryOutputURL: URL?
 
-    init(model: AppModel) {
-        self.model = model
+    init(context: any GlobalUtilityContext) {
+        self.context = context
         pickerViewModel.onStart = { [weak self] target, capturesAudio in
             self?.beginRecording(target: target, capturesSystemAudio: capturesAudio)
         }
         pickerViewModel.onCancel = { [weak self] in
+            self?.pickerViewModel.cancelLoading()
             self?.pickerPanel.closeAndRestorePreviousApplication()
             self?.state = .idle
         }
         pickerPanel.onPanelDismiss = { [weak self] in
             guard self?.state == .selecting else { return }
+            self?.pickerViewModel.cancelLoading()
             self?.state = .idle
         }
         controlPanel.onStop = { [weak self] in
@@ -47,6 +49,7 @@ final class ScreenRecordingCoordinator {
         case .idle:
             presentTargetPicker()
         case .selecting:
+            pickerViewModel.cancelLoading()
             pickerPanel.closeAndRestorePreviousApplication()
             state = .idle
         case .recording:
@@ -59,6 +62,7 @@ final class ScreenRecordingCoordinator {
     @discardableResult
     func dismissPickerIfPresented() -> Bool {
         guard state == .selecting else { return false }
+        pickerViewModel.cancelLoading()
         pickerPanel.closeAndRestorePreviousApplication()
         state = .idle
         return true
@@ -70,7 +74,7 @@ final class ScreenRecordingCoordinator {
         pickerViewModel.load()
         pickerPanel.setRootView(RecordingTargetPickerView(
             viewModel: pickerViewModel,
-            isEnglish: model?.interfaceLanguage == .english
+            isEnglish: context?.globalUtilityIsEnglish == true
         ))
         pickerPanel.present()
     }
@@ -80,8 +84,9 @@ final class ScreenRecordingCoordinator {
         capturesSystemAudio: Bool
     ) {
         guard state == .selecting else { return }
+        pickerViewModel.cancelLoading()
         state = .preparing
-        let isEnglish = model?.interfaceLanguage == .english
+        let isEnglish = context?.globalUtilityIsEnglish == true
         controlPanel.prepare(isEnglish: isEnglish)
         pickerPanel.closeAndRestorePreviousApplication()
         let temporaryURL = Self.recordingTemporaryDirectory
@@ -125,7 +130,7 @@ final class ScreenRecordingCoordinator {
                 temporaryOutputURL = nil
                 resultToast.present(
                     url: finalURL,
-                    isEnglish: model?.interfaceLanguage == .english
+                    isEnglish: context?.globalUtilityIsEnglish == true
                 )
             } catch {
                 state = .idle
@@ -186,7 +191,7 @@ final class ScreenRecordingCoordinator {
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {
-        model?.interfaceLanguage == .english ? english : chinese
+        context?.globalUtilityIsEnglish == true ? english : chinese
     }
 
     private static var recordingTemporaryDirectory: URL {

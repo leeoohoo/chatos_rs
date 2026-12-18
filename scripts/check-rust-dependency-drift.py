@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MONITORED = ("axum", "tower-http", "sqlx")
 SKIP_DIRS = {
+    ".build",  # SwiftPM products and staged client installation sources
     ".git",
     ".local",
     ".cache",
@@ -24,12 +25,14 @@ SKIP_DIRS = {
 
 BASELINE: dict[str, dict[str, str]] = {
     "Cargo.toml": {
-        "sqlx": "0.8.6",
+        "sqlx": "0.9.0",
     },
-    "chatos/backend/Cargo.toml": {
+    "clients/local_agent_host/layers/infrastructure/database/Cargo.toml": {
+        "sqlx": "workspace",
+    },
+    # The planner integration tests use a local mock HTTP provider.
+    "clients/local_agent_host/layers/profiles/Cargo.toml": {
         "axum": "0.8",
-        "tower-http": "0.7",
-        "sqlx": "0.8.6",
     },
     "config_center_service/backend/Cargo.toml": {
         "axum": "0.8",
@@ -37,6 +40,9 @@ BASELINE: dict[str, dict[str, str]] = {
         "sqlx": "workspace",
     },
     "crates/chatos_ai_runtime/Cargo.toml": {
+        "axum": "0.8",
+    },
+    "crates/chatos_internal_tls/Cargo.toml": {
         "axum": "0.8",
     },
     "crates/chatos_postgres/Cargo.toml": {
@@ -51,17 +57,12 @@ BASELINE: dict[str, dict[str, str]] = {
     "local_connector_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.8.6",
-    },
-    "mcp_management_service/backend/Cargo.toml": {
-        "axum": "0.8",
-        "tower-http": "0.7",
-        "sqlx": "workspace",
+        "sqlx": "0.9.0",
     },
     "memory_engine/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.8.6",
+        "sqlx": "0.9.0",
     },
     "official_website_service/backend/Cargo.toml": {
         "axum": "0.8",
@@ -70,20 +71,15 @@ BASELINE: dict[str, dict[str, str]] = {
     "plugin_management_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.8.6",
-    },
-    "task_runner_service/backend/Cargo.toml": {
-        "axum": "0.8",
-        "tower-http": "0.7",
-        "sqlx": "0.8.6",
+        "sqlx": "0.9.0",
     },
     "tools/postgres-user-migration/Cargo.toml": {
-        "sqlx": "0.8.6",
+        "sqlx": "0.9.0",
     },
     "user_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.8.6",
+        "sqlx": "0.9.0",
     },
 }
 

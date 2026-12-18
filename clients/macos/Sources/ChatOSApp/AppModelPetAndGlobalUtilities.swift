@@ -25,7 +25,7 @@ extension AppModel {
     }
 
     func localized(_ chinese: String, english: String) -> String {
-        interfaceLanguage == .english ? english : chinese
+        interfaceLanguage.localized(chinese, english: english)
     }
 
     func toggleNavigationSidebar() {
@@ -100,6 +100,26 @@ extension AppModel {
             openGlobalSearchSettings(tab: .approvals)
             return
         }
+        if let roomID = activity?.route.agentTeamRoomID?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !roomID.isEmpty {
+            requestedAgentTeamNavigation = .init(
+                roomID: roomID,
+                todoID: activity?.route.agentTodoID?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .petNonEmpty
+            )
+            selection = .agentGroupChat
+            showMainWindow()
+            return
+        }
+        if let surveyID = activity?.route.requirementSurveyID,
+           let ownerUserID = localProjectOwnerUserID {
+            requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
+            selection = .requirementSurveys
+            showMainWindow()
+            return
+        }
 
         var targetConversation: ConversationSessionViewModel?
         if let projectID = activity?.route.projectID,
@@ -123,16 +143,16 @@ extension AppModel {
             }
         }
 
-        if let route = activity?.route {
-            targetConversation?.focus(
+        showMainWindow()
+
+        if let route = activity?.route, let targetConversation {
+            targetConversation.focusAfterRefreshingAskUserPrompts(
                 turnID: route.turnID,
                 promptID: route.promptID,
                 taskID: route.taskID,
                 runID: route.runID
             )
         }
-
-        showMainWindow()
     }
 
     func openGlobalSearchProject(_ projectID: String) {
@@ -140,6 +160,28 @@ extension AppModel {
         selection = .project(projectID)
         projectTab = .messages
         showMainWindow()
+    }
+
+    @discardableResult
+    func openConversation(_ conversationID: String) -> Bool {
+        if let project = projects.first(where: { $0.conversationID == conversationID }) {
+            selection = .project(project.id)
+            projectTab = .messages
+            let target = conversation(for: conversationID)
+            projectConversation = target
+            target.activate()
+            showMainWindow()
+            return true
+        }
+        if let contact = contacts.first(where: { $0.conversationID == conversationID }) {
+            selection = .contact(contact.id)
+            let target = conversation(for: conversationID)
+            contactConversation = target
+            target.activate()
+            showMainWindow()
+            return true
+        }
+        return false
     }
 
     func openGlobalSearchContact(_ contactID: String) {
@@ -175,15 +217,18 @@ extension AppModel {
     }
 
     func retryPetActivity(_ activity: PetActivity, instruction: String) async throws {
-        guard let messageID = activity.route.messageID?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !messageID.isEmpty,
-              let runID = activity.route.runID?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !runID.isEmpty else {
+        guard let taskID = activity.route.taskID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !taskID.isEmpty else {
+            throw PetActivityActionError.retryUnavailable
+        }
+        let messageID = activity.route.messageID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .petNonEmpty ?? "local-task:\(taskID)"
+        guard let messageTaskGraphService else {
             throw PetActivityActionError.retryUnavailable
         }
         _ = try await messageTaskGraphService.retryRun(
             messageID: messageID,
-            runID: runID,
+            taskID: taskID,
             lookup: MessageTaskLookup(
                 sessionID: activity.route.conversationID,
                 turnID: activity.route.turnID
@@ -193,10 +238,14 @@ extension AppModel {
     }
 
     func cancelPetActivity(_ activity: PetActivity) async throws {
-        if let messageID = activity.route.messageID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !messageID.isEmpty,
-           let taskID = activity.route.taskID?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let taskID = activity.route.taskID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !taskID.isEmpty {
+            guard let messageTaskGraphService else {
+                throw PetActivityActionError.cancelUnavailable
+            }
+            let messageID = activity.route.messageID?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .petNonEmpty ?? "local-task:\(taskID)"
             try await messageTaskGraphService.cancelTask(
                 messageID: messageID,
                 taskID: taskID,
@@ -215,6 +264,9 @@ extension AppModel {
            !conversationID.isEmpty,
            let turnID = activity.route.turnID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !turnID.isEmpty {
+            guard let commandService else {
+                throw PetActivityActionError.cancelUnavailable
+            }
             try await commandService.stopTurn(conversationID: conversationID, turnID: turnID)
             return
         }
@@ -222,11 +274,29 @@ extension AppModel {
         throw PetActivityActionError.cancelUnavailable
     }
 
-    func loadPetTask(_ activity: PetActivity) async throws -> MessageTask {
-        guard let messageID = activity.route.messageID?
+    func recoverPetActivity(_ activity: PetActivity) async throws {
+        guard let taskID = activity.route.taskID?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              !messageID.isEmpty,
-              let taskID = activity.route.taskID?
+            !taskID.isEmpty,
+            let messageTaskGraphService else {
+            throw PetActivityActionError.retryUnavailable
+        }
+        let messageID = activity.route.messageID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .petNonEmpty ?? "local-task:\(taskID)"
+        _ = try await messageTaskGraphService.restartTask(
+            messageID: messageID,
+            taskID: taskID,
+            lookup: MessageTaskLookup(
+                sessionID: activity.route.conversationID,
+                turnID: activity.route.turnID
+            ),
+            reason: "用户从宠物任务面板确认副作用后恢复执行"
+        )
+    }
+
+    func loadPetTask(_ activity: PetActivity) async throws -> MessageTask {
+        guard let taskID = activity.route.taskID?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !taskID.isEmpty else {
             throw PetActivityActionError.taskDetailUnavailable
@@ -235,49 +305,20 @@ extension AppModel {
             sessionID: activity.route.conversationID,
             turnID: activity.route.turnID
         )
-        let task = try await messageTaskGraphService.fetchTask(
-            messageID: messageID,
+        guard let messageTaskGraphService else {
+            throw PetActivityActionError.taskDetailUnavailable
+        }
+        return try await messageTaskGraphService.fetchTaskProcess(
             taskID: taskID,
+            runID: activity.route.runID?.trimmingCharacters(in: .whitespacesAndNewlines).petNonEmpty,
             lookup: lookup
         )
-        let existingProcess = task.processLog?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !existingProcess.isEmpty {
-            return task
-        }
-        guard let runID = (activity.route.runID ?? task.lastRunID)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !runID.isEmpty else {
-            return task
-        }
-        let runDetail = try? await messageTaskGraphService.fetchRun(
-            messageID: messageID,
-            runID: runID,
-            lookup: lookup,
-            includeEvents: true,
-            eventLimit: 40,
-            eventOffset: 0
-        )
-        guard let runDetail else { return task }
-        var mergedTask = runDetail.task.merging(run: runDetail.run)
-        let mergedProcess = mergedTask.processLog?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if mergedProcess.isEmpty, !runDetail.events.isEmpty {
-            let formatter = ISO8601DateFormatter()
-            mergedTask.processLog = runDetail.events.map { event in
-                let timestamp = event.createdAt.map(formatter.string(from:)) ?? "事件"
-                let title = event.eventType.trimmingCharacters(in: .whitespacesAndNewlines)
-                let detail = event.message?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return "[\(timestamp)] \(title.isEmpty ? "过程更新" : title)\n"
-                    + (detail.isEmpty ? "已记录该执行事件" : detail)
-            }
-            .joined(separator: "\n")
-        }
-        return mergedTask
     }
 
     func loadPetAskUserPrompt(_ activity: PetActivity) async throws -> AskUserPrompt {
+        guard let askUserPromptService else {
+            throw PetActivityActionError.promptUnavailable
+        }
         guard let sessionID = activity.route.conversationID?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !sessionID.isEmpty,
@@ -297,29 +338,44 @@ extension AppModel {
         _ prompt: AskUserPrompt,
         submission: AskUserSubmission
     ) async throws {
-        _ = try await askUserPromptService.submit(
+        guard let askUserPromptService else {
+            throw PetActivityActionError.promptUnavailable
+        }
+        let resolvedPrompt = try await askUserPromptService.submit(
             promptID: prompt.id,
             sessionID: prompt.sessionID,
             submission: submission
         )
+        conversations.sessions[prompt.sessionID]?
+            .applyExternalAskUserPromptResolution(resolvedPrompt)
     }
 
     func cancelPetAskUserPrompt(_ prompt: AskUserPrompt) async throws {
-        _ = try await askUserPromptService.cancel(
+        guard let askUserPromptService else {
+            throw PetActivityActionError.promptUnavailable
+        }
+        let resolvedPrompt = try await askUserPromptService.cancel(
             promptID: prompt.id,
             sessionID: prompt.sessionID
         )
+        conversations.sessions[prompt.sessionID]?
+            .applyExternalAskUserPromptResolution(resolvedPrompt)
     }
 
     func applyPetActivityDisposition(
         _ disposition: PetActivityDisposition,
         to activity: PetActivity
     ) async throws {
-        try await petActivityInboxService.apply(disposition, to: activity)
+        try await petActivityService?.apply(disposition, to: activity)
     }
 
     func recoverPetActivities() async throws -> [PetActivity] {
-        try await petActivityInboxService.fetchOpenActivities(limit: 500)
+        guard let petActivityService else { return [] }
+        return try await petActivityService.fetchOpenActivities(limit: 500)
     }
 
+}
+
+private extension String {
+    var petNonEmpty: String? { isEmpty ? nil : self }
 }

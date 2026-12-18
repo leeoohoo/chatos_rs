@@ -69,7 +69,7 @@ async fn internal_capability_resolver_requires_secret() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
 
     let err = resolve_agent_capabilities_internal(
@@ -92,7 +92,7 @@ async fn internal_capability_resolver_rejects_wrong_signed_token() {
     let state = test_state_with_secret(Some("internal-secret")).await;
     let token = chatos_service_runtime::issue_internal_service_token(
         "wrong-secret",
-        "task-runner",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -101,7 +101,7 @@ async fn internal_capability_resolver_rejects_wrong_signed_token() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
     headers.insert(
         "x-plugin-management-internal-token",
@@ -123,22 +123,22 @@ async fn internal_capability_resolver_rejects_wrong_signed_token() {
 #[tokio::test]
 async fn internal_secret_is_bound_to_declared_caller_service() {
     let mut state = test_state_with_secret(Some("legacy-secret")).await;
-    state
-        .config
-        .internal_api_secrets
-        .insert("task-runner".to_string(), "task-runner-secret".to_string());
     state.config.internal_api_secrets.insert(
-        "chatos-backend".to_string(),
-        "chatos-backend-secret".to_string(),
+        "local-connector-service".to_string(),
+        "local-connector-secret".to_string(),
+    );
+    state.config.internal_api_secrets.insert(
+        "memory-engine".to_string(),
+        "memory-engine-secret".to_string(),
     );
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
-    let chatos_token = chatos_service_runtime::issue_internal_service_token(
-        "chatos-backend-secret",
-        "task-runner",
+    let memory_engine_token = chatos_service_runtime::issue_internal_service_token(
+        "memory-engine-secret",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -146,17 +146,21 @@ async fn internal_secret_is_bound_to_declared_caller_service() {
     .expect("issue impersonation token");
     headers.insert(
         "x-plugin-management-internal-token",
-        HeaderValue::from_str(chatos_token.as_str()).expect("token header"),
+        HeaderValue::from_str(memory_engine_token.as_str()).expect("token header"),
     );
 
-    let err =
-        require_internal_api_secret(&state, &headers, "task-runner", CAPABILITIES_RESOLVE_SCOPE)
-            .expect_err("another service secret must not authorize task-runner");
+    let err = require_internal_api_secret(
+        &state,
+        &headers,
+        "local-connector-service",
+        CAPABILITIES_RESOLVE_SCOPE,
+    )
+    .expect_err("another service secret must not authorize Local Connector");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 
     let task_runner_token = chatos_service_runtime::issue_internal_service_token(
-        "task-runner-secret",
-        "task-runner",
+        "local-connector-secret",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -166,17 +170,21 @@ async fn internal_secret_is_bound_to_declared_caller_service() {
         "x-plugin-management-internal-token",
         HeaderValue::from_str(task_runner_token.as_str()).expect("token header"),
     );
-    require_internal_api_secret(&state, &headers, "task-runner", CAPABILITIES_RESOLVE_SCOPE)
-        .expect("matching caller secret should authorize");
+    require_internal_api_secret(
+        &state,
+        &headers,
+        "local-connector-service",
+        CAPABILITIES_RESOLVE_SCOPE,
+    )
+    .expect("matching caller secret should authorize");
 }
 
 #[tokio::test]
 async fn signed_internal_token_binds_caller_audience_scope_and_expiry() {
-    let mut state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
-    state.config.require_signed_internal_requests = true;
+    let state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
     let token = chatos_service_runtime::issue_internal_service_token(
         "a-long-internal-test-secret",
-        "task-runner",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -185,22 +193,30 @@ async fn signed_internal_token_binds_caller_audience_scope_and_expiry() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
     headers.insert(
         "x-plugin-management-internal-token",
         HeaderValue::from_str(token.as_str()).expect("token header"),
     );
 
-    let identity =
-        require_internal_api_secret(&state, &headers, "task-runner", CAPABILITIES_RESOLVE_SCOPE)
-            .expect("matching signed token should authorize");
-    assert_eq!(identity.caller_service, "task-runner");
+    let identity = require_internal_api_secret(
+        &state,
+        &headers,
+        "local-connector-service",
+        CAPABILITIES_RESOLVE_SCOPE,
+    )
+    .expect("matching signed token should authorize");
+    assert_eq!(identity.caller_service, "local-connector-service");
     assert_eq!(identity.scope, CAPABILITIES_RESOLVE_SCOPE);
     uuid::Uuid::parse_str(identity.trace_id.as_str()).expect("signed trace id");
-    let err =
-        require_internal_api_secret(&state, &headers, "task-runner", PLUGIN_INSTALL_MANAGE_SCOPE)
-            .expect_err("scope mismatch must be rejected");
+    let err = require_internal_api_secret(
+        &state,
+        &headers,
+        "local-connector-service",
+        PLUGIN_INSTALL_MANAGE_SCOPE,
+    )
+    .expect_err("scope mismatch must be rejected");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 
     headers.remove("x-plugin-management-internal-token");
@@ -208,9 +224,13 @@ async fn signed_internal_token_binds_caller_audience_scope_and_expiry() {
         "x-plugin-management-internal-secret",
         HeaderValue::from_static("a-long-internal-test-secret"),
     );
-    let err =
-        require_internal_api_secret(&state, &headers, "task-runner", CAPABILITIES_RESOLVE_SCOPE)
-            .expect_err("production-style config must reject legacy-only auth");
+    let err = require_internal_api_secret(
+        &state,
+        &headers,
+        "local-connector-service",
+        CAPABILITIES_RESOLVE_SCOPE,
+    )
+    .expect_err("production-style config must reject legacy-only auth");
     assert_eq!(
         err.message,
         "signed plugin management internal API token is required"
@@ -219,11 +239,10 @@ async fn signed_internal_token_binds_caller_audience_scope_and_expiry() {
 
 #[tokio::test]
 async fn system_stats_accepts_valid_scoped_signed_token() {
-    let mut state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
-    state.config.require_signed_internal_requests = true;
+    let state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
     let token = chatos_service_runtime::issue_internal_service_token(
         "a-long-internal-test-secret",
-        "task-runner",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         SYSTEM_STATS_READ_SCOPE,
         60,
@@ -232,7 +251,7 @@ async fn system_stats_accepts_valid_scoped_signed_token() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
     headers.insert(
         "x-plugin-management-internal-token",
@@ -250,21 +269,8 @@ async fn system_stats_accepts_valid_scoped_signed_token() {
         chatos_config_sdk::PlatformPressureLevel::Normal
     );
     assert!(!response.plugin_catalog.scheduled_sync_pressure_paused);
-    assert_eq!(response.plugin_catalog.queue, "plugin.catalog.sync");
-    assert_eq!(
-        response.plugin_catalog.retry_queue,
-        "plugin.catalog.sync.retry"
-    );
-    assert_eq!(
-        response.plugin_catalog.schedule_queue,
-        "plugin.catalog.sync.schedule"
-    );
-    assert_eq!(
-        response.plugin_catalog.dead_letter_queue,
-        "plugin.catalog.sync.dlq"
-    );
-    assert!(!response.plugin_catalog.rabbitmq_queues.enabled);
-    assert!(response.plugin_catalog.rabbitmq_queues.queues.is_empty());
+    assert_eq!(response.plugin_catalog.dispatch_backend, "postgres");
+    assert_eq!(response.plugin_catalog.ready_events, 0);
 }
 
 #[tokio::test]
@@ -281,11 +287,10 @@ async fn system_stats_rejects_missing_caller_identity() {
 
 #[tokio::test]
 async fn system_stats_rejects_token_with_wrong_scope() {
-    let mut state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
-    state.config.require_signed_internal_requests = true;
+    let state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
     let token = chatos_service_runtime::issue_internal_service_token(
         "a-long-internal-test-secret",
-        "task-runner",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -294,7 +299,7 @@ async fn system_stats_rejects_token_with_wrong_scope() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
     headers.insert(
         "x-plugin-management-internal-token",
@@ -360,48 +365,6 @@ async fn internal_router_does_not_expose_public_or_browser_routes() {
         );
     }
     server.abort();
-}
-
-#[tokio::test]
-async fn system_stats_redacts_rabbitmq_inspection_failures() {
-    let mut state = test_state_with_secret(Some("a-long-internal-test-secret")).await;
-    state.config.require_signed_internal_requests = true;
-    state.config.plugin_catalog_sync_enabled = true;
-    state.rabbitmq_queue_inspector = chatos_queue_observability::RabbitMqQueueInspector::new(
-        "invalid://guest:secret@broker.example.invalid/private",
-    )
-    .expect("create invalid RabbitMQ queue inspector");
-    let token = chatos_service_runtime::issue_internal_service_token(
-        "a-long-internal-test-secret",
-        "task-runner",
-        INTERNAL_TOKEN_AUDIENCE,
-        SYSTEM_STATS_READ_SCOPE,
-        60,
-    )
-    .expect("issue signed system stats token");
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
-    );
-    headers.insert(
-        "x-plugin-management-internal-token",
-        HeaderValue::from_str(token.as_str()).expect("token header"),
-    );
-
-    let Json(response) = get_system_stats(State(state), headers)
-        .await
-        .expect("load unavailable system stats");
-    let encoded = serde_json::to_string(&response).expect("serialize system stats");
-
-    assert!(response.plugin_catalog.rabbitmq_queues.enabled);
-    assert!(!response.plugin_catalog.rabbitmq_queues.available);
-    assert_eq!(
-        response.plugin_catalog.rabbitmq_queues.error.as_deref(),
-        Some("rabbitmq_queue_inspection_unavailable")
-    );
-    assert!(!encoded.contains("secret"));
-    assert!(!encoded.contains("broker.example.invalid"));
 }
 
 #[tokio::test]
@@ -478,7 +441,7 @@ fn memory_engine_is_an_allowed_internal_prompt_caller() {
 
 fn runtime_request(owner_user_id: &str) -> RuntimeCapabilitiesRequest {
     RuntimeCapabilitiesRequest {
-        agent_key: chatos_plugin_management_sdk::SystemAgentKey::TaskRunnerRunPhase,
+        agent_key: chatos_plugin_management_sdk::SystemAgentKey::LocalAgentExecutionAgent,
         owner_user_id: owner_user_id.to_string(),
         include_unavailable: true,
         task_profile: None,
@@ -491,7 +454,7 @@ fn runtime_request(owner_user_id: &str) -> RuntimeCapabilitiesRequest {
 fn internal_headers() -> HeaderMap {
     let token = chatos_service_runtime::issue_internal_service_token(
         "internal-secret",
-        "task-runner",
+        "local-connector-service",
         INTERNAL_TOKEN_AUDIENCE,
         CAPABILITIES_RESOLVE_SCOPE,
         60,
@@ -504,7 +467,7 @@ fn internal_headers() -> HeaderMap {
     );
     headers.insert(
         "x-plugin-management-caller-service",
-        HeaderValue::from_static("task-runner"),
+        HeaderValue::from_static("local-connector-service"),
     );
     headers
 }
@@ -550,23 +513,14 @@ async fn test_state_with_secret(internal_api_secret: Option<&str>) -> AppState {
                     .to_string(),
             user_service_base_url: "http://127.0.0.1:39190".to_string(),
             user_service_request_timeout: Duration::from_secs(1),
-            task_runner_base_url: "http://127.0.0.1:39090".to_string(),
             cors_origins: vec!["http://127.0.0.1:39261".to_string()],
             internal_api_secrets,
-            require_signed_internal_requests: true,
             local_connector_check_ttl: Duration::from_secs(60),
             local_connector_max_tool_snapshot_bytes: 512 * 1024,
             plugin_catalog_sync_enabled: false,
             plugin_catalog_sync_interval: Duration::from_secs(15 * 60),
-            plugin_catalog_rabbitmq_url: "amqp://guest:guest@127.0.0.1:5672/%2f".to_string(),
-            plugin_catalog_rabbitmq_exchange: "chatos.command".to_string(),
-            plugin_catalog_queue: "plugin.catalog.sync".to_string(),
-            plugin_catalog_retry_queue: "plugin.catalog.sync.retry".to_string(),
-            plugin_catalog_schedule_queue: "plugin.catalog.sync.schedule".to_string(),
-            plugin_catalog_dead_letter_queue: "plugin.catalog.sync.dlq".to_string(),
             plugin_catalog_max_delivery_attempts: 5,
             plugin_catalog_retry_delay: Duration::from_secs(30),
-            plugin_catalog_rabbitmq_reconnect_delay: Duration::from_secs(2),
             plugin_catalog_consumer_concurrency: 2,
             plugin_catalog_outbox_reconcile_interval: Duration::from_secs(60),
             plugin_catalog_outbox_batch_size: 100,
@@ -586,10 +540,6 @@ async fn test_state_with_secret(internal_api_secret: Option<&str>) -> AppState {
             chatos_service_runtime::HttpClientTimeouts::new(Duration::from_secs(1)),
         )
         .expect("build User Service test client"),
-        rabbitmq_queue_inspector: chatos_queue_observability::RabbitMqQueueInspector::new(
-            "amqp://guest:guest@127.0.0.1:5672/%2f",
-        )
-        .expect("create RabbitMQ queue inspector"),
         pressure,
     }
 }

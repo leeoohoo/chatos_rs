@@ -1,470 +1,158 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use memory_engine_sdk::{
     ComposeContextBlock, ComposeContextMeta, ComposeContextPolicy, ComposeContextResponse,
-    EngineRecord,
+    EngineRecord, RuntimeContextAssertionIssuer,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{
     compose_response_to_input_items, compose_response_to_input_items_with_budget,
-    MemoryContextComposer, MemoryRecordScope, MemoryScope,
+    MemoryContextCache, MemoryContextComposer, MemoryRecordScope, MemoryScope,
 };
 use crate::tool_runtime::ToolResultModelBudgetLimits;
+use crate::{MemoryRecordWriter, SaveRecordInput};
 
-#[test]
-fn memory_scope_builder_keeps_runtime_source_key() {
-    let policy = ComposeContextPolicy {
-        include_recent_records: Some(false),
-        include_thread_summary: Some(true),
-        include_subject_memory: Some(true),
-        recent_record_limit: Some(12),
-        summary_limit: Some(3),
+pub(super) fn test_assertion_issuer() -> RuntimeContextAssertionIssuer {
+    RuntimeContextAssertionIssuer::new(
+        "runtime-context-test-secret",
+        "runtime-context-test-key",
+        "runtime-context-test-issuer",
+        "runtime-identity-test-v1",
+        60,
+    )
+    .expect("test assertion issuer")
+}
+
+#[derive(Clone, Default)]
+pub(super) struct MemoryWriteServerState {
+    thread_upserts: Arc<AtomicUsize>,
+    record_syncs: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct BackgroundCompactionState {
+    triggers: Arc<AtomicUsize>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+async fn compose_budgeted_context() -> axum::Json<ComposeContextResponse> {
+    let meta = ComposeContextMeta {
+        budget_used: memory_engine_sdk::ComposeTokenBudget {
+            total: 10,
+            ..Default::default()
+        },
+        needs_compaction: true,
+        ..Default::default()
     };
-    let scope = MemoryScope::thread("tenant_1", "task_runner", "task_thread_1")
-        .with_subject_id("contact_1")
-        .with_related_subject_ids(["project_1", "agent_1"])
-        .with_policy(policy);
-
-    assert_eq!(scope.tenant_id, "tenant_1");
-    assert_eq!(scope.source_id, "task_runner");
-    assert_eq!(scope.thread_id, "task_thread_1");
-    assert_eq!(scope.subject_id.as_deref(), Some("contact_1"));
-    assert_eq!(scope.related_subject_ids, vec!["project_1", "agent_1"]);
-    assert_eq!(
-        scope
-            .policy
-            .as_ref()
-            .and_then(|value| value.recent_record_limit),
-        Some(12)
-    );
-}
-
-#[test]
-fn memory_record_scope_builder_defaults_to_pending_message_records() {
-    let scope = MemoryRecordScope::new("tenant_1")
-        .with_thread_id("thread_1")
-        .with_record_type("task_message")
-        .with_default_summary_status(None);
-
-    assert_eq!(scope.tenant_id, "tenant_1");
-    assert_eq!(scope.thread_id.as_deref(), Some("thread_1"));
-    assert_eq!(scope.record_type, "task_message");
-    assert!(scope.default_summary_status.is_none());
-
-    let message_scope = MemoryRecordScope::message_thread("tenant_1", "thread_2");
-    assert_eq!(message_scope.record_type, "message");
-    assert_eq!(
-        message_scope.default_summary_status.as_deref(),
-        Some("pending")
-    );
-}
-
-#[test]
-fn direct_composer_rejects_mismatched_scope_source_key() {
-    let composer =
-        MemoryContextComposer::new_direct("http://127.0.0.1:1", Duration::from_secs(1), "chatos")
-            .expect("composer");
-    assert_eq!(composer.source_id(), Some("chatos"));
-
-    let matching = MemoryScope::thread("tenant_1", "chatos", "thread_1");
-    composer
-        .validate_scope_source(&matching)
-        .expect("matching scope source");
-
-    let mismatched = MemoryScope::thread("tenant_1", "task_runner", "thread_1");
-    let err = composer
-        .validate_scope_source(&mismatched)
-        .expect_err("mismatched scope source");
-    assert!(err.contains("source_id mismatch"));
-}
-
-#[test]
-fn compose_response_to_input_items_rebuilds_tool_exchange_in_responses_shape() {
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
+    axum::Json(ComposeContextResponse {
+        thread_id: "conversation-1".to_string(),
         blocks: vec![ComposeContextBlock {
-            block_type: "summary".to_string(),
-            text: "recent summary".to_string(),
+            block_type: "thread_summary".to_string(),
+            pool: "thread_continuity".to_string(),
+            text: "budgeted history".to_string(),
+            estimated_tokens: 10,
+            ..Default::default()
         }],
-        recent_records: vec![
-            EngineRecord {
-                id: "rec-1".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "assistant".to_string(),
-                record_type: "message".to_string(),
-                content: "calling tool".to_string(),
-                structured_payload: None,
-                metadata: Some(json!({
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {
-                            "name": "demo.search",
-                            "arguments": "{\"q\":\"rust\"}"
-                        }
-                    }]
-                })),
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:00Z".to_string(),
-            },
-            EngineRecord {
-                id: "rec-2".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "tool".to_string(),
-                record_type: "message".to_string(),
-                content: "done".to_string(),
-                structured_payload: None,
-                metadata: Some(json!({
-                    "tool_call_id": "call_1"
-                })),
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:01Z".to_string(),
-            },
-        ],
-        meta: ComposeContextMeta {
-            summary_count: 1,
-            recent_record_count: 2,
-        },
-    };
+        recent_records: Vec::new(),
+        meta,
+    })
+}
 
-    let items = compose_response_to_input_items(&response);
+async fn accept_background_compaction(
+    axum::extract::State(state): axum::extract::State<BackgroundCompactionState>,
+) -> axum::Json<Value> {
+    state.triggers.fetch_add(1, Ordering::SeqCst);
+    state.release.notified().await;
+    axum::Json(json!({
+        "thread_id": "conversation-1",
+        "accepted": true,
+        "running": true,
+        "completed": false,
+        "failed": false,
+        "job_run_id": "job-1",
+        "generated": false,
+        "summary_id": null,
+        "source_record_count": 0,
+        "pending_before_count": 10,
+        "pending_after_count": null,
+        "compacted": false,
+        "error_message": null
+    }))
+}
+
+pub(super) async fn accept_thread_upsert(
+    axum::extract::State(state): axum::extract::State<MemoryWriteServerState>,
+    axum::extract::Path(thread_id): axum::extract::Path<String>,
+    axum::Json(request): axum::Json<Value>,
+) -> axum::Json<Value> {
+    state.thread_upserts.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(request["tenant_id"], "user-1");
+    assert_eq!(request["source_id"], "chatos");
+    assert_eq!(request["subject_id"], "agent:agent-1");
     assert_eq!(
-        items[0].get("type").and_then(|value| value.as_str()),
-        Some("message")
+        request["labels"],
+        json!([
+            "memory-schema:v2",
+            "agent:agent-1",
+            "thread-kind:agent_conversation"
+        ])
     );
-    assert!(items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("function_call")
-            && item.get("call_id").and_then(|value| value.as_str()) == Some("call_1")
-    }));
-    assert!(items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("function_call_output")
-            && item.get("call_id").and_then(|value| value.as_str()) == Some("call_1")
-    }));
-    assert!(!items
-        .iter()
-        .any(|item| { item.get("role").and_then(|value| value.as_str()) == Some("tool") }));
+    axum::Json(json!({
+        "id": thread_id,
+        "tenant_id": "user-1",
+        "source_id": "chatos",
+        "subject_id": "agent:agent-1",
+        "thread_type": "conversation",
+        "external_thread_id": "conversation-1",
+        "title": null,
+        "labels": ["memory-schema:v2", "agent:agent-1", "thread-kind:agent_conversation"],
+        "metadata": {"agent_id":"agent-1","agent_name":null,"project_aggregation_id":null,"thread_kind":"agent_conversation"},
+        "status": "active",
+        "summary_status": "idle",
+        "summary_job_run_id": null,
+        "summary_locked_at": null,
+        "summary_lock_expires_at": null,
+        "pending_record_count": 0,
+        "pending_summary_tokens": 0,
+        "created_at": "2026-10-07T00:00:00Z",
+        "updated_at": "2026-10-07T00:00:00Z",
+        "archived_at": null
+    }))
 }
 
-#[test]
-fn compose_response_to_input_items_skips_orphan_tool_outputs() {
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
-        blocks: Vec::new(),
-        recent_records: vec![EngineRecord {
-            id: "rec-1".to_string(),
-            thread_id: "thread-1".to_string(),
-            tenant_id: "tenant-1".to_string(),
-            source_id: "task".to_string(),
-            external_record_id: None,
-            role: "tool".to_string(),
-            record_type: "message".to_string(),
-            content: "done".to_string(),
-            structured_payload: None,
-            metadata: Some(json!({
-                "tool_call_id": "call_missing"
-            })),
-            summary_status: "pending".to_string(),
-            summary_id: None,
-            summarized_at: None,
-            created_at: "2026-06-08T00:00:01Z".to_string(),
-        }],
-        meta: ComposeContextMeta {
-            summary_count: 0,
-            recent_record_count: 1,
-        },
-    };
-
-    let items = compose_response_to_input_items(&response);
-    assert!(items.is_empty());
+async fn accept_record_sync(
+    axum::extract::State(state): axum::extract::State<MemoryWriteServerState>,
+    axum::extract::Path(thread_id): axum::extract::Path<String>,
+    axum::Json(request): axum::Json<Value>,
+) -> axum::Json<Value> {
+    assert_eq!(request["thread"]["tenant_id"], "user-1");
+    assert_eq!(request["thread"]["subject_id"], "agent:agent-1");
+    assert_eq!(request["thread"]["thread_type"], "conversation");
+    state.thread_upserts.fetch_add(1, Ordering::SeqCst);
+    state.record_syncs.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(request["tenant_id"], "user-1");
+    assert_eq!(request["source_id"], "chatos");
+    axum::Json(json!({
+        "thread_id": thread_id,
+        "received_count": 1,
+        "upserted_count": 1
+    }))
 }
 
-#[test]
-fn compose_response_to_input_items_skips_orphan_tool_calls() {
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
-        blocks: Vec::new(),
-        recent_records: vec![EngineRecord {
-            id: "rec-1".to_string(),
-            thread_id: "thread-1".to_string(),
-            tenant_id: "tenant-1".to_string(),
-            source_id: "task".to_string(),
-            external_record_id: None,
-            role: "assistant".to_string(),
-            record_type: "message".to_string(),
-            content: "calling tool".to_string(),
-            structured_payload: None,
-            metadata: Some(json!({
-                "tool_calls": [{
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {
-                        "name": "demo.search",
-                        "arguments": "{\"q\":\"rust\"}"
-                    }
-                }]
-            })),
-            summary_status: "pending".to_string(),
-            summary_id: None,
-            summarized_at: None,
-            created_at: "2026-06-08T00:00:00Z".to_string(),
-        }],
-        meta: ComposeContextMeta {
-            summary_count: 0,
-            recent_record_count: 1,
-        },
-    };
-
-    let items = compose_response_to_input_items(&response);
-
-    assert!(items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("message")
-            && item.get("role").and_then(|value| value.as_str()) == Some("assistant")
-    }));
-    assert!(!items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("function_call")
-    }));
-}
-
-#[test]
-fn compose_response_to_input_items_preserves_large_tool_output_head_and_tail() {
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
-        blocks: Vec::new(),
-        recent_records: vec![
-            EngineRecord {
-                id: "rec-1".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "assistant".to_string(),
-                record_type: "message".to_string(),
-                content: "calling tool".to_string(),
-                structured_payload: None,
-                metadata: Some(json!({
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {
-                            "name": "code.read_file",
-                            "arguments": "{\"path\":\"big.log\"}"
-                        }
-                    }]
-                })),
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:00Z".to_string(),
-            },
-            EngineRecord {
-                id: "rec-2".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "tool".to_string(),
-                record_type: "message".to_string(),
-                content: "x".repeat(45_000),
-                structured_payload: None,
-                metadata: Some(json!({
-                    "tool_call_id": "call_1",
-                    "name": "code.read_file"
-                })),
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:01Z".to_string(),
-            },
-        ],
-        meta: ComposeContextMeta {
-            summary_count: 0,
-            recent_record_count: 2,
-        },
-    };
-
-    let items = compose_response_to_input_items(&response);
-    let output = items
-        .iter()
-        .find(|item| {
-            item.get("type").and_then(|value| value.as_str()) == Some("function_call_output")
-        })
-        .and_then(|item| item.get("output"))
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-
-    assert!(output.contains("tool_result_truncated"));
-    assert!(output.contains("code.read_file"));
-    assert!(output.starts_with('x'));
-    assert!(output.ends_with('x'));
-    assert!(output.chars().count() <= 40_000);
-}
-
-#[test]
-fn compose_response_to_input_items_keeps_oldest_tool_output_prefix_stable() {
-    let tool_call_record = |record_id: &str, call_id: &str, created_at: &str| EngineRecord {
-        id: record_id.to_string(),
-        thread_id: "thread-1".to_string(),
-        tenant_id: "tenant-1".to_string(),
-        source_id: "task".to_string(),
-        external_record_id: None,
-        role: "assistant".to_string(),
-        record_type: "message".to_string(),
-        content: "calling tool".to_string(),
-        structured_payload: None,
-        metadata: Some(json!({
-            "tool_calls": [{
-                "id": call_id,
-                "type": "function",
-                "function": {"name": "task_runner_list_tasks", "arguments": "{}"}
-            }]
-        })),
-        summary_status: "pending".to_string(),
-        summary_id: None,
-        summarized_at: None,
-        created_at: created_at.to_string(),
-    };
-    let tool_output_record =
-        |record_id: &str, call_id: &str, content: &str, created_at: &str| EngineRecord {
-            id: record_id.to_string(),
-            thread_id: "thread-1".to_string(),
-            tenant_id: "tenant-1".to_string(),
-            source_id: "task".to_string(),
-            external_record_id: None,
-            role: "tool".to_string(),
-            record_type: "message".to_string(),
-            content: content.to_string(),
-            structured_payload: None,
-            metadata: Some(json!({
-                "tool_call_id": call_id,
-                "name": "task_runner_list_tasks"
-            })),
-            summary_status: "pending".to_string(),
-            summary_id: None,
-            summarized_at: None,
-            created_at: created_at.to_string(),
-        };
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
-        blocks: Vec::new(),
-        recent_records: vec![
-            tool_call_record("rec-1", "call_old", "2026-06-08T00:00:00Z"),
-            tool_output_record(
-                "rec-2",
-                "call_old",
-                "{\"count\":3,\"tasks\":[\"older-task-state\"]}",
-                "2026-06-08T00:00:01Z",
-            ),
-            tool_call_record("rec-3", "call_new", "2026-06-08T00:00:02Z"),
-            tool_output_record(
-                "rec-4",
-                "call_new",
-                "{\"count\":0,\"tasks\":[]}",
-                "2026-06-08T00:00:03Z",
-            ),
-        ],
-        meta: ComposeContextMeta {
-            summary_count: 0,
-            recent_record_count: 4,
-        },
-    };
-
-    let items = compose_response_to_input_items_with_budget(
-        &response,
-        Some(ToolResultModelBudgetLimits::new(100, 45)),
-    );
-    let outputs = items
-        .iter()
-        .filter_map(|item| {
-            let call_id = item.get("call_id").and_then(|value| value.as_str())?;
-            let output = item.get("output").and_then(|value| value.as_str())?;
-            Some((call_id, output))
-        })
-        .collect::<HashMap<_, _>>();
-
-    assert_eq!(
-        outputs.get("call_old").copied(),
-        Some("{\"count\":3,\"tasks\":[\"older-task-state\"]}")
-    );
-    assert!(outputs
-        .get("call_new")
-        .is_some_and(|output| { output.starts_with("{\"cou") && output.chars().count() == 5 }));
-}
-
-#[test]
-fn compose_response_to_input_items_reads_tool_calls_from_structured_payload() {
-    let response = ComposeContextResponse {
-        thread_id: "thread-1".to_string(),
-        blocks: Vec::new(),
-        recent_records: vec![
-            EngineRecord {
-                id: "rec-1".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "assistant".to_string(),
-                record_type: "message".to_string(),
-                content: "calling tool".to_string(),
-                structured_payload: Some(json!([{
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {
-                        "name": "demo.search",
-                        "arguments": "{\"q\":\"rust\"}"
-                    }
-                }])),
-                metadata: None,
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:00Z".to_string(),
-            },
-            EngineRecord {
-                id: "rec-2".to_string(),
-                thread_id: "thread-1".to_string(),
-                tenant_id: "tenant-1".to_string(),
-                source_id: "task".to_string(),
-                external_record_id: None,
-                role: "tool".to_string(),
-                record_type: "message".to_string(),
-                content: "done".to_string(),
-                structured_payload: None,
-                metadata: Some(json!({
-                    "tool_call_id": "call_1"
-                })),
-                summary_status: "pending".to_string(),
-                summary_id: None,
-                summarized_at: None,
-                created_at: "2026-06-08T00:00:01Z".to_string(),
-            },
-        ],
-        meta: ComposeContextMeta {
-            summary_count: 0,
-            recent_record_count: 2,
-        },
-    };
-
-    let items = compose_response_to_input_items(&response);
-    assert!(items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("function_call")
-            && item.get("call_id").and_then(|value| value.as_str()) == Some("call_1")
-    }));
-    assert!(items.iter().any(|item| {
-        item.get("type").and_then(|value| value.as_str()) == Some("function_call_output")
-            && item.get("call_id").and_then(|value| value.as_str()) == Some("call_1")
-    }));
-}
+#[path = "tests/compose_items_basic.rs"]
+mod compose_items_basic;
+#[path = "tests/compose_items_budget.rs"]
+mod compose_items_budget;
+#[path = "tests/record_and_composer.rs"]
+mod record_and_composer;

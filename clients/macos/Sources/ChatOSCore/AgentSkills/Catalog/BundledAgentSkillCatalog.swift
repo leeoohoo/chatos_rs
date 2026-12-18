@@ -20,6 +20,18 @@ public struct BundledAgentSkillDescriptor: Sendable, Equatable, Identifiable {
 public enum BundledAgentSkillCatalog {
     public static let skills: [BundledAgentSkillDescriptor] = [
         .init(
+            name: "chatos-main-chat-invariants",
+            role: .policy,
+            relativeDirectory: "chatos-main-chat-invariants",
+            requiresFrontmatter: true
+        ),
+        .init(
+            name: "chatos-task-execution-invariants",
+            role: .policy,
+            relativeDirectory: "chatos-task-execution-invariants",
+            requiresFrontmatter: true
+        ),
+        .init(
             name: "chatos-compact-communication",
             role: .policy,
             relativeDirectory: "chatos-compact-communication",
@@ -29,6 +41,12 @@ public enum BundledAgentSkillCatalog {
             name: "chatos-skill-runtime",
             role: .policy,
             relativeDirectory: "chatos-skill-runtime",
+            requiresFrontmatter: true
+        ),
+        .init(
+            name: "chatos-external-mcp",
+            role: .specialist,
+            relativeDirectory: "chatos-external-mcp",
             requiresFrontmatter: true
         ),
         .init(
@@ -104,6 +122,12 @@ public enum BundledAgentSkillCatalog {
             requiresFrontmatter: true
         ),
         .init(
+            name: "chatos-requirement-discovery",
+            role: .specialist,
+            relativeDirectory: "chatos-requirement-discovery",
+            requiresFrontmatter: true
+        ),
+        .init(
             name: "chatos-notepad",
             role: .specialist,
             relativeDirectory: "chatos-notepad",
@@ -125,36 +149,6 @@ public enum BundledAgentSkillCatalog {
             name: "chatos-task-progress",
             role: .specialist,
             relativeDirectory: "chatos-task-progress",
-            requiresFrontmatter: true
-        ),
-        .init(
-            name: "requirement-survey",
-            role: .router,
-            relativeDirectory: "requirement-survey",
-            requiresFrontmatter: true
-        ),
-        .init(
-            name: "requirement-survey-create",
-            role: .specialist,
-            relativeDirectory: "requirement-survey-create",
-            requiresFrontmatter: true
-        ),
-        .init(
-            name: "requirement-survey-read-results",
-            role: .specialist,
-            relativeDirectory: "requirement-survey-read-results",
-            requiresFrontmatter: true
-        ),
-        .init(
-            name: "requirement-survey-resolve",
-            role: .specialist,
-            relativeDirectory: "requirement-survey-resolve",
-            requiresFrontmatter: true
-        ),
-        .init(
-            name: "requirement-survey-review-execution",
-            role: .specialist,
-            relativeDirectory: "requirement-survey-review-execution",
             requiresFrontmatter: true
         ),
         .init(

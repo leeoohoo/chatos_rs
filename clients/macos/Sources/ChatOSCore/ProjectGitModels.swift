@@ -104,6 +104,7 @@ public struct ProjectGitSnapshot: Sendable, Equatable {
     public var repositoryRoot: String?
     public var currentBranch: String?
     public var detachedCommit: String?
+    public var headCommit: String?
     public var upstream: String?
     public var aheadCount: Int
     public var behindCount: Int
@@ -118,6 +119,7 @@ public struct ProjectGitSnapshot: Sendable, Equatable {
         repositoryRoot: String? = nil,
         currentBranch: String? = nil,
         detachedCommit: String? = nil,
+        headCommit: String? = nil,
         upstream: String? = nil,
         aheadCount: Int = 0,
         behindCount: Int = 0,
@@ -131,6 +133,7 @@ public struct ProjectGitSnapshot: Sendable, Equatable {
         self.repositoryRoot = repositoryRoot
         self.currentBranch = currentBranch
         self.detachedCommit = detachedCommit
+        self.headCommit = headCommit
         self.upstream = upstream
         self.aheadCount = aheadCount
         self.behindCount = behindCount

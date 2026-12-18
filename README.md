@@ -6,11 +6,11 @@ English · [简体中文](./README.zh-CN.md)
 
 ChatOS is a native desktop workspace that lets AI keep working inside real projects. It goes beyond answering questions: it can read project context, break down requirements, execute background tasks, use local files, Git, terminals, and plugins, and present the full execution process, permission requests, and results to the user.
 
-The cloud coordinates conversations, tasks, memory, and capabilities. Native clients and the Local Connector execute operations only on explicitly authorized devices and workspaces. Together they provide a long-running workflow that users can inspect, guide, stop, and audit.
+Native clients own conversations, tasks, and execution. The cloud is limited to authentication, model configuration, retained memory, the Plugin Marketplace, release distribution, and Companion relay. Local Agent Host and the Local Connector execute operations only on explicitly authorized devices and workspaces.
 
 ## Product interfaces
 
-The website and other public-facing material show the native client that users actually operate. Internal Memory Engine, Task Runner, and administration-console screenshots are not used as product UI.
+The website and other public-facing material show the native client that users actually operate. Internal Memory Engine and administration-console screenshots are not used as product UI.
 
 | Client area | Current capabilities |
 | --- | --- |
@@ -21,8 +21,8 @@ The website and other public-facing material show the native client that users a
 
 ## What the project is today
 
-- **Native desktop clients:** independent SwiftUI and WinUI applications for macOS and Windows. The retired Electron client is no longer the product runtime.
-- **Cloud orchestration:** conversations, tasks, agents, configuration, plugin metadata, and memory are managed by server-side services.
+- **Native desktop clients:** the production macOS client uses SwiftUI; the replacement Windows client is being rebuilt from the macOS product baseline with Tauri, React, and TypeScript. The retired Electron and legacy C# clients are no longer product runtimes.
+- **Cloud control plane:** authentication, model configuration, retained memory, Plugin Marketplace metadata, releases, and Companion relay are provided by server-side services.
 - **Device-side execution:** every project binds an explicitly authorized local workspace. Files, Git, commands, local MCP servers, plugin applications, and device permissions execute through the Local Connector built into the native client.
 - **Observable background work:** complex requests can become resumable tasks with progress, logs, tool calls, approvals, retries, and final results.
 - **Long-term project context:** conversation summaries, project facts, and role-specific memory can be reused across sessions.
@@ -35,23 +35,22 @@ ChatOS does not silently move a device-scoped operation to a server filesystem o
 ```mermaid
 flowchart LR
     U[User] --> C[Native macOS / Windows client]
+    C --> A[Local Agent Host]
+    A --> W[Authorized workspace]
+    A --> X[Git / terminal / local MCP / plugin apps]
     C --> G[APISIX API gateway]
-    G --> S[Cloud business services]
-    S --> T[Task Runner and workers]
-    S --> M[Memory Engine]
-    S --> P[Plugin / MCP management]
-    T --> L[Local Connector service]
-    P --> L
-    L --> N[Native Local Connector]
-    N --> W[Authorized workspace]
-    N --> X[Git / terminal / local MCP / plugin apps]
-    S --> H[Harness repository and integration plane]
+    G --> I[Authentication and model configuration]
+    G --> M[Retained Memory]
+    G --> P[Plugin Marketplace]
+    G --> L[Companion relay]
+    L --> C
+    G --> H[Harness repository and integration plane]
 ```
 
 The boundary is intentional:
 
-- Cloud services are authoritative for account and task data.
-- The native client is authoritative for projects, local credentials, workspace authorization, and device capabilities.
+- Cloud services are authoritative only for accounts, configuration, retained Memory, Plugin Marketplace metadata, and relay state.
+- The native client is authoritative for conversations, tasks, projects, local credentials, workspace authorization, and device capabilities.
 - Local Connector uses outbound connectivity and exposes only the workspace and capabilities the user authorized.
 - Harness manages repositories, synchronization, CI, and integrations; it is not a fallback project filesystem or command executor.
 
@@ -67,22 +66,22 @@ The native clients provide project browsing, full-text search, file viewing and 
 
 ### Project context and memory
 
-Each client-owned project keeps its conversations, tasks, run history, and reusable context isolated by project identity. The memory system supports long-running collaboration through conversation summaries and layered project memory instead of relying on one unbounded transcript. Models, skills, and tool capabilities are supplied jointly by platform configuration and the local runtime.
+Each client-owned project keeps its conversations, tasks, run history, and reusable context isolated by project identity. The memory system supports long-running collaboration through conversation summaries and layered project memory instead of relying on one unbounded transcript. Models, skills, and tool capabilities are supplied jointly by platform configuration and the runtime.
 
 ### Native desktop capabilities
 
 The macOS client includes project workspaces, task views, plugin applications, a local connector control surface, an optional desktop pet, and local-only global utilities such as quick search, clipboard history, screenshots, long screenshots, and screen recording.
 
-The Windows client follows the same product protocols and visual language with its own WinUI implementation, native Local Connector, packaging flow, and Network Guard. Platform-specific parity is tracked explicitly because the clients do not share UI source code.
+The replacement Windows client is being built from the current macOS behavior and Apple-style visual language. It uses React for UI, Tauri for the desktop boundary, and the shared Rust Local Agent Host for portable local business logic. The removed C# client, WinUI implementation, and Network Guard are not migration inputs.
 
-See [clients/README.md](./clients/README.md), [clients/macos/README.md](./clients/macos/README.md), and [clients/windows/README.md](./clients/windows/README.md).
+See [clients/README.md](./clients/README.md), [clients/macos/README.md](./clients/macos/README.md), and the [Windows React implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md).
 
 ## First-party plugins
 
 | Plugin | Purpose |
 | --- | --- |
 | [Browser](./plugins/browser/README.md) | CDP-based browser automation for managed Chromium or explicitly shared Chrome tabs. |
-| [Computer Use](./plugins/computer-use/README.md) | Visual-first native computer control using real screenshots and platform input APIs. |
+| [Computer Use](./plugins/computer-use/README.md) | Visual-first native control shipped as independent macOS and Windows plugins with shared tools and Skills. |
 | [Document Tools](./plugins/document/README.md) | Workspace-bounded Word, Excel, PowerPoint, and PDF inspection, rendering, creation, and editing. |
 | [Diagram Studio](./plugins/diagram-studio/README.md) | AI-editable visual diagrams with a local workbench and PlantUML interoperability. |
 
@@ -93,11 +92,9 @@ Plugins can combine MCP servers, skills, permission declarations, managed artifa
 | Path | Responsibility |
 | --- | --- |
 | `clients/macos` | Swift 6.2 / SwiftUI native client and macOS Local Connector. |
-| `clients/windows` | .NET 8 / WinUI 3 native client, Windows Local Connector, Network Guard, and installer. |
-| `chatos/backend` | Main ChatOS API and conversation orchestration service. |
-| `task_runner_service/backend` | Background task API, workers, scheduler, and tool runtime. |
+| `clients/windows-react` | Tauri 2 / React / TypeScript replacement Windows client and implementation plan. |
+| `clients/local_agent_host` | Rust task, tool, scheduling, and execution host embedded by native clients. |
 | `memory_engine/backend` | Conversation summaries and layered project/subject memory. |
-| `mcp_management_service/backend` | MCP capability materialization, routing, and runtime sessions. |
 | `plugin_management_service/backend` | Plugin catalog, releases, packages, and runtime capability metadata. |
 | `local_connector_service/backend` | Cloud routing and coordination for native Local Connectors. |
 | `user_service/backend` | Accounts, authentication, model providers, and user settings. |
@@ -107,6 +104,8 @@ Plugins can combine MCP servers, skills, permission declarations, managed artifa
 | `admin_console` | React administration console. |
 | `official_website_service` | Product website, registration, and client release distribution. |
 | `docker` | Compose topology, deployment scripts, gateway, and observability configuration. |
+
+Conversation, task, tool, terminal, workspace, and plugin execution live in the native clients through `clients/local_agent_host`; the cloud has no conversation or task execution runtime.
 
 The root Rust workspace is defined in [Cargo.toml](./Cargo.toml). Memory Engine remains a separate Rust workspace and is built explicitly by the Makefile.
 
@@ -153,7 +152,7 @@ make dev
 To rebuild only selected Compose services:
 
 ```bash
-make docker-rebuild SERVICES="chatos-backend task-runner-backend"
+make docker-rebuild SERVICES="local-connector-service-backend memory-engine-backend"
 ```
 
 For faster host-side backend and administration frontend development:
@@ -161,7 +160,7 @@ For faster host-side backend and administration frontend development:
 ```bash
 make local-dev
 make local-dev-status
-make local-dev-logs SERVICE=chatos-backend
+make local-dev-logs SERVICE=local-connector-service-backend
 make local-dev-stop
 ```
 
@@ -179,25 +178,11 @@ make test-macos-client
 clients/macos/scripts/package-debug-app.sh
 ```
 
-Source runs default to the local gateway at `http://127.0.0.1:9080/api/chatos`. Use `CHATOS_API_BASE_URL` and `CHATOS_LOCAL_CONNECTOR_CLOUD_BASE_URL` to target another environment.
+Source runs default to the local gateway at `http://127.0.0.1:9080`. Use `CHATOS_API_BASE_URL` and `CHATOS_LOCAL_CONNECTOR_CLOUD_BASE_URL` to target another environment.
 
 ### Windows
 
-Requires Windows, .NET 8, and the Windows App SDK / WinUI workload for development:
-
-```powershell
-./clients/windows/build/bootstrap.ps1
-./clients/windows/build/test.ps1
-./clients/windows/build/build.ps1
-```
-
-To build the self-contained installer on Windows:
-
-```powershell
-./clients/windows/scripts/package-client.ps1
-```
-
-The packaging script can bootstrap missing local tooling and produces a self-contained installer under `clients/windows/BundleArtifacts/`.
+The legacy C# client and its installer have been removed. The Tauri 2 / React replacement is being implemented under `clients/windows-react`; build commands will be published after the bootstrap milestone is complete. See the [implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md).
 
 ## Build and verify
 
@@ -220,7 +205,7 @@ make test-document-plugin
 npm --prefix plugins/diagram-studio test
 ```
 
-`make test-plugins` runs the Browser, Computer Use, and Document plugin suites together. Diagram Studio has its own npm test target. Run only the targets supported by the current host; Windows client and Windows Computer Use validation must run on Windows.
+`make test-plugins` runs the Browser, Computer Use, and Document plugin suites together. Diagram Studio has its own npm test target. Run only the targets supported by the current host; Windows Computer Use validation must run on Windows. Windows React client validation will be added with its Tauri bootstrap.
 
 ## Configuration and security notes
 
@@ -244,7 +229,7 @@ ChatOS is under active development. Keep these constraints in mind:
 
 - [Installation and deployment guide](./INSTALL_GUIDE.zh-CN.md)
 - [Native client architecture and plans](./clients/macos/docs/README.md)
-- [Windows client implementation and acceptance docs](./clients/windows/docs/01-windows-client-implementation-plan.md)
+- [macOS refactor and Windows React implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)
 - [Plugin overview](./plugins/README.md)
 - [SDK usage](./SDK_USAGE.md)
 - [Third-party notices](./THIRD_PARTY_NOTICES.md)

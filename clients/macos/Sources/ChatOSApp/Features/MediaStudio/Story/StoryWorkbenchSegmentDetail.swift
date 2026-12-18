@@ -12,7 +12,7 @@ extension StoryWorkbenchView {
                         Text(segment.title).font(.headline)
                         Spacer()
                         Button(appModel.localized("编辑", english: "Edit")) { editSegment = segment }
-                            .disabled(editingLocked || segment.attempt != nil)
+                            .disabled(editingLocked || segment.hasVideoJob)
                     }
                     Text(status(segment)).font(.caption).foregroundStyle(.secondary)
                     if let video = segment.video, let url = viewModel.videoURL(video, projectID: project.id) {
@@ -105,7 +105,7 @@ extension StoryWorkbenchView {
                                           systemImage: "sparkles.rectangle.stack")
                                 }
                                 .buttonStyle(.bordered)
-                                .disabled(next.attempt != nil)
+                                .disabled(next.hasVideoJob)
                             }
                         }
                         .padding(12)
@@ -113,30 +113,11 @@ extension StoryWorkbenchView {
                     } else if let attempt = segment.attempt {
                         let isGeneratingVideo = viewModel.isGeneratingVideo(segment.id, projectID: project.id)
                         if isGeneratingVideo {
-                            VStack(alignment: .leading, spacing: 9) {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text(appModel.localized("视频任务正在提交和生成", english: "Submitting and generating video"))
-                                        .font(.callout.weight(.medium))
-                                    Spacer()
-                                    if let percent = viewModel.videoProgress(segment.id, projectID: project.id)?.percent {
-                                        Text("\(Int(min(100, max(0, percent))))%")
-                                            .font(.caption.monospacedDigit())
-                                    }
-                                }
-                                if let percent = viewModel.videoProgress(segment.id, projectID: project.id)?.percent {
-                                    ProgressView(value: min(100, max(0, percent)), total: 100)
-                                }
-                                if attempt.jobID == nil {
-                                    Text(appModel.localized(
-                                        "正在等待生成服务确认，请稍候。",
-                                        english: "Waiting for the generation service to confirm."
-                                    ))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(12)
-                            .background(Color.blue.opacity(0.055), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            StoryVideoGenerationProgressView(
+                                activity: viewModel.generationActivity,
+                                key: .init(projectID: project.id, segmentID: segment.id),
+                                isAwaitingJobID: attempt.jobID == nil
+                            )
                         } else {
                             if attempt.jobID != nil {
                                 Button(appModel.localized("查询原任务 / 恢复下载", english: "Check Task / Resume Download")) {
@@ -150,6 +131,24 @@ extension StoryWorkbenchView {
                                 ))
                                 .font(.caption).foregroundStyle(.orange)
                             }
+                            Button(appModel.localized("核对后允许重试…", english: "Allow Retry after Verification…")) {
+                                segmentToRetry = segment.id
+                            }
+                            .disabled(editingLocked)
+                        }
+                    } else if segment.videoJobRecordID != nil {
+                        if viewModel.isGeneratingVideo(segment.id, projectID: project.id) {
+                            StoryVideoGenerationProgressView(
+                                activity: viewModel.generationActivity,
+                                key: .init(projectID: project.id, segmentID: segment.id),
+                                isAwaitingJobID: false
+                            )
+                        } else {
+                            Text(appModel.localized(
+                                "视频任务已安全保存，将从本地任务记录恢复，不会重新提交。",
+                                english: "The video job is safely stored and will resume from its local job record without resubmission."
+                            ))
+                            .font(.caption).foregroundStyle(.secondary)
                             Button(appModel.localized("核对后允许重试…", english: "Allow Retry after Verification…")) {
                                 segmentToRetry = segment.id
                             }
@@ -197,7 +196,7 @@ extension StoryWorkbenchView {
                         .buttonStyle(.bordered)
                         .disabled(editingLocked
                                   || viewModel.activeVideoGenerationCount(projectID: project.id) > 0
-                                  || (segment.attempt != nil && segment.video == nil)
+                                  || (segment.hasVideoJob && segment.video == nil)
                                   || segment.imageGenerationAttemptID != nil
                                   || segment.lastFrameGenerationAttemptID != nil)
                         .help(appModel.localized("旧图片版本会保留；新计划应用后需要重新确认首帧与尾帧。",
@@ -262,7 +261,7 @@ extension StoryWorkbenchView {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .disabled(editingLocked || segment.attempt != nil || segment.video != nil)
+            .disabled(editingLocked || segment.hasVideoJob || segment.video != nil)
 
             switch segment.videoGuidanceMode {
             case .firstFrame:
@@ -375,7 +374,7 @@ extension StoryWorkbenchView {
                    ? appModel.localized("选择 / 上传 / 确认首帧", english: "Choose / Upload / Confirm First Frame")
                    : appModel.localized("选择 / 上传 / 确认尾帧", english: "Choose / Upload / Confirm Last Frame")) {
                 imageTarget = .init(assetID: nil, segmentID: segment.id, frameRole: role)
-            }.disabled((editingLocked && !isGenerating) || segment.attempt != nil)
+            }.disabled((editingLocked && !isGenerating) || segment.hasVideoJob)
             if isGenerating {
                 Button {
                     imageTarget = .init(assetID: nil, segmentID: segment.id, frameRole: role)
@@ -394,11 +393,11 @@ extension StoryWorkbenchView {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
-                .disabled(editingLocked || segment.detail == nil || segment.attempt != nil
+                .disabled(editingLocked || segment.detail == nil || segment.hasVideoJob
                           || collection.generationAttemptID != nil)
             }
             if !isFirst, collection.confirmedImage != nil,
-               segment.attempt == nil, segment.video == nil {
+               !segment.hasVideoJob, segment.video == nil {
                 Button(role: .destructive) {
                     viewModel.clearConfirmedLastFrame(segment.id)
                 } label: {
@@ -418,7 +417,7 @@ extension StoryWorkbenchView {
     }
 
     @ViewBuilder func videoActionPanel(_ segment: StorySegment) -> some View {
-        if segment.video == nil, segment.attempt == nil, segment.detail != nil {
+        if segment.video == nil, !segment.hasVideoJob, segment.detail != nil {
             let hasGeneratedFirst = !segment.firstFrames.images.isEmpty
             let hasUnconfirmedFirst = segment.firstFrame == nil && hasGeneratedFirst
             VStack(alignment: .leading, spacing: 10) {
@@ -464,4 +463,43 @@ extension StoryWorkbenchView {
         }
     }
 
+}
+
+private struct StoryVideoGenerationProgressView: View {
+    @Environment(\.storyViewContext) private var appModel
+    @ObservedObject var activity: StoryGenerationActivityState
+    let key: StoryStudioViewModel.VideoGenerationKey
+    let isAwaitingJobID: Bool
+
+    var body: some View {
+        let status = activity.videoProgress[key]?.status
+        let percent = activity.videoProgress[key]?.percent
+        let isReleasing = status == "releasing"
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(isReleasing
+                     ? appModel.localized("正在安全释放已核对任务", english: "Safely releasing the verified task")
+                     : appModel.localized("视频任务正在提交和生成", english: "Submitting and generating video"))
+                    .font(.callout.weight(.medium))
+                Spacer()
+                if let percent {
+                    Text("\(Int(min(100, max(0, percent))))%")
+                        .font(.caption.monospacedDigit())
+                }
+            }
+            if let percent {
+                ProgressView(value: min(100, max(0, percent)), total: 100)
+            }
+            if isAwaitingJobID && !isReleasing {
+                Text(appModel.localized(
+                    "正在等待生成服务确认，请稍候。",
+                    english: "Waiting for the generation service to confirm."
+                ))
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(Color.blue.opacity(0.055), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
 }

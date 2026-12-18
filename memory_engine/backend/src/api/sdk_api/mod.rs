@@ -14,7 +14,7 @@ mod summaries;
 mod threads;
 
 pub use auth::auth_status;
-pub use context::compose_context;
+pub use context::{compose_context, recall_epoch};
 pub use jobs::{
     run_pending_rollups_once, run_pending_summaries_once, run_subject_memory_scopes_once,
 };
@@ -30,7 +30,7 @@ pub use subject_memories::{
 };
 pub use summaries::{
     delete_thread_summary, get_thread_active_summary_status, list_thread_summaries,
-    run_thread_active_summary, run_thread_repair_summary, run_thread_summary,
+    run_pending_summary_rebuild, run_thread_active_summary, run_thread_summary,
 };
 pub use threads::{delete_thread, get_thread, list_threads, upsert_thread};
 

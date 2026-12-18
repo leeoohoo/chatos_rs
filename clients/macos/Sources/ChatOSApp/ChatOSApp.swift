@@ -1,16 +1,30 @@
+import AppKit
 import SwiftUI
 
-@main
 struct ChatOSApp: App {
     @NSApplicationDelegateAdaptor(ChatOSApplicationDelegate.self) private var appDelegate
 
     var body: some Scene {
         Settings {
             ChatOSSettingsSceneView(model: appDelegate.model)
-                .frame(minWidth: 1_050, minHeight: 700)
+                .background(CompactWindowChromeConfigurator())
+                .frame(minWidth: 1_180, minHeight: 760)
         }
+        .windowToolbarStyle(.unifiedCompact)
         .commands {
             ChatOSGlobalUtilityCommands(model: appDelegate.model)
+        }
+    }
+}
+
+@main
+private enum ChatOSProcessEntryPoint {
+    @MainActor
+    static func main() {
+        if GlobalUtilitiesCompanionApplication.shouldRun {
+            GlobalUtilitiesCompanionApplication.run()
+        } else {
+            ChatOSApp.main()
         }
     }
 }
@@ -21,22 +35,48 @@ struct ChatOSMainSceneView: View {
     var body: some View {
         RootView()
             .environmentObject(model)
+            .environment(model.resources)
             .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
+            .environment(\.interfaceFontScale, model.localPreferences.interfaceFontScale)
+            .dynamicTypeSize(model.localPreferences.interfaceDynamicTypeSize)
             .frame(minWidth: 1_100, minHeight: 720)
+            .background(CompactWindowChromeConfigurator())
     }
 }
 
-private struct ChatOSSettingsSceneView: View {
+struct ChatOSSettingsSceneView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         SettingsView()
             .environmentObject(model)
+            .environment(model.resources)
             .environment(\.locale, model.interfaceLocale)
-            .environment(\.interfaceFontScale, model.interfaceFontScale)
-            .dynamicTypeSize(model.interfaceDynamicTypeSize)
+            .environment(\.interfaceFontScale, model.localPreferences.interfaceFontScale)
+            .dynamicTypeSize(model.localPreferences.interfaceDynamicTypeSize)
+    }
+}
+
+/// SwiftUI can recreate a scene's toolbar after the Scene-level style has been
+/// applied. Reassert the AppKit window chrome from inside the hosted hierarchy so
+/// navigation titles never turn the title and toolbar back into two separate rows.
+private struct CompactWindowChromeConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        configureWhenAttached(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        configureWhenAttached(nsView)
+    }
+
+    private func configureWhenAttached(_ view: NSView) {
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            window.toolbarStyle = .unifiedCompact
+            window.titleVisibility = .hidden
+        }
     }
 }
 
@@ -44,6 +84,12 @@ private struct ChatOSGlobalUtilityCommands: Commands {
     @ObservedObject var model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .windowList) {
+            Button(model.localized("显示主窗口", english: "Show Main Window")) {
+                model.showMainWindow()
+            }
+            .keyboardShortcut("0", modifiers: .command)
+        }
         CommandMenu(model.localized("全局工具", english: "Global Utilities")) {
             Button(model.localized("区域截图", english: "Region Screenshot")) {
                 model.globalUtilityCoordinator.trigger(.screenshot)

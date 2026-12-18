@@ -3,6 +3,7 @@
 
 import type {
   AgentAccountListItem,
+  ChangePasswordPayload,
   CreateAgentAccountPayload,
   CreateInviteCodePayload,
   CreateInviteCodeResponse,
@@ -10,6 +11,7 @@ import type {
   CurrentUserResponse,
   HealthResponse,
   ResetAgentPasswordPayload,
+  ResetUserPasswordPayload,
   SystemConfigResponse,
   CreateUserModelConfigPayload,
   CreateUserModelProviderPayload,
@@ -23,6 +25,7 @@ import type {
   UserModelProviderRecord,
   UserModelSettingsRecord,
   UserOptionRecord,
+  UserOptionPageResponse,
   UserSummaryRecord,
   UserSummaryPageResponse,
   InviteCodeRecord,
@@ -32,8 +35,8 @@ import {
   createJsonApiClient,
 } from '@chatos/frontend-runtime';
 import {
-  clearAuthToken as clearSharedAuthToken,
-  getAuthToken as getSharedAuthToken,
+  clearAuthToken,
+  getAuthToken,
 } from '../../../shared/auth/tokenStore';
 import {
   ADMIN_SERVICE_BASES,
@@ -42,14 +45,6 @@ import {
 } from '../../../shared/api/servicePaths';
 
 const API_BASE_URL = ADMIN_SERVICE_BASES.userService;
-
-export function getAuthToken(): string | null {
-  return getSharedAuthToken();
-}
-
-export function clearAuthToken(): void {
-  clearSharedAuthToken();
-}
 
 export function buildApiUrl(path: string): string {
   return buildAdminServiceUrl(API_BASE_URL, path);
@@ -82,10 +77,21 @@ export const api = {
   health: () => request<HealthResponse>('/api/health'),
   currentUser: () => request<CurrentUserResponse>('/api/auth/me'),
   getSystemConfig: () => request<SystemConfigResponse>('/api/system/config'),
-  listUsers: () => request<UserSummaryRecord[]>('/api/users'),
-  listUserOptions: () => request<UserOptionRecord[]>('/api/users/options'),
-  listUsersPage: (limit: number, offset: number) =>
-    request<UserSummaryPageResponse>(`/api/users/page?limit=${limit}&offset=${offset}`),
+  listUserOptions: (limit: number, offset: number, query?: string) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (query) params.set('query', query);
+    return request<UserOptionPageResponse>(`/api/users/options?${params}`);
+  },
+  resolveUserOptions: (ids: string[]) =>
+    request<UserOptionRecord[]>('/api/users/options/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  listUsers: (limit: number, offset: number, query?: string) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (query) params.set('query', query);
+    return request<UserSummaryPageResponse>(`/api/users?${params}`);
+  },
   listInviteCodes: () => request<InviteCodeRecord[]>('/api/invite-codes'),
   createInviteCode: (payload: CreateInviteCodePayload) =>
     request<CreateInviteCodeResponse>('/api/invite-codes', {
@@ -104,6 +110,16 @@ export const api = {
   updateUser: (id: string, payload: UpdateUserPayload) =>
     request<UserSummaryRecord>(`/api/users/${id}`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  changePassword: (payload: ChangePasswordPayload) =>
+    request<void>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resetUserPassword: (id: string, payload: ResetUserPasswordPayload) =>
+    request<UserSummaryRecord>(`/api/users/${id}/reset-password`, {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
   provisionHarnessUser: (id: string, payload: ProvisionHarnessPayload) =>

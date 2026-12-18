@@ -47,8 +47,8 @@ public struct LocalConnectorModelProvider: Codable, Identifiable, Sendable, Equa
 }
 
 public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
+    public var provider: String?
     public var name: String
-    public var provider: String
     public var promptVendor: String
     public var baseURL: String
     public var apiKey: String
@@ -56,51 +56,26 @@ public struct LocalConnectorModelProviderDraft: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var supportsImages: Bool
     public var supportsReasoning: Bool
-    public var supportsResponses: Bool
 
     public init(
         name: String,
-        provider: String,
         promptVendor: String,
         baseURL: String,
         apiKey: String,
+        provider: String? = nil,
         clearAPIKey: Bool = false,
         enabled: Bool,
         supportsImages: Bool,
-        supportsReasoning: Bool,
-        supportsResponses: Bool
+        supportsReasoning: Bool
     ) {
         self.name = name
-        self.provider = provider
         self.promptVendor = promptVendor
         self.baseURL = baseURL
+        self.provider = provider
         self.apiKey = apiKey
         self.clearAPIKey = clearAPIKey
         self.enabled = enabled
         self.supportsImages = supportsImages
         self.supportsReasoning = supportsReasoning
-        self.supportsResponses = supportsResponses
-    }
-}
-
-public struct LocalConnectorModelConfigUpdate: Codable, Sendable, Equatable {
-    public var taskUsageScenario: String?
-    public var taskThinkingLevel: String?
-    public var temperature: Double?
-    public var maxOutputTokens: Int?
-    public var taskEnabled: Bool
-
-    public init(
-        taskUsageScenario: String?,
-        taskThinkingLevel: String?,
-        temperature: Double?,
-        maxOutputTokens: Int?,
-        taskEnabled: Bool
-    ) {
-        self.taskUsageScenario = taskUsageScenario
-        self.taskThinkingLevel = taskThinkingLevel
-        self.temperature = temperature
-        self.maxOutputTokens = maxOutputTokens
-        self.taskEnabled = taskEnabled
     }
 }

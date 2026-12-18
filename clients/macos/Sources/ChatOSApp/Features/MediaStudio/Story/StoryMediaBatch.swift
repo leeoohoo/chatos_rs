@@ -13,6 +13,7 @@ struct StoryMediaBatch: Codable, Equatable, Identifiable, Sendable {
     struct Job: Codable, Equatable, Sendable {
         var intentID = UUID()
         var jobID: String?
+        var videoJobRecordID: UUID?
         var completed = false
     }
     struct Event: Codable, Equatable, Identifiable, Sendable {
@@ -37,15 +38,15 @@ struct StoryMediaBatch: Codable, Equatable, Identifiable, Sendable {
     var finished: Bool { status == .completed || status == .abandoned }
     var completedCount: Int { jobs.values.filter(\.completed).count }
 
-    init(project: StoryProject, owner: String, kind: Kind, targets: [String], models: [MediaGenerationModel],
-         userIdeas: String = "") throws {
+    init(id: UUID = UUID(), project: StoryProject, owner: String, kind: Kind, targets: [String],
+         models: [MediaGenerationModel], userIdeas: String = "") throws {
         try project.validate()
         guard !targets.isEmpty, Set(targets).count == targets.count else { throw StoryAgentError.forbiddenTarget }
         var steps: [Step] = []
         if kind == .pipeline {
             let segments = try targets.map { id in
                 guard let segment = project.segments.first(where: { $0.id == id }), segment.detail != nil,
-                      segment.video == nil, segment.attempt == nil, segment.imageGenerationAttemptID == nil,
+                      segment.video == nil, !segment.hasVideoJob, segment.imageGenerationAttemptID == nil,
                       segment.lastFrameGenerationAttemptID == nil else { throw StoryError.invalidPlan }
                 return segment
             }
@@ -77,11 +78,11 @@ struct StoryMediaBatch: Codable, Equatable, Identifiable, Sendable {
                     guard let asset = project.resource(id: id), asset.imageGenerationAttemptID == nil else { throw StoryError.unresolvedSubmission }
                 case .frames:
                     guard let segment = project.segments.first(where: { $0.id == id }), segment.detail != nil,
-                          segment.attempt == nil, segment.video == nil, segment.imageGenerationAttemptID == nil,
+                          !segment.hasVideoJob, segment.video == nil, segment.imageGenerationAttemptID == nil,
                           segment.resourceIDs.allSatisfy({ project.resource(id: $0)?.confirmedImage != nil }) else { throw StoryError.invalidPlan }
                 case .lastFrames:
                     guard let segment = project.segments.first(where: { $0.id == id }), segment.detail != nil,
-                          segment.attempt == nil, segment.video == nil, segment.lastFrameGenerationAttemptID == nil,
+                          !segment.hasVideoJob, segment.video == nil, segment.lastFrameGenerationAttemptID == nil,
                           segment.resourceIDs.allSatisfy({ project.resource(id: $0)?.confirmedImage != nil }) else { throw StoryError.invalidPlan }
                 case .videos:
                     guard project.segments.first(where: { $0.id == id })?.isReady == true else { throw StoryError.invalidPlan }
@@ -119,24 +120,29 @@ struct StoryMediaBatch: Codable, Equatable, Identifiable, Sendable {
                 }
             }
         }
-        self.id = UUID(); self.owner = owner; self.kind = kind; self.steps = steps; self.models = models
+        self.id = id; self.owner = owner; self.kind = kind; self.steps = steps; self.models = models
         self.consentAt = Date(); self.draft = project; self.expectedProjectDigest = try StoryAgentRun.digest(project)
         let normalizedIdeas = StoryGenerationContext.normalizedUserIdeas(userIdeas)
         self.userIdeas = normalizedIdeas.isEmpty ? nil : normalizedIdeas
     }
-    static func candidates(_ project: StoryProject, kind: Kind) -> [String] {
-        switch kind {
-        case .assets: project.resources.filter { $0.images.isEmpty && $0.imageGenerationAttemptID == nil }.map(\.id)
-        case .frames: project.segments.filter { s in s.detail != nil && s.attempt == nil && s.video == nil && s.firstFrames.images.isEmpty && s.imageGenerationAttemptID == nil && s.resourceIDs.allSatisfy { project.resource(id: $0)?.confirmedImage != nil } }.map(\.id)
-        case .lastFrames: project.segments.filter { s in s.detail != nil && s.attempt == nil && s.video == nil && s.lastFrames.images.isEmpty && s.lastFrameGenerationAttemptID == nil && s.resourceIDs.allSatisfy { project.resource(id: $0)?.confirmedImage != nil } }.map(\.id)
-        case .videos: project.segments.filter(\.isReady).map(\.id)
-        case .pipeline: project.segments.filter { $0.detail != nil && $0.attempt == nil && $0.video == nil && $0.imageGenerationAttemptID == nil && $0.lastFrameGenerationAttemptID == nil }.map(\.id)
-        }
-    }
     func validate(owner: String, projectID: UUID) throws {
+        let hasValidJobs = Set(jobs.values.map(\.intentID)).count == jobs.count
+            && jobs.allSatisfy { key, job in
+                guard job.jobID.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                    ?? true else { return false }
+                guard let recordID = job.videoJobRecordID else { return true }
+                guard recordID == job.intentID,
+                      let step = steps.first(where: { $0.id == key }),
+                      step.kind == .videos,
+                      let segment = draft.segments.first(where: { $0.id == step.targetID }) else {
+                    return false
+                }
+                return segment.videoJobRecordID == recordID && segment.attempt == nil
+            }
         guard self.owner == owner, draft.id == projectID, !steps.isEmpty, steps.count <= 500,
               Set(steps.map(\.id)).count == steps.count, steps.allSatisfy({ $0.kind != .pipeline }),
-              jobs.keys.allSatisfy(Set(steps.map(\.id)).contains), events.count <= 20_000,
+              jobs.keys.allSatisfy(Set(steps.map(\.id)).contains), hasValidJobs,
+              events.count <= 20_000,
               (userIdeas?.count ?? 0) <= StoryGenerationContext.maximumUserIdeasLength else { throw StoryAgentError.invalidRun }
         try draft.validate()
     }
@@ -155,34 +161,144 @@ enum StoryBatchError: LocalizedError {
 }
 
 extension StoryProjectStore {
-    func loadMediaBatches(owner: String, projectID: UUID) throws -> (batches: [StoryMediaBatch], unreadable: Int) {
+    private static var maximumMediaBatchBytes: Int { 32 * 1_024 * 1_024 }
+
+    func loadMediaBatches(owner: String, projectID: UUID, after cursor: PageCursor? = nil,
+                          limit: Int = defaultHistoryPageSize)
+        throws -> (batches: [StoryMediaBatch], unreadable: Int, nextCursor: PageCursor?) {
         let folder = try fileURL("project.json", projectID: projectID, owner: owner).deletingLastPathComponent()
-        guard FileManager.default.fileExists(atPath: folder.path) else { return ([], 0) }
         var batches: [StoryMediaBatch] = []; var unreadable = 0
-        for url in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]) where url.lastPathComponent.hasPrefix("media-batch-") && url.pathExtension == "json" {
+        let page = try filePage(in: folder, after: cursor, limit: limit) {
+            $0.lastPathComponent.hasPrefix("media-batch-") && $0.pathExtension == "json"
+        }
+        for candidate in page.candidates {
+            try Task.checkCancellation()
+            let url = candidate.url
             do {
-                guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 32 * 1024 * 1024 else { throw StoryAgentError.invalidRun }
-                let batch = try JSONDecoder().decode(StoryMediaBatch.self, from: Data(contentsOf: url))
+                let batch = try JSONDecoder().decode(
+                    StoryMediaBatch.self,
+                    from: AppBoundedFileReader.read(
+                        url,
+                        maximumBytes: Self.maximumMediaBatchBytes
+                    )
+                )
                 guard url.lastPathComponent == "media-batch-\(batch.id).json" else { throw StoryAgentError.invalidRun }
                 try batch.validate(owner: owner, projectID: projectID); batches.append(batch)
             } catch { unreadable += 1 }
         }
-        return (batches.sorted { $0.updatedAt > $1.updatedAt }, unreadable)
+        return (batches.sorted { $0.updatedAt > $1.updatedAt }, unreadable, page.nextCursor)
+    }
+
+    func loadMediaBatch(owner: String, projectID: UUID, batchID: UUID) throws -> StoryMediaBatch {
+        let url = try fileURL("media-batch-\(batchID).json", projectID: projectID, owner: owner)
+        let batch = try JSONDecoder().decode(
+            StoryMediaBatch.self,
+            from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumMediaBatchBytes)
+        )
+        guard batch.id == batchID else { throw StoryAgentError.invalidRun }
+        try batch.validate(owner: owner, projectID: projectID)
+        return batch
+    }
+
+    /// Checks the complete on-disk set one file at a time. It preserves the original safety
+    /// rule for starting a new batch without retaining every historical batch in memory.
+    func inspectMediaBatches(owner: String, projectID: UUID)
+        throws -> (hasUnfinished: Bool, unreadable: Int) {
+        let folder = try fileURL("project.json", projectID: projectID, owner: owner).deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: folder.path) else { return (false, 0) }
+        guard let urls = FileManager.default.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var hasUnfinished = false
+        var unreadable = 0
+        for case let url as URL in urls
+            where url.lastPathComponent.hasPrefix("media-batch-") && url.pathExtension == "json" {
+            try Task.checkCancellation()
+            do {
+                let batch = try JSONDecoder().decode(
+                    StoryMediaBatch.self,
+                    from: AppBoundedFileReader.read(url, maximumBytes: Self.maximumMediaBatchBytes)
+                )
+                guard url.lastPathComponent == "media-batch-\(batch.id).json" else {
+                    throw StoryAgentError.invalidRun
+                }
+                try batch.validate(owner: owner, projectID: projectID)
+                if !batch.finished { hasUnfinished = true }
+            } catch {
+                unreadable += 1
+            }
+        }
+        return (hasUnfinished, unreadable)
     }
     /// Write-ahead batch first, canonical project second. Repeating this on restart completes
     /// an interrupted second write, but never overwrites a different manual project edit.
     func commitMediaBatch(_ batch: StoryMediaBatch) throws {
         try batch.validate(owner: batch.owner, projectID: batch.draft.id)
         let manifest = try fileURL("project.json", projectID: batch.draft.id, owner: batch.owner)
-        let current = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: manifest))
+        let current = try JSONDecoder().decode(
+            StoryProject.self,
+            from: AppBoundedFileReader.read(
+                manifest,
+                maximumBytes: Self.maximumProjectBytes
+            )
+        )
         let digest = try StoryAgentRun.digest(current)
         let draftDigest = try StoryAgentRun.digest(batch.draft)
         guard try StoryAgentRun.matchesPersistedDigest(batch.expectedProjectDigest, project: current)
                 || digest == draftDigest else { throw StoryAgentError.projectChanged }
         let data = try JSONEncoder().encode(batch)
-        guard data.count <= 32 * 1024 * 1024 else { throw StoryAgentError.invalidRun }
+        guard data.count <= Self.maximumMediaBatchBytes else { throw StoryAgentError.invalidRun }
         try data.write(to: try fileURL("media-batch-\(batch.id).json", projectID: batch.draft.id, owner: batch.owner), options: .atomic)
         if digest != draftDigest { try save(batch.draft, owner: batch.owner) }
+    }
+
+    /// Switches one legacy Batch video intent to MediaJobStore ownership. The batch manifest is
+    /// the write-ahead record and the canonical Story project is the second commit. Replaying
+    /// this method repairs a crash between those two files without restoring the legacy writer.
+    func handoffMediaBatchVideoGenerationToMediaJob(
+        owner: String,
+        projectID: UUID,
+        batchID: UUID,
+        stepID: String,
+        expectedIntentID: UUID
+    ) throws -> StoryMediaBatch {
+        var batch = try loadMediaBatch(owner: owner, projectID: projectID, batchID: batchID)
+        guard let step = batch.steps.first(where: { $0.id == stepID }),
+              step.kind == .videos,
+              var job = batch.jobs[stepID],
+              job.intentID == expectedIntentID,
+              let index = batch.draft.segments.firstIndex(where: { $0.id == step.targetID }),
+              batch.draft.segments[index].video == nil else {
+            throw StoryError.unresolvedSubmission
+        }
+        if job.videoJobRecordID == expectedIntentID {
+            guard batch.draft.segments[index].videoJobRecordID == expectedIntentID,
+                  batch.draft.segments[index].attempt == nil else {
+                throw StoryError.unresolvedSubmission
+            }
+            try commitMediaBatch(batch)
+            return batch
+        }
+        guard !job.completed,
+              job.videoJobRecordID == nil,
+              batch.draft.segments[index].videoJobRecordID == nil,
+              let attempt = batch.draft.segments[index].attempt,
+              attempt.jobID == job.jobID else {
+            throw StoryError.unresolvedSubmission
+        }
+        batch.expectedProjectDigest = try StoryAgentRun.digest(batch.draft)
+        job.videoJobRecordID = expectedIntentID
+        batch.jobs[stepID] = job
+        batch.draft.version = 3
+        batch.draft.segments[index].attempt = nil
+        batch.draft.segments[index].videoJobRecordID = expectedIntentID
+        batch.draft.segments[index].error = nil
+        batch.events.append(.init(detail: "视频任务已切换到持久任务记录：\(step.targetID)"))
+        batch.updatedAt = Date()
+        try commitMediaBatch(batch)
+        return batch
     }
 
     /// Older video queues could finish writing the generated clip to the canonical project
@@ -192,7 +308,13 @@ extension StoryProjectStore {
         guard !input.finished, input.steps.allSatisfy({ $0.kind == .videos }) else { return nil }
         try input.validate(owner: input.owner, projectID: input.draft.id)
         let manifest = try fileURL("project.json", projectID: input.draft.id, owner: input.owner)
-        let current = try JSONDecoder().decode(StoryProject.self, from: Data(contentsOf: manifest))
+        let current = try JSONDecoder().decode(
+            StoryProject.self,
+            from: AppBoundedFileReader.read(
+                manifest,
+                maximumBytes: Self.maximumProjectBytes
+            )
+        )
         guard input.steps.allSatisfy({ step in
             guard let jobID = input.jobs[step.id]?.jobID else { return false }
             return current.segments.first(where: { $0.id == step.targetID })?.video?.jobID == jobID

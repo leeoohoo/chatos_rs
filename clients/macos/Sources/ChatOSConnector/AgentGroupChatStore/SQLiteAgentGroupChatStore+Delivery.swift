@@ -5,6 +5,34 @@ import Foundation
 import SQLite3
 
 extension SQLiteAgentGroupChatStore {
+    func hasOutstandingDeliveries(ownerUserID: String, lane: LocalAgentRunLane? = nil) throws -> Bool {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        return try AgentDeliveryRepository.hasOutstandingDeliveries(
+            database,
+            ownerUserID: ownerUserID,
+            lane: lane,
+            preparedStatement: recordPreparedStatement
+        )
+    }
+
+    func hasPendingDeliveries(
+        ownerUserID: String,
+        roomID: String? = nil,
+        lane: LocalAgentRunLane? = nil
+    ) throws -> Bool {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        if let roomID {
+            try AgentGroupChatValidation.identifier(roomID, field: "roomID")
+        }
+        return try AgentDeliveryRepository.hasPendingDeliveries(
+            database,
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            lane: lane,
+            preparedStatement: recordPreparedStatement
+        )
+    }
+
     public func message(
         ownerUserID: String,
         roomID: String,
@@ -32,13 +60,13 @@ extension SQLiteAgentGroupChatStore {
         for id in ids {
             try AgentGroupChatValidation.identifier(id, field: "messageID")
         }
-        let messages = try AgentMessageRepository.findMany(
+        let messages = try hydrateMessageRelations(AgentMessageRepository.findMany(
             database,
             ownerUserID: ownerUserID,
             messageIDs: ids,
             preparedStatement: recordPreparedStatement,
-            row: readMessage
-        )
+            row: readMessageBase
+        ), ownerUserID: ownerUserID)
         return Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
     }
 
@@ -134,6 +162,27 @@ extension SQLiteAgentGroupChatStore {
             )
             guard sqlite3_changes(database) == 1 else { throw AgentGroupChatError.conflict }
             return try readDelivery(ownerUserID: ownerUserID, deliveryID: id)
+        }
+    }
+
+    /// A completed manager may still be releasing its in-process ownership while another drain
+    /// claims the next wake. Return only an unstarted claim to the queue; never rewrite a Run.
+    func deferUnstartedManagerDelivery(ownerUserID: String, deliveryID: String) throws {
+        try transaction {
+            try execute(
+                """
+                UPDATE project_agent_deliveries
+                SET status = 'pending', claimed_at_unix_ms = NULL
+                WHERE owner_user_id = ? AND id = ? AND status = 'running'
+                  AND trigger_kind != 'todo'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM local_agent_group_chat_runs run
+                    WHERE run.owner_user_id = project_agent_deliveries.owner_user_id
+                      AND run.delivery_id = project_agent_deliveries.id
+                  )
+                """,
+                [.text(ownerUserID), .text(deliveryID)]
+            )
         }
     }
 
@@ -235,11 +284,122 @@ extension SQLiteAgentGroupChatStore {
                 """,
                 [.integer(nowUnixMs), .text(ownerUserID), .text(deliveryID)]
             )
+            guard sqlite3_changes(database) == 1 else {
+                throw AgentGroupChatError.conflict
+            }
+            if delivery.triggerKind == .todo {
+                try execute(
+                    """
+                    UPDATE local_agent_group_chat_runs
+                    SET status = 'completed',
+                        run_json = json_set(
+                            run_json,
+                            '$.checkpoint.status', 'completed',
+                            '$.checkpoint.stopReason', NULL,
+                            '$.updatedAtUnixMs', MAX(updated_at_unix_ms, ?)
+                        ),
+                        updated_at_unix_ms = MAX(updated_at_unix_ms, ?)
+                    WHERE owner_user_id = ? AND delivery_id = ?
+                      AND status NOT IN ('completed', 'failed')
+                    """,
+                    [
+                        .integer(nowUnixMs), .integer(nowUnixMs),
+                        .text(ownerUserID), .text(deliveryID),
+                    ]
+                )
+            }
+            guard let updated = try readDelivery(
+                    ownerUserID: ownerUserID,
+                    deliveryID: deliveryID
+                  ) else { throw AgentGroupChatError.conflict }
+            return updated
+        }
+    }
+
+    public func completeManagerCycleDelivery(
+        ownerUserID: String,
+        deliveryID: String,
+        agentID: String,
+        readThroughMessageIDsByRoom: [String: String],
+        nowUnixMs: Int64
+    ) throws -> ProjectAgentDelivery {
+        try validateDeliveryMutation(
+            ownerUserID: ownerUserID,
+            deliveryID: deliveryID,
+            nowUnixMs: nowUnixMs
+        )
+        try AgentGroupChatValidation.identifier(agentID, field: "agentID")
+        guard readThroughMessageIDsByRoom.count <= 500 else {
+            throw AgentGroupChatError.invalidField("readThroughMessages")
+        }
+        return try transaction {
+            guard let delivery = try readDelivery(
+                ownerUserID: ownerUserID,
+                deliveryID: deliveryID
+            ), delivery.status == .running, delivery.lane == .manager,
+            delivery.targetAgentID == agentID else {
+                throw AgentGroupChatError.conflict
+            }
+            let trigger = try readMessage(ownerUserID: ownerUserID, messageID: delivery.messageID)
+            let isScoped = trigger?.selectedProjects != nil
+            if isScoped, readThroughMessageIDsByRoom != [delivery.roomID: delivery.messageID] {
+                throw AgentGroupChatError.conflict
+            }
+            var cursors: [ProjectAgentReadCursor] = []
+            for (roomID, messageID) in readThroughMessageIDsByRoom.sorted(by: {
+                $0.key < $1.key
+            }) {
+                try AgentGroupChatValidation.identifier(roomID, field: "roomID")
+                try AgentGroupChatValidation.identifier(messageID, field: "messageID")
+                guard try readMember(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    agentID: agentID
+                )?.status == .active,
+                let message = try readMessage(
+                    ownerUserID: ownerUserID,
+                    messageID: messageID
+                ), message.roomID == roomID else {
+                    throw AgentGroupChatError.notFound
+                }
+                cursors.append(.init(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    agentID: agentID,
+                    messageID: messageID,
+                    messageCreatedAtUnixMs: message.createdAtUnixMs,
+                    updatedAtUnixMs: max(nowUnixMs, message.createdAtUnixMs)
+                ))
+            }
+            if !isScoped {
+                try AgentReadCursorRepository.upsert(
+                    database,
+                    cursors: cursors,
+                    preparedStatement: recordPreparedStatement
+                )
+            }
+            try execute(
+                """
+                UPDATE project_agent_deliveries
+                SET status = 'completed', response_message_id = NULL,
+                    completed_at_unix_ms = ?
+                WHERE owner_user_id = ? AND id = ? AND status = 'running'
+                """,
+                [.integer(nowUnixMs), .text(ownerUserID), .text(deliveryID)]
+            )
             guard sqlite3_changes(database) == 1,
                   let updated = try readDelivery(
                     ownerUserID: ownerUserID,
                     deliveryID: deliveryID
                   ) else { throw AgentGroupChatError.conflict }
+            // Only wakes actually covered by this run's inbox read can be folded into its cycle.
+            // Later arrivals and every existing checkpoint remain independently recoverable.
+            if !isScoped {
+                try AgentDeliveryRepository.completeObservedManagerWakes(
+                    database, ownerUserID: ownerUserID, agentID: agentID, cursors: cursors,
+                    nowUnixMs: nowUnixMs, preparedStatement: recordPreparedStatement
+                )
+            }
             return updated
         }
     }
@@ -274,9 +434,7 @@ extension SQLiteAgentGroupChatStore {
             guard sqlite3_changes(database) == 1 else {
                 throw AgentGroupChatError.conflict
             }
-            if delivery.triggerKind == .todo,
-               delivery.deduplicationKey.hasPrefix("todo:") {
-                let todoID = String(delivery.deduplicationKey.dropFirst("todo:".count))
+            if let todoID = delivery.todoID {
                 try execute(
                     """
                     UPDATE local_agent_todos
@@ -299,6 +457,73 @@ extension SQLiteAgentGroupChatStore {
         }
     }
 
+    /// A manager Run that stopped for Human review must not monopolize the Agent's communication
+    /// lane. Its checkpoint remains `needsReview`, while the delivery leaves the running queue so
+    /// later Human messages, Todo notifications and heartbeats can continue.
+    func quarantineNeedsReviewManagerDeliveries(
+        ownerUserID: String,
+        nowUnixMs: Int64
+    ) throws -> Int {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        guard nowUnixMs >= 0 else { throw AgentGroupChatError.invalidField("nowUnixMs") }
+        return try transaction {
+            try execute(
+                """
+                UPDATE project_agent_deliveries
+                SET status = 'failed', last_error = ?, completed_at_unix_ms = ?
+                WHERE owner_user_id = ? AND status = 'running' AND trigger_kind != 'todo'
+                  AND EXISTS (
+                      SELECT 1 FROM local_agent_group_chat_runs run
+                      WHERE run.owner_user_id = project_agent_deliveries.owner_user_id
+                        AND run.delivery_id = project_agent_deliveries.id
+                        AND run.status = ?
+                  )
+                """,
+                [
+                    .text("通讯 Run 中断，等待用户检查；后续通讯仍会继续。"),
+                    .integer(nowUnixMs), .text(ownerUserID),
+                    .text(AgentRunCheckpoint.Status.needsReview.rawValue),
+                ]
+            )
+            return Int(sqlite3_changes(database))
+        }
+    }
+
+    func reactivateManagerDeliveryForReview(
+        ownerUserID: String,
+        deliveryID: String,
+        nowUnixMs: Int64
+    ) throws -> ProjectAgentDelivery {
+        try validateDeliveryMutation(
+            ownerUserID: ownerUserID,
+            deliveryID: deliveryID,
+            nowUnixMs: nowUnixMs
+        )
+        return try transaction {
+            guard let delivery = try readDelivery(
+                ownerUserID: ownerUserID,
+                deliveryID: deliveryID
+            ), delivery.status == .failed, delivery.lane == .manager else {
+                throw AgentGroupChatError.conflict
+            }
+            try execute(
+                """
+                UPDATE project_agent_deliveries
+                SET status = 'running', last_error = NULL, completed_at_unix_ms = NULL,
+                    claimed_at_unix_ms = ?
+                WHERE owner_user_id = ? AND id = ? AND status = 'failed'
+                """,
+                [.integer(nowUnixMs), .text(ownerUserID), .text(deliveryID)]
+            )
+            guard sqlite3_changes(database) == 1,
+                  let updated = try readDelivery(
+                    ownerUserID: ownerUserID,
+                    deliveryID: deliveryID
+                  ) else { throw AgentGroupChatError.conflict }
+            return updated
+        }
+    }
+
     /// Atomically stops every queued or running delivery in one room. Pending work is cancelled;
     /// running work is failed and any durable Run is closed in the same SQLite transaction.
     public func stopOutstandingDeliveries(
@@ -312,62 +537,145 @@ extension SQLiteAgentGroupChatStore {
         try AgentGroupChatValidation.text(reason, field: "reason", maximumLength: 8_000)
         guard nowUnixMs >= 0 else { throw AgentGroupChatError.invalidField("nowUnixMs") }
         return try transaction {
-            guard try readRoom(ownerUserID: ownerUserID, roomID: roomID) != nil else {
-                throw AgentGroupChatError.notFound
-            }
-            let deliveryIDs = try AgentDeliveryRepository.outstandingDeliveryIDs(
-                database,
+            try stopOutstandingDeliveriesInTransaction(
                 ownerUserID: ownerUserID,
                 roomID: roomID,
-                preparedStatement: recordPreparedStatement
+                reason: reason,
+                nowUnixMs: nowUnixMs
             )
-            guard !deliveryIDs.isEmpty else { return 0 }
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            for deliveryID in deliveryIDs {
-                guard var run = try readRun(ownerUserID: ownerUserID, deliveryID: deliveryID) else {
-                    continue
-                }
-                run.checkpoint.status = .failed
-                run.checkpoint.stopReason = reason
-                run.events.append(.init(
-                    kind: "stopped_all",
-                    detail: reason,
-                    modelCalls: run.checkpoint.modelCalls
-                ))
-                run.updatedAtUnixMs = max(nowUnixMs, run.updatedAtUnixMs)
-                try run.validate()
-                let json = String(decoding: try encoder.encode(run), as: UTF8.self)
-                try execute(
-                    """
-                    UPDATE local_agent_group_chat_runs
-                    SET status = 'failed', run_json = ?, updated_at_unix_ms = ?
-                    WHERE owner_user_id = ? AND id = ?
-                    """,
-                    [
-                        .text(json), .integer(run.updatedAtUnixMs), .text(ownerUserID),
-                        .text(run.id.uuidString.lowercased()),
-                    ]
-                )
-                guard sqlite3_changes(database) == 1 else {
-                    throw AgentGroupChatError.conflict
-                }
-            }
-            try execute(
-                """
-                UPDATE project_agent_deliveries
-                SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'cancelled' END,
-                    last_error = ?, completed_at_unix_ms = ?
-                WHERE owner_user_id = ? AND room_id = ? AND status IN ('pending', 'running')
-                """,
-                [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID)]
-            )
-            guard sqlite3_changes(database) == Int32(deliveryIDs.count) else {
-                throw AgentGroupChatError.conflict
-            }
-            return deliveryIDs.count
         }
+    }
+
+    func stopOutstandingDeliveriesInTransaction(
+        ownerUserID: String,
+        roomID: String,
+        reason: String,
+        nowUnixMs: Int64
+    ) throws -> Int {
+        guard try readRoom(ownerUserID: ownerUserID, roomID: roomID) != nil else {
+            throw AgentGroupChatError.notFound
+        }
+        let deliveryIDs = try AgentDeliveryRepository.outstandingDeliveryIDs(
+            database,
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            preparedStatement: recordPreparedStatement
+        )
+        guard !deliveryIDs.isEmpty else { return 0 }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let runs = try AgentRunRepository.listForOutstandingDeliveries(
+            database,
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            preparedStatement: recordPreparedStatement
+        )
+        var failedRunUpdates: [AgentRunRepository.FailedRunUpdate] = []
+        for var run in runs {
+            run.checkpoint.status = .failed
+            run.checkpoint.stopReason = reason
+            run.events.append(.init(
+                kind: "stopped_all",
+                detail: reason,
+                modelCalls: run.checkpoint.modelCalls
+            ))
+            run.updatedAtUnixMs = max(nowUnixMs, run.updatedAtUnixMs)
+            try run.validate()
+            let json = String(decoding: try encoder.encode(run), as: UTF8.self)
+            failedRunUpdates.append(.init(
+                id: run.id,
+                json: json,
+                updatedAtUnixMs: run.updatedAtUnixMs
+            ))
+        }
+        let updatedRunCount = try AgentRunRepository.markFailed(
+            database,
+            ownerUserID: ownerUserID,
+            updates: failedRunUpdates,
+            preparedStatement: recordPreparedStatement
+        )
+        guard updatedRunCount == failedRunUpdates.count else {
+            throw AgentGroupChatError.conflict
+        }
+        try execute(
+            """
+            UPDATE project_agent_deliveries
+            SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'cancelled' END,
+                last_error = ?, completed_at_unix_ms = ?
+            WHERE owner_user_id = ? AND room_id = ? AND status IN ('pending', 'running')
+            """,
+            [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID)]
+        )
+        guard sqlite3_changes(database) == Int32(deliveryIDs.count) else {
+            throw AgentGroupChatError.conflict
+        }
+        return deliveryIDs.count
+    }
+
+    /// Stops one Agent's queued and running work across all rooms while leaving teammates alone.
+    func stopOutstandingDeliveriesForAgentInTransaction(
+        ownerUserID: String,
+        agentID: String,
+        reason: String,
+        nowUnixMs: Int64
+    ) throws -> Int {
+        let deliveryIDs = try AgentDeliveryRepository.outstandingDeliveryIDs(
+            database,
+            ownerUserID: ownerUserID,
+            agentID: agentID,
+            preparedStatement: recordPreparedStatement
+        )
+        guard !deliveryIDs.isEmpty else { return 0 }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let runs = try AgentRunRepository.listForOutstandingDeliveries(
+            database,
+            ownerUserID: ownerUserID,
+            agentID: agentID,
+            preparedStatement: recordPreparedStatement
+        )
+        var failedRunUpdates: [AgentRunRepository.FailedRunUpdate] = []
+        for var run in runs {
+            run.checkpoint.status = .failed
+            run.checkpoint.stopReason = reason
+            run.events.append(.init(
+                kind: "agent_archived",
+                detail: reason,
+                modelCalls: run.checkpoint.modelCalls
+            ))
+            run.updatedAtUnixMs = max(nowUnixMs, run.updatedAtUnixMs)
+            try run.validate()
+            failedRunUpdates.append(.init(
+                id: run.id,
+                json: String(decoding: try encoder.encode(run), as: UTF8.self),
+                updatedAtUnixMs: run.updatedAtUnixMs
+            ))
+        }
+        let updatedRunCount = try AgentRunRepository.markFailed(
+            database,
+            ownerUserID: ownerUserID,
+            updates: failedRunUpdates,
+            preparedStatement: recordPreparedStatement
+        )
+        guard updatedRunCount == failedRunUpdates.count else {
+            throw AgentGroupChatError.conflict
+        }
+        try execute(
+            """
+            UPDATE project_agent_deliveries
+            SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'cancelled' END,
+                last_error = ?, completed_at_unix_ms = ?
+            WHERE owner_user_id = ? AND target_agent_id = ?
+              AND status IN ('pending', 'running')
+            """,
+            [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(agentID)]
+        )
+        guard sqlite3_changes(database) == Int32(deliveryIDs.count) else {
+            throw AgentGroupChatError.conflict
+        }
+        return deliveryIDs.count
     }
 
 }

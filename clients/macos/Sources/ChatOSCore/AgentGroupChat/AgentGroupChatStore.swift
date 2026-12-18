@@ -8,6 +8,11 @@ public protocol AgentGroupChatStore: Sendable {
         agentID: String,
         draft: LocalAgentProfileDraft
     ) async throws -> LocalAgentProfile
+    func archiveAgent(
+        ownerUserID: String,
+        agentID: String,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentProfile
     func updateAgentMembership(
         ownerUserID: String,
         roomID: String,
@@ -33,7 +38,8 @@ public protocol AgentGroupChatStore: Sendable {
         ownerUserID: String,
         roomID: String,
         proposalID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        sendResolutionNotification: Bool
     ) async throws -> LocalAgentProposalApproval
     func rejectAgentProposal(
         ownerUserID: String,
@@ -59,7 +65,8 @@ public protocol AgentGroupChatStore: Sendable {
         ownerUserID: String,
         roomID: String,
         proposalID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        sendResolutionNotification: Bool
     ) async throws -> LocalAgentRemovalProposal
     func rejectAgentRemovalProposal(
         ownerUserID: String,
@@ -85,7 +92,8 @@ public protocol AgentGroupChatStore: Sendable {
         ownerUserID: String,
         sourceRoomID: String,
         proposalID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        sendResolutionNotification: Bool
     ) async throws -> LocalAgentMembershipProposalApproval
     func rejectMembershipProposal(
         ownerUserID: String,
@@ -112,7 +120,8 @@ public protocol AgentGroupChatStore: Sendable {
         sourceRoomID: String,
         proposalID: String,
         resolvedProjectID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        sendResolutionNotification: Bool
     ) async throws -> LocalAgentTeamProposalApproval
     func rejectTeamProposal(
         ownerUserID: String,
@@ -170,6 +179,11 @@ public protocol AgentGroupChatStore: Sendable {
     func room(ownerUserID: String, roomID: String) async throws -> ProjectAgentRoom?
     func activeRoom(ownerUserID: String, projectID: String) async throws -> ProjectAgentRoom?
     func listRooms(ownerUserID: String, includeArchived: Bool) async throws -> [ProjectAgentRoom]
+    func archiveRoom(
+        ownerUserID: String,
+        roomID: String,
+        nowUnixMs: Int64
+    ) async throws -> ProjectAgentRoom
     func listDirectConversations(
         ownerUserID: String,
         includeArchived: Bool
@@ -181,6 +195,7 @@ public protocol AgentGroupChatStore: Sendable {
         draft: ProjectAgentRoomMemberDraft
     ) async throws -> ProjectAgentRoomMember
     func listMembers(ownerUserID: String, roomID: String) async throws -> [ProjectAgentRoomMember]
+    func listActiveMembers(ownerUserID: String) async throws -> [ProjectAgentRoomMember]
     func setDefaultAgent(ownerUserID: String, roomID: String, agentID: String) async throws -> ProjectAgentRoom
     func setProjectManager(
         ownerUserID: String,
@@ -205,6 +220,10 @@ public protocol AgentGroupChatStore: Sendable {
         afterUnixMs: Int64?,
         limit: Int
     ) async throws -> [ProjectAgentMessage]
+    func messages(
+        ownerUserID: String,
+        messageIDs: [String]
+    ) async throws -> [String: ProjectAgentMessage]
     func pageMessages(
         ownerUserID: String,
         roomID: String,
@@ -238,6 +257,21 @@ public protocol AgentGroupChatStore: Sendable {
         limit: Int,
         nowUnixMs: Int64
     ) async throws -> [LocalAgentUnreadConversation]
+    func listAllUnreadMessages(
+        ownerUserID: String,
+        agentID: String,
+        limit: Int
+    ) async throws -> [LocalAgentUnreadConversation]
+    func listInboxMessagesAfter(
+        ownerUserID: String, agentID: String, readThrough: [String: String], limit: Int
+    ) async throws -> [LocalAgentUnreadConversation]
+    func completeManagerCycleDelivery(
+        ownerUserID: String,
+        deliveryID: String,
+        agentID: String,
+        readThroughMessageIDsByRoom: [String: String],
+        nowUnixMs: Int64
+    ) async throws -> ProjectAgentDelivery
     func listAgentTodos(
         ownerUserID: String,
         agentID: String,
@@ -290,40 +324,27 @@ public protocol AgentGroupChatStore: Sendable {
         assetID: String,
         limit: Int
     ) async throws -> [LocalAgentTeamAssetRevision]
-    func createRequirementSurvey(
+    func listTeamAssetReviews(
         ownerUserID: String,
-        projectID: String,
-        creatorAgentID: String,
-        sourceDeliveryID: String,
-        requestKey: String,
-        draft: LocalAgentRequirementSurveyDraft,
+        teamRoomID: String?,
+        reviewerAgentID: String?,
+        status: LocalAgentTeamAssetReviewStatus?,
+        limit: Int
+    ) async throws -> [LocalAgentTeamAssetReview]
+    func teamAssetReview(
+        ownerUserID: String,
+        reviewID: String
+    ) async throws -> LocalAgentTeamAssetReview?
+    func resolveTeamAssetReview(
+        ownerUserID: String,
+        reviewID: String,
+        reviewerAgentID: String,
+        status: LocalAgentTeamAssetReviewStatus,
+        resolvedAssetID: String?,
+        resolvedAssetRevision: Int?,
+        reason: String,
         nowUnixMs: Int64
-    ) async throws -> LocalAgentRequirementSurvey
-    func listRequirementSurveys(
-        ownerUserID: String,
-        projectID: String,
-        status: LocalAgentRequirementSurveyStatus?
-    ) async throws -> [LocalAgentRequirementSurvey]
-    func requirementSurvey(
-        ownerUserID: String,
-        projectID: String,
-        surveyID: String
-    ) async throws -> LocalAgentRequirementSurvey?
-    func submitRequirementSurvey(
-        ownerUserID: String,
-        projectID: String,
-        surveyID: String,
-        submission: LocalAgentRequirementSurveySubmission,
-        nowUnixMs: Int64
-    ) async throws -> LocalAgentRequirementSurvey
-    func resolveRequirementSurvey(
-        ownerUserID: String,
-        projectID: String,
-        surveyID: String,
-        resolverAgentID: String,
-        resolution: LocalAgentRequirementSurveyResolution,
-        nowUnixMs: Int64
-    ) async throws -> LocalAgentRequirementSurvey
+    ) async throws -> LocalAgentTeamAssetReview
     func listTodoTeamAssetSnapshots(
         ownerUserID: String,
         todoID: String
@@ -339,6 +360,15 @@ public protocol AgentGroupChatStore: Sendable {
         teamRoomID: String,
         includeTerminal: Bool
     ) async throws -> [LocalAgentTodo]
+    func listVisibleTeamTodos(
+        ownerUserID: String,
+        agentID: String,
+        includeTerminal: Bool
+    ) async throws -> [LocalAgentTodo]
+    func todos(
+        ownerUserID: String,
+        todoIDs: [String]
+    ) async throws -> [String: LocalAgentTodo]
     func createAgentTodo(
         ownerUserID: String,
         agentID: String,
@@ -351,6 +381,17 @@ public protocol AgentGroupChatStore: Sendable {
         agentID: String,
         todoID: String,
         update: LocalAgentTodoUpdate,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentTodo
+    func updateAgentTodoAcceptanceCheck(
+        ownerUserID: String,
+        agentID: String,
+        todoID: String,
+        position: Int,
+        status: LocalAgentTodoAcceptanceStatus,
+        evidence: String,
+        blockedReason: String,
+        requiresHuman: Bool,
         nowUnixMs: Int64
     ) async throws -> LocalAgentTodo
     func agentTodoRequiresHumanRetry(
@@ -381,6 +422,10 @@ public protocol AgentGroupChatStore: Sendable {
         agentID: String,
         todoID: String
     ) async throws -> [LocalAgentTodoSourceLink]
+    func listTodoSources(
+        ownerUserID: String,
+        todoIDs: [String]
+    ) async throws -> [LocalAgentTodoSourceLink]
     func linkAgentTodoSources(
         ownerUserID: String,
         agentID: String,
@@ -392,6 +437,10 @@ public protocol AgentGroupChatStore: Sendable {
         ownerUserID: String,
         agentID: String,
         todoID: String
+    ) async throws -> [LocalAgentTodoDependency]
+    func listTodoDependencies(
+        ownerUserID: String,
+        todoIDs: [String]
     ) async throws -> [LocalAgentTodoDependency]
     func setAgentTodoDependencies(
         ownerUserID: String,
@@ -419,6 +468,12 @@ public protocol AgentGroupChatStore: Sendable {
     func todoForDelivery(
         ownerUserID: String,
         deliveryID: String
+    ) async throws -> LocalAgentTodo?
+    func runningTodoForDelivery(
+        ownerUserID: String,
+        deliveryID: String,
+        agentID: String,
+        roomID: String
     ) async throws -> LocalAgentTodo?
     func agentTodoScheduleState(
         ownerUserID: String,
@@ -478,4 +533,92 @@ public protocol AgentGroupChatStore: Sendable {
         error: String,
         nowUnixMs: Int64
     ) async throws -> ProjectAgentDelivery
+}
+
+public extension AgentGroupChatStore {
+    func approveAgentProposal(
+        ownerUserID: String,
+        roomID: String,
+        proposalID: String,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentProposalApproval {
+        try await approveAgentProposal(
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            proposalID: proposalID,
+            nowUnixMs: nowUnixMs,
+            sendResolutionNotification: true
+        )
+    }
+
+    func approveAgentRemovalProposal(
+        ownerUserID: String,
+        roomID: String,
+        proposalID: String,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentRemovalProposal {
+        try await approveAgentRemovalProposal(
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            proposalID: proposalID,
+            nowUnixMs: nowUnixMs,
+            sendResolutionNotification: true
+        )
+    }
+
+    func approveMembershipProposal(
+        ownerUserID: String,
+        sourceRoomID: String,
+        proposalID: String,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentMembershipProposalApproval {
+        try await approveMembershipProposal(
+            ownerUserID: ownerUserID,
+            sourceRoomID: sourceRoomID,
+            proposalID: proposalID,
+            nowUnixMs: nowUnixMs,
+            sendResolutionNotification: true
+        )
+    }
+
+    func approveTeamProposal(
+        ownerUserID: String,
+        sourceRoomID: String,
+        proposalID: String,
+        resolvedProjectID: String,
+        nowUnixMs: Int64
+    ) async throws -> LocalAgentTeamProposalApproval {
+        try await approveTeamProposal(
+            ownerUserID: ownerUserID,
+            sourceRoomID: sourceRoomID,
+            proposalID: proposalID,
+            resolvedProjectID: resolvedProjectID,
+            nowUnixMs: nowUnixMs,
+            sendResolutionNotification: true
+        )
+    }
+
+    /// Compatibility implementation for alternate stores and test doubles. SQLite overrides this
+    /// requirement with one joined query on the executor hot path.
+    func runningTodoForDelivery(
+        ownerUserID: String,
+        deliveryID: String,
+        agentID: String,
+        roomID: String
+    ) async throws -> LocalAgentTodo? {
+        guard let delivery = try await delivery(
+            ownerUserID: ownerUserID,
+            deliveryID: deliveryID
+        ), delivery.status == .running,
+        delivery.triggerKind == .todo,
+        delivery.targetAgentID == agentID,
+        delivery.roomID == roomID,
+        let todo = try await todoForDelivery(
+            ownerUserID: ownerUserID,
+            deliveryID: deliveryID
+        ), todo.status == .inProgress,
+        todo.agentID == agentID,
+        todo.teamRoomID == roomID else { return nil }
+        return todo
+    }
 }

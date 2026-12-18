@@ -35,8 +35,7 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
                 throw NativePluginRuntimeError.invalidMCPResponse("内置 MCP 工具定义无效")
             }
             let effect: AgentToolDefinition.Effect
-            if NativeMCPCodeWriteStore.toolNames.contains(name)
-                || NativeMCPRequirementSurveyTools.writeToolNames.contains(name) {
+            if NativeMCPCodeWriteStore.toolNames.contains(name) {
                 effect = .write
             } else if NativeMCPTerminalStore.toolNames.contains(name) {
                 effect = .terminal
@@ -91,10 +90,9 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
     }
 
     private static let nativeDefinitions = NativeMCPCodeReadTools.toolDefinitions
+        + NativeMCPProjectGitReadTools.toolDefinitions
         + NativeMCPCodeWriteStore.toolDefinitions
         + NativeMCPTerminalStore.toolDefinitions
-        + NativeMCPRequirementSurveyTools.readToolDefinitions
-        + NativeMCPRequirementSurveyTools.writeToolDefinitions
 
     /// Enumerates every native model-visible builtin through the same metadata path used by the
     /// live provider. Migration remains audit-only until the report is complete for all families.
@@ -119,17 +117,13 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
         if NativeMCPTerminalStore.toolNames.contains(toolName) {
             return ProductToolProviderID.terminal
         }
-        if NativeMCPRequirementSurveyTools.readToolNames.contains(toolName)
-            || NativeMCPRequirementSurveyTools.writeToolNames.contains(toolName) {
-            return ProductToolProviderID.requirementSurvey
-        }
         return ProductToolProviderID.projectRead
     }
 
     private static func skillBindingID(for toolName: String) -> String? {
         switch toolName {
         case "read_file_raw", "read_file_range", "list_dir", "search_text", "read_file",
-             "search_files", "open_file_in_pet":
+             "search_files", "open_file_in_pet", "project_git_snapshot", "project_git_diff":
             ProductToolSkillBindingID.projectRead
         case "open_edit_session", "stage_edit_batch", "commit_edit_session",
              "abort_edit_session":
@@ -140,16 +134,6 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
             ProductToolSkillBindingID.terminalProcessObservation
         case "process_write", "process_kill", "process":
             ProductToolSkillBindingID.terminalProcessControl
-        case "skill_activate", "skill_list_resources", "skill_read_resource":
-            ProductToolSkillBindingID.requirementSurveyControlPlane
-        case "requirement_survey_create":
-            ProductToolSkillBindingID.requirementSurveyCreate
-        case "requirement_survey_list", "requirement_survey_get":
-            ProductToolSkillBindingID.requirementSurveyReadResults
-        case "requirement_survey_resolve":
-            ProductToolSkillBindingID.requirementSurveyResolve
-        case "requirement_survey_project_tasks":
-            ProductToolSkillBindingID.requirementSurveyReviewExecution
         default:
             nil
         }
@@ -158,12 +142,6 @@ struct NativeAgentBuiltinToolProvider: AgentToolProvider, Sendable {
     private static func capability(for toolName: String) -> LocalAgentTodoBuiltinCapability {
         if NativeMCPCodeWriteStore.toolNames.contains(toolName) { return .projectWrite }
         if NativeMCPTerminalStore.toolNames.contains(toolName) { return .terminal }
-        if NativeMCPRequirementSurveyTools.writeToolNames.contains(toolName) {
-            return .requirementSurveyWrite
-        }
-        if NativeMCPRequirementSurveyTools.readToolNames.contains(toolName) {
-            return .requirementSurveyRead
-        }
         return .projectRead
     }
 }
@@ -181,37 +159,34 @@ extension NativeLocalConnectorService {
             throw NativePluginRuntimeError.invalidRequest("当前 Agent 会话没有绑定项目")
         }
         let projectRoot = resolvedProject.absoluteURL
-        if NativeMCPRequirementSurveyTools.readToolNames.contains(name)
-            || NativeMCPRequirementSurveyTools.writeToolNames.contains(name) {
-            guard let agentGroupChatService else {
-                throw NativePluginRuntimeError.invalidRequest("需求调研存储尚未连接")
-            }
-            let store = try await agentGroupChatService.store()
-            return try await NativeMCPRequirementSurveyTools(
-                store: store,
-                ownerUserID: runContext.ownerUserID,
-                projectID: runContext.projectID,
-                creatorAgentID: runContext.agentID,
-                sourceDeliveryID: runContext.deliveryID,
-                now: { Int64(Date().timeIntervalSince1970 * 1_000) }
-            ).call(name: name, arguments: arguments)
+        if NativeMCPProjectGitReadTools.toolNames.contains(name) {
+            let result = try await NativeMCPProjectGitReadTools.call(
+                service: NativeProjectGitService(connector: self),
+                name: name,
+                arguments: arguments,
+                projectRoot: projectRoot
+            )
+            try await appendAgentBuiltinAudit(
+                name: name,
+                arguments: arguments,
+                result: result,
+                runContext: runContext
+            )
+            return result
         }
         if NativeMCPCodeReadTools.toolDefinitions.contains(where: {
             $0.jsonObject?["name"]?.jsonString == name
         }) {
-            let readTask = Task.detached {
-                try NativeMCPCodeReadTools(
-                    workspace: resolvedProject.workspace,
-                    projectRoot: projectRoot,
-                    requestCWD: nil,
-                    defaultToolRoot: nil
-                ).call(name: name, arguments: arguments)
+            guard NativeMCPCodeReadTools.workerToolNames.contains(name) else {
+                throw NativePluginRuntimeError.invalidRequest("Unsupported project read tool")
             }
-            let result = try await withTaskCancellationHandler {
-                try await readTask.value
-            } onCancel: {
-                readTask.cancel()
-            }
+            let result = try await NativeCodeReadWorkerBridge.execute(
+                name: name,
+                arguments: arguments,
+                projectRoot: projectRoot,
+                requestCWD: nil,
+                defaultToolRoot: nil
+            )
             try await appendAgentBuiltinAudit(
                 name: name,
                 arguments: arguments,
@@ -256,11 +231,12 @@ extension NativeLocalConnectorService {
                 projectRoot: projectRoot
             )
         }
-        let command = arguments["common"]?.jsonString
-            ?? arguments["command"]?.jsonString
-            ?? ""
+        let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) ?? ""
         guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NativePluginRuntimeError.invalidRequest("终端命令不能为空")
+        }
+        guard let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments) else {
+            throw NativePluginRuntimeError.invalidRequest("终端命令必须提供 1 至 500 字的运行目的")
         }
         let cwd = try resolveDirectory(
             arguments["path"]?.jsonString ?? ".",
@@ -280,8 +256,11 @@ extension NativeLocalConnectorService {
             projectRoot: projectRoot,
             source: "local-agent-builtin-mcp",
             risk: risk,
-            approvalScopeKey: "agent-project-terminal",
-            workspaceID: resolvedProject.workspace.id
+            purpose: purpose,
+            requestedPermissionsDescription: purpose,
+            approvalScopeKey: "agent-project-terminal:\(resolvedProject.workspace.id)",
+            workspaceID: resolvedProject.workspace.id,
+            projectID: runContext.projectID
         )
         guard case .approve = decision else {
             throw NativePluginRuntimeError.invalidRequest("用户未批准 Agent 执行终端命令")
@@ -355,10 +334,17 @@ extension NativeLocalConnectorService {
             kind: .progress,
             runID: runContext.runID,
             stage: audit.stage,
-            detail: String(audit.detail.prefix(16_000)),
+            detail: Self.agentBuiltinAuditDetailPreview(audit.detail),
             assetUpdateSuggestions: [],
             nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
         )
+    }
+
+    static func agentBuiltinAuditDetailPreview(_ detail: String) -> String {
+        let maximumCharacters = 16_000
+        guard detail.count > maximumCharacters else { return detail }
+        let marker = "\n[…进度详情为预览；完整工具结果请通过对应分页读取工具或交付文件查看。]"
+        return String(detail.prefix(maximumCharacters - marker.count)) + marker
     }
 
     func cancelAgentBuiltinTools(runID: String) async {
@@ -386,208 +372,5 @@ private final class NativeAgentBuiltinRunLease: @unchecked Sendable {
         // timeout. Stop live terminal processes, but keep the run-scoped transactional edit
         // session so the same run can resume, inspect, commit, or explicitly abort it.
         Task { await service.cancelAgentBuiltinTools(runID: runID) }
-    }
-}
-
-struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
-    private let service: NativeLocalConnectorService
-    private let runtimeStore: NativePluginRuntimeStore
-    private let identity: NativePluginRuntimeStore.Identity
-    private let nativeToolsByName: [String: NativeJSONValue]
-    private let agentDefinitions: [AgentToolDefinition]
-    private let pluginSkillGatesByName: [String: PluginToolSkillGate]
-    private let ownerUserID: String
-    private let projectRootURL: URL
-    private let workspaceID: String
-    private let permissionSnapshot: Set<String>
-    private let lease: NativeAgentPluginSessionLease
-    let pluginSkillSnapshot: PluginSkillSnapshot
-    let pluginSkillSession: PluginToolSkillSession
-
-    init(
-        service: NativeLocalConnectorService,
-        runtimeStore: NativePluginRuntimeStore,
-        identity: NativePluginRuntimeStore.Identity,
-        tools: [NativeJSONValue],
-        displayName: String,
-        ownerUserID: String,
-        projectRootURL: URL,
-        workspaceID: String,
-        permissionSnapshot: Set<String>,
-        pluginSkillSnapshot: PluginSkillSnapshot,
-        pluginSkillSession: PluginToolSkillSession
-    ) throws {
-        self.service = service
-        self.runtimeStore = runtimeStore
-        self.identity = identity
-        self.ownerUserID = ownerUserID
-        self.projectRootURL = projectRootURL
-        self.workspaceID = workspaceID
-        self.permissionSnapshot = permissionSnapshot
-        self.pluginSkillSnapshot = pluginSkillSnapshot
-        self.pluginSkillSession = pluginSkillSession
-        self.lease = .init(runtimeStore: runtimeStore, adapterSessionID: identity.adapterSessionID)
-
-        var nativeToolsByName: [String: NativeJSONValue] = [:]
-        var pluginSkillGatesByName: [String: PluginToolSkillGate] = [:]
-        var definitions: [AgentToolDefinition] = []
-        for tool in tools {
-            guard let object = tool.jsonObject,
-                  let name = object["name"]?.jsonString,
-                  let schemaValue = object["inputSchema"] else {
-                throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具定义无效")
-            }
-            let schema = try JSONEncoder().encode(schemaValue)
-            guard schema.count <= 512 * 1_024 else {
-                throw NativePluginRuntimeError.invalidMCPResponse("Plugin MCP 工具 Schema 过大")
-            }
-            let description = object["description"]?.jsonString?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let pluginSkillGate: Data?
-            if let rawGate = object["_meta"]?.jsonObject?["chatos/skillGate"] {
-                let data = try JSONEncoder().encode(rawGate)
-                let gate = try PluginToolSkillGate.decode(data)
-                let unknown = Set(gate.catalogSkillNames)
-                    .subtracting(pluginSkillSnapshot.skillNames)
-                guard unknown.isEmpty else {
-                    throw NativePluginRuntimeError.invalidMCPResponse(
-                        "Plugin MCP 工具引用了不在固定快照中的 Skill："
-                            + unknown.sorted().joined(separator: ", ")
-                    )
-                }
-                pluginSkillGatesByName[name] = gate
-                pluginSkillGate = data
-            } else {
-                pluginSkillGate = nil
-            }
-            nativeToolsByName[name] = tool
-            definitions.append(.init(
-                name: name,
-                description: "[\(displayName)] " + (description?.isEmpty == false
-                    ? description!
-                    : "本地已安装 Plugin 提供的工具"),
-                schema: schema,
-                effect: Self.effect(for: tool),
-                pluginSkillGate: pluginSkillGate
-            ))
-        }
-        self.nativeToolsByName = nativeToolsByName
-        self.pluginSkillGatesByName = pluginSkillGatesByName
-        self.agentDefinitions = definitions
-    }
-
-    func definitions() async throws -> [AgentToolDefinition] {
-        _ = lease
-        return agentDefinitions
-    }
-
-    func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
-        try Task.checkCancellation()
-        guard let definition = nativeToolsByName[call.name],
-              let data = call.arguments.data(using: .utf8) else {
-            return .failure("Plugin 工具不可用：\(call.name)")
-        }
-        var arguments = try JSONDecoder().decode(NativeJSONValue.self, from: data)
-        guard arguments.jsonObject != nil else {
-            return .failure("Plugin 工具参数必须是 JSON 对象。")
-        }
-        if let gate = pluginSkillGatesByName[call.name] {
-            let missing = try await pluginSkillSession.missingSkills(
-                for: gate,
-                arguments: data
-            )
-            guard missing.isEmpty else {
-                return .failure(
-                    "调用此 Plugin 工具前必须先激活 Skill："
-                        + missing.joined(separator: ", ")
-                )
-            }
-        }
-        let policy = NativeLocalConnectorService.toolPolicy(
-            definition,
-            componentKey: identity.componentKey,
-            toolName: call.name
-        )
-        if call.name == "browser_session_open" {
-            let paired = (try? await service.isBrowserExtensionPaired(pluginID: identity.pluginID)) == true
-            arguments = NativeLocalConnectorService.browserSessionArguments(
-                arguments: arguments,
-                relayBody: [:],
-                browserExtensionPaired: paired
-            )
-        }
-        let requiredPermissions = policy.requiredPermissions(for: arguments)
-        guard requiredPermissions.isSubset(of: permissionSnapshot) else {
-            return .failure("Plugin 工具请求了尚未授权的本机权限。")
-        }
-        guard await service.approveAgentPluginTool(
-            callID: call.id,
-            componentKey: identity.componentKey,
-            toolName: call.name,
-            arguments: arguments,
-            policy: policy,
-            projectRootURL: projectRootURL,
-            workspaceID: workspaceID
-        ) else {
-            return .failure("用户未批准这次 Plugin 操作。")
-        }
-        try Task.checkCancellation()
-        let rawResult = try await runtimeStore.call(
-            adapterSessionID: identity.adapterSessionID,
-            invocationID: call.id,
-            toolName: call.name,
-            arguments: arguments,
-            timeout: .milliseconds(policy.timeoutMilliseconds)
-        )
-        try Task.checkCancellation()
-        let deviceID = try await service.localProjectDeviceID(ownerUserID: ownerUserID)
-        guard let deviceID else { return .failure("Plugin 本机设备身份无效。") }
-        let registered = try await runtimeStore.registerArtifacts(
-            adapterSessionID: identity.adapterSessionID,
-            result: rawResult,
-            ownerUserID: ownerUserID,
-            deviceID: deviceID,
-            workspaceID: workspaceID,
-            toolName: call.name
-        )
-        let normalized = NativePluginModelImageNormalizer.normalizeForModel(registered)
-        return .init(normalized.canonicalJSONString)
-    }
-
-    private static func effect(for tool: NativeJSONValue) -> AgentToolDefinition.Effect {
-        let object = tool.jsonObject ?? [:]
-        let meta = object["_meta"]?.jsonObject ?? [:]
-        switch meta["chatos/effect"]?.jsonString {
-        case "read_only", "readOnly": return .readOnly
-        case "billable": return .billable
-        case "write": return .write
-        default:
-            if meta["chatos/billable"]?.jsonBool == true { return .billable }
-            if object["annotations"]?.jsonObject?["readOnlyHint"]?.jsonBool == true {
-                return .readOnly
-            }
-            return .write
-        }
-    }
-}
-
-private final class NativeAgentPluginSessionLease: @unchecked Sendable {
-    private let runtimeStore: NativePluginRuntimeStore
-    private let adapterSessionID: String
-
-    init(runtimeStore: NativePluginRuntimeStore, adapterSessionID: String) {
-        self.runtimeStore = runtimeStore
-        self.adapterSessionID = adapterSessionID
-    }
-
-    deinit {
-        let runtimeStore = runtimeStore
-        let adapterSessionID = adapterSessionID
-        Task {
-            _ = await runtimeStore.cancel(
-                adapterSessionID: adapterSessionID,
-                invocationID: nil
-            )
-        }
     }
 }

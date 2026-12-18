@@ -40,28 +40,8 @@ impl RuntimeBeforeModelRequest {
         self
     }
 
-    pub fn with_stream_output(mut self, stream_output: bool) -> Self {
-        self.stream_output = stream_output;
-        self
-    }
-
     pub fn with_tools_enabled(mut self, tools_enabled: bool) -> Self {
         self.tools_enabled = tools_enabled;
-        self
-    }
-
-    pub fn with_disabled_tool_names<I, S>(mut self, names: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.disabled_tool_names
-            .extend(names.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn with_output_format(mut self, output_format: JsonSchemaOutputFormat) -> Self {
-        self.output_format = Some(output_format);
         self
     }
 }
@@ -154,7 +134,7 @@ impl RuntimeLifecycleHook for TaskFinalizationLifecycleHook {
             .with_tools_enabled(false)
             .with_input_items(vec![json!({
                 "role": "system",
-                "content": "[Task Runner Finalization]\n工具执行预算即将结束。不要再调用任何工具。请根据已经完成的真实操作和验证结果，立即输出简洁、准确的最终总结；如仍有未完成项，明确说明实际状态，不要声称已完成。"
+                "content": "[Task Execution Finalization]\n工具执行预算即将结束。不要再调用任何工具。请根据已经完成的真实操作和验证结果，立即输出简洁、准确的最终总结；如仍有未完成项，明确说明实际状态，不要声称已完成。"
             })]))
     }
 }

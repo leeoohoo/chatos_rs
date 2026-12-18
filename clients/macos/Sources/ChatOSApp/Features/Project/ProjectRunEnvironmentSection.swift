@@ -75,17 +75,17 @@ struct ProjectRunEnvironmentSection: View {
                 .foregroundStyle(ready ? .green : .orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text(ready
-                     ? model.localized("运行环境已准备好", english: "Runtime Ready")
-                     : model.localized("启动前还需要处理环境问题", english: "Runtime Issues Need Attention"))
+                     ? model.localized("已找到启动工具", english: "Launch Tools Found")
+                     : model.localized("运行预检有提示", english: "Review Run Checks"))
                     .appFont(.subheadline.weight(.semibold))
                 Text(ready
                      ? model.localized(
-                        "已为“\(targetName)”找到所需的本机工具。通常无需修改下面的自动选择。",
-                        english: "The required local tools were found for “\(targetName)”. You usually do not need to change the automatic selections below."
+                        "已为“\(targetName)”找到所需的本机工具。实际编译和启动结果会显示在运行日志中。",
+                        english: "The required local tools were found for “\(targetName)”. The run log shows the actual build and startup results."
                      )
                      : model.localized(
-                        "系统会在本机启动“\(targetName)”。请先处理上方预检提示中缺少的工具。",
-                        english: "ChatOS will start “\(targetName)” on this Mac. Resolve the missing tools reported by the checks above first."
+                        "请查看“\(targetName)”上方的工具和版本兼容性提示。",
+                        english: "Review the tool and compatibility checks above for “\(targetName)”."
                      ))
                     .appFont(.callout)
                     .foregroundStyle(.secondary)
@@ -99,6 +99,7 @@ struct ProjectRunEnvironmentSection: View {
 
     private func toolchainRow(_ kind: String, environment: ProjectRunEnvironment) -> some View {
         let options = environment.toolchainOptions[kind] ?? []
+        let choices = options.filter { kind != "java" || !$0.isDefault || $0.id == viewModel.selectedToolchains[kind] }
         let selectedOption = resolvedOption(kind, environment: environment)
 
         return HStack(alignment: .top, spacing: 12) {
@@ -138,14 +139,17 @@ struct ProjectRunEnvironmentSection: View {
                 selection: toolchainBinding(kind)
             ) {
                 if let automatic = options.first {
+                    let label = kind == "java" && automatic.isDefault
+                        ? model.localized("系统默认", english: "System Default")
+                        : optionLabel(automatic)
                     Text(model.localized(
-                        "自动 · \(automatic.label)",
-                        english: "Automatic · \(automatic.label)"
+                        "自动 · \(label)",
+                        english: "Automatic · \(label)"
                     )).tag("")
                 } else {
                     Text("未找到可用程序").tag("")
                 }
-                ForEach(options) { option in
+                ForEach(choices) { option in
                     Text(optionLabel(option)).tag(option.id)
                 }
                 if let selected = viewModel.selectedToolchains[kind],
@@ -242,7 +246,12 @@ struct ProjectRunEnvironmentSection: View {
     }
 
     private func optionLabel(_ option: ProjectRunToolchainOption) -> String {
-        [option.label, option.version].compactMap { $0 }.joined(separator: " · ")
+        let version = [option.label, option.version].compactMap { $0 }.joined(separator: " · ")
+        guard option.kind != "java" else { return version }
+        if option.source == "PATH" {
+            return "\(version) · \(URL(fileURLWithPath: option.path).deletingLastPathComponent().path)"
+        }
+        return "\(version) · \(option.source)"
     }
 
     private func toolchainTitle(_ kind: String) -> String {

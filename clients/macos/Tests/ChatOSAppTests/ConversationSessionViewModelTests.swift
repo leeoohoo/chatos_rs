@@ -1,4 +1,5 @@
 import ChatOSCore
+import ChatOSConnector
 import Combine
 import Foundation
 import XCTest
@@ -6,6 +7,62 @@ import XCTest
 
 @MainActor
 final class ConversationSessionViewModelTests: XCTestCase {
+    func testAttachmentLoaderRejectsOversizedFileBeforeReadingContents() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("conversation-oversized-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(20 * 1_024 * 1_024 + 1))
+        try handle.close()
+
+        let result = ConversationSessionViewModel.loadAttachmentFiles([url])
+
+        XCTAssertTrue(result.attachments.isEmpty)
+        XCTAssertEqual(result.errors.count, 1)
+    }
+
+    func testAttachmentLoaderBoundsAggregateBytesBeforeRetainingAllFiles() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("conversation-aggregate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appendingPathComponent("first.bin")
+        let second = directory.appendingPathComponent("second.bin")
+        for url in [first, second] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(12 * 1_024 * 1_024))
+            try handle.close()
+        }
+
+        let result = ConversationSessionViewModel.loadAttachmentFiles([first, second])
+
+        XCTAssertEqual(result.attachments.count, 1)
+        XCTAssertLessThanOrEqual(
+            result.attachments.reduce(0) { $0 + $1.size },
+            ConversationSessionViewModel.maximumAttachmentBytes
+        )
+        XCTAssertEqual(result.errors, ["附件总大小不能超过 20 MB"])
+    }
+
+    func testAttachmentLoaderInspectsAtMostMaximumAttachmentCount() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("conversation-count-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = try (0..<25).map { index in
+            let url = directory.appendingPathComponent("\(index).txt")
+            try Data("x".utf8).write(to: url)
+            return url
+        }
+
+        let result = ConversationSessionViewModel.loadAttachmentFiles(urls)
+
+        XCTAssertEqual(result.attachments.count, ConversationSessionViewModel.maximumAttachmentCount)
+        XCTAssertEqual(result.errors, ["单次最多添加 20 个附件"])
+    }
+
     func testTimelineObservationIgnoresUnrelatedConversationUpdates() async throws {
         let viewModel = ConversationSessionViewModel(
             sessionID: "session-1",
@@ -88,6 +145,120 @@ final class ConversationSessionViewModelTests: XCTestCase {
         withExtendedLifetime((conversationCancellable, composerCancellable)) {}
     }
 
+    func testComposerCapabilitySelectionIsForwardedAndClearedAfterSend() async throws {
+        let commandService = ConversationCommandServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            commandService: commandService
+        )
+        viewModel.draft = "帮我整理成一份正式文档"
+        viewModel.selectedCapability = .plugin(
+            key: "document-plugin",
+            componentKey: "document-mcp",
+            displayName: "Document"
+        )
+
+        viewModel.sendDraft()
+
+        try await waitUntil {
+            await commandService.commands().count == 1 && !viewModel.isSending
+        }
+        let commands = await commandService.commands()
+        let command = try XCTUnwrap(commands.first)
+        XCTAssertEqual(
+            command.explicitCapabilitySelection,
+            .plugin(key: "document-plugin", componentKey: "document-mcp", displayName: "Document")
+        )
+        XCTAssertNil(viewModel.selectedCapability)
+    }
+
+    func testSendingInvalidatesPendingAttachmentImports() async throws {
+        let commandService = ConversationCommandServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            commandService: commandService
+        )
+        viewModel.draft = "先发送当前内容"
+        let staleToken = viewModel.attachmentImportState.begin()
+        let fileTaskID = UUID()
+        let imageTaskID = UUID()
+        viewModel.attachmentFileLoadTasks[fileTaskID] = Task {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        viewModel.pastedImageNormalizationTasks[imageTaskID] = Task {
+            try? await Task.sleep(for: .seconds(10))
+        }
+
+        viewModel.sendDraft()
+
+        XCTAssertFalse(viewModel.attachmentImportState.accepts(staleToken))
+        XCTAssertTrue(viewModel.attachmentFileLoadTasks.isEmpty)
+        XCTAssertTrue(viewModel.pastedImageNormalizationTasks.isEmpty)
+        try await waitUntil {
+            await commandService.commands().count == 1 && !viewModel.isSending
+        }
+    }
+
+    func testRuntimeUnavailableRecoversSendAndRejectsLateHostResponse() async throws {
+        let commandService = ConversationCommandServiceStub(delayNewTurn: true)
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            commandService: commandService
+        )
+        viewModel.draft = "需要重新发送的内容"
+
+        viewModel.sendDraft()
+        try await waitUntil {
+            let hasDelayedNewTurn = await commandService.hasDelayedNewTurn()
+            return hasDelayedNewTurn && viewModel.turns.count == 1
+        }
+        viewModel.localAgentRuntimeDidBecomeUnavailable()
+        try await waitUntil {
+            !viewModel.isSending && viewModel.turns.isEmpty
+        }
+
+        XCTAssertEqual(viewModel.draft, "需要重新发送的内容")
+        XCTAssertEqual(viewModel.sendError, "任务组件连接已中断，请重新发送。")
+        viewModel.draft = "用户后来输入的内容"
+
+        await commandService.resumeDelayedNewTurn()
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(viewModel.draft, "用户后来输入的内容")
+        XCTAssertTrue(viewModel.turns.isEmpty)
+        XCTAssertFalse(viewModel.isSending)
+    }
+
+    func testInactiveGuidanceFallsBackToNewTurnWithinSameSendLifecycle() async throws {
+        let commandService = ConversationCommandServiceStub(
+            rejectGuidanceAsInactive: true
+        )
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [ConversationRemoteServiceStub.turn(revision: 1)],
+            historyStore: ConversationHistoryStore(),
+            commandService: commandService
+        )
+        viewModel.draft = "改用新消息继续"
+
+        viewModel.sendDraft()
+        try await waitUntil {
+            await commandService.commands().count == 2 && !viewModel.isSending
+        }
+
+        let commands = await commandService.commands()
+        XCTAssertEqual(commands.first?.turnID, "turn-1")
+        XCTAssertNotEqual(commands.last?.turnID, "turn-1")
+        XCTAssertEqual(commands.last?.content, "改用新消息继续")
+        XCTAssertNil(viewModel.sendLifecycleState.activeToken)
+    }
+
     func testReconnectReconcileRefreshesConversationHistory() async throws {
         let remoteService = ConversationRemoteServiceStub()
         let realtimeService = ConversationRealtimeServiceStub()
@@ -126,6 +297,64 @@ final class ConversationSessionViewModelTests: XCTestCase {
 
         let requestedSessionIDs = await remoteService.requestedSessionIDs()
         XCTAssertEqual(requestedSessionIDs, ["session-1", "session-1"])
+    }
+
+    func testLiveTaskCardStartsAndCompletesWhileRemoteHistoryIsBlocked() async throws {
+        let history = LiveConversationHistoryStub()
+        let realtime = ConversationRealtimeServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            remoteService: history,
+            realtimeService: realtime
+        )
+        viewModel.activate()
+        defer {
+            viewModel.deactivate()
+            Task { await history.releaseRemoteHistory() }
+        }
+        try await waitUntil {
+            let remoteIsBlocked = await history.isRemoteHistoryBlocked()
+            let subscribed = await realtime.hasSubscriber(sessionID: "session-1")
+            return remoteIsBlocked && subscribed
+        }
+
+        var signal = Self.reconcileSignal(id: "task-started")
+        signal.localHistoryTurnIDs = ["turn-1"]
+        await realtime.yield(signal)
+        try await waitUntil {
+            viewModel.turns.first?.assistantReplies.first?.taskCallback?.status == "running"
+        }
+
+        await history.completeTask()
+        signal.eventID = "task-completed"
+        await realtime.yield(signal)
+        try await waitUntil {
+            viewModel.turns.first?.assistantReplies.first?.taskCallback?.status == "completed"
+        }
+        let targetQueries = await history.targetQueries()
+        XCTAssertEqual(targetQueries, [["turn-1"], ["turn-1"]])
+
+        await history.releaseRemoteHistory()
+        try await waitUntil { viewModel.hasOlder }
+        XCTAssertEqual(viewModel.turns.first?.assistantReplies.map(\.id), ["task-card"])
+        XCTAssertEqual(viewModel.turns.first?.assistantReplies.first?.taskCallback?.status, "completed")
+    }
+
+    func testRealtimeResubscribesWhenStreamEnds() async throws {
+        let realtime = ConversationRealtimeServiceStub()
+        let viewModel = ConversationSessionViewModel(
+            sessionID: "session-1",
+            initialTurns: [],
+            historyStore: ConversationHistoryStore(),
+            realtimeService: realtime
+        )
+        viewModel.activate()
+        defer { viewModel.deactivate() }
+        try await waitUntil { await realtime.hasSubscriber(sessionID: "session-1") }
+        await realtime.finish(sessionID: "session-1")
+        try await waitUntil { await realtime.subscriptionCount() == 2 }
     }
 
     func testRealtimeReconcileRefreshesSilently() async throws {
@@ -203,150 +432,5 @@ final class ConversationSessionViewModelTests: XCTestCase {
 
         XCTAssertEqual(updateCount, 0)
         withExtendedLifetime(cancellable) {}
-    }
-
-    func testDeactivateStopsRealtimeSubscription() async throws {
-        let realtimeService = ConversationRealtimeServiceStub()
-        let viewModel = ConversationSessionViewModel(
-            sessionID: "session-1",
-            initialTurns: [],
-            historyStore: ConversationHistoryStore(),
-            realtimeService: realtimeService
-        )
-        viewModel.activate()
-        try await waitUntil {
-            await realtimeService.hasSubscriber(sessionID: "session-1")
-        }
-
-        viewModel.deactivate()
-
-        try await waitUntil {
-            await realtimeService.wasTerminated(sessionID: "session-1")
-        }
-    }
-
-    private static func reconcileSignal(id: String) -> ConversationRealtimeSignal {
-        ConversationRealtimeSignal(
-            eventID: id,
-            eventSequence: 0,
-            sessionID: "session-1",
-            turnID: nil,
-            kind: .reconcile,
-            eventName: "conversation.reconcile",
-            timestamp: "2026-09-03T08:00:00Z"
-        )
-    }
-
-    private func waitUntil(
-        timeoutIterations: Int = 100,
-        condition: @escaping @MainActor () async -> Bool
-    ) async throws {
-        for _ in 0..<timeoutIterations {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTFail("Timed out waiting for asynchronous conversation state")
-    }
-}
-
-private actor ConversationRemoteServiceStub: ConversationRemoteServicing {
-    private var queries: [ConversationHistoryQuery] = []
-    private var fetchDelayMilliseconds = 0
-
-    func fetchHistory(_ query: ConversationHistoryQuery) async throws -> HistoryPage {
-        queries.append(query)
-        let revision = Int64(queries.count)
-        let delay = fetchDelayMilliseconds
-        if delay > 0 {
-            try await Task.sleep(for: .milliseconds(delay))
-        }
-        return HistoryPage(
-            turns: [Self.turn(revision: revision)],
-            olderCursor: nil,
-            hasOlder: false,
-            snapshotRevision: revision,
-            requestGeneration: query.requestGeneration
-        )
-    }
-
-    func issueWebSocketTicket() async throws -> String {
-        "ticket"
-    }
-
-    func requestedSessionIDs() -> [String] {
-        queries.map(\.sessionID)
-    }
-
-    func requestCount() -> Int {
-        queries.count
-    }
-
-    func setFetchDelay(milliseconds: Int) {
-        fetchDelayMilliseconds = milliseconds
-    }
-
-    static func turn(revision: Int64) -> ConversationTurn {
-        ConversationTurn(
-            id: "turn-1",
-            sessionID: "session-1",
-            sequence: 1,
-            revision: revision,
-            userMessage: ChatMessage(
-                id: "message-1",
-                role: .user,
-                text: "执行任务",
-                createdAt: Date(timeIntervalSince1970: 1)
-            ),
-            finalAssistantMessage: revision > 1
-                ? ChatMessage(
-                    id: "assistant-1",
-                    role: .assistant,
-                    text: "任务已完成",
-                    createdAt: Date(timeIntervalSince1970: 2)
-                )
-                : nil,
-            status: revision > 1 ? .completed : .streaming,
-            startedAt: Date(timeIntervalSince1970: 1),
-            completedAt: revision > 1 ? Date(timeIntervalSince1970: 2) : nil
-        )
-    }
-}
-
-private actor ConversationRealtimeServiceStub: ConversationRealtimeStreaming {
-    private var continuations: [
-        String: AsyncThrowingStream<ConversationRealtimeSignal, Error>.Continuation
-    ] = [:]
-
-    func events(
-        sessionID: String
-    ) async -> AsyncThrowingStream<ConversationRealtimeSignal, Error> {
-        let (stream, continuation) = AsyncThrowingStream.makeStream(
-            of: ConversationRealtimeSignal.self,
-            throwing: Error.self
-        )
-        continuations[sessionID] = continuation
-        continuation.onTermination = { [weak self] _ in
-            Task { await self?.markTerminated(sessionID: sessionID) }
-        }
-        return stream
-    }
-
-    func hasSubscriber(sessionID: String) -> Bool {
-        continuations[sessionID] != nil
-    }
-
-    func yield(_ signal: ConversationRealtimeSignal) {
-        continuations[signal.sessionID]?.yield(signal)
-    }
-
-    private var terminatedSessionIDs: Set<String> = []
-
-    func wasTerminated(sessionID: String) -> Bool {
-        terminatedSessionIDs.contains(sessionID)
-    }
-
-    private func markTerminated(sessionID: String) {
-        continuations.removeValue(forKey: sessionID)
-        terminatedSessionIDs.insert(sessionID)
     }
 }

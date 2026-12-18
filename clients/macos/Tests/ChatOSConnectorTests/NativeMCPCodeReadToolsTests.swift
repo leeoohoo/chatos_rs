@@ -32,6 +32,14 @@ struct NativeMCPCodeReadToolsTests {
         let entries = try listed.object().array("entries")
         #expect(entries.contains { (try? $0.object().string("name")) == "Sources" })
 
+        let listedFromEmptyPath = try tools.call(
+            name: "list_dir",
+            arguments: ["path": .string("   ")]
+        )
+        #expect(try listedFromEmptyPath.object().array("entries").contains {
+            (try? $0.object().string("name")) == "Sources"
+        })
+
         let read = try tools.call(
             name: "read_file_raw",
             arguments: ["path": .string("README.md")]
@@ -50,6 +58,32 @@ struct NativeMCPCodeReadToolsTests {
     }
 
     @Test
+    func searchBoundsVeryLongMatchingLines() throws {
+        let fixture = try Fixture()
+        defer { fixture.dispose() }
+        let content = Data(("BOUNDARY_NEEDLE " + String(repeating: "x", count: 1_024 * 1_024)).utf8)
+        for index in 0..<8 {
+            try content.write(to: fixture.root.appendingPathComponent("large-\(index).txt"))
+        }
+        let startedAt = ContinuousClock.now
+
+        let searched = try fixture.tools().call(
+            name: "search_text",
+            arguments: [
+                "pattern": .string("BOUNDARY_NEEDLE"),
+                "max_results": .number(5),
+            ]
+        ).object()
+
+        #expect(searched.number("count") == 5)
+        #expect(searched.bool("truncated") == true)
+        #expect(try searched.array("results").allSatisfy { result in
+            try (result.object().string("text")?.count ?? 0) <= 400
+        })
+        #expect(ContinuousClock.now - startedAt < .seconds(5))
+    }
+
+    @Test
     func presentsAProjectFileInThePetWorkbench() throws {
         let fixture = try Fixture()
         defer { fixture.dispose() }
@@ -61,7 +95,9 @@ struct NativeMCPCodeReadToolsTests {
             object: nil,
             queue: nil
         ) { notification in
-            received.store(notification.object as? PetFilePresentationRequest)
+            guard let request = notification.object as? PetFilePresentationRequest,
+                  request.path == file.path else { return }
+            received.store(request)
         }
         defer { NotificationCenter.default.removeObserver(token) }
 
@@ -79,6 +115,46 @@ struct NativeMCPCodeReadToolsTests {
         #expect(received.value == PetFilePresentationRequest(
             path: file.path,
             targetLine: 12,
+            prefersEditing: true
+        ))
+    }
+
+    @Test
+    func workerBridgePresentsValidatedProjectFileOnMainActor() async throws {
+        let fixture = try Fixture()
+        defer { fixture.dispose() }
+        let file = fixture.root.appendingPathComponent("worker-preview.png")
+        try Data([0, 1, 2, 3]).write(to: file)
+        let received = PetPresentationNotificationBox()
+        let token = NotificationCenter.default.addObserver(
+            forName: .chatOSPetOpenFileRequested,
+            object: nil,
+            queue: nil
+        ) { notification in
+            guard let request = notification.object as? PetFilePresentationRequest,
+                  request.path == file.path else { return }
+            received.store(request)
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let result = try await NativeCodeReadWorkerBridge.execute(
+            name: "open_file_in_pet",
+            arguments: [
+                "path": .string("worker-preview.png"),
+                "line": .number(7),
+                "mode": .string("edit"),
+            ],
+            projectRoot: fixture.root,
+            requestCWD: nil,
+            defaultToolRoot: nil,
+            client: ConnectorCoreCodeReadWorker()
+        ).object()
+
+        #expect(result.bool("presented") == true)
+        #expect(result.string("path") == file.path)
+        #expect(received.value == PetFilePresentationRequest(
+            path: file.path,
+            targetLine: 7,
             prefersEditing: true
         ))
     }

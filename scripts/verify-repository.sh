@@ -27,7 +27,8 @@ Usage: scripts/verify-repository.sh <mode> [frontend-directory]
 Modes:
   quality       Run repository code-quality policies.
   rust-build    Check every Rust binary shipped by the production Compose stack.
-  rust-lint     Run Rust formatting and Clippy for all workspaces.
+  rust-fmt      Check formatting in every Rust workspace.
+  rust-lint     Run Rust formatting and Clippy for the root, services and Browser.
   rust-test     Run tests for the root, Memory Engine, and User Service workspaces.
   native-platform Build and test the native client and Computer Use plugin for this OS.
   plugins         Test the Browser and Document plugin workspaces.
@@ -67,20 +68,16 @@ run_quality() {
   python3 scripts/check_new_code_clones.py --min-lines 25
   python3 scripts/check-agent-tool-plane-boundaries.py
   python3 scripts/check-non-test-unwrap-expect.py
-  bash scripts/check-request-path-panics.sh
-  bash scripts/check-hotspot-line-budgets.sh
   python3 scripts/check-rust-dependency-drift.py
 }
 
 run_rust_build() {
   cd "$ROOT_DIR"
+  python3 scripts/check_local_agent_host_dependency_boundary.py
   "${CARGO[@]}" check \
     -p config_center_service_backend \
     -p plugin_management_service_backend \
     -p local_connector_service_backend \
-    -p mcp_management_service_backend \
-    -p task_runner_service_backend \
-    -p chat_app_server_rs \
     -p official_website_service_backend
   "${CARGO[@]}" check \
     --manifest-path memory_engine/backend/Cargo.toml \
@@ -90,9 +87,19 @@ run_rust_build() {
     --bin user_service_backend
 }
 
-run_rust_lint() {
+run_rust_fmt() {
   cd "$ROOT_DIR"
-  "${CARGO[@]}" fmt --all -- --check
+  local lockfile lockfiles
+  lockfiles="$(git ls-files --cached --others --exclude-standard -- '*Cargo.lock')"
+  [[ -n "$lockfiles" ]] || { echo "No Rust workspaces found" >&2; return 1; }
+  while IFS= read -r lockfile; do
+    echo "Checking Rust formatting in $(dirname "$lockfile")"
+    "${CARGO[@]}" fmt --manifest-path "$(dirname "$lockfile")/Cargo.toml" --all -- --check
+  done <<< "$lockfiles"
+}
+
+run_rust_lint() {
+  run_rust_fmt
   "${CARGO[@]}" clippy --workspace --all-targets -- -D warnings
   (
     cd memory_engine/backend
@@ -102,7 +109,6 @@ run_rust_lint() {
     cd user_service/backend
     "${CARGO[@]}" clippy --all-targets -- -D warnings
   )
-  "${CARGO[@]}" fmt --manifest-path plugins/browser/Cargo.toml --all -- --check
   "${CARGO[@]}" clippy --manifest-path plugins/browser/Cargo.toml --workspace --all-targets -- -D warnings
 }
 
@@ -123,23 +129,117 @@ run_rust_tests() {
 run_native_platform() {
   case "$(uname -s)" in
     Darwin)
+      # These native integration tests launch the real Host. Without a prior Rust build
+      # XCTest silently skips them, leaving startup/IPC regressions undetected in CI.
+      # Snapshot the exact binary immediately. Later builds can replace Cargo's
+      # top-level executable in the shared target directory.
+      native_runtime_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chatos-native-platform.XXXXXX")"
+      trap 'rm -rf -- "$native_runtime_dir"' EXIT
+      export CHATOS_LOCAL_AGENT_HOST_PATH="$native_runtime_dir/chatos_local_agent_host"
+      (cd "$ROOT_DIR" && "${CARGO[@]}" build --locked -p chatos_local_agent_host)
+      cp "$ROOT_DIR/target-shared/debug/chatos_local_agent_host" "$CHATOS_LOCAL_AGENT_HOST_PATH"
+      test -x "$CHATOS_LOCAL_AGENT_HOST_PATH"
+      export CHATOS_REQUIRE_NATIVE_HOST_TESTS=1
+      (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_client_storage --lib)
+      (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_local_agent_host -p chatos_local_agent_domain -p chatos_local_agent_protocol --lib -- --test-threads=4)
+      # Capability discovery must survive both text budgets and durable per-tool gates.
+      (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_agent_profiles -p chatos_local_agent_runtime -p chatos_ai_runtime -p chatos_mcp_runtime --lib)
+      # Check smoke-test requests against the real Browser catalog without opening
+      # Chrome or registering a native bridge in the user's profile.
+      (cd "$ROOT_DIR" && "${CARGO[@]}" build --manifest-path plugins/browser/Cargo.toml -p browser-cdp-cli)
+      export CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE="$native_runtime_dir/chatos-browser-cdp"
+      cp "$ROOT_DIR/target-shared/debug/chatos-browser-cdp" "$CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE"
+      export CHATOS_BROWSER_CDP_CATALOG_PACKAGE_ROOT="$ROOT_DIR/plugins/browser/npm"
+      test -x "$CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE"
+      if [[ "${CI:-}" == "true" ]]; then
+        "${CARGO[@]}" clean --target-dir "$ROOT_DIR/target-shared"
+      fi
       run_swiftpm build --package-path "$ROOT_DIR/clients/macos"
-      run_swiftpm test --package-path "$ROOT_DIR/clients/macos"
+      swift_bin_path="$(run_swiftpm build --package-path "$ROOT_DIR/clients/macos" --show-bin-path)"
+      # A missing path silently skips real process, reconnect and cleanup tests.
+      export CHATOS_CODE_READ_WORKER_PATH="$swift_bin_path/ChatOSCodeReadWorker"
+      export CHATOS_TEST_AGENT_WORKER_PATH="$swift_bin_path/ChatOSAgentWorker"
+      export CHATOS_TEST_MEDIA_WORKER_PATH="$swift_bin_path/ChatOSMediaWorker"
+      test -x "$CHATOS_CODE_READ_WORKER_PATH"
+      test -x "$CHATOS_TEST_AGENT_WORKER_PATH"
+      test -x "$CHATOS_TEST_MEDIA_WORKER_PATH"
+      # Run Swift Testing without a module filter. SwiftPM versions that honor filters
+      # would otherwise omit the Core history and App lifecycle suites entirely.
+      run_swiftpm test --package-path "$ROOT_DIR/clients/macos" \
+        --no-parallel --disable-xctest
+      for test_target in \
+        ChatOSAgentRuntimeTests \
+        ChatOSWorkerRuntimeTests ChatOSCoreTests ChatOSAPITests ChatOSAppTests \
+        ChatOSMediaWorkerTests ChatOSCodeReadWorkerTests; do
+        run_swiftpm test \
+          --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+          --disable-swift-testing --filter "$test_target"
+      done
+      connector_test_list="$native_runtime_dir/connector-tests"
+      run_swiftpm test list --package-path "$ROOT_DIR/clients/macos" --skip-build \
+        --disable-swift-testing > "$connector_test_list"
+      grep -q '^ChatOSConnectorTests.NativeLocalAgentHostLifecycleTests/' "$connector_test_list" || {
+        echo "No native Host lifecycle XCTest cases discovered" >&2
+        return 1
+      }
+      while IFS= read -r test_class; do
+        [[ -n "$test_class" ]] || continue
+        if [[ "$test_class" == "ChatOSConnectorTests.LocalAgentGroupChatSchedulerTests" ]]; then
+          scheduler_test_count=0
+          scheduler_batch_count=0
+          scheduler_test_filter=""
+          while IFS= read -r test_case; do
+            [[ "$test_case" == "$test_class/"* ]] || continue
+            ((scheduler_test_count += 1))
+            case "${test_case##*/}" in
+              testRecoveryCircuitStopsOnlyRepeatedlyCrashingRunAndContinuesIndependentRun|\
+              testRecoveryDoesNotReenterHumanRetryWhileExecutorIsStillRunning|\
+              testRecoveryDoesNotResumeLiveCommunicationFastLane|\
+              testRecoveryRefillsCapacityBeforeSlowIndependentRunFinishes|\
+              testResumePreservesSyncedRouterWhenCurrentCatalogHasChanged)
+                if [[ -n "$scheduler_test_filter" ]]; then
+                  run_swiftpm test \
+                    --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+                    --disable-swift-testing --filter "$scheduler_test_filter"
+                  scheduler_test_filter=""
+                  scheduler_batch_count=0
+                fi
+                run_swiftpm test \
+                  --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+                  --disable-swift-testing --filter "$test_case"
+                continue
+                ;;
+            esac
+            scheduler_test_filter="${scheduler_test_filter:+$scheduler_test_filter|}$test_case"
+            ((scheduler_batch_count += 1))
+            if ((scheduler_batch_count == 5)); then
+              run_swiftpm test \
+                --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+                --disable-swift-testing --filter "$scheduler_test_filter"
+              scheduler_test_filter=""
+              scheduler_batch_count=0
+            fi
+          done < "$connector_test_list"
+          ((scheduler_test_count > 0))
+          if [[ -n "$scheduler_test_filter" ]]; then
+            run_swiftpm test \
+              --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+              --disable-swift-testing --filter "$scheduler_test_filter"
+          fi
+        else
+          run_swiftpm test \
+            --package-path "$ROOT_DIR/clients/macos" --skip-build --no-parallel \
+            --disable-swift-testing --filter "$test_class"
+        fi
+      done < <(
+        sed -n 's#^\(ChatOSConnectorTests\.[^/]*\)/.*#\1#p' "$connector_test_list" \
+          | sort -u
+      )
+      rm -f "$connector_test_list"
       run_swiftpm build --package-path "$ROOT_DIR/plugins/computer-use"
-      run_swiftpm test --package-path "$ROOT_DIR/plugins/computer-use"
+      run_swiftpm test --package-path "$ROOT_DIR/plugins/computer-use" --no-parallel
       ;;
     MINGW*|MSYS*|CYGWIN*)
-      if ! dotnet build "$ROOT_DIR/clients/windows/ChatOS.Win.sln" --configuration Release; then
-        pwsh -NoProfile -File "$ROOT_DIR/clients/windows/build/diagnose-xaml-compiler.ps1"
-        return 1
-      fi
-      export VSTEST_CONNECTION_TIMEOUT="${VSTEST_CONNECTION_TIMEOUT:-180}"
-      dotnet test "$ROOT_DIR/clients/windows/ChatOS.Win.sln" \
-        --configuration Release \
-        --no-build \
-        --no-restore \
-        --blame-hang \
-        --blame-hang-timeout 2m
       dotnet build "$ROOT_DIR/plugins/computer-use/windows/VisualComputerUse.Windows/VisualComputerUse.Windows.csproj" --configuration Release
       ;;
     *)
@@ -192,6 +292,9 @@ case "$mode" in
     ;;
   rust-build)
     run_rust_build
+    ;;
+  rust-fmt)
+    run_rust_fmt
     ;;
   rust-lint)
     run_rust_lint

@@ -5,10 +5,38 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AgentChatComposerState: ObservableObject {
-    @Published var draftMessage = ""
+    private var storedDraftMessage = ""
+
+    var draftMessage: String {
+        get { storedDraftMessage }
+        set {
+            guard newValue != storedDraftMessage else { return }
+            let shouldRefreshPresentation = Self.shouldRefreshPresentation(
+                from: storedDraftMessage,
+                to: newValue
+            )
+            if shouldRefreshPresentation {
+                objectWillChange.send()
+            }
+            storedDraftMessage = newValue
+        }
+    }
+
     @Published var attachments: [ConversationAttachmentDraft] = []
     @Published var attachmentError: String?
     @Published var selectedMentionAgentIDs: Set<String> = []
+
+    private static func shouldRefreshPresentation(from oldValue: String, to newValue: String) -> Bool {
+        let oldCanSend = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let newCanSend = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if oldCanSend != newCanSend { return true }
+
+        // Mention suggestions are the only draft-dependent UI that must follow
+        // every keystroke. Ordinary text remains owned by NSTextView and does
+        // not need to invalidate the surrounding SwiftUI composer.
+        return AgentChatMentionSyntax.trailingQuery(in: oldValue) != nil
+            || AgentChatMentionSyntax.trailingQuery(in: newValue) != nil
+    }
 }
 
 struct AgentChatComposerView<LeadingControl: View>: View {
@@ -31,8 +59,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             controls
             attachmentStrip
             errorView
-            mentionSuggestions
-            input
+            inputWithMentionSuggestions
         }
         .padding(12)
         .background(AppPalette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 13))
@@ -162,6 +189,20 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             RoundedRectangle(cornerRadius: 11)
                 .stroke(AppPalette.ai.opacity(0.24), lineWidth: 1)
         }
+    }
+
+    private var inputWithMentionSuggestions: some View {
+        input
+            .overlay(alignment: .topLeading) {
+                mentionSuggestions
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Keep the suggestions above the input without contributing to the
+                    // composer's intrinsic height. Otherwise a bare "@" expands the
+                    // fixed-size composer and can push the room header outside the window.
+                    .alignmentGuide(.top) { dimensions in
+                        dimensions[.bottom] + 8
+                    }
+            }
     }
 
     @ViewBuilder
@@ -323,9 +364,8 @@ struct AgentChatComposerView<LeadingControl: View>: View {
         guard !urls.isEmpty else { return }
         state.attachmentError = nil
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                loadAgentChatAttachmentFiles(urls)
-            }.value
+            let result = await ConversationSessionViewModel.loadAttachmentFilesOffMain(urls)
+            guard !Task.isCancelled else { return }
             append(result.attachments, errors: result.errors)
         }
     }
@@ -368,37 +408,6 @@ struct AgentChatComposerView<LeadingControl: View>: View {
         formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return "\(prefix) \(formatter.string(from: Date())).\(fileExtension)"
     }
-}
-
-private func loadAgentChatAttachmentFiles(
-    _ urls: [URL]
-) -> (attachments: [ConversationAttachmentDraft], errors: [String]) {
-    var attachments: [ConversationAttachmentDraft] = []
-    var errors: [String] = []
-    for url in urls {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey])
-            guard values.isRegularFile == true else {
-                errors.append("“\(url.lastPathComponent)”不是可发送的文件")
-                continue
-            }
-            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-            let type = values.contentType ?? UTType(filenameExtension: url.pathExtension)
-            let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
-            attachments.append(.init(
-                name: url.lastPathComponent,
-                mimeType: mimeType,
-                kind: agentChatAttachmentKind(mimeType),
-                origin: .file,
-                data: data
-            ))
-        } catch {
-            errors.append("无法读取“\(url.lastPathComponent)”：\(error.localizedDescription)")
-        }
-    }
-    return (attachments, errors)
 }
 
 private func agentChatAttachmentKind(_ mimeType: String) -> ConversationAttachmentKind {

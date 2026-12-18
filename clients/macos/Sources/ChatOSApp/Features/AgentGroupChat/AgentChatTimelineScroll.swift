@@ -1,182 +1,158 @@
+import ChatOSCore
 import SwiftUI
 
-private struct AgentChatTimelineBottomPreferenceKey: PreferenceKey {
-    static let defaultValue = CGFloat.greatestFiniteMagnitude
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 private struct AgentChatTimelineBottomMarker: View {
-    let id: String
-    let coordinateSpaceName: String
-
     var body: some View {
-        GeometryReader { geometry in
-            Color.clear.preference(
-                key: AgentChatTimelineBottomPreferenceKey.self,
-                value: geometry.frame(in: .named(coordinateSpaceName)).maxY
-            )
-        }
-        .frame(height: 1)
-        .id(id)
+        Color.clear
+            .frame(height: 1)
+            .id(AgentChatTimelineViewConstants.bottomID)
     }
 }
 
-enum AgentChatTimelineScrollMetrics {
-    static func isAtBottom(
-        markerMaxY: CGFloat,
-        viewportHeight: CGFloat,
-        tolerance: CGFloat = 32
-    ) -> Bool {
-        guard markerMaxY < CGFloat.greatestFiniteMagnitude / 2,
-              viewportHeight > 0 else { return false }
-        return markerMaxY <= viewportHeight + tolerance
-    }
+private enum AgentChatTimelineViewConstants {
+    static let bottomID = "agent-chat-timeline-bottom"
+    static let rowSpacing: CGFloat = 16
 }
 
-/// The single scrolling implementation for team rooms and direct conversations. Message and
-/// proposal cards are supplied by each surface, while pagination, initial positioning, bottom
-/// detection, and follow-latest behavior remain identical.
-struct AgentChatTimelineView<Item: Identifiable, RowContent: View, EmptyContent: View>: View
+/// Only changes that affect message rows may update their hosted content. Scheduler activity,
+/// drafts and task-board changes must not recreate historical Markdown documents.
+struct AgentChatTimelineRowState: Equatable {
+    var profiles: [LocalAgentProfile] = []
+    var attachmentThumbnails: [String: AgentMessageAttachmentThumbnail] = [:]
+    var teams: [ProjectAgentRoom] = []
+    var actionIDs: Set<String> = []
+}
+
+/// The shared timeline for team rooms and direct conversations. The loaded page is intentionally
+/// bounded. LazyVStack is the system virtualization layer: it gives every visible message its
+/// natural height without estimated AppKit rows or layout-time geometry feedback.
+struct AgentChatTimelineView<Item: Identifiable & Equatable, RowContent: View, EmptyContent: View>: View
 where Item.ID == String {
     let items: [Item]
     let isInitialContentReady: Bool
     let hasOlderItems: Bool
     let isLoadingOlderItems: Bool
     let scrollToLatestRequest: Int
+    var rowState = AgentChatTimelineRowState()
     let loadOlderItems: () async -> String?
-    let rowContent: (Item) -> RowContent
-    let emptyContent: () -> EmptyContent
+    @ViewBuilder let rowContent: (Item) -> RowContent
+    @ViewBuilder let emptyContent: () -> EmptyContent
 
     @State private var hasPositionedInitially = false
-    @State private var isAtBottom = false
-    @State private var coordinateSpaceName = "agent-chat-timeline-\(UUID().uuidString)"
-
-    private let bottomID = "agent-chat-timeline-bottom"
-
-    init(
-        items: [Item],
-        isInitialContentReady: Bool,
-        hasOlderItems: Bool,
-        isLoadingOlderItems: Bool,
-        scrollToLatestRequest: Int,
-        loadOlderItems: @escaping () async -> String?,
-        @ViewBuilder rowContent: @escaping (Item) -> RowContent,
-        @ViewBuilder emptyContent: @escaping () -> EmptyContent
-    ) {
-        self.items = items
-        self.isInitialContentReady = isInitialContentReady
-        self.hasOlderItems = hasOlderItems
-        self.isLoadingOlderItems = isLoadingOlderItems
-        self.scrollToLatestRequest = scrollToLatestRequest
-        self.loadOlderItems = loadOlderItems
-        self.rowContent = rowContent
-        self.emptyContent = emptyContent
-    }
+    @State private var isPositioningInitially = false
+    @State private var followsLatest = true
 
     var body: some View {
-        GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // The timeline is already bounded by database pagination (20 messages in a
-                    // direct chat, 50 in a team room). An eager stack is therefore predictable
-                    // in memory and avoids LazyVStack's repeated visible-range placement loop
-                    // for very tall native Markdown views.
-                    VStack(alignment: .leading, spacing: 12) {
-                        if hasOlderItems {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    Task {
-                                        if let anchorID = await loadOlderItems() {
-                                            await Task.yield()
-                                            proxy.scrollTo(anchorID, anchor: .top)
-                                        }
-                                    }
-                                } label: {
-                                    if isLoadingOlderItems {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Label("加载更早消息", systemImage: "clock.arrow.circlepath")
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .disabled(isLoadingOlderItems)
-                                Spacer()
-                            }
-                            .padding(.bottom, 4)
-                        }
+        Group {
+            if items.isEmpty && !hasOlderItems {
+                // An empty state belongs to the viewport, not a height-estimated message row.
+                emptyContent()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                timeline
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-                        if items.isEmpty {
-                            emptyContent()
-                        } else {
-                            ForEach(items) { item in
-                                rowContent(item).id(item.id)
-                            }
-                        }
+    private var timeline: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: AgentChatTimelineViewConstants.rowSpacing) {
+                    if hasOlderItems {
+                        loadOlderButton(proxy: proxy)
+                    }
 
-                        AgentChatTimelineBottomMarker(
-                            id: bottomID,
-                            coordinateSpaceName: coordinateSpaceName
-                        )
+                    ForEach(items) { item in
+                        rowContent(item)
+                            .id(item.id)
                     }
-                    .padding(18)
+
+                    AgentChatTimelineBottomMarker()
                 }
-                .agentChatInitialScrollAnchor()
-                .coordinateSpace(name: coordinateSpaceName)
-                .onPreferenceChange(AgentChatTimelineBottomPreferenceKey.self) { markerMaxY in
-                    let nextValue = AgentChatTimelineScrollMetrics.isAtBottom(
-                        markerMaxY: markerMaxY,
-                        viewportHeight: viewport.size.height
-                    )
-                    if nextValue != isAtBottom { isAtBottom = nextValue }
+                .scrollTargetLayout()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+            }
+            .agentChatTracksLatest($followsLatest)
+            .onAppear {
+                positionInitially(proxy)
+            }
+            .onChange(of: isInitialContentReady) {
+                positionInitially(proxy)
+            }
+            .onChange(of: items.last?.id) {
+                guard hasPositionedInitially else {
+                    positionInitially(proxy)
+                    return
                 }
-                .onAppear { positionInitially(proxy) }
-                .onChange(of: isInitialContentReady) { positionInitially(proxy) }
-                .onChange(of: items.last?.id) {
-                    guard hasPositionedInitially else {
-                        positionInitially(proxy)
-                        return
-                    }
-                    guard isAtBottom else { return }
-                    withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
+                if followsLatest {
+                    proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
                 }
-                .onChange(of: scrollToLatestRequest) {
-                    withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
-                }
+            }
+            .onChange(of: scrollToLatestRequest) {
+                followsLatest = true
+                proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
             }
         }
     }
 
+    private func loadOlderButton(proxy: ScrollViewProxy) -> some View {
+        HStack {
+            Spacer()
+            Button {
+                Task {
+                    guard let anchorID = await loadOlderItems() else { return }
+                    await Task.yield()
+                    proxy.scrollTo(anchorID, anchor: .top)
+                }
+            } label: {
+                if isLoadingOlderItems {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("加载更早消息", systemImage: "clock.arrow.circlepath")
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .disabled(isLoadingOlderItems)
+            Spacer()
+        }
+        .padding(.bottom, 4)
+    }
+
     private func positionInitially(_ proxy: ScrollViewProxy) {
         guard !hasPositionedInitially,
+              !isPositioningInitially,
               isInitialContentReady,
               !items.isEmpty else { return }
-        hasPositionedInitially = true
-        if #available(macOS 15.0, *) {
-            // The role-specific anchors position long content at its latest item while keeping
-            // short content top-aligned. No post-layout jump is required on current systems.
-            return
-        }
+        isPositioningInitially = true
         Task { @MainActor in
             await Task.yield()
-            // A short transcript cannot scroll, so it remains naturally top-aligned. A long
-            // transcript opens at the latest item without using a bottom default anchor.
-            proxy.scrollTo(bottomID, anchor: .bottom)
+            await Task.yield()
+            followsLatest = true
+            proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
+            hasPositionedInitially = true
+            isPositioningInitially = false
         }
     }
 }
 
 private extension View {
+    /// `scrollPosition` writes its binding while SwiftUI is resolving a lazy stack. On macOS that
+    /// can invalidate the window's constraints from inside the same layout transaction. Use the
+    /// system scroll-geometry callback instead: it reports a stable, equatable "at bottom" value
+    /// after scrolling without making the selected row part of layout state.
     @ViewBuilder
-    func agentChatInitialScrollAnchor() -> some View {
+    func agentChatTracksLatest(_ followsLatest: Binding<Bool>) -> some View {
         if #available(macOS 15.0, *) {
-            self
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.top, for: .alignment)
+            onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height - 24
+            } action: { _, isAtBottom in
+                if followsLatest.wrappedValue != isAtBottom {
+                    followsLatest.wrappedValue = isAtBottom
+                }
+            }
         } else {
             self
         }

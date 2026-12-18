@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -20,44 +21,6 @@ def read(relative_path: str) -> str:
         return ""
 
 
-def rust_files(relative_roots: list[str]) -> list[Path]:
-    files: list[Path] = []
-    for relative_root in relative_roots:
-        root = ROOT / relative_root
-        if not root.exists():
-            ERRORS.append(f"source root is missing: {relative_root}")
-            continue
-        if root.is_file():
-            if root.suffix == ".rs":
-                files.append(root)
-            continue
-        files.extend(root.rglob("*.rs"))
-    return sorted(
-        {
-            path
-            for path in files
-            if path.name != "tests.rs" and "tests" not in path.relative_to(ROOT).parts
-        }
-    )
-
-
-def relative(path: Path) -> str:
-    return path.relative_to(ROOT).as_posix()
-
-
-def files_containing(files: list[Path], needle: str) -> set[str]:
-    matches: set[str] = set()
-    for path in files:
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError as error:
-            ERRORS.append(f"cannot read {relative(path)}: {error}")
-            continue
-        if needle in content:
-            matches.add(relative(path))
-    return matches
-
-
 def require(relative_path: str, needle: str, reason: str) -> None:
     if needle not in read(relative_path):
         ERRORS.append(f"{relative_path}: missing {reason} ({needle!r})")
@@ -70,307 +33,198 @@ def forbid(relative_path: str, needles: list[str], reason: str) -> None:
             ERRORS.append(f"{relative_path}: {reason} ({needle!r})")
 
 
-def require_exact_locations(
-    label: str,
-    files: list[Path],
-    needle: str,
-    expected: set[str],
-) -> None:
-    actual = files_containing(files, needle)
-    if actual == expected:
-        return
-    missing = sorted(expected - actual)
-    unexpected = sorted(actual - expected)
-    if missing:
-        ERRORS.append(f"{label}: expected locations missing: {', '.join(missing)}")
-    if unexpected:
-        ERRORS.append(f"{label}: unexpected locations: {', '.join(unexpected)}")
+for retired_root in (
+    "chatos",
+    "task_runner_service",
+    "mcp_management_service",
+    "clients/windows",
+):
+    if (ROOT / retired_root).exists():
+        ERRORS.append(f"retired server execution root still exists: {retired_root}")
 
+workspace = read("Cargo.toml")
+for retired_member in (
+    "chatos/backend",
+    "task_runner_service/backend",
+    "mcp_management_service/backend",
+    "crates/chatos_mcp_gateway",
+    "crates/chatos_mcp_management_sdk",
+):
+    if retired_member in workspace:
+        ERRORS.append(f"Cargo workspace still contains retired member: {retired_member}")
 
-cloud_agent_roots = [
-    "chatos/backend/src",
-    "task_runner_service/backend/src",
-    "memory_engine/backend/src",
-]
-cloud_agent_files = rust_files(cloud_agent_roots)
+local_host_manifests = sorted((ROOT / "clients/local_agent_host").rglob("Cargo.toml"))
+if not local_host_manifests:
+    ERRORS.append("clients/local_agent_host has no Rust manifests")
+for manifest in local_host_manifests:
+    content = manifest.read_text(encoding="utf-8")
+    for retired_dependency in (
+        "task_runner_service",
+        "mcp_management_service",
+        "chatos/backend",
+    ):
+        if retired_dependency in content:
+            relative = manifest.relative_to(ROOT).as_posix()
+            ERRORS.append(
+                f"{relative}: Local Agent Host depends on retired server plane "
+                f"({retired_dependency!r})"
+            )
 
-require_exact_locations(
-    "managed Runtime Session resolution",
-    rust_files(["crates/chatos_mcp_gateway/src"]),
-    ".resolve_runtime_session(",
-    {"crates/chatos_mcp_gateway/src/lib.rs"},
+protocol_source = read("clients/local_agent_host/layers/interface/src/lib.rs")
+protocol_match = re.search(
+    r"LOCAL_AGENT_PROTOCOL_VERSION:\s*u32\s*=\s*(\d+)", protocol_source
 )
-
-require_exact_locations(
-    "shared MCP Management Gateway construction",
-    cloud_agent_files,
-    "McpManagementGatewayBuilder::new(",
-    {
-        "chatos/backend/src/modules/conversation_runtime/runtime_context/mcp_management_gateway.rs",
-        "task_runner_service/backend/src/services/run_model_phase/setup/preparation/mcp_management_gateway.rs",
-    },
-)
-require_exact_locations(
-    "cloud Agent direct Runtime Session resolution",
-    cloud_agent_files,
-    ".resolve_runtime_session(",
-    set(),
-)
-for gateway_path in [
-    "task_runner_service/backend/src/services/run_model_phase/setup/preparation/mcp_management_gateway.rs",
-]:
-    forbid(
-        gateway_path,
-        ["McpManagementClient::new", ".resolve_runtime_session(", "format!(\"Bearer"],
-        "cloud Agent must use the shared MCP Management Gateway builder",
+if protocol_match is None:
+    ERRORS.append("Local Agent Host protocol version declaration is missing")
+else:
+    protocol_version = protocol_match.group(1)
+    require(
+        "clients/macos/Sources/ChatOSConnector/NativeLocalAgentHostLifecycle.swift",
+        f"static let version = {protocol_version}",
+        "the Rust Local Agent Host protocol version",
     )
-
-expected_executor_gateway_assembly = {
-    "task_runner_service/backend/src/services/run_model_phase/setup/preparation.rs",
-}
-require_exact_locations(
-    "cloud Agent MCP executor assembly",
-    cloud_agent_files,
-    ".with_http_server(",
-    expected_executor_gateway_assembly,
-)
-
-chatos_runtime_files = rust_files(["chatos/backend/src/modules/conversation_runtime"])
-forbid(
-    "chatos/backend/src/modules/conversation_runtime/runtime_context/mcp_management_gateway.rs",
-    ["McpHttpServer {", "McpManagementClient::new", ".resolve_runtime_session("],
-    "ChatOS must use the shared MCP Management Gateway builder",
-)
-forbid(
-    "chatos/backend/src/modules/conversation_runtime/runtime_context.rs",
-    ["McpStdioServer {", "McpBuiltinServer {", ".with_builtin_servers("],
-    "ChatOS cloud runtime must not construct direct MCP providers",
-)
-require(
-    "chatos/backend/src/modules/conversation_runtime/runtime_context.rs",
-    "empty_mcp_server_bundle()",
-    "an empty runtime MCP bundle before gateway resolution",
-)
-require(
-    "chatos/backend/src/modules/conversation_runtime/runtime_context.rs",
-    "http_servers.push(server);",
-    "the single MCP Management gateway insertion",
-)
-
-task_runner_model_files = rust_files(
-    ["task_runner_service/backend/src/services/run_model_phase"]
-)
-for path in task_runner_model_files:
-    path_text = relative(path)
-    forbid(
-        path_text,
-        [
-            ".with_builtin_servers(",
-            ".with_builtin_registry(",
-            ".with_stdio_server(",
-            ".with_stdio_servers(",
-        ],
-        "Task Runner model execution must only use the MCP Management gateway",
-    )
-require(
-    "task_runner_service/backend/src/services/run_model_phase/setup/preparation.rs",
-    ".with_http_server(mcp_management_server)",
-    "single-server MCP Management executor assembly",
-)
-
-macos_local_approval = "clients/macos/Sources/ChatOSConnector/NativeApprovalAgent.swift"
-require(
-    "clients/macos/Sources/ChatOSConnector/NativeLocalConnectorService+TerminalRelay.swift",
-    "case .requestApproval:",
-    "the fail-closed user approval path",
-)
-forbid(
-    macos_local_approval,
-    [
-        "McpManagementClient",
-        "resolveRuntimeSession",
-        "mcpManagement",
-        "MCP_MANAGEMENT",
-    ],
-    "macOS Command Approval Agent must never enter the cloud MCP Tool Plane",
-)
-require(
-    "clients/windows/src/ChatOS.Connector/Approval/CommandApprovalCoordinator.cs",
-    "The automatic approval reviewer is unavailable; user approval is required.",
-    "the Windows fail-closed approval fallback",
-)
-require(
-    "clients/windows/src/ChatOS.Connector/Approval/CommandApprovalCoordinator.cs",
-    "mode is ConnectorApprovalMode.FullControl && !fullControlRiskConfirmed",
-    "explicit Windows full-control risk confirmation",
-)
 
 catalog = "agent/src/catalog.rs"
 catalog_text = read(catalog)
-approval_descriptor = catalog_text.find(
-    "LOCAL_CONNECTOR_COMMAND_APPROVAL_AGENT_DESCRIPTOR"
-)
+conversation_descriptor = catalog_text.find("CHATOS_CONVERSATION_AGENT_DESCRIPTOR")
+if conversation_descriptor < 0:
+    ERRORS.append(f"{catalog}: conversation Agent descriptor is missing")
+else:
+    descriptor = catalog_text[conversation_descriptor : conversation_descriptor + 900]
+    for required in (
+        '"local-agent-host"',
+        "AgentToolPlane::Managed",
+        "AgentExecutionLocation::ClientEmbedded",
+    ):
+        if required not in descriptor:
+            ERRORS.append(
+                f"{catalog}: conversation Agent descriptor is missing {required!r}"
+            )
+
+local_descriptor = catalog_text.find("LOCAL_AGENT_EXECUTION_AGENT_DESCRIPTOR")
+if local_descriptor < 0:
+    ERRORS.append(f"{catalog}: execution descriptor is missing")
+else:
+    descriptor = catalog_text[local_descriptor : local_descriptor + 900]
+    for required in (
+        '"local-agent-host"',
+        "AgentToolPlane::Managed",
+        "AgentExecutionLocation::ClientEmbedded",
+    ):
+        if required not in descriptor:
+            ERRORS.append(f"{catalog}: Local Agent descriptor is missing {required!r}")
+
+approval_descriptor = catalog_text.find("LOCAL_CONNECTOR_COMMAND_APPROVAL_AGENT_DESCRIPTOR")
 if approval_descriptor < 0 or "AgentToolPlane::LocalOnly" not in catalog_text[
-    approval_descriptor : approval_descriptor + 700
+    approval_descriptor : approval_descriptor + 900
 ]:
     ERRORS.append(f"{catalog}: Local Command Approval Agent is not fixed to LocalOnly")
 
-runtime_sessions = "mcp_management_service/backend/src/api/runtime_sessions.rs"
+forbid(
+    "mcp/src/backend.rs",
+    ["ServiceHttp", "Chatos", "LocalConnector"],
+    "system MCP execution must expose only the Local Agent Host",
+)
 require(
-    runtime_sessions,
-    "if !tool_plane.uses_managed_gateway()",
-    "fail-closed rejection for local-only and tool-less Agents",
+    "mcp/src/backend.rs",
+    "LocalAgentHost",
+    "the only system MCP implementation host",
+)
+forbid(
+    "mcp/src/catalog.rs",
+    ['owner_service: "chatos"', "SystemMcpHost::Chatos", "ServiceHttp"],
+    "system MCP catalog must not publish a server execution host",
+)
+forbid(
+    "crates/chatos_plugin_management_sdk/src/dto.rs",
+    ["    TaskManager,", "Self::TaskManager"],
+    "the retired Task Manager must not remain in the public system MCP contract",
+)
+forbid(
+    "crates/chatos_mcp_runtime/src/builtin_catalog.rs",
+    ["    TaskManager,", "Self::TaskManager"],
+    "the retired Task Manager must not remain in the builtin runtime contract",
+)
+forbid(
+    "crates/chatos_plugin_management_sdk/src/dto.rs",
+    ["RequirementSurveyRead", "RequirementSurveyWrite"],
+    "requirement surveys must remain a Local Agent Host application protocol, not a system MCP",
+)
+forbid(
+    "crates/chatos_mcp_runtime/src/builtin_catalog.rs",
+    ["RequirementSurveyRead", "RequirementSurveyWrite"],
+    "the builtin MCP runtime must not restore the retired requirement-survey tools",
+)
+forbid(
+    "mcp/src/catalog.rs",
+    ["builtin_requirement_survey_read", "builtin_requirement_survey_write"],
+    "the system MCP catalog must not restore requirement-survey execution",
 )
 
-memory_agent_files = rust_files(
-    ["memory_engine/backend/src", "agent/src/implementations/memory_engine.rs"]
-)
-for path in memory_agent_files:
-    path_text = relative(path)
-    forbid(
-        path_text,
-        ["McpExecutor", ".with_mcp_executor(", ".with_tool_executor("],
-        "Memory Engine Agents are tool_plane=none",
-    )
+for retired_survey_path in (
+    "clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentRequirementSurveyRepository.swift",
+    "clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/SQLiteAgentGroupChatStore+RequirementSurvey.swift",
+):
+    if (ROOT / retired_survey_path).exists():
+        ERRORS.append(
+            f"{retired_survey_path}: retired client requirement-survey implementation returned"
+        )
 
-production_roots = cloud_agent_roots + [
-    "agent/src",
-    "local_connector_service/backend/src",
-    "mcp_management_service/backend/src",
-    "plugins/browser/crates",
-    "crates",
+forbid(
+    "plugin_management_service/backend/src/store.rs",
+    ["RETIRED_TASK_MANAGER", "is_retired_task_manager_mcp"],
+    "Plugin Marketplace must not carry old Task Manager data compatibility",
+)
+forbid(
+    "plugin_management_service/backend/src/seed.rs",
+    [
+        "RETIRED_SYSTEM_AGENT_KEYS",
+        "remove_retired_system_agents",
+        "remove_retired_system_mcps",
+    ],
+    "Plugin Marketplace seed must not migrate retired execution-plane data",
+)
+forbid(
+    "plugin_management_service/backend/src/state.rs",
+    ["remove_retired_direct_local_mcps"],
+    "Plugin Marketplace startup must not migrate retired Local Connector MCP data",
+)
+forbid(
+    "admin_console/src/modules/config-center/pages.tsx",
+    ["chatos-backend", "task-runner", "mcp-management-service"],
+    "Configuration Center UI must not hide retired service data",
+)
+forbid(
+    "admin_console/src/modules/config-center/QueueOperationsPanel.tsx",
+    ["task-runner", "mcp-management"],
+    "queue operations UI must not filter retired execution services",
+)
+
+require(
+    "clients/macos/Sources/ChatOSConnector/NativeLocalConnectorService+Approval.swift",
+    "case .requestApproval:",
+    "the fail-closed macOS user approval path",
+)
+forbid(
+    "clients/macos/Sources/ChatOSConnector/NativeApprovalAgent.swift",
+    ["McpManagementClient", "resolveRuntimeSession", "MCP_MANAGEMENT"],
+    "macOS command approval must remain local-only",
+)
+memory_roots = [
+    ROOT / "memory_engine/backend/src",
+    ROOT / "agent/src/implementations/memory_engine.rs",
 ]
-production_files = rust_files(production_roots)
-retired_identifiers = [
-    "TaskRunnerSystemMcpAdapter",
-    "LocalConnectorSystemMcpAdapter",
-    "SystemMcpHostAdapter",
-    "SystemMcpResolveContext",
-    "ResolvedSystemMcpBackend",
-    "MCP_MANAGEMENT_MODE",
-    "MCP_MANAGEMENT_SHADOW",
-]
-for identifier in retired_identifiers:
-    locations = sorted(files_containing(production_files, identifier))
-    if locations:
-        ERRORS.append(
-            f"retired Agent Tool Plane identifier {identifier!r} returned in: "
-            + ", ".join(locations)
-        )
-
-require(
-    "local_connector_service/backend/src/main.rs",
-    "build_public_router",
-    "a dedicated public Local Connector router",
-)
-require(
-    "local_connector_service/backend/src/main.rs",
-    "build_internal_router",
-    "a dedicated internal Local Connector router",
-)
-require(
-    "local_connector_service/backend/src/main.rs",
-    "axum_server::bind_rustls",
-    "mandatory TLS on the Local Connector internal listener",
-)
-for config_path, env_key in [
-    ("chatos/backend/src/config.rs", "CHATOS_LOCAL_CONNECTOR_SERVICE_BASE_URL"),
-    (
-        "mcp_management_service/backend/src/config.rs",
-        "MCP_MANAGEMENT_LOCAL_CONNECTOR_SERVICE_BASE_URL",
-    ),
-]:
-    require(config_path, f'require_https_base_url(\n            "{env_key}"', "strict HTTPS Local Connector validation")
-    require(
-        config_path,
-        'build_mtls_http_client(',
-        "a certificate-bound Local Connector HTTP client",
-    )
-
-forbid(
-    "mcp_management_service/backend/src/config.rs",
-    ['resolve_service_base_url(\n            "local-connector-service"'],
-    "Local Connector internal mTLS routing must not be replaced by public service discovery",
-)
-require(
-    "chatos/backend/src/api/terminals/ws_handlers.rs",
-    "connect_async_tls_with_config",
-    "mTLS for Local Connector terminal WebSocket forwarding",
-)
-compose = read("docker/compose.yml")
-for env_key in [
-    "CHATOS_LOCAL_CONNECTOR_SERVICE_BASE_URL",
-    "MCP_MANAGEMENT_LOCAL_CONNECTOR_SERVICE_BASE_URL",
-]:
-    if f"{env_key}: http://" in compose:
-        ERRORS.append(
-            f"docker/compose.yml: {env_key} must never route an internal caller over plain HTTP"
-        )
-    if f"{env_key}: https://local-connector-service-backend:39232" not in compose:
-        ERRORS.append(
-            f"docker/compose.yml: {env_key} is not pinned to the Local Connector mTLS listener"
-        )
-
-require(
-    "chatos/backend/src/lib.rs",
-    "api::public_router()",
-    "a dedicated public ChatOS router",
-)
-require(
-    "chatos/backend/src/lib.rs",
-    "api::internal_router()",
-    "a dedicated internal ChatOS router",
-)
-require(
-    "chatos/backend/src/lib.rs",
-    "axum_server::bind_rustls",
-    "mandatory TLS on the ChatOS internal listener",
-)
-require(
-    "task_runner_service/backend/src/config/env_support.rs",
-    'require_https_base_url(\n            "TASK_RUNNER_CHATOS_CALLBACK_URL"',
-    "strict HTTPS ChatOS callback validation",
-)
-require(
-    "task_runner_service/backend/src/config/env_support.rs",
-    'required_bootstrap_path("CHATOS_MTLS_CLIENT_IDENTITY_PATH")',
-    "a certificate-bound Task Runner ChatOS client",
-)
-require(
-    "mcp_management_service/backend/src/config.rs",
-    'require_https_base_url(\n            "MCP_MANAGEMENT_CHATOS_SERVICE_BASE_URL"',
-    "strict HTTPS ChatOS provider validation",
-)
-require(
-    "mcp_management_service/backend/src/config.rs",
-    'required_path("CHATOS_MTLS_CLIENT_IDENTITY_PATH")',
-    "a certificate-bound MCP Management ChatOS client",
-)
-forbid(
-    "task_runner_service/backend/src/main.rs",
-    ['resolve_service_url(\n                "chatos-backend"'],
-    "ChatOS internal mTLS callback routing must not be replaced by public service discovery",
-)
-forbid(
-    "mcp_management_service/backend/src/config.rs",
-    ['resolve_service_base_url(\n            "chatos-backend"'],
-    "ChatOS internal mTLS provider routing must not be replaced by public service discovery",
-)
-for env_key, expected in [
-    (
-        "TASK_RUNNER_CHATOS_CALLBACK_URL",
-        "https://chatos-backend:3999/api/agent/chat/task-runner/callback",
-    ),
-    ("MCP_MANAGEMENT_CHATOS_SERVICE_BASE_URL", "https://chatos-backend:3999"),
-]:
-    if f"{env_key}: http://" in compose:
-        ERRORS.append(
-            f"docker/compose.yml: {env_key} must never route an internal caller over plain HTTP"
-        )
-    if f"{env_key}: {expected}" not in compose:
-        ERRORS.append(
-            f"docker/compose.yml: {env_key} is not pinned to the ChatOS mTLS listener"
-        )
+for root in memory_roots:
+    files = [root] if root.is_file() else sorted(root.rglob("*.rs"))
+    for path in files:
+        content = path.read_text(encoding="utf-8")
+        for forbidden in ("McpExecutor", ".with_mcp_executor(", ".with_tool_executor("):
+            if forbidden in content:
+                relative = path.relative_to(ROOT).as_posix()
+                ERRORS.append(
+                    f"{relative}: Memory Engine tool_plane=none boundary violated "
+                    f"({forbidden!r})"
+                )
 
 if ERRORS:
     print("Agent Tool Plane architecture boundary violations:")
@@ -378,4 +232,4 @@ if ERRORS:
         print(f"  - {error}")
     raise SystemExit(1)
 
-print("[OK] Agent Tool Plane architecture boundaries passed.")
+print("[OK] Local Agent Tool Plane architecture boundaries passed.")

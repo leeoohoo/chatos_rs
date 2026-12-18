@@ -47,7 +47,7 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct AttachmentResponse: Encodable {
+    struct AttachmentResponse: Codable {
         let attachmentReference: String
         let name: String
         let mimeType: String
@@ -79,7 +79,7 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct MessageResponse: Encodable {
+    struct MessageResponse: Codable {
         let messageReference: String
         let sender: String
         let senderAgentReference: String?
@@ -87,6 +87,10 @@ extension LocalAgentChatToolProvider {
         let replyToMessageReference: String?
         let attachments: [AttachmentResponse]
         let createdAtUnixMs: Int64
+        let historyConversation: String?
+        let historyConversationReference: String?
+        let historyProjectAssigned: Bool?
+        let historyProjectNames: [String]?
 
         enum CodingKeys: String, CodingKey {
             case messageReference = "message_ref"
@@ -96,6 +100,10 @@ extension LocalAgentChatToolProvider {
             case replyToMessageReference = "reply_to_message_ref"
             case attachments
             case createdAtUnixMs = "created_at_unix_ms"
+            case historyConversation = "conversation"
+            case historyConversationReference = "conversation_ref"
+            case historyProjectAssigned = "project_assigned"
+            case historyProjectNames = "project_names"
         }
     }
 
@@ -104,40 +112,69 @@ extension LocalAgentChatToolProvider {
         let nextCursorReference: String?
         let hasMore: Bool
         let readThroughReference: String?
+        var nextCursor: String? = nil
+        var conversations: [HistoryConversation]? = nil
 
         enum CodingKeys: String, CodingKey {
-            case messages
+            case messages, conversations
+            case nextCursor = "next_cursor"
             case nextCursorReference = "next_before_message_ref"
             case hasMore = "has_more"
             case readThroughReference = "read_through_message_ref"
         }
     }
 
-    struct InboxResponse: Encodable {
+    struct HistoryConversation: Encodable {
+        let name: String
+        let reference: String
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case reference = "conversation_ref"
+        }
+    }
+
+    struct InboxResponse: Codable {
         let conversations: [InboxConversationResponse]
         let messageCount: Int
         let markedRead: Bool
+        let hasMore: Bool?
+        let wakeContext: InboxWakeContext?
 
         enum CodingKeys: String, CodingKey {
             case conversations
             case messageCount = "message_count"
             case markedRead = "marked_read"
+            case hasMore = "has_more"
+            case wakeContext = "wake_context"
         }
     }
 
-    struct InboxConversationResponse: Encodable {
-        let conversationReference: String
+    struct InboxWakeContext: Codable {
+        let trigger: MessageResponse
+        let recentHistory: [MessageResponse]
+        let quotedMessage: MessageResponse?
+
+        enum CodingKeys: String, CodingKey {
+            case trigger
+            case recentHistory = "recent_history"
+            case quotedMessage = "quoted_message"
+        }
+    }
+
+    struct InboxConversationResponse: Codable {
         let name: String
         let kind: String
         let messages: [InboxMessageResponse]
+        let conversationReference: String?
 
         enum CodingKeys: String, CodingKey {
-            case conversationReference = "conversation_ref"
             case name, kind, messages
+            case conversationReference = "conversation_ref"
         }
     }
 
-    struct InboxMessageResponse: Encodable {
+    struct InboxMessageResponse: Codable {
         let messageReference: String
         let sender: String
         let content: String
@@ -148,24 +185,6 @@ extension LocalAgentChatToolProvider {
             case messageReference = "message_ref"
             case sender, content, attachments
             case createdAtUnixMs = "created_at_unix_ms"
-        }
-    }
-
-    struct InboxSendResponse: Encodable {
-        let sent: Bool
-        let notifiedProjectManager: Bool
-        let conversationReference: String
-        let replyToMessageReference: String
-        let spawnedDeliveryCount: Int
-        let routingStopReason: String?
-
-        enum CodingKeys: String, CodingKey {
-            case sent
-            case notifiedProjectManager = "notified_project_manager"
-            case conversationReference = "conversation_ref"
-            case replyToMessageReference = "reply_to_message_ref"
-            case spawnedDeliveryCount = "spawned_delivery_count"
-            case routingStopReason = "routing_stop_reason"
         }
     }
 
@@ -213,11 +232,12 @@ extension LocalAgentChatToolProvider {
         let name: String
         let profession: String
         let role: String
+        let responsibility: String
         let isProjectManager: Bool
 
         enum CodingKeys: String, CodingKey {
             case agentReference = "agent_ref"
-            case name, profession, role
+            case name, profession, role, responsibility
             case isProjectManager = "is_project_manager"
         }
     }
@@ -233,6 +253,7 @@ extension LocalAgentChatToolProvider {
         let scope: String
         let expectedOutputs: [String]
         let acceptanceCriteria: [String]
+        let acceptanceChecks: [TodoAcceptanceCheckResponse]
         let constraints: [String]
         let priority: Int
         let status: String
@@ -251,6 +272,7 @@ extension LocalAgentChatToolProvider {
             case title, detail, objective, scope, constraints, priority, status
             case expectedOutputs = "expected_outputs"
             case acceptanceCriteria = "acceptance_criteria"
+            case acceptanceChecks = "acceptance_checks"
             case blockedReason = "blocked_reason"
             case result
             case builtinCapabilities = "builtin_capabilities"
@@ -306,91 +328,31 @@ extension LocalAgentChatToolProvider {
         }
     }
 
-    struct RequirementSurveySummaryResponse: Encodable {
-        let surveyReference: String
+    struct TeamAssetReviewResponse: Encodable {
+        let reviewReference: String
+        let teamReference: String
+        let todoReference: String
+        let sourceAgentReference: String
+        let sourceTodoTitle: String
+        let category: String
         let title: String
-        let purpose: String
+        let markdown: String
+        let rationale: String
         let status: String
+        let resolvedAssetReference: String?
+        let reviewReason: String
         let createdAtUnixMs: Int64
-        let submittedAtUnixMs: Int64?
 
         enum CodingKeys: String, CodingKey {
-            case surveyReference = "survey_ref"
-            case title, purpose, status
+            case reviewReference = "review_ref"
+            case teamReference = "team_ref"
+            case todoReference = "todo_ref"
+            case sourceAgentReference = "source_agent_ref"
+            case sourceTodoTitle = "source_todo_title"
+            case category, title, markdown, rationale, status
+            case resolvedAssetReference = "resolved_asset_ref"
+            case reviewReason = "review_reason"
             case createdAtUnixMs = "created_at_unix_ms"
-            case submittedAtUnixMs = "submitted_at_unix_ms"
-        }
-    }
-
-    struct RequirementSurveyDetailResponse: Encodable {
-        struct Option: Encodable {
-            let key: String
-            let label: String
-        }
-
-        struct Question: Encodable {
-            let key: String
-            let prompt: String
-            let kind: String
-            let required: Bool
-            let options: [Option]
-            let selectedOptionKeys: [String]
-            let selectedOptionLabels: [String]
-
-            enum CodingKeys: String, CodingKey {
-                case key, prompt, kind, required, options
-                case selectedOptionKeys = "selected_option_keys"
-                case selectedOptionLabels = "selected_option_labels"
-            }
-        }
-
-        struct Resolution: Encodable {
-            struct ExecutionStep: Encodable {
-                let key: String
-                let title: String
-                let detail: String
-                let owner: String
-                let deliverable: String
-                let acceptanceCriteria: String
-
-                enum CodingKeys: String, CodingKey {
-                    case key, title, detail, owner, deliverable
-                    case acceptanceCriteria = "acceptance_criteria"
-                }
-            }
-
-            let summary: String
-            let solutionMarkdown: String
-            let executionSteps: [ExecutionStep]
-            let risksAndOpenQuestions: String
-            let relatedMaterials: String
-
-            enum CodingKeys: String, CodingKey {
-                case summary
-                case solutionMarkdown = "solution_markdown"
-                case executionSteps = "execution_steps"
-                case risksAndOpenQuestions = "risks_and_open_questions"
-                case relatedMaterials = "related_materials"
-            }
-        }
-
-        let surveyReference: String
-        let title: String
-        let purpose: String
-        let status: String
-        let questions: [Question]
-        let notes: String?
-        let resolution: Resolution?
-        let createdAtUnixMs: Int64
-        let submittedAtUnixMs: Int64?
-        let resolvedAtUnixMs: Int64?
-
-        enum CodingKeys: String, CodingKey {
-            case surveyReference = "survey_ref"
-            case title, purpose, status, questions, notes, resolution
-            case createdAtUnixMs = "created_at_unix_ms"
-            case submittedAtUnixMs = "submitted_at_unix_ms"
-            case resolvedAtUnixMs = "resolved_at_unix_ms"
         }
     }
 
@@ -411,12 +373,10 @@ extension LocalAgentChatToolProvider {
     }
 
     struct TodoSourceReferenceResponse: Encodable {
-        let conversationReference: String
         let messageReference: String
         let relation: String
 
         enum CodingKeys: String, CodingKey {
-            case conversationReference = "conversation_ref"
             case messageReference = "message_ref"
             case relation
         }
@@ -439,11 +399,14 @@ extension LocalAgentChatToolProvider {
         let name: String
         let profession: String
         let role: String
+        let responsibility: String
+        let allowedPluginReferences: [String]
         let isProjectManager: Bool
 
         enum CodingKeys: String, CodingKey {
             case assigneeReference = "assignee_ref"
-            case name, profession, role
+            case name, profession, role, responsibility
+            case allowedPluginReferences = "allowed_plugin_refs"
             case isProjectManager = "is_project_manager"
         }
     }
@@ -490,12 +453,11 @@ extension LocalAgentChatToolProvider {
     struct TodoSourceMessageResponse: Encodable {
         let relation: String
         let content: String
-        let attachmentNames: [String]
+        let attachments: [AttachmentResponse]
         let createdAtUnixMs: Int64
 
         enum CodingKeys: String, CodingKey {
-            case relation, content
-            case attachmentNames = "attachment_names"
+            case relation, content, attachments
             case createdAtUnixMs = "created_at_unix_ms"
         }
     }
@@ -507,6 +469,7 @@ extension LocalAgentChatToolProvider {
         let scope: String
         let expectedOutputs: [String]
         let acceptanceCriteria: [String]
+        let acceptanceChecks: [TodoAcceptanceCheckResponse]
         let constraints: [String]
         let priority: Int
         let builtinCapabilities: [String]
@@ -520,11 +483,40 @@ extension LocalAgentChatToolProvider {
             case title, detail, objective, scope, constraints, priority
             case expectedOutputs = "expected_outputs"
             case acceptanceCriteria = "acceptance_criteria"
+            case acceptanceChecks = "acceptance_checks"
             case builtinCapabilities = "builtin_capabilities"
             case plugins, prerequisites
             case sourceMessages = "source_messages"
             case teamAssets = "team_assets"
             case progress
+        }
+    }
+
+    struct TodoAcceptanceCheckResponse: Encodable {
+        let criterionIndex: Int
+        let criterion: String
+        let status: String
+        let evidence: String
+        let blockedReason: String
+        let requiresHuman: Bool
+        let updatedAtUnixMs: Int64
+
+        init(check: LocalAgentTodoAcceptanceCheck) {
+            criterionIndex = check.position
+            criterion = check.criterion
+            status = check.status.rawValue
+            evidence = check.evidence
+            blockedReason = check.blockedReason
+            requiresHuman = check.requiresHuman
+            updatedAtUnixMs = check.updatedAtUnixMs
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case criterionIndex = "criterion_index"
+            case criterion, status, evidence
+            case blockedReason = "blocked_reason"
+            case requiresHuman = "requires_human"
+            case updatedAtUnixMs = "updated_at_unix_ms"
         }
     }
 
@@ -576,27 +568,14 @@ extension LocalAgentChatToolProvider {
         let subject: String
     }
 
-    struct DirectOpenResponse: Encodable {
-        let conversationReference: String
-        let targetAgentReference: String
+    struct AgentDeletionResponse: Encodable {
+        let status: String
+        let subject: String
+        let alreadyArchived: Bool
 
         enum CodingKeys: String, CodingKey {
-            case conversationReference = "conversation_ref"
-            case targetAgentReference = "target_agent_ref"
-        }
-    }
-
-    struct DirectSendResponse: Encodable {
-        let conversationReference: String
-        let messageReference: String
-        let spawnedDeliveryCount: Int
-        let routingStopReason: String?
-
-        enum CodingKeys: String, CodingKey {
-            case conversationReference = "conversation_ref"
-            case messageReference = "message_ref"
-            case spawnedDeliveryCount = "spawned_delivery_count"
-            case routingStopReason = "routing_stop_reason"
+            case status, subject
+            case alreadyArchived = "already_archived"
         }
     }
 

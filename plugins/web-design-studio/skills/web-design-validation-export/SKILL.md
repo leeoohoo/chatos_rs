@@ -9,6 +9,8 @@ metadata:
 
 `web_design_execute_step` renders and mechanically validates each Candidate before review. Inspect its returned screenshots and quality report, then accept or reject through `web_design_control_plan`. For the final visual Design Gate and handoff Steps, use the same Candidate loop with whole-artboard captures at every viewport required by the brief. Structural validation never proves that a design is visually finished.
 
+The Scene v3 tool surface intentionally has no separate `web_design_validate` call. Never guess a `tool_option` for one. Treat the current `deliveryGate.requiredNextAction` as the validation workflow and continue until it reports that the requested scope may complete.
+
 Treat these as hard failures, not optional advice:
 
 - `empty_page`
@@ -33,6 +35,6 @@ Capture and compare again after repair. A passing validator, successful tool res
 
 Verify queued requests are resolved only after their visual changes exist. Verify interactions only after the visual Design Gate, by previewing the separate destination artboard or HTTPS target when relevant. On revision conflict, reread and rebase rather than replacing user work.
 
-Export or implement code only when the user asks for it and `deliveryGate.projectImplementationAllowed` is true. Return managed artifacts from the available export result and state what was generated. Export is secondary; the editable node tree remains the source of truth. Do not run dependency audits, automatic audit fixes, or unrelated package upgrades as a design-validation step.
+Export or implement code only when the user asks for it and `deliveryGate.projectImplementationAllowed` is true. After the handoff Step for an artboard is accepted, use `web_design_export_handoff` when the user asked for a downloadable page, HTML, or static preview. It returns one responsive standalone HTML file and real desktop/mobile PNG previews as Host-managed artifacts; use the exact managed Markdown links returned by the Host. Do not search for project-file or terminal capabilities when this handoff exporter satisfies the requested delivery. Export is secondary; the editable node tree remains the source of truth. Do not run dependency audits, automatic audit fixes, or unrelated package upgrades as a design-validation step.
 
 Read [validation examples](references/examples.md) before declaring a large design complete.

@@ -2,126 +2,351 @@ import ChatOSCore
 import Foundation
 
 extension MessageTaskWorkspaceViewModel {
-    func refreshWorkspaceState(refreshInspector: Bool) async {
-        workspaceRefreshGeneration += 1
-        let refreshGeneration = workspaceRefreshGeneration
+    struct WorkspaceGraphRefreshRequest: Sendable {
+        let generation: Int
+        let graphUseCase: MessageTaskGraphUseCase
+        let messageID: String
+        let lookup: MessageTaskLookup
+        let stableGraph: MessageTaskGraphSnapshot?
+        let pollingSession: MessageTaskGraphPollingSession?
+        let workspaceSession: MessageTaskWorkspaceSession?
+    }
 
+    struct WorkspaceInspectorRefreshRequest: Sendable {
+        let token: MessageTaskInspectorRequestToken
+        let reader: (any MessageTaskInspectorReading)?
+        let requestedTaskID: String
+        let requestedSection: InspectorSection
+        let selectedTask: MessageTask
+        let messageID: String
+        let lookup: MessageTaskLookup
+        let graphUseCase: MessageTaskGraphUseCase
+        let inspectorRefreshUseCase: MessageTaskInspectorRefreshUseCase
+    }
+
+    struct WorkspaceInspectorRefreshOutcome {
+        let detail: MessageTask?
+        let update: MessageTaskInspectorSectionUpdate?
+        let error: Error?
+    }
+
+    func beginWorkspaceGraphRefresh(
+        pollingSession: MessageTaskGraphPollingSession? = nil,
+        workspaceSession: MessageTaskWorkspaceSession? = nil
+    ) -> WorkspaceGraphRefreshRequest {
+        workspaceRefreshGeneration += 1
+        return WorkspaceGraphRefreshRequest(
+            generation: workspaceRefreshGeneration,
+            graphUseCase: graphUseCase,
+            messageID: turn.userMessage.id,
+            lookup: baseLookup,
+            stableGraph: graph,
+            pollingSession: pollingSession,
+            workspaceSession: workspaceSession
+        )
+    }
+
+    nonisolated static func fetchWorkspaceGraph(
+        _ request: WorkspaceGraphRefreshRequest
+    ) async -> Result<MessageTaskGraphRead, Error> {
         do {
-            let refreshedGraph = try await graphService.fetchGraph(
-                messageID: turn.userMessage.id,
-                lookup: baseLookup
-            )
-            guard refreshGeneration == workspaceRefreshGeneration else { return }
-            applyGraph(refreshedGraph)
+            return .success(try await request.graphUseCase.readWorkspaceGraph(
+                messageID: request.messageID,
+                lookup: request.lookup,
+                preservingStable: request.stableGraph
+            ))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func applyWorkspaceGraphResult(
+        _ result: Result<MessageTaskGraphRead, Error>,
+        request: WorkspaceGraphRefreshRequest
+    ) -> Bool {
+        guard request.generation == workspaceRefreshGeneration,
+              acceptsWorkspaceSession(request.workspaceSession),
+              request.pollingSession.map(graphPollingState.accepts) ?? true else { return false }
+        switch result {
+        case let .success(refreshedGraph):
+            applyGraph(refreshedGraph.graph, reader: refreshedGraph.inspector)
             if errorMessage != nil {
                 errorMessage = nil
             }
-        } catch {
-            guard refreshGeneration == workspaceRefreshGeneration else { return }
+        case let .failure(error):
             let nextErrorMessage = error.localizedDescription
             if errorMessage != nextErrorMessage {
                 errorMessage = nextErrorMessage
             }
         }
+        return true
+    }
 
-        if refreshInspector {
-            await refreshSelectedInspectorState()
+    func beginSelectedInspectorRefresh(
+        reader: (any MessageTaskInspectorReading)? = nil
+    ) -> WorkspaceInspectorRefreshRequest? {
+        guard let selectedTask else { return nil }
+        cancelInspectorRequests()
+        let requestedSection = inspectorSection
+        let token = inspectorRequestState.beginSnapshot(
+            contextID: "\(selectedTask.id):refresh:\(requestedSection.rawValue)"
+        )
+        let target = target(for: selectedTask)
+        return WorkspaceInspectorRefreshRequest(
+            token: token,
+            reader: reader,
+            requestedTaskID: selectedTask.id,
+            requestedSection: requestedSection,
+            selectedTask: selectedTask,
+            messageID: target.messageID,
+            lookup: target.lookup,
+            graphUseCase: graphUseCase,
+            inspectorRefreshUseCase: reader.map { MessageTaskInspectorRefreshUseCase(graphService: $0) }
+                ?? inspectorRefreshUseCase
+        )
+    }
+
+    nonisolated static func fetchSelectedInspectorRefresh(
+        _ request: WorkspaceInspectorRefreshRequest
+    ) async -> WorkspaceInspectorRefreshOutcome {
+        do {
+            let detail = try await request.graphUseCase.loadTask(
+                messageID: request.messageID,
+                taskID: request.requestedTaskID,
+                lookup: request.lookup,
+                reader: request.reader
+            )
+            do {
+                let update = try await request.inspectorRefreshUseCase.refreshSection(
+                    request.requestedSection.applicationSection,
+                    messageID: request.messageID,
+                    lookup: request.lookup,
+                    task: detail
+                )
+                return WorkspaceInspectorRefreshOutcome(
+                    detail: detail,
+                    update: update,
+                    error: nil
+                )
+            } catch {
+                return WorkspaceInspectorRefreshOutcome(
+                    detail: detail,
+                    update: nil,
+                    error: error
+                )
+            }
+        } catch {
+            return WorkspaceInspectorRefreshOutcome(
+                detail: nil,
+                update: nil,
+                error: error
+            )
         }
     }
 
-    func loadInspector(for task: MessageTask) {
+    @discardableResult
+    func applySelectedInspectorRefresh(
+        _ outcome: WorkspaceInspectorRefreshOutcome,
+        request: WorkspaceInspectorRefreshRequest
+    ) -> Bool {
+        guard inspectorRequestState.accepts(request.token),
+              selectedTask?.id == request.requestedTaskID,
+              inspectorSection == request.requestedSection else { return false }
+        defer { _ = inspectorRequestState.finish(request.token) }
+        if let detail = outcome.detail {
+            taskDetail = detail
+        }
+        if let error = outcome.error {
+            errorMessage = error.localizedDescription
+            return true
+        }
+        guard let update = outcome.update else { return true }
+        switch update {
+        case .preserve:
+            break
+        case .clearRun:
+            runDetail = nil
+            loadedModelOutputRunID = nil
+        case let .modelOutput(task, runID):
+            loadedModelOutputRunID = runID
+            taskDetail = task
+        case let .run(task, detail):
+            runDetail = detail
+            loadedModelOutputRunID = detail.run.id
+            taskDetail = task
+        }
+        return true
+    }
+
+    func refreshWorkspaceState(
+        refreshInspector: Bool,
+        pollingSession: MessageTaskGraphPollingSession? = nil,
+        workspaceSession: MessageTaskWorkspaceSession? = nil
+    ) async {
+        guard acceptsWorkspaceSession(workspaceSession),
+              pollingSession.map(graphPollingState.accepts) ?? true else { return }
+        let request = beginWorkspaceGraphRefresh(
+            pollingSession: pollingSession,
+            workspaceSession: workspaceSession
+        )
+        let result = await Self.fetchWorkspaceGraph(request)
+        guard applyWorkspaceGraphResult(result, request: request) else { return }
+
+        if refreshInspector,
+           acceptsWorkspaceSession(workspaceSession),
+           pollingSession.map(graphPollingState.accepts) ?? true {
+            await refreshSelectedInspectorState(reader: try? result.get().inspector)
+        }
+    }
+
+    func loadInspector(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
+        let token = beginInspectorSnapshotRequest(
+            contextID: "\(task.id):task"
+        )
         isLoadingInspector = true
-        isLoadingRun = false
         taskDetail = nil
         runDetail = nil
         loadedModelOutputRunID = nil
-        isLoadingModelOutput = false
-        isLoadingMoreRunEvents = false
         let target = target(for: task)
         let requestedTaskID = task.id
-        Task {
-            defer {
-                if selectedTask?.id == requestedTaskID {
-                    isLoadingInspector = false
-                }
-            }
+        let graphUseCase = graphUseCase
+        inspectorLoadTask = Task { [weak self] in
+            let result: Result<MessageTask, Error>
             do {
-                let detail = try await graphService.fetchTask(
-                    messageID: target.messageID,
-                    taskID: task.id,
-                    lookup: target.lookup
+                result = .success(
+                    try await graphUseCase.loadTask(
+                        messageID: target.messageID,
+                        taskID: requestedTaskID,
+                        lookup: target.lookup,
+                        reader: reader
+                    )
                 )
-                guard selectedTask?.id == requestedTaskID else { return }
-                taskDetail = detail
-                if inspectorSection == .detail {
-                    loadModelOutput(for: detail)
-                } else if inspectorSection == .run {
-                    loadRun(for: detail)
-                }
             } catch {
+                result = .failure(error)
+            }
+
+            guard let self else { return }
+            var loadedDetail: MessageTask?
+            switch result {
+            case let .success(detail):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
+                taskDetail = detail
+                loadedDetail = detail
+            case .failure(is CancellationError):
+                guard !Task.isCancelled,
+                      inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
+                errorMessage = CancellationError().localizedDescription
+            case let .failure(error):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
                 errorMessage = error.localizedDescription
+            }
+            guard inspectorRequestState.finish(token) else { return }
+            inspectorLoadTask = nil
+            isLoadingInspector = false
+            guard let loadedDetail else { return }
+            if inspectorSection == .detail {
+                loadModelOutput(for: loadedDetail, reader: reader)
+            } else if inspectorSection == .run {
+                loadRun(for: loadedDetail, reader: reader)
             }
         }
     }
 
-    func loadModelOutput(for task: MessageTask) {
+    func loadModelOutput(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
         guard let runID = task.lastRunID,
               loadedModelOutputRunID != runID,
               !isLoadingModelOutput else { return }
+        let token = beginInspectorSnapshotRequest(
+            contextID: "\(task.id):model-output:\(runID)"
+        )
         isLoadingModelOutput = true
         let target = target(for: task)
         let requestedTaskID = task.id
-        Task {
+        let runUseCase = reader.map { MessageTaskRunUseCase(graphService: $0) } ?? runUseCase
+        modelOutputLoadTask = Task { [weak self] in
+            let result: Result<MessageTaskRunDetail, Error>
+            do {
+                result = .success(
+                    try await runUseCase.loadModelOutput(
+                        messageID: target.messageID,
+                        runID: runID,
+                        lookup: target.lookup
+                    )
+                )
+            } catch {
+                result = .failure(error)
+            }
+
+            guard let self else { return }
             defer {
-                if selectedTask?.id == requestedTaskID {
+                if inspectorRequestState.finish(token) {
+                    modelOutputLoadTask = nil
                     isLoadingModelOutput = false
                 }
             }
-            do {
-                let detail = try await graphService.fetchRun(
-                    messageID: target.messageID,
-                    runID: runID,
-                    lookup: target.lookup,
-                    includeEvents: false,
-                    eventLimit: 1,
-                    eventOffset: 0
-                )
-                guard selectedTask?.id == requestedTaskID else { return }
+            switch result {
+            case let .success(detail):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
                 loadedModelOutputRunID = runID
                 taskDetail = (taskDetail ?? task).merging(run: detail.run)
-            } catch {
-                guard selectedTask?.id == requestedTaskID else { return }
+            case .failure(is CancellationError):
+                return
+            case let .failure(error):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
                 errorMessage = "模型输出加载失败：\(error.localizedDescription)"
             }
         }
     }
 
-    func loadRun(for task: MessageTask) {
+    func loadRun(for task: MessageTask, reader: (any MessageTaskInspectorReading)? = nil) {
         let preferredRunID = task.id == initialTaskID ? initialRunID : nil
         guard let runID = preferredRunID ?? task.lastRunID, !isLoadingRun else { return }
+        let token = beginInspectorSnapshotRequest(
+            contextID: "\(task.id):run:\(runID)"
+        )
         isLoadingRun = true
         let target = target(for: task)
         let requestedTaskID = task.id
-        Task {
+        let runUseCase = reader.map { MessageTaskRunUseCase(graphService: $0) } ?? runUseCase
+        runLoadTask = Task { [weak self] in
+            let result: Result<MessageTaskRunDetail, Error>
+            do {
+                result = .success(
+                    try await runUseCase.loadLatestRun(
+                        messageID: target.messageID,
+                        runID: runID,
+                        lookup: target.lookup
+                    )
+                )
+            } catch {
+                result = .failure(error)
+            }
+
+            guard let self else { return }
             defer {
-                if selectedTask?.id == requestedTaskID {
+                if inspectorRequestState.finish(token) {
+                    runLoadTask = nil
                     isLoadingRun = false
                 }
             }
-            do {
-                let detail = try await graphService.fetchRun(
-                    messageID: target.messageID,
-                    runID: runID,
-                    lookup: target.lookup,
-                    includeEvents: true,
-                    eventLimit: 40,
-                    eventOffset: 0
-                )
-                guard selectedTask?.id == requestedTaskID else { return }
+            switch result {
+            case let .success(detail):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
                 runDetail = detail
                 loadedModelOutputRunID = runID
                 taskDetail = detail.task.merging(run: detail.run)
-            } catch {
+            case .failure(is CancellationError):
+                return
+            case let .failure(error):
+                guard inspectorRequestState.accepts(token),
+                      selectedTask?.id == requestedTaskID else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -132,29 +357,44 @@ extension MessageTaskWorkspaceViewModel {
               let current = runDetail,
               current.eventsHasMore,
               !isLoadingMoreRunEvents else { return }
+        moreRunEventsTask?.cancel()
         let target = target(for: task)
+        let token = inspectorRequestState.beginOlderEvents(
+            contextID: "\(current.run.id):\(current.events.count)"
+        )
         isLoadingMoreRunEvents = true
-        Task {
-            defer { isLoadingMoreRunEvents = false }
+        let runUseCase = runUseCase
+        moreRunEventsTask = Task { [weak self] in
+            let result: Result<MessageTaskRunDetail, Error>
             do {
-                let page = try await graphService.fetchRun(
-                    messageID: target.messageID,
-                    runID: current.run.id,
-                    lookup: target.lookup,
-                    includeEvents: true,
-                    eventLimit: 50,
-                    eventOffset: current.events.count
+                result = .success(
+                    try await runUseCase.loadOlderEvents(
+                        messageID: target.messageID,
+                        lookup: target.lookup,
+                        current: current
+                    )
                 )
-                guard runDetail?.run.id == current.run.id else { return }
-                var merged = current
-                let existingIDs = Set(current.events.map(\.id))
-                merged.events.append(contentsOf: page.events.filter { !existingIDs.contains($0.id) })
-                merged.eventsTotal = page.eventsTotal
-                merged.eventsHasMore = page.eventsHasMore
-                merged.task = page.task
-                merged.run = page.run
-                runDetail = merged
             } catch {
+                result = .failure(error)
+            }
+
+            guard let self else { return }
+            defer {
+                if inspectorRequestState.finish(token) {
+                    moreRunEventsTask = nil
+                    isLoadingMoreRunEvents = false
+                }
+            }
+            switch result {
+            case let .success(merged):
+                guard inspectorRequestState.accepts(token),
+                      runDetail?.run.id == current.run.id else { return }
+                runDetail = merged
+            case .failure(is CancellationError):
+                return
+            case let .failure(error):
+                guard inspectorRequestState.accepts(token),
+                      runDetail?.run.id == current.run.id else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -176,132 +416,168 @@ extension MessageTaskWorkspaceViewModel {
         )
     }
 
-    func refreshSelectedInspectorState() async {
-        guard let selectedTask else { return }
-        let requestedTaskID = selectedTask.id
-        let target = target(for: selectedTask)
-        do {
-            let detail = try await graphService.fetchTask(
-                messageID: target.messageID,
-                taskID: selectedTask.id,
-                lookup: target.lookup
-            )
-            guard self.selectedTask?.id == requestedTaskID else { return }
-            taskDetail = detail
-
-            guard let runID = detail.lastRunID else {
-                runDetail = nil
-                loadedModelOutputRunID = nil
-                return
-            }
-            switch inspectorSection {
-            case .process:
-                break
-            case .detail:
-                let run = try await graphService.fetchRun(
-                    messageID: target.messageID,
-                    runID: runID,
-                    lookup: target.lookup,
-                    includeEvents: false,
-                    eventLimit: 1,
-                    eventOffset: 0
-                )
-                guard self.selectedTask?.id == requestedTaskID else { return }
-                loadedModelOutputRunID = runID
-                taskDetail = detail.merging(run: run.run)
-            case .run:
-                let run = try await graphService.fetchRun(
-                    messageID: target.messageID,
-                    runID: runID,
-                    lookup: target.lookup,
-                    includeEvents: true,
-                    eventLimit: 40,
-                    eventOffset: 0
-                )
-                guard self.selectedTask?.id == requestedTaskID else { return }
-                runDetail = run
-                loadedModelOutputRunID = runID
-                taskDetail = run.task.merging(run: run.run)
-            }
-        } catch {
-            guard self.selectedTask?.id == requestedTaskID else { return }
-            errorMessage = error.localizedDescription
-        }
+    func refreshSelectedInspectorState(reader: (any MessageTaskInspectorReading)? = nil) async {
+        guard let request = beginSelectedInspectorRefresh(reader: reader) else { return }
+        let outcome = await Self.fetchSelectedInspectorRefresh(request)
+        applySelectedInspectorRefresh(outcome, request: request)
     }
 
-    func startRealtime() {
-        guard let realtimeService, realtimeTask == nil else { return }
+    private func beginInspectorSnapshotRequest(
+        contextID: String
+    ) -> MessageTaskInspectorRequestToken {
+        inspectorLoadTask?.cancel()
+        inspectorLoadTask = nil
+        modelOutputLoadTask?.cancel()
+        modelOutputLoadTask = nil
+        runLoadTask?.cancel()
+        runLoadTask = nil
+        moreRunEventsTask?.cancel()
+        moreRunEventsTask = nil
+        isLoadingInspector = false
+        isLoadingModelOutput = false
+        isLoadingRun = false
+        isLoadingMoreRunEvents = false
+        return inspectorRequestState.beginSnapshot(contextID: contextID)
+    }
+
+    func startRealtime(workspaceSession: MessageTaskWorkspaceSession) {
+        guard let realtimeUseCase, realtimeTask == nil else { return }
         let sessionID = turn.sessionID
         realtimeTask = Task { [weak self] in
-            let stream = await realtimeService.events(sessionID: sessionID)
-            guard !Task.isCancelled else { return }
+            let stream = await realtimeUseCase.events(sessionID: sessionID)
+            guard !Task.isCancelled,
+                  self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
             self?.hasActiveRealtimeStream = true
-            self?.startPollingIfNeeded()
+            self?.startPollingIfNeeded(workspaceSession: workspaceSession)
             do {
                 for try await signal in stream {
-                    guard let self, !Task.isCancelled else { return }
-                    if signal.kind == .reconcile {
-                        await self.refreshWorkspaceState(refreshInspector: true)
-                        self.startPollingIfNeeded()
-                        continue
+                    guard !Task.isCancelled,
+                          self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
+                    let shouldRefreshWorkspace = self?.graphUseCase.shouldRefreshWorkspace(
+                        for: signal,
+                        turnID: self?.turn.id ?? "",
+                        graph: self?.graph
+                    ) == true
+                    if signal.kind != .reconcile {
+                        self?.applyRealtimeSignal(signal)
                     }
-                    self.applyRealtimeSignal(signal)
-                    if signal.turnID == self.turn.id,
-                       [.completed, .failed, .cancelled, .persisted].contains(signal.kind) {
-                        await self.refreshWorkspaceState(refreshInspector: true)
-                        self.startPollingIfNeeded()
+                    if shouldRefreshWorkspace {
+                        guard let graphRequest = self?.beginWorkspaceGraphRefresh(
+                            workspaceSession: workspaceSession
+                        ) else { return }
+                        let graphResult = await Self.fetchWorkspaceGraph(graphRequest)
+                        guard !Task.isCancelled,
+                              self?.applyWorkspaceGraphResult(
+                                  graphResult,
+                                  request: graphRequest
+                              ) == true else { return }
+                        if let inspectorRequest = self?.beginSelectedInspectorRefresh(reader: try? graphResult.get().inspector) {
+                            let outcome = await Self.fetchSelectedInspectorRefresh(inspectorRequest)
+                            guard !Task.isCancelled,
+                                  self?.applySelectedInspectorRefresh(
+                                      outcome,
+                                      request: inspectorRequest
+                                  ) == true else { return }
+                        }
+                        guard !Task.isCancelled,
+                              self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
+                        self?.startPollingIfNeeded(workspaceSession: workspaceSession)
                     }
                 }
             } catch {
-                guard let self, !Task.isCancelled else { return }
-                if self.errorMessage == nil {
-                    self.errorMessage = "实时进度连接已中断：\(error.localizedDescription)"
+                guard !Task.isCancelled,
+                      self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
+                if self?.errorMessage == nil {
+                    self?.errorMessage = "实时进度连接已中断：\(error.localizedDescription)"
                 }
             }
-            guard let self, !Task.isCancelled else { return }
-            self.hasActiveRealtimeStream = false
-            self.realtimeTask = nil
-            self.startPollingIfNeeded()
+            guard !Task.isCancelled,
+                  self?.workspaceLifecycleState.accepts(workspaceSession) == true else { return }
+            self?.hasActiveRealtimeStream = false
+            self?.realtimeTask = nil
+            self?.startPollingIfNeeded(workspaceSession: workspaceSession)
         }
     }
 
-    func startPollingIfNeeded(force: Bool = false) {
+    func startPollingIfNeeded(
+        force: Bool = false,
+        workspaceSession: MessageTaskWorkspaceSession? = nil
+    ) {
+        guard acceptsWorkspaceSession(workspaceSession) else { return }
         stopPolling()
-        let shouldPollActiveTask = graph?.nodes.contains(where: { $0.task.isActive }) == true
-        let shouldPoll = shouldPollActiveTask || shouldRetryEmptyGraph
+        let shouldPoll = graphPollingState.shouldPoll(
+            graph: graph,
+            expectsTaskGraph: expectsTaskGraph
+        )
         guard force || shouldPoll else { return }
+        let session = graphPollingState.startSession()
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, !Task.isCancelled else { return }
-                let isEmptyGraphRetry = self.shouldRetryEmptyGraph
-                let interval = MessageTaskPollingPolicy.interval(
+                guard !Task.isCancelled,
+                      self?.acceptsWorkspaceSession(workspaceSession) == true,
+                      self?.graphPollingState.accepts(session) == true else { return }
+                let isEmptyGraphRetry = self?.shouldRetryEmptyGraph == true
+                let interval = MessageTaskGraphPollingState.interval(
                     isEmptyGraphRetry: isEmptyGraphRetry,
-                    hasActiveRealtimeStream: self.hasActiveRealtimeStream
+                    hasActiveRealtimeStream: self?.hasActiveRealtimeStream == true,
+                    policy: self?.graph?.refreshPolicy
                 )
                 try? await Task.sleep(for: interval)
-                guard !Task.isCancelled else { return }
-                await self.refreshWorkspaceState(refreshInspector: true)
-                if isEmptyGraphRetry {
-                    self.recordEmptyGraphRetryAttempt()
+                guard !Task.isCancelled,
+                      self?.acceptsWorkspaceSession(workspaceSession) == true,
+                      self?.graphPollingState.accepts(session) == true,
+                      let graphRequest = self?.beginWorkspaceGraphRefresh(
+                          pollingSession: session,
+                          workspaceSession: workspaceSession
+                      ) else { return }
+                let graphResult = await Self.fetchWorkspaceGraph(graphRequest)
+                guard !Task.isCancelled,
+                      self?.applyWorkspaceGraphResult(
+                          graphResult,
+                          request: graphRequest
+                      ) == true else { return }
+                if let inspectorRequest = self?.beginSelectedInspectorRefresh(reader: try? graphResult.get().inspector) {
+                    let outcome = await Self.fetchSelectedInspectorRefresh(inspectorRequest)
+                    guard !Task.isCancelled,
+                          self?.applySelectedInspectorRefresh(
+                              outcome,
+                              request: inspectorRequest
+                          ) == true else { return }
                 }
-                let hasActiveTask = self.graph?.nodes.contains(where: { $0.task.isActive }) == true
-                let shouldContinue = hasActiveTask
-                    || self.shouldRetryEmptyGraph
+                guard !Task.isCancelled,
+                      self?.acceptsWorkspaceSession(workspaceSession) == true,
+                      self?.graphPollingState.accepts(session) == true else { return }
+                if isEmptyGraphRetry {
+                    self?.recordEmptyGraphRetryAttempt()
+                }
+                let shouldContinue = self?.graphPollingState.shouldPoll(
+                    graph: self?.graph,
+                    expectsTaskGraph: self?.expectsTaskGraph == true
+                ) == true
                 if !shouldContinue {
+                    if self?.graphPollingState.finish(session) == true {
+                        self?.pollingTask = nil
+                    }
                     return
                 }
             }
         }
     }
+
+    private func acceptsWorkspaceSession(
+        _ session: MessageTaskWorkspaceSession?
+    ) -> Bool {
+        session.map(workspaceLifecycleState.accepts) ?? true
+    }
 }
 
-extension MessageTask {
-    var normalizedStatus: String {
-        status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "unknown"
-    }
-
-    var isActive: Bool {
-        ["pending", "queued", "ready", "running", "processing", "in_progress", "doing"]
-            .contains(normalizedStatus)
+private extension MessageTaskWorkspaceViewModel.InspectorSection {
+    nonisolated var applicationSection: MessageTaskInspectorSection {
+        switch self {
+        case .detail: .detail
+        case .process: .process
+        case .capabilities: .detail
+        case .run: .run
+        }
     }
 }

@@ -16,7 +16,106 @@ use crate::types::{
     ToolCallContext, ToolCallError, ToolResult, ToolResultCallback, ToolStreamChunkCallback,
 };
 
+mod external_results;
+
+pub use external_results::{
+    external_tool_failure_from_value, external_tool_result_from_value,
+    external_tool_result_reference_content,
+};
+
 const TOOL_ABORT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+struct PreparedToolCall {
+    call_id: String,
+    tool_name: String,
+    args: Value,
+}
+
+struct ToolCallInputError {
+    call_id: String,
+    tool_name: String,
+    message: String,
+}
+
+fn prepare_tool_call(
+    tool_call: &Value,
+    parse_args: fn(Value) -> Result<Value, serde_json::Error>,
+) -> Result<PreparedToolCall, ToolCallInputError> {
+    let tool_name = extract_tool_call_name(tool_call).unwrap_or("").to_string();
+    let call_id = extract_tool_call_id(tool_call).unwrap_or("").to_string();
+    if tool_name.is_empty() {
+        return Err(ToolCallInputError {
+            call_id,
+            tool_name: "unknown".to_string(),
+            message: "工具名称不能为空".to_string(),
+        });
+    }
+    let args =
+        parse_args(clone_tool_call_arguments(tool_call)).map_err(|error| ToolCallInputError {
+            call_id: call_id.clone(),
+            tool_name: tool_name.clone(),
+            message: format!("参数解析失败: {error}"),
+        })?;
+    Ok(PreparedToolCall {
+        call_id,
+        tool_name,
+        args,
+    })
+}
+
+fn invalid_tool_call_result(error: ToolCallInputError, context: &ToolCallContext) -> ToolResult {
+    tool_result_error(
+        error.call_id,
+        error.tool_name,
+        context.conversation_turn_id.clone(),
+        error.message,
+        false,
+    )
+}
+
+fn tool_result_from_outcome(
+    call_id: String,
+    tool_name: String,
+    conversation_turn_id: Option<String>,
+    outcome: Result<(String, Option<Value>), ToolCallError>,
+) -> ToolResult {
+    match outcome {
+        Ok((content, structured_result)) => tool_result_success(
+            call_id,
+            tool_name,
+            conversation_turn_id,
+            content,
+            structured_result,
+        ),
+        Err(error) => {
+            let fatal_error = error.is_fatal();
+            tool_result_error(
+                call_id,
+                tool_name,
+                conversation_turn_id,
+                format!("工具执行失败: {error}"),
+                fatal_error,
+            )
+        }
+    }
+}
+
+async fn wait_for_tool_outcome<Fut>(outcome: Fut, context: &ToolCallContext) -> Option<Fut::Output>
+where
+    Fut: Future,
+{
+    tokio::pin!(outcome);
+    loop {
+        tokio::select! {
+            outcome = &mut outcome => return Some(outcome),
+            _ = tokio::time::sleep(TOOL_ABORT_POLL_INTERVAL) => {
+                if context.is_aborted() {
+                    return None;
+                }
+            }
+        }
+    }
+}
 
 pub async fn execute_tool_calls_stream<F, Fut>(
     tool_calls: &[Value],
@@ -35,41 +134,20 @@ where
             break;
         }
 
-        let tool_name = extract_tool_call_name(tool_call).unwrap_or("").to_string();
-        let call_id = extract_tool_call_id(tool_call).unwrap_or("").to_string();
-
-        if tool_name.is_empty() {
-            push_tool_result(
-                &mut results,
-                tool_result_error(
-                    call_id,
-                    "unknown".to_string(),
-                    context.conversation_turn_id.clone(),
-                    "工具名称不能为空".to_string(),
-                    false,
-                ),
-                &context,
-                on_tool_result.as_ref(),
-            );
-            continue;
-        }
-
-        let args = match parse_tool_args(clone_tool_call_arguments(tool_call)) {
-            Ok(value) => value,
-            Err(err) => {
+        let PreparedToolCall {
+            call_id,
+            tool_name,
+            args,
+        } = match prepare_tool_call(tool_call, parse_tool_args) {
+            Ok(prepared) => prepared,
+            Err(error) => {
                 warn!(
                     "[MCP] parse tool args failed: tool={}, call_id={}, err={}",
-                    tool_name, call_id, err
+                    error.tool_name, error.call_id, error.message
                 );
                 push_tool_result(
                     &mut results,
-                    tool_result_error(
-                        call_id,
-                        tool_name,
-                        context.conversation_turn_id.clone(),
-                        format!("参数解析失败: {err}"),
-                        false,
-                    ),
+                    invalid_tool_call_result(error, &context),
                     &context,
                     on_tool_result.as_ref(),
                 );
@@ -83,18 +161,11 @@ where
             tool_name.as_str(),
             &context,
         );
-        let outcome = call_tool_once(tool_name.clone(), args, stream_callback);
-        tokio::pin!(outcome);
-        let outcome = loop {
-            tokio::select! {
-                outcome = &mut outcome => break Some(outcome),
-                _ = tokio::time::sleep(TOOL_ABORT_POLL_INTERVAL) => {
-                    if context.is_aborted() {
-                        break None;
-                    }
-                }
-            }
-        };
+        let outcome = wait_for_tool_outcome(
+            call_tool_once(tool_name.clone(), args, stream_callback),
+            &context,
+        )
+        .await;
         let Some(outcome) = outcome else {
             break;
         };
@@ -102,44 +173,29 @@ where
             break;
         }
 
-        match outcome {
-            Ok((content, structured_result)) => push_tool_result(
-                &mut results,
-                tool_result_success(
-                    call_id,
-                    tool_name,
-                    context.conversation_turn_id.clone(),
-                    content,
-                    structured_result,
-                ),
-                &context,
-                on_tool_result.as_ref(),
-            ),
-            Err(err) => {
-                if err.to_string() == "aborted" {
-                    break;
-                }
-                warn!(
-                    "[MCP] tool execution failed: tool={}, call_id={}, err={}",
-                    tool_name, call_id, err
-                );
-                let fatal_error = err.is_fatal();
-                push_tool_result(
-                    &mut results,
-                    tool_result_error(
-                        call_id,
-                        tool_name,
-                        context.conversation_turn_id.clone(),
-                        format!("工具执行失败: {err}"),
-                        fatal_error,
-                    ),
-                    &context,
-                    on_tool_result.as_ref(),
-                );
-                if fatal_error {
-                    break;
-                }
+        let fatal_error = outcome.as_ref().is_err_and(|error| error.is_fatal());
+        if let Err(error) = &outcome {
+            if error.to_string() == "aborted" {
+                break;
             }
+            warn!(
+                "[MCP] tool execution failed: tool={}, call_id={}, err={}",
+                tool_name, call_id, error
+            );
+        }
+        push_tool_result(
+            &mut results,
+            tool_result_from_outcome(
+                call_id,
+                tool_name,
+                context.conversation_turn_id.clone(),
+                outcome,
+            ),
+            &context,
+            on_tool_result.as_ref(),
+        );
+        if fatal_error {
+            break;
         }
     }
 
@@ -169,29 +225,14 @@ where
             break;
         }
 
-        let tool_name = extract_tool_call_name(tool_call).unwrap_or("").to_string();
-        let call_id = extract_tool_call_id(tool_call).unwrap_or("").to_string();
-        if tool_name.is_empty() {
-            results[index] = Some(tool_result_error(
-                call_id,
-                "unknown".to_string(),
-                context.conversation_turn_id.clone(),
-                "工具名称不能为空".to_string(),
-                false,
-            ));
-            continue;
-        }
-
-        let args = match parse_json_tool_args(clone_tool_call_arguments(tool_call)) {
-            Ok(value) => value,
-            Err(err) => {
-                results[index] = Some(tool_result_error(
-                    call_id,
-                    tool_name,
-                    context.conversation_turn_id.clone(),
-                    format!("参数解析失败: {err}"),
-                    false,
-                ));
+        let PreparedToolCall {
+            call_id,
+            tool_name,
+            args,
+        } = match prepare_tool_call(tool_call, parse_json_tool_args) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                results[index] = Some(invalid_tool_call_result(error, &context));
                 continue;
             }
         };
@@ -217,32 +258,19 @@ where
                     false,
                 )
             } else {
-                match execute_one(
+                let outcome = execute_one(
                     tool_name.clone(),
                     args,
                     task_context.clone(),
                     stream_callback,
                 )
-                .await
-                {
-                    Ok((content, structured_result)) => tool_result_success(
-                        call_id,
-                        tool_name,
-                        task_context.conversation_turn_id.clone(),
-                        content,
-                        structured_result,
-                    ),
-                    Err(err) => {
-                        let fatal_error = err.is_fatal();
-                        tool_result_error(
-                            call_id,
-                            tool_name,
-                            task_context.conversation_turn_id.clone(),
-                            format!("工具执行失败: {err}"),
-                            fatal_error,
-                        )
-                    }
-                }
+                .await;
+                tool_result_from_outcome(
+                    call_id,
+                    tool_name,
+                    task_context.conversation_turn_id.clone(),
+                    outcome,
+                )
             };
             (index, result)
         });
@@ -257,52 +285,13 @@ where
         );
     }
 
-    while !join_set.is_empty() {
-        let joined = tokio::select! {
-            joined = join_set.join_next_with_id() => joined,
-            _ = tokio::time::sleep(TOOL_ABORT_POLL_INTERVAL) => {
-                if context.is_aborted() {
-                    join_set.abort_all();
-                    break;
-                }
-                continue;
-            }
-        };
-        let Some(joined) = joined else {
-            break;
-        };
-        match joined {
-            Ok((task_id, (index, result))) => {
-                pending_contexts.remove(&task_id);
-                results[index] = Some(result);
-            }
-            Err(err) => {
-                let task_id = err.id();
-                if let Some(pending) = pending_contexts.remove(&task_id) {
-                    error!(
-                        tool_name = %pending.tool_name,
-                        tool_call_id = %pending.call_id,
-                        "parallel tool task panicked or was cancelled: {}",
-                        err
-                    );
-                    results[pending.index] = Some(tool_result_error(
-                        pending.call_id,
-                        pending.tool_name,
-                        pending.conversation_turn_id,
-                        join_error_message(&err),
-                        false,
-                    ));
-                } else {
-                    warn!("parallel tool join error without context: {err}");
-                }
-            }
-        }
-
-        if context.is_aborted() {
-            join_set.abort_all();
-            break;
-        }
-    }
+    collect_parallel_results(
+        &mut join_set,
+        &mut pending_contexts,
+        results.as_mut_slice(),
+        &context,
+    )
+    .await;
 
     let mut ordered_results = Vec::new();
     for result in results.into_iter().flatten() {
@@ -317,6 +306,68 @@ where
         );
     }
     ordered_results
+}
+
+async fn collect_parallel_results(
+    join_set: &mut JoinSet<(usize, ToolResult)>,
+    pending_contexts: &mut HashMap<Id, PendingToolContext>,
+    results: &mut [Option<ToolResult>],
+    context: &ToolCallContext,
+) {
+    while !join_set.is_empty() {
+        let joined = tokio::select! {
+            joined = join_set.join_next_with_id() => joined,
+            _ = tokio::time::sleep(TOOL_ABORT_POLL_INTERVAL) => {
+                if context.is_aborted() {
+                    join_set.abort_all();
+                    break;
+                }
+                continue;
+            }
+        };
+        let Some(joined) = joined else {
+            break;
+        };
+        store_parallel_result(joined, pending_contexts, results);
+
+        if context.is_aborted() {
+            join_set.abort_all();
+            break;
+        }
+    }
+}
+
+fn store_parallel_result(
+    joined: Result<(Id, (usize, ToolResult)), tokio::task::JoinError>,
+    pending_contexts: &mut HashMap<Id, PendingToolContext>,
+    results: &mut [Option<ToolResult>],
+) {
+    match joined {
+        Ok((task_id, (index, result))) => {
+            pending_contexts.remove(&task_id);
+            results[index] = Some(result);
+        }
+        Err(error) => {
+            let task_id = error.id();
+            let Some(pending) = pending_contexts.remove(&task_id) else {
+                warn!("parallel tool join error without context: {error}");
+                return;
+            };
+            error!(
+                tool_name = %pending.tool_name,
+                tool_call_id = %pending.call_id,
+                "parallel tool task panicked or was cancelled: {}",
+                error
+            );
+            results[pending.index] = Some(tool_result_error(
+                pending.call_id,
+                pending.tool_name,
+                pending.conversation_turn_id,
+                join_error_message(&error),
+                false,
+            ));
+        }
+    }
 }
 
 fn build_stream_callback(
@@ -384,36 +435,6 @@ pub(crate) fn tool_result_success(
         fatal_error: false,
         transient_model_input,
     }
-}
-
-pub fn external_tool_result_from_value(
-    tool_call_id: String,
-    name: String,
-    conversation_turn_id: Option<String>,
-    value: &Value,
-    max_chars: Option<usize>,
-) -> ToolResult {
-    let (content, structured_result) = max_chars
-        .map(|limit| crate::text::to_text_and_structured_result_with_transient_limit(value, limit))
-        .unwrap_or_else(|| crate::text::to_text_and_structured_result_with_transient(value));
-    let mut result = tool_result_success(
-        tool_call_id,
-        name,
-        conversation_turn_id,
-        content,
-        structured_result,
-    );
-    let is_error = value
-        .get("isError")
-        .or_else(|| value.get("is_error"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if is_error {
-        result.success = false;
-        result.is_error = true;
-        result.transient_model_input = None;
-    }
-    result
 }
 
 pub(crate) fn tool_result_error(

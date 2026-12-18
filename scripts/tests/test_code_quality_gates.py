@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import date
 from pathlib import Path
 
 
@@ -14,11 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from check_new_code_clones import build_source_sequence, find_clone_violations
-from check_source_size_policy import (
-    AllowlistEntry,
-    collect_oversized_sources,
-    evaluate_source_sizes,
-)
+from check_source_size_policy import evaluate_source_sizes
 from code_quality_common import (
     is_owned_source,
     is_production_source,
@@ -30,14 +25,14 @@ class CodeQualityCommonTests(unittest.TestCase):
     def test_production_scope_excludes_test_and_generated_files(self) -> None:
         self.assertTrue(is_production_source("service/src/api.rs"))
         self.assertTrue(is_production_source("frontend/src/App.tsx"))
-        self.assertTrue(is_production_source("clients/windows/src/App.xaml"))
-        self.assertTrue(is_production_source("clients/windows/src/ViewModel.cs"))
+        self.assertTrue(is_production_source("clients/windows-react/src/App.tsx"))
+        self.assertTrue(is_production_source("clients/windows-react/src-tauri/src/main.rs"))
         self.assertTrue(is_production_source("clients/macos/Sources/AppView.swift"))
         self.assertFalse(is_production_source("service/src/api/tests.rs"))
         self.assertFalse(is_production_source("frontend/src/App.test.tsx"))
-        self.assertFalse(is_production_source("clients/windows/tests/ViewModelTests.cs"))
-        self.assertFalse(is_production_source("clients/windows/obj/App.g.cs"))
-        self.assertFalse(is_production_source("clients/windows/bin/App.xaml"))
+        self.assertFalse(is_production_source("clients/windows-react/tests/app.test.tsx"))
+        self.assertFalse(is_production_source("clients/windows-react/node_modules/library/index.js"))
+        self.assertFalse(is_production_source("clients/windows-react/dist/index.js"))
         self.assertFalse(is_production_source("clients/macos/.build/AppView.swift"))
         self.assertFalse(is_production_source("service/tests/integration.rs"))
         self.assertFalse(is_production_source("frontend/dist/index.js"))
@@ -66,100 +61,26 @@ class CodeQualityCommonTests(unittest.TestCase):
 
 
 class SourceSizePolicyTests(unittest.TestCase):
-    def test_owned_baseline_blocks_new_oversized_files_and_existing_growth(self) -> None:
-        allowlist = {
-            "legacy.rs": AllowlistEntry(
-                path="legacy.rs",
-                max_lines=800,
-                expires_on=date(2026, 12, 31),
-                reason="scheduled split",
-            )
-        }
-        _, errors = evaluate_source_sizes(
-            {"legacy.rs": 801, "new.swift": 800},
-            allowlist,
-            warn_lines=500,
-            hard_lines=800,
-            today=date(2026, 9, 26),
-            warning_paths={"new.swift"},
-            hard_limit_inclusive=True,
-        )
-        self.assertEqual(
-            errors,
-            [
-                "legacy.rs: 801 lines exceeds allowlist budget 800",
-                "new.swift: 800 lines reaches hard limit 800 without an allowlist entry",
-            ],
-        )
-
-    def test_owned_scope_is_stably_sorted_and_treats_800_lines_as_oversized(self) -> None:
-        line_counts = {"z_test.rs": 800, "largest.swift": 1200, "small.ts": 799}
-        self.assertEqual(
-            collect_oversized_sources(line_counts, hard_lines=800, inclusive=True),
-            [("largest.swift", 1200), ("z_test.rs", 800)],
-        )
-        _, errors = evaluate_source_sizes(
-            line_counts,
-            {},
-            warn_lines=500,
-            hard_lines=800,
-            today=date(2026, 9, 26),
-            warning_paths=set(),
-            hard_limit_inclusive=True,
-        )
-        self.assertEqual(
-            errors,
-            [
-                "largest.swift: 1200 lines reaches hard limit 800 without an allowlist entry",
-                "z_test.rs: 800 lines reaches hard limit 800 without an allowlist entry",
-            ],
-        )
-
-    def test_only_new_files_warn_and_valid_allowlist_covers_hard_limit(self) -> None:
-        allowlist = {
-            "legacy.rs": AllowlistEntry(
-                path="legacy.rs",
-                max_lines=820,
-                expires_on=date(2026, 12, 31),
-                reason="scheduled split",
-            )
-        }
+    def test_only_new_files_above_500_warn(self) -> None:
         warnings, errors = evaluate_source_sizes(
-            {"legacy.rs": 810, "new.ts": 510},
-            allowlist,
-            warn_lines=500,
-            hard_lines=800,
-            today=date(2026, 7, 17),
-            warning_paths={"new.ts"},
+            {"a": 500, "b": 501, "existing": 799}, warning_paths={"a", "b"},
         )
-        self.assertEqual(warnings, ["new.ts: 510 lines (warning threshold 500)"])
+        self.assertEqual(warnings, ["b: 501 lines (warning threshold 500)"])
         self.assertEqual(errors, [])
 
-    def test_expired_and_stale_allowlist_entries_fail(self) -> None:
-        allowlist = {
-            "expired.rs": AllowlistEntry(
-                path="expired.rs",
-                max_lines=900,
-                expires_on=date(2026, 7, 16),
-                reason="expired split",
-            ),
-            "stale.rs": AllowlistEntry(
-                path="stale.rs",
-                max_lines=900,
-                expires_on=date(2026, 12, 31),
-                reason="already split",
-            ),
-        }
-        _, errors = evaluate_source_sizes(
-            {"expired.rs": 850, "stale.rs": 700},
-            allowlist,
-            warn_lines=500,
-            hard_lines=800,
-            today=date(2026, 7, 17),
-            warning_paths=set(),
+    def test_hard_limit_also_applies_to_unchanged_files(self) -> None:
+        warnings, errors = evaluate_source_sizes(
+            {"old": 800, "new": 801, "small": 799}, warning_paths={"new"},
         )
-        self.assertIn("expired.rs: allowlist expired on 2026-07-16", errors)
-        self.assertTrue(any(error.startswith("stale.rs: stale allowlist entry") for error in errors))
+        self.assertEqual(warnings, [])
+        self.assertEqual(errors, [
+            "new: 801 lines reaches hard limit 800",
+            "old: 800 lines reaches hard limit 800",
+        ])
+
+    def test_ties_are_reported_in_path_order(self) -> None:
+        _, errors = evaluate_source_sizes({"b": 800, "a": 800})
+        self.assertEqual([error.split(":")[0] for error in errors], ["a", "b"])
 
 
 class NewClonePolicyTests(unittest.TestCase):

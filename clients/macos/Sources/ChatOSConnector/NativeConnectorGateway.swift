@@ -1,3 +1,4 @@
+import ChatOSNetworking
 import ChatOSCore
 import Foundation
 
@@ -71,7 +72,7 @@ struct NativeConnectorGateway: Sendable {
                 displayName: alias,
                 localPathAlias: alias,
                 localPathFingerprint: fingerprint,
-                capabilities: ["mcp", "terminal", "sandbox"]
+                capabilities: ["terminal", "sandbox"]
             )
         )
     }
@@ -99,19 +100,6 @@ struct NativeConnectorGateway: Sendable {
         try await request(
             "/api/plugin-management/agent-capabilities/\(agentKey.urlPathEncoded)",
             token: token
-        )
-    }
-
-    func updateModelConfig(
-        token: String,
-        id: String,
-        update: LocalConnectorModelConfigUpdate
-    ) async throws -> GatewayModelConfigDTO {
-        try await request(
-            "/api/model-configs/\(id.urlPathEncoded)",
-            token: token,
-            method: "PATCH",
-            body: GatewayModelConfigUpdateRequest(update: update)
         )
     }
 
@@ -301,7 +289,7 @@ struct NativeConnectorGateway: Sendable {
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.boundedResponse(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NativeConnectorError.invalidResponse("缺少 HTTP 状态")
         }
@@ -336,7 +324,7 @@ struct NativeConnectorGateway: Sendable {
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.boundedResponse(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NativeConnectorError.invalidResponse("缺少 HTTP 状态")
         }
@@ -354,6 +342,21 @@ struct NativeConnectorGateway: Sendable {
             return try decoder.decode(Response.self, from: data)
         } catch {
             throw NativeConnectorError.invalidResponse(error.localizedDescription)
+        }
+    }
+
+    private static func boundedResponse(
+        for request: URLRequest
+    ) async throws -> (Data, URLResponse) {
+        do {
+            return try await BoundedURLSessionDataLoader.load(
+                request: request,
+                maximumBytes: 8 * 1_024 * 1_024
+            )
+        } catch BoundedURLSessionDataLoaderError.responseTooLarge {
+            throw NativeConnectorError.invalidResponse("服务端响应超过 8 MB")
+        } catch BoundedURLSessionDataLoaderError.invalidResponse {
+            throw NativeConnectorError.invalidResponse("缺少有效 HTTP 响应")
         }
     }
 
@@ -488,6 +491,12 @@ struct GatewayModelConfigDTO: Decodable, Sendable {
     var taskThinkingLevel: String?
     var temperature: Double?
     var maxOutputTokens: Int?
+    var modelCapabilityRevision: String?
+    var contextWindowTokens: Int?
+    var outputReserveTokens: Int?
+    var protocolOverheadEstimatorID: String?
+    var tokenizerID: String?
+    var responsesCompactionThreshold: Int?
     var enabled: Bool?
     var taskEnabled: Bool?
     var hasAPIKey: Bool?
@@ -505,51 +514,16 @@ struct GatewayModelConfigDTO: Decodable, Sendable {
         case taskThinkingLevel = "task_thinking_level"
         case temperature
         case maxOutputTokens = "max_output_tokens"
+        case modelCapabilityRevision = "model_capability_revision"
+        case contextWindowTokens = "context_window_tokens"
+        case outputReserveTokens = "output_reserve_tokens"
+        case protocolOverheadEstimatorID = "protocol_overhead_estimator_id"
+        case tokenizerID = "tokenizer_id"
+        case responsesCompactionThreshold = "responses_compaction_threshold"
         case hasAPIKey = "has_api_key"
         case supportsImages = "supports_images"
         case supportsReasoning = "supports_reasoning"
         case supportsResponses = "supports_responses"
-    }
-}
-
-struct GatewayAgentPromptBundleDTO: Decodable, Sendable {
-    var bundleVersion: Int64
-    var updatedAt: String
-    var prompts: [GatewayAgentPromptDTO]
-
-    enum CodingKeys: String, CodingKey {
-        case prompts
-        case bundleVersion = "bundle_version"
-        case updatedAt = "updated_at"
-    }
-}
-
-struct GatewayAgentPromptDTO: Decodable, Sendable {
-    var agentKey: String
-    var vendor: String
-    var content: String
-    var revision: Int64
-    var checksum: String
-    var publishedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case vendor, content, revision, checksum
-        case agentKey = "agent_key"
-        case publishedAt = "published_at"
-    }
-}
-
-struct GatewayAgentCapabilityDTO: Decodable, Sendable {
-    var agentKey: String
-    var ownerUserID: String
-    var policyRevision: String
-    var agentEnabled: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case agentKey = "agent_key"
-        case ownerUserID = "owner_user_id"
-        case policyRevision = "policy_revision"
-        case agentEnabled = "agent_enabled"
     }
 }
 
@@ -597,7 +571,7 @@ struct GatewayModelProviderDTO: Decodable, Sendable {
     }
 }
 
-private struct GatewayModelProviderMutationRequest: Encodable {
+struct GatewayModelProviderMutationRequest: Encodable {
     var name: String
     var provider: String
     var promptVendor: String
@@ -611,7 +585,7 @@ private struct GatewayModelProviderMutationRequest: Encodable {
 
     init(draft: LocalConnectorModelProviderDraft, includeEmptyAPIKey: Bool) {
         name = draft.name
-        provider = draft.provider
+        provider = draft.provider ?? "gpt"
         promptVendor = draft.promptVendor
         apiKey = includeEmptyAPIKey || !draft.apiKey.isEmpty ? draft.apiKey : nil
         clearAPIKey = draft.clearAPIKey
@@ -619,7 +593,7 @@ private struct GatewayModelProviderMutationRequest: Encodable {
         enabled = draft.enabled
         supportsImages = draft.supportsImages
         supportsReasoning = draft.supportsReasoning
-        supportsResponses = draft.supportsResponses
+        supportsResponses = !["anthropic_messages", "gemini_generate_content", "chat_compatible", "deepseek_chat", "kimi_chat", "glm_chat"].contains(provider)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -631,36 +605,6 @@ private struct GatewayModelProviderMutationRequest: Encodable {
         case supportsImages = "supports_images"
         case supportsReasoning = "supports_reasoning"
         case supportsResponses = "supports_responses"
-    }
-}
-
-private struct GatewayModelConfigUpdateRequest: Encodable {
-    var taskUsageScenario: String?
-    var taskThinkingLevel: String?
-    var temperature: Double?
-    var clearTemperature: Bool
-    var maxOutputTokens: Int?
-    var clearMaxOutputTokens: Bool
-    var taskEnabled: Bool
-
-    init(update: LocalConnectorModelConfigUpdate) {
-        taskUsageScenario = update.taskUsageScenario
-        taskThinkingLevel = update.taskThinkingLevel
-        temperature = update.temperature
-        clearTemperature = update.temperature == nil
-        maxOutputTokens = update.maxOutputTokens
-        clearMaxOutputTokens = update.maxOutputTokens == nil
-        taskEnabled = update.taskEnabled
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case taskEnabled = "task_enabled"
-        case temperature
-        case taskUsageScenario = "task_usage_scenario"
-        case taskThinkingLevel = "task_thinking_level"
-        case clearTemperature = "clear_temperature"
-        case maxOutputTokens = "max_output_tokens"
-        case clearMaxOutputTokens = "clear_max_output_tokens"
     }
 }
 
@@ -679,79 +623,6 @@ private struct GatewayModelSettingsUpdateRequest: Encodable {
         case memorySummaryModelConfigID = "memory_summary_model_config_id"
         case memorySummaryThinkingLevel = "memory_summary_thinking_level"
     }
-}
-
-struct GatewayPluginSourceListDTO: Decodable, Sendable {
-    var items: [GatewayPluginSourceDTO]
-}
-
-struct GatewayPluginSourceDTO: Decodable, Sendable {
-    var catalog: GatewayPluginCatalogDTO
-    var release: GatewayPluginReleaseDTO
-    var preference: GatewayPluginPreferenceDTO?
-}
-
-struct GatewayPluginCatalogDTO: Decodable, Sendable {
-    var id: String
-    var displayName: String?
-    var name: String?
-    var description: String?
-    var publisher: GatewayPluginPublisherDTO?
-    var interface: GatewayPluginInterfaceDTO?
-    var pluginKey: String? = nil
-    var hasUI: Bool? = nil
-    enum CodingKeys: String, CodingKey {
-        case id, name, description, publisher, interface
-        case pluginKey = "plugin_key"
-        case displayName = "display_name"
-        case hasUI = "has_ui"
-    }
-}
-
-struct GatewayPluginPublisherDTO: Decodable, Sendable {
-    var id: String?
-    var name: String?
-}
-
-struct GatewayPluginInterfaceDTO: Decodable, Sendable {
-    var category: String?
-    var developerName: String?
-}
-
-struct GatewayPluginReleaseDTO: Decodable, Sendable {
-    var id: String
-    var version: String?
-    var artifactSHA256: String?
-    var npmPackage: GatewayPluginNPMPackageDTO?
-
-    enum CodingKeys: String, CodingKey {
-        case id, version
-        case artifactSHA256 = "artifact_sha256"
-        case npmPackage = "npm_package"
-    }
-}
-
-struct GatewayPluginNPMPackageDTO: Decodable, Sendable {
-    var name: String
-    var version: String
-    var integrity: String
-}
-
-struct GatewayPluginPreferenceDTO: Decodable, Sendable {
-    var enabled: Bool
-}
-
-struct GatewayPluginPreferenceRequest: Encodable {
-    var deviceID: String
-    var enabled: Bool
-    enum CodingKeys: String, CodingKey {
-        case enabled
-        case deviceID = "device_id"
-    }
-}
-
-struct GatewayPluginPreferenceResponse: Decodable, Sendable {
-    var enabled: Bool?
 }
 
 private struct GatewayErrorDTO: Decodable {

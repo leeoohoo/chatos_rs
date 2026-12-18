@@ -12,8 +12,16 @@
     <string>6.0</string>
     <key>CFBundleName</key>
     <string>ChatOS</string>
+    <key>CFBundleDisplayName</key>
+    <string>ChatOS</string>
+    <key>CFBundleIconFile</key>
+    <string>ChatOS.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -281,22 +289,22 @@
         <key>production</key>
         <dict>
             <key>APIBaseURL</key>
-            <string>https://gateway.jgoool.com/api/chatos</string>
+            <string>https://gateway.jgoool.com</string>
             <key>ConnectorBaseURL</key>
             <string>https://connector.jgoool.com</string>
         </dict>
         <key>local</key>
         <dict>
             <key>APIBaseURL</key>
-            <string>http://127.0.0.1:9080/api/chatos</string>
+            <string>http://127.0.0.1:9080</string>
             <key>ConnectorBaseURL</key>
             <string>http://127.0.0.1:9080/api/connector</string>
         </dict>
     </dict>
     <key>CFBundleShortVersionString</key>
-    <string>3.0.7</string>
+    <string>3.0.11</string>
     <key>CFBundleVersion</key>
-    <string>307</string>
+    <string>31100</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

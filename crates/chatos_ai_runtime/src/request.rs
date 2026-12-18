@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use tokio_util::sync::CancellationToken;
+use serde_json::{json, Value};
 use tracing::{info, warn};
 
-#[cfg(test)]
-use crate::request_payload::response_items_to_chat_messages;
-use crate::request_payload::{
-    build_chat_completions_request_payload, build_responses_request_payload,
-};
+use crate::request_payload::build_responses_request_payload;
 use http::{
     log_preview, read_error_response_text_limited, retry_after_delay_ms, send_json_request,
     serialize_request_payload, validate_request_payload_size,
@@ -28,13 +22,17 @@ const MAX_CONFIGURED_TIMEOUT_SECS: u64 = 7_200;
 const AI_CONNECT_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_CONNECT_TIMEOUT_SECS";
 const AI_READ_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_READ_TIMEOUT_SECS";
 
+use chatos_service_runtime::model_transport::{Compaction, ModelTransport, WireProtocol};
+mod chat;
+mod chat_stream;
 mod http;
+mod providers;
 mod streaming;
 #[cfg(test)]
 mod tests;
 mod types;
 
-pub use types::{AiRequestOptions, AiResponse, AiTransport, StreamCallbacks};
+pub use types::{AiRequestOptions, AiResponse, StreamCallbacks};
 
 #[cfg(test)]
 use streaming::emit_finalized_stream_callbacks;
@@ -55,6 +53,7 @@ impl AiRequestHandler {
         let connect_timeout =
             configured_timeout(AI_CONNECT_TIMEOUT_SECS_ENV, DEFAULT_CONNECT_TIMEOUT_SECS);
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect_timeout)
             .read_timeout(read_timeout)
             .build()
@@ -79,20 +78,11 @@ impl AiRequestHandler {
         self.read_timeout.map(|value| value.as_secs())
     }
 
-    #[cfg(feature = "local-agent-loop")]
-    pub(crate) fn isolated_retry_handler(&self) -> Self {
-        self.read_timeout
-            .map(Self::new_with_read_timeout)
-            .unwrap_or_else(Self::new)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub async fn handle_request(
         &self,
         base_url: &str,
         api_key: &str,
         input: Value,
-        supports_responses: bool,
         model: String,
         instructions: Option<String>,
         tools: Option<Vec<Value>>,
@@ -101,231 +91,221 @@ impl AiRequestHandler {
         callbacks: StreamCallbacks,
         provider: Option<String>,
         thinking_level: Option<String>,
-        on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     ) -> Result<AiResponse, String> {
         self.handle_request_with_options(
             base_url,
             api_key,
             input,
-            supports_responses,
             model,
             instructions,
             tools,
             temperature,
             max_output_tokens,
-            callbacks,
             provider,
             thinking_level,
-            on_before_send_model_request,
-            AiRequestOptions::default(),
+            AiRequestOptions {
+                callbacks,
+                ..Default::default()
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn handle_request_with_options(
         &self,
         base_url: &str,
         api_key: &str,
         input: Value,
-        _supports_responses: bool,
         model: String,
         instructions: Option<String>,
         tools: Option<Vec<Value>>,
         temperature: Option<f64>,
         max_output_tokens: Option<i64>,
-        callbacks: StreamCallbacks,
         provider: Option<String>,
         thinking_level: Option<String>,
-        on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
         mut options: AiRequestOptions,
     ) -> Result<AiResponse, String> {
         let provider = effective_provider_for_request(base_url, provider);
         options.previous_response_id = None;
-        let transport = AiTransport::Responses;
-
-        let first_payload = build_request_payload(
-            transport,
-            input.clone(),
-            model.clone(),
-            instructions.clone(),
-            tools.clone(),
+        if options.json_object && options.output_format.is_some() {
+            return Err("select JSON object or JSON schema, not both".into());
+        }
+        let transport = ModelTransport::resolve(provider.as_deref().unwrap_or_default());
+        let effort = thinking_level.clone();
+        let mut payload = build_request_payload(
+            input,
+            model,
+            instructions,
+            tools,
             temperature,
             max_output_tokens,
-            provider.clone(),
-            thinking_level.clone(),
-            &options,
-        );
-        self.send_payload(
-            base_url,
-            api_key,
-            transport,
-            first_payload.clone(),
-            callbacks.clone(),
-            provider.clone(),
-            thinking_level.clone(),
-            on_before_send_model_request.clone(),
-            options.request_body_limit_bytes,
-            options.abort_token.clone(),
-            options.force_identity_encoding,
-            options.stream,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_prebuilt_payload_with_options(
-        &self,
-        base_url: &str,
-        api_key: &str,
-        transport: AiTransport,
-        payload: Value,
-        callbacks: StreamCallbacks,
-        provider: Option<String>,
-        thinking_level: Option<String>,
-        on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
-        options: AiRequestOptions,
-    ) -> Result<AiResponse, String> {
-        self.send_payload(
-            base_url,
-            api_key,
-            transport,
-            payload,
-            callbacks,
             provider,
             thinking_level,
-            on_before_send_model_request,
-            options.request_body_limit_bytes,
-            options.abort_token,
-            options.force_identity_encoding,
-            options.stream,
-        )
-        .await
+            &options,
+        );
+        if options.json_object {
+            payload["text"] = json!({"format":{"type":"json_object"}});
+        }
+        let (url, payload) = providers::prepare(base_url, payload, transport, effort.as_deref())?;
+        self.send_payload(url, api_key, payload, options, transport)
+            .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_payload(
         &self,
-        base_url: &str,
+        url: String,
         api_key: &str,
-        transport: AiTransport,
         payload: Value,
-        callbacks: StreamCallbacks,
-        provider: Option<String>,
-        thinking_level: Option<String>,
-        on_before_send_model_request: Option<Arc<dyn Fn(Value) + Send + Sync>>,
-        request_body_limit_bytes: Option<usize>,
-        abort_token: Option<CancellationToken>,
-        force_identity_encoding: bool,
-        stream: bool,
+        options: AiRequestOptions,
+        transport: ModelTransport,
     ) -> Result<AiResponse, String> {
+        let preparation_started_at = Instant::now();
+        let callbacks = options.callbacks.clone();
         let payload_body = serialize_request_payload(&payload)?;
-        validate_request_payload_size(payload_body.len(), request_body_limit_bytes)?;
-        if let Some(cb) = on_before_send_model_request {
+        let payload_bytes = payload_body.len();
+        validate_request_payload_size(payload_bytes, options.request_body_limit_bytes)?;
+        if let Some(cb) = options.on_before_send_model_request {
             cb(payload.clone());
         }
-        let url = match transport {
-            AiTransport::Responses => format!("{}/responses", base_url.trim_end_matches('/')),
-            AiTransport::ChatCompletions => {
-                format!("{}/chat/completions", base_url.trim_end_matches('/'))
-            }
-        };
+        let endpoint = transport.endpoint();
         info!(
-            transport = transport_label(transport),
+            transport = endpoint,
             url = url.as_str(),
-            payload_bytes = payload_body.len(),
-            stream,
+            payload_bytes,
+            stream = options.stream,
             "dispatching ai provider request"
         );
         let request_started_at = Instant::now();
+        let transport_phase = |phase,
+                               provider_request_id: Option<&str>,
+                               usage: Option<&Value>,
+                               diagnostic: Option<Value>| {
+            let elapsed_ms = request_started_at.elapsed().as_millis() as u64;
+            let preparation_ms = (request_started_at - preparation_started_at).as_millis() as u64;
+            info!(
+                phase,
+                elapsed_ms,
+                preparation_ms,
+                payload_bytes,
+                provider_request_id,
+                diagnostic = ?diagnostic,
+                "model transport milestone"
+            );
+            if let Some(observer) = &options.on_transport_phase {
+                let mut event = json!({
+                    "phase": phase,
+                    "elapsed_ms": elapsed_ms,
+                    "preparation_ms": preparation_ms,
+                    "payload_bytes": payload_bytes,
+                    "provider_request_id": provider_request_id,
+                });
+                if let Some(usage) = usage {
+                    let usage = crate::compat::extract_usage_snapshot(usage);
+                    event["input_tokens"] = json!(usage.input_tokens);
+                    event["cached_tokens"] = json!(usage.cached_tokens);
+                    event["output_tokens"] = json!(usage.output_tokens);
+                }
+                if let Some(diagnostic) = diagnostic {
+                    event["diagnostic"] = diagnostic;
+                }
+                observer(event);
+            }
+        };
+        transport_phase("request_started", None, None, None);
         let response = send_json_request(
             &self.client,
             url.as_str(),
             api_key,
+            transport,
             payload_body,
-            abort_token.clone(),
-            force_identity_encoding,
+            options.abort_token.clone(),
+            options.force_identity_encoding,
         )
-        .await?;
+        .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                transport_phase("request_failed", None, None, None);
+                return Err(error);
+            }
+        };
+        let provider_request_id = response
+            .headers()
+            .get("x-request-id")
+            .or_else(|| response.headers().get("openai-request-id"))
+            .and_then(|value| value.to_str().ok())
+            .filter(|id| id.len() <= 256)
+            .map(ToOwned::to_owned);
+        let phase = |name, diagnostic| {
+            transport_phase(name, provider_request_id.as_deref(), None, diagnostic);
+        };
+        phase("response_headers", None);
         let response_headers_ms = request_started_at.elapsed().as_millis();
         info!(
-            transport = transport_label(transport),
+            transport = endpoint,
             url = url.as_str(),
             response_headers_ms,
             "ai provider response headers received"
         );
         if !response.status().is_success() {
-            let status = response.status();
-            let retry_after_ms = retry_after_delay_ms(response.headers());
-            let provider_request_id = response
-                .headers()
-                .get("x-request-id")
-                .or_else(|| response.headers().get("openai-request-id"))
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("unavailable")
-                .to_string();
-            let body = read_error_response_text_limited(response).await;
-            let body_preview = log_preview(body.as_str());
-            warn!(
-                transport = transport_label(transport),
-                url = url.as_str(),
-                status = status.as_u16(),
-                retry_after_ms,
-                provider_request_id = provider_request_id.as_str(),
-                response_body = body_preview.as_str(),
-                "ai provider request failed"
-            );
-            let retry_hint = retry_after_ms
-                .map(|value| format!(" [retry_after_ms={value}]"))
-                .unwrap_or_default();
-            return Err(format!(
-                "status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}"
-            ));
+            let error = provider_response_error(response, url.as_str(), endpoint).await;
+            phase("request_failed", None);
+            return Err(error);
         }
 
-        let parsed = parse_stream_response(
-            response,
-            transport,
-            callbacks,
-            provider.as_deref(),
-            thinking_level.as_deref(),
-            abort_token,
-            self.read_timeout,
-        )
-        .await;
-        match &parsed {
-            Ok(ai_response) => {
-                info!(
-                    transport = transport_label(transport),
-                    url = url.as_str(),
-                    response_id = ai_response.response_id.as_deref().unwrap_or(""),
-                    provider_request_id = ai_response.provider_request_id.as_deref().unwrap_or(""),
-                    finish_reason = ai_response.finish_reason.as_deref().unwrap_or(""),
-                    response_status = ai_response.response_status.as_deref().unwrap_or(""),
-                    terminal_event_type = ai_response.terminal_event_type.as_deref().unwrap_or(""),
-                    terminal_event_seen = ai_response.terminal_event_seen,
-                    parsed_sse_event_count = ai_response.parsed_stream_event_count,
-                    malformed_sse_event_count = ai_response.malformed_stream_event_count,
-                    content_bytes = ai_response.content.len(),
-                    reasoning_bytes = ai_response.reasoning.as_deref().map(str::len).unwrap_or(0),
-                    tool_call_count = ai_response_tool_call_count(ai_response),
-                    has_provider_error = ai_response.provider_error.is_some(),
-                    has_usage = ai_response.usage.is_some(),
-                    ai_provider_request_ms = request_started_at.elapsed().as_millis(),
-                    stream,
-                    "received ai provider response"
-                );
+        let parsed = match transport.protocol {
+            WireProtocol::AnthropicMessages | WireProtocol::GeminiGenerateContent => {
+                providers::parse(
+                    transport.protocol,
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
             }
-            Err(err) => {
-                warn!(
-                    transport = transport_label(transport),
-                    url = url.as_str(),
-                    error = err.as_str(),
-                    stream,
-                    "failed to parse ai provider response"
-                );
+            WireProtocol::ChatCompletions => {
+                chat_stream::parse(
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
             }
-        }
+            WireProtocol::Responses => {
+                parse_stream_response(
+                    response,
+                    callbacks,
+                    options.abort_token,
+                    self.read_timeout,
+                    &phase,
+                )
+                .await
+            }
+        };
+        transport_phase(
+            if parsed.is_ok() {
+                "request_finished"
+            } else {
+                "request_failed"
+            },
+            provider_request_id.as_deref(),
+            parsed
+                .as_ref()
+                .ok()
+                .and_then(|response| response.usage.as_ref()),
+            None,
+        );
+        log_parsed_response(
+            &parsed,
+            url.as_str(),
+            options.stream,
+            request_started_at,
+            endpoint,
+        );
         parsed
     }
 }
@@ -336,8 +316,72 @@ impl Default for AiRequestHandler {
     }
 }
 
+async fn provider_response_error(response: reqwest::Response, url: &str, endpoint: &str) -> String {
+    let status = response.status();
+    let retry_after_ms = retry_after_delay_ms(response.headers());
+    let provider_request_id = response
+        .headers()
+        .get("x-request-id")
+        .or_else(|| response.headers().get("openai-request-id"))
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unavailable")
+        .to_string();
+    let body = read_error_response_text_limited(response).await;
+    let body_preview = log_preview(body.as_str());
+    warn!(
+        transport = endpoint,
+        url,
+        status = status.as_u16(),
+        retry_after_ms,
+        provider_request_id = provider_request_id.as_str(),
+        response_body = body_preview.as_str(),
+        "ai provider request failed"
+    );
+    let retry_hint = retry_after_ms
+        .map(|value| format!(" [retry_after_ms={value}]"))
+        .unwrap_or_default();
+    format!("status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}")
+}
+
+fn log_parsed_response(
+    parsed: &Result<AiResponse, String>,
+    url: &str,
+    stream: bool,
+    request_started_at: Instant,
+    endpoint: &str,
+) {
+    match parsed {
+        Ok(response) => info!(
+            transport = endpoint,
+            url,
+            response_id = response.response_id.as_deref().unwrap_or(""),
+            provider_request_id = response.provider_request_id.as_deref().unwrap_or(""),
+            finish_reason = response.finish_reason.as_deref().unwrap_or(""),
+            response_status = response.response_status.as_deref().unwrap_or(""),
+            terminal_event_type = response.terminal_event_type.as_deref().unwrap_or(""),
+            terminal_event_seen = response.terminal_event_seen,
+            parsed_sse_event_count = response.parsed_stream_event_count,
+            malformed_sse_event_count = response.malformed_stream_event_count,
+            content_bytes = response.content.len(),
+            reasoning_bytes = response.reasoning.as_deref().map(str::len).unwrap_or(0),
+            tool_call_count = ai_response_tool_call_count(response),
+            has_provider_error = response.provider_error.is_some(),
+            has_usage = response.usage.is_some(),
+            ai_provider_request_ms = request_started_at.elapsed().as_millis(),
+            stream,
+            "received ai provider response"
+        ),
+        Err(error) => warn!(
+            transport = endpoint,
+            url,
+            error = error.as_str(),
+            stream,
+            "failed to parse ai provider response"
+        ),
+    }
+}
+
 fn build_request_payload(
-    transport: AiTransport,
     input: Value,
     model: String,
     instructions: Option<String>,
@@ -348,45 +392,28 @@ fn build_request_payload(
     thinking_level: Option<String>,
     options: &AiRequestOptions,
 ) -> Value {
-    match transport {
-        AiTransport::Responses => {
-            let mut payload = build_responses_request_payload(
-                input,
-                model,
-                instructions,
-                options.prompt_cache_key.clone(),
-                options.previous_response_id.clone(),
-                tools,
-                options.request_cwd.clone(),
-                temperature,
-                max_output_tokens,
-                provider,
-                thinking_level,
-                options.stream,
-                options.include_prompt_cache_retention,
-                options.output_format.clone(),
-            );
-            if let Some(threshold) = options.responses_compaction_threshold {
-                payload["context_management"] = serde_json::json!([{
-                    "type": "compaction",
-                    "compact_threshold": threshold,
-                }]);
-            }
-            payload
-        }
-        AiTransport::ChatCompletions => build_chat_completions_request_payload(
-            input,
-            model,
-            instructions,
-            tools,
-            temperature,
-            max_output_tokens,
-            provider,
-            thinking_level,
-            options.stream,
-            options.output_format.clone(),
-        ),
+    let transport = ModelTransport::resolve(provider.as_deref().unwrap_or_default());
+    let mut payload = build_responses_request_payload(
+        input,
+        model,
+        instructions,
+        tools,
+        temperature,
+        max_output_tokens,
+        provider,
+        thinking_level,
+        options,
+    );
+    if let Some(threshold) = options
+        .responses_compaction_threshold
+        .filter(|_| transport.compaction == Compaction::Upstream)
+    {
+        payload["context_management"] = serde_json::json!([{
+            "type": "compaction",
+            "compact_threshold": threshold,
+        }]);
     }
+    payload
 }
 
 fn configured_timeout(env_key: &str, default_seconds: u64) -> Duration {
@@ -420,13 +447,6 @@ fn effective_provider_for_request(base_url: &str, provider: Option<String>) -> O
     provider
 }
 
-fn transport_label(transport: AiTransport) -> &'static str {
-    match transport {
-        AiTransport::Responses => "responses",
-        AiTransport::ChatCompletions => "chat_completions",
-    }
-}
-
 fn ai_response_tool_call_count(response: &AiResponse) -> usize {
     response
         .tool_calls
@@ -434,4 +454,15 @@ fn ai_response_tool_call_count(response: &AiResponse) -> usize {
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or_default()
+}
+
+/// For application tools whose arguments are always checked by the caller.
+/// A provider may lack strict generation, but the local contract still applies.
+pub fn locally_validated_tool(provider: &str, mut tool: Value) -> Value {
+    if !ModelTransport::resolve(provider).supports_strict_tools() {
+        if let Some(fields) = tool.as_object_mut() {
+            fields.remove("strict");
+        }
+    }
+    tool
 }

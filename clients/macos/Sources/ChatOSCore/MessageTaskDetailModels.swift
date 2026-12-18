@@ -4,11 +4,24 @@ public struct MessageTaskReference: Identifiable, Sendable, Equatable {
     public let id: String
     public var title: String?
     public var status: String?
+    /// Internal delivery/dependency gate reported by the prerequisite worker.
+    /// This is intentionally separate from the prerequisite Task lifecycle status.
+    public var resultStatus: String?
+    /// Stable presentation status after combining lifecycle and result status.
+    public var displayStatus: String?
 
-    public init(id: String, title: String? = nil, status: String? = nil) {
+    public init(
+        id: String,
+        title: String? = nil,
+        status: String? = nil,
+        resultStatus: String? = nil,
+        displayStatus: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.status = status
+        self.resultStatus = resultStatus
+        self.displayStatus = displayStatus
     }
 }
 
@@ -49,8 +62,10 @@ public struct MessageTaskLastRunSummary: Sendable, Equatable {
     public var resultSummary: String?
     public var reportContent: String?
     public var errorMessage: String?
+    public var acceptanceReport: MessageTaskAcceptanceReport?
     public var startedAt: Date?
     public var finishedAt: Date?
+    public var activity: MessageTaskRunActivity?
 
     public init(
         id: String,
@@ -60,7 +75,9 @@ public struct MessageTaskLastRunSummary: Sendable, Equatable {
         reportContent: String? = nil,
         errorMessage: String? = nil,
         startedAt: Date? = nil,
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        acceptanceReport: MessageTaskAcceptanceReport? = nil,
+        activity: MessageTaskRunActivity? = nil
     ) {
         self.id = id
         self.status = status
@@ -70,6 +87,8 @@ public struct MessageTaskLastRunSummary: Sendable, Equatable {
         self.errorMessage = errorMessage
         self.startedAt = startedAt
         self.finishedAt = finishedAt
+        self.acceptanceReport = acceptanceReport
+        self.activity = activity
     }
 }
 
@@ -86,7 +105,9 @@ public extension MessageTask {
             reportContent: run.reportContent,
             errorMessage: run.errorMessage,
             startedAt: run.startedAt,
-            finishedAt: run.finishedAt
+            finishedAt: run.finishedAt,
+            acceptanceReport: run.acceptanceReport,
+            activity: run.activity
         )
         return copy
     }

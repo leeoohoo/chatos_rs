@@ -137,9 +137,3 @@ extension View {
         modifier(AppFontModifier(specification: specification))
     }
 }
-
-extension AppModel {
-    var interfaceFontScale: CGFloat {
-        CGFloat(interfaceFontSize / 14)
-    }
-}

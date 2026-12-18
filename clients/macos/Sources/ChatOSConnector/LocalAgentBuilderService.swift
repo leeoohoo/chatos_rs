@@ -57,10 +57,15 @@ public struct LocalAgentBuilderService: Sendable {
         self.runtime = runtime
     }
 
-    public func loadResources(ownerUserID: String) async throws -> LocalAgentBuilderResources {
-        let catalog = try await connectorService.fetchModelCatalog(refresh: false)
-        let models = catalog.items.compactMap { model -> LocalAgentBuilderModelOption? in
-            guard model.enabled, model.taskEnabled, model.hasAPIKey else { return nil }
+    public func loadResources(
+        ownerUserID: String, refresh: Bool = false
+    ) async throws -> LocalAgentBuilderResources {
+        let catalog = try await connectorService.fetchModelCatalog(refresh: refresh)
+        return .init(models: Self.modelOptions(from: catalog.items), plugins: [])
+    }
+
+    static func modelOptions(from models: [LocalConnectorModelConfig]) -> [LocalAgentBuilderModelOption] {
+        LocalConnectorModelSelectionPolicy.models(from: models).map { model -> LocalAgentBuilderModelOption in
             return .init(
                 id: model.id,
                 name: model.name,
@@ -69,7 +74,7 @@ public struct LocalAgentBuilderService: Sendable {
                 supportsReasoning: model.supportsReasoning,
                 defaultThinkingLevel: model.taskThinkingLevel,
                 thinkingLevels: model.supportsReasoning
-                    ? LocalAgentThinkingLevelCatalog.values(provider: model.provider)
+                    ? LocalAgentThinkingLevelCatalog.values(provider: model.provider, model: model.modelName)
                     : []
             )
         }.sorted {
@@ -78,7 +83,6 @@ public struct LocalAgentBuilderService: Sendable {
             }
             return $0.id < $1.id
         }
-        return .init(models: models, plugins: [])
     }
 
     public func generateDraft(
@@ -137,24 +141,19 @@ public struct LocalAgentBuilderService: Sendable {
         )
         checkpoint.id = runID
 
-        var memoryProvider: AgentMemoryContextProvider?
-        do {
-            let memoryScope = try AgentMemoryScope(
-                tenantID: ownerUserID,
-                agentID: "builtin-agent-builder",
-                projectID: projectID,
-                runID: runID,
-                runtimeScope: scope
-            )
-            let memory = try await agentServices.makeAgentMemory(scope: memoryScope)
-            try await memory.ensureThread()
-            let candidate = AgentMemoryContextProvider(scope: memoryScope, service: memory)
-            checkpoint = try candidate.bind(checkpoint)
-            checkpoint.memory?.threadCreated = true
-            memoryProvider = candidate
-        } catch {
-            // A fresh Builder run can still produce a draft while Memory Engine is offline.
-        }
+        let memoryScope = try AgentMemoryScope(
+            tenantID: ownerUserID,
+            agentID: "builtin-agent-builder",
+            agentName: "Agent 创建器",
+            projectID: projectID,
+            runID: runID,
+            runtimeScope: scope
+        )
+        let memory = try await agentServices.makeAgentMemory(scope: memoryScope)
+        try await memory.ensureThread()
+        let memoryProvider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
+        checkpoint = try memoryProvider.bind(checkpoint)
+        checkpoint.memory?.threadCreated = true
 
         var policy = try settings.load().global
         policy.maximumModelCalls = min(policy.maximumModelCalls, 12)
@@ -385,7 +384,7 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
         [
             .init(
                 name: Self.projectInspectToolName,
-                description: "读取当前本地项目、群聊目标和现有 Agent 职责的冻结快照。",
+                description: "读取当前项目、群聊目标和现有 Agent 职责的冻结快照。",
                 schema: Self.emptyObjectSchema,
                 providerID: ProductToolProviderID.agentBuilder,
                 skillBindingID: ProductToolSkillBindingID.agentBuilder

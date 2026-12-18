@@ -1,3 +1,4 @@
+import ChatOSCore
 import SwiftUI
 
 struct ProjectMessagesView: View {
@@ -9,6 +10,7 @@ struct ProjectMessagesView: View {
         let projectName = resource?.title ?? projectID
         let contactName = resource?.contactName
             ?? model.localized("项目联系人", english: "Project Contact")
+        let preparationPhase = model.projectConversationPreparationPhase(projectID: projectID)
 
         Group {
             if let conversation = model.projectConversation {
@@ -18,7 +20,14 @@ struct ProjectMessagesView: View {
                     projectRootPath: model.workspaceProject(id: projectID)?.rootPath
                 )
                 .frame(minWidth: 620)
-            } else if model.isPreparingProjectConversation(projectID: projectID) {
+                .toolbar {
+                    Button {
+                        model.selection = .requirementSurveys
+                    } label: {
+                        Label(model.localized("需求调研", english: "Requirement Surveys"), systemImage: "list.clipboard.fill")
+                    }
+                }
+            } else if preparationPhase == .preparing {
                 VStack(spacing: 12) {
                     ProgressView()
                         .controlSize(.large)
@@ -31,7 +40,7 @@ struct ProjectMessagesView: View {
                         .appFont(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } else if let error = model.projectConversationPreparationError(projectID: projectID) {
+            } else if case let .failed(error) = preparationPhase {
                 ContentUnavailableView {
                     Label(
                         model.localized("会话准备失败", english: "Conversation setup failed"),
@@ -61,6 +70,10 @@ struct ProjectMessagesView: View {
         }
         .workspaceFill()
         .task(id: projectID) {
+            // `.task` may begin in the same SwiftUI update pass that inserts this view. Yield once
+            // before changing AppModel's published preparation state so a transient error/progress
+            // branch cannot be presented and immediately replaced during that pass.
+            await Task.yield()
             model.prepareProjectChat(projectID: projectID)
         }
     }
@@ -76,10 +89,27 @@ struct ContactConversationView: View {
 
         Group {
             if let conversation = model.contactConversation {
-                ConversationTimelineView(
-                    conversation: conversation,
-                    title: contactName
-                )
+                VStack(spacing: 0) {
+                    if contactID == WorkspaceSystemContact.pluginInstallerID {
+                        Label(
+                            model.localized(
+                                "告诉我想安装或更新的插件，支持平台插件市场、MCP、npm、Git 和本地 Plugin；安装能力只在此对话可用。",
+                                english: "Tell me which MCP, npm package, or local Plugin folder to install. Installation tools are available only in this conversation."
+                            ),
+                            systemImage: "lock.shield.fill"
+                        )
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        Divider()
+                    }
+                    ConversationTimelineView(
+                        conversation: conversation,
+                        title: contactName
+                    )
+                }
             } else {
                 ContentUnavailableView(
                     model.localized("还没有公开会话", english: "No conversation yet"),

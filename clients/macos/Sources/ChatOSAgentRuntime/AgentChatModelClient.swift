@@ -15,24 +15,18 @@ public struct AgentHTTPStreamResponse: Sendable {
 public struct AgentChatModelClient: AgentModelClient {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
     public typealias StreamTransport = @Sendable (URLRequest) async throws -> AgentHTTPStreamResponse
-
     private let endpoint: URL
     private let model: String
     private let apiKey: String
     private let thinking: String?
     private let maximumOutputTokens: Int?
     private let temperature: Double?
-    private let transport: Transport
-    private let streamTransport: StreamTransport
+    private let httpTransport: AgentModelHTTPTransport
 
     public init(
         baseURL: URL, model: String, apiKey: String, thinking: String? = nil,
         maximumOutputTokens: Int? = nil, temperature: Double? = nil,
-        transport: @escaping Transport = { request in
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let response = response as? HTTPURLResponse else { throw AgentRuntimeError.invalidResponse }
-            return (data, response.statusCode)
-        },
+        transport: Transport? = nil,
         streamTransport: StreamTransport? = nil
     ) throws {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""), baseURL.host != nil,
@@ -44,20 +38,39 @@ public struct AgentChatModelClient: AgentModelClient {
         if !endpoint.path.hasSuffix("/chat/completions") { endpoint.appendPathComponent("chat/completions") }
         self.endpoint = endpoint; self.model = model; self.apiKey = apiKey
         self.thinking = thinking; self.maximumOutputTokens = maximumOutputTokens
-        self.temperature = temperature; self.transport = transport
-        self.streamTransport = streamTransport ?? Self.urlSessionStream
+        self.temperature = temperature
+        self.httpTransport = AgentModelHTTPTransport(data: transport, stream: streamTransport)
     }
 
     public func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
-        let request = try request(messages: messages, tools: tools, timeout: timeout, stream: false)
-        let (data, status) = try await transport(request)
+        let prepared = try request(
+            messages: messages,
+            tools: tools,
+            timeout: timeout,
+            stream: false
+        )
+        defer { prepared.bodyFile?.removeIfNeeded() }
+        let (data, status) = try await httpTransport.send(
+            prepared.request,
+            bodyFile: prepared.bodyFile
+        )
         try Self.validate(status: status, errorBody: data)
         return try Self.decodeCompleteResponse(data)
     }
 
     public func stream(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
                        onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void) async throws -> AgentMessage {
-        let response = try await streamTransport(try request(messages: messages, tools: tools, timeout: timeout, stream: true))
+        let prepared = try request(
+            messages: messages,
+            tools: tools,
+            timeout: timeout,
+            stream: true
+        )
+        defer { prepared.bodyFile?.removeIfNeeded() }
+        let response = try await httpTransport.openStream(
+            prepared.request,
+            bodyFile: prepared.bodyFile
+        )
         await onEvent(.responseCreated)
         if !(200..<300).contains(response.statusCode) {
             var body = Data()
@@ -81,13 +94,14 @@ public struct AgentChatModelClient: AgentModelClient {
     }
 
     private func request(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
-                         stream: Bool) throws -> URLRequest {
+                         stream: Bool) throws -> AgentPreparedModelRequest {
+        var sources: [AgentModelRequestBodyFileWriter.Source] = []
         var payload: [String: Any] = [
             "model": model, "stream": stream,
             "messages": try messages.map { message -> [String: Any] in
                 var value: [String: Any] = [
                     "role": message.role.rawValue,
-                    "content": try Self.chatContent(message),
+                    "content": try Self.chatContent(message, sources: &sources),
                 ]
                 if let id = message.toolCallID { value["tool_call_id"] = id }
                 if !message.toolCalls.isEmpty {
@@ -113,30 +127,48 @@ public struct AgentChatModelClient: AgentModelClient {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(stream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        return request
+        if sources.isEmpty {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return .init(request: request, bodyFile: nil)
+        }
+        let bodyFile = try AgentModelRequestBodyFileWriter.write(
+            payload: payload,
+            sources: sources
+        )
+        request.setValue(String(bodyFile.byteCount), forHTTPHeaderField: "Content-Length")
+        return .init(request: request, bodyFile: bodyFile)
     }
 
-    private static func chatContent(_ message: AgentMessage) throws -> Any {
+    private static func chatContent(
+        _ message: AgentMessage,
+        sources: inout [AgentModelRequestBodyFileWriter.Source]
+    ) throws -> Any {
         guard !message.attachmentItems.isEmpty else { return message.content }
         var content: [[String: Any]] = []
         if !message.content.isEmpty {
             content.append(["type": "text", "text": message.content])
         }
         for attachment in message.attachmentItems {
-            let data = try validatedAttachmentData(attachment)
             if attachment.kind == .image {
+                let placeholder = "chatos-agent-source-\(UUID().uuidString.lowercased())"
+                sources.append(.init(
+                    placeholder: placeholder,
+                    url: attachment.localFileURL,
+                    mimeType: attachment.mimeType
+                ))
                 content.append([
                     "type": "image_url",
                     "image_url": [
-                        "url": "data:\(attachment.mimeType);base64,\(data.base64EncodedString())",
+                        "url": placeholder,
                         "detail": "auto",
                     ],
                 ])
-            } else if let text = boundedText(data) {
+            } else if let preview = try AgentAttachmentDataLoader.textPreview(
+                attachment.localFileURL
+            ) {
                 content.append([
                     "type": "text",
-                    "text": "<attachment name=\"\(attachment.name)\" mime_type=\"\(attachment.mimeType)\">\n\(text)\n</attachment>",
+                    "text": "<attachment name=\"\(attachment.name)\" mime_type=\"\(attachment.mimeType)\">\n\(boundedText(preview))\n</attachment>",
                 ])
             } else {
                 content.append([
@@ -148,21 +180,10 @@ public struct AgentChatModelClient: AgentModelClient {
         return content
     }
 
-    private static func validatedAttachmentData(_ attachment: AgentMessageAttachment) throws -> Data {
-        guard attachment.localFileURL.isFileURL else { throw AgentRuntimeError.invalidAttachment }
-        let data = try Data(contentsOf: attachment.localFileURL, options: [.mappedIfSafe])
-        guard !data.isEmpty, data.count <= 20 * 1_024 * 1_024 else {
-            throw AgentRuntimeError.invalidAttachment
-        }
-        return data
-    }
-
-    private static func boundedText(_ data: Data) -> String? {
-        guard !data.prefix(8_000).contains(0),
-              let text = String(data: data.prefix(512 * 1_024), encoding: .utf8) else { return nil }
-        return data.count > 512 * 1_024
-            ? text + "\n[附件内容已截断；可通过 Relay 分段读取]"
-            : text
+    private static func boundedText(_ preview: AgentAttachmentDataLoader.TextPreview) -> String {
+        preview.isTruncated
+            ? preview.text + "\n[附件内容已截断；可通过 Relay 分段读取]"
+            : preview.text
     }
 
     private static func validate(status: Int, errorBody data: Data) throws {
@@ -232,30 +253,6 @@ public struct AgentChatModelClient: AgentModelClient {
         return .init(role: .assistant, content: message["content"] as? String ?? "", toolCalls: calls)
     }
 
-    private static func urlSessionStream(_ request: URLRequest) async throws -> AgentHTTPStreamResponse {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let response = response as? HTTPURLResponse else { throw AgentRuntimeError.invalidResponse }
-        let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, entry in
-            result[String(describing: entry.key).lowercased()] = String(describing: entry.value)
-        }
-        let body = AsyncThrowingStream<Data, Error> { continuation in
-            let task = Task {
-                do {
-                    var chunk = Data(); chunk.reserveCapacity(4_096)
-                    for try await byte in bytes {
-                        chunk.append(byte)
-                        if byte == 10 || chunk.count >= 4_096 {
-                            continuation.yield(chunk); chunk.removeAll(keepingCapacity: true)
-                        }
-                    }
-                    if !chunk.isEmpty { continuation.yield(chunk) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-        return .init(statusCode: response.statusCode, headers: headers, body: body)
-    }
 }
 
 private struct ChatCompletionsSSEParser {

@@ -14,12 +14,23 @@ use crate::plugin_runtime::{
     UserPluginPreferenceRecord,
 };
 
-pub const CHATOS_TASK_RUNNER_MCP_RESOURCE_ID: &str = "system_mcp_chatos_task_runner";
 pub const LOCAL_CONNECTOR_APPROVAL_MCP_RESOURCE_ID: &str = "system_mcp_local_connector_approval";
-pub const TASK_PROCESS_LOG_MCP_RESOURCE_ID: &str = "system_mcp_task_process_log";
 
 pub const SYSTEM_MCP_RUNTIME_KIND: &str = "system";
 pub const LEGACY_BUILTIN_MCP_RUNTIME_KIND: &str = "builtin";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpProviderSkill {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_profiles: Vec<String>,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,9 +65,6 @@ pub enum SystemMcpKey {
     CodeMaintainerRead,
     CodeMaintainerWrite,
     TerminalController,
-    RequirementSurveyRead,
-    RequirementSurveyWrite,
-    TaskManager,
     Notepad,
     AgentBuilder,
     AskUser,
@@ -65,17 +73,13 @@ pub enum SystemMcpKey {
     MemoryCommandReader,
     MemoryPluginReader,
     LocalCommandApproval,
-    TaskProcessLog,
-    TaskRunnerService,
 }
 
 impl SystemMcpKey {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 11] = [
         Self::CodeMaintainerRead,
         Self::CodeMaintainerWrite,
         Self::TerminalController,
-        Self::RequirementSurveyRead,
-        Self::RequirementSurveyWrite,
         Self::Notepad,
         Self::AgentBuilder,
         Self::AskUser,
@@ -84,8 +88,6 @@ impl SystemMcpKey {
         Self::MemoryCommandReader,
         Self::MemoryPluginReader,
         Self::LocalCommandApproval,
-        Self::TaskProcessLog,
-        Self::TaskRunnerService,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -93,9 +95,6 @@ impl SystemMcpKey {
             Self::CodeMaintainerRead => "code_maintainer_read",
             Self::CodeMaintainerWrite => "code_maintainer_write",
             Self::TerminalController => "terminal_controller",
-            Self::RequirementSurveyRead => "requirement_survey_read",
-            Self::RequirementSurveyWrite => "requirement_survey_write",
-            Self::TaskManager => "task_manager",
             Self::Notepad => "notepad",
             Self::AgentBuilder => "agent_builder",
             Self::AskUser => "ask_user",
@@ -104,8 +103,6 @@ impl SystemMcpKey {
             Self::MemoryCommandReader => "memory_command_reader",
             Self::MemoryPluginReader => "memory_plugin_reader",
             Self::LocalCommandApproval => "local_command_approval",
-            Self::TaskProcessLog => "task_process_log",
-            Self::TaskRunnerService => "task_runner_service",
         }
     }
 }
@@ -132,7 +129,7 @@ impl std::str::FromStr for SystemMcpKey {
 #[serde(rename_all = "snake_case")]
 pub enum SystemAgentKey {
     ChatosConversationAgent,
-    TaskRunnerRunPhase,
+    LocalAgentExecutionAgent,
     LocalConnectorCommandApprovalAgent,
     MemoryEngineSummaryAgent,
     MemoryEngineRollupAgent,
@@ -144,7 +141,7 @@ pub enum SystemAgentKey {
 impl SystemAgentKey {
     pub const ALL: [Self; 8] = [
         Self::ChatosConversationAgent,
-        Self::TaskRunnerRunPhase,
+        Self::LocalAgentExecutionAgent,
         Self::LocalConnectorCommandApprovalAgent,
         Self::MemoryEngineSummaryAgent,
         Self::MemoryEngineRollupAgent,
@@ -156,7 +153,7 @@ impl SystemAgentKey {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChatosConversationAgent => "chatos_conversation_agent",
-            Self::TaskRunnerRunPhase => "task_runner_run_phase",
+            Self::LocalAgentExecutionAgent => "local_agent_execution_agent",
             Self::LocalConnectorCommandApprovalAgent => "local_connector_command_approval_agent",
             Self::MemoryEngineSummaryAgent => "memory_engine_summary_agent",
             Self::MemoryEngineRollupAgent => "memory_engine_rollup_agent",
@@ -260,11 +257,6 @@ impl ResolveAgentCapabilitiesRequest {
         self.task_profile = task_profile;
         self.runtime_provider = runtime_provider;
         self.schedule_mode = schedule_mode;
-        self
-    }
-
-    pub fn with_device_id(mut self, device_id: Option<String>) -> Self {
-        self.device_id = device_id;
         self
     }
 }

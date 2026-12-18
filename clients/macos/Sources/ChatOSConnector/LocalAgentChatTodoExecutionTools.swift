@@ -5,10 +5,11 @@ import Foundation
 extension LocalAgentChatToolProvider {
     func todoGetContext(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         _ = try Self.arguments(call)
-        guard let todo = try await store.todoForDelivery(
+        guard let delivery = try await store.delivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID
-        ), todo.agentID == context.agentID, todo.teamRoomID == context.roomID else {
+        ), let todo = try await todoBoundToDelivery(delivery),
+        todo.agentID == context.agentID, todo.teamRoomID == context.roomID else {
             return Self.structuredFailure(
                 code: "todo_execution_context_mismatch",
                 field: "delivery",
@@ -16,22 +17,36 @@ extension LocalAgentChatToolProvider {
                 retryable: false
             )
         }
-        let sources = try await store.listAgentTodoSources(
+        let sources = try await store.listTodoSources(
             ownerUserID: context.ownerUserID,
-            agentID: context.agentID,
-            todoID: todo.id
+            todoIDs: [todo.id]
+        )
+        let sourceMessagesByID = try await store.messages(
+            ownerUserID: context.ownerUserID,
+            messageIDs: sources.map(\.messageID)
         )
         var sourceMessages: [TodoSourceMessageResponse] = []
         for source in sources {
-            guard let message = try await store.message(
-                ownerUserID: context.ownerUserID,
-                roomID: source.conversationID,
-                messageID: source.messageID
-            ) else { continue }
+            guard let message = sourceMessagesByID[source.messageID],
+                  message.roomID == source.conversationID else { continue }
+            var attachmentResponses: [AttachmentResponse] = []
+            for attachment in message.attachmentItems {
+                attachmentResponses.append(.init(
+                    attachmentReference: await references.attachmentReference(
+                        roomID: message.roomID,
+                        messageID: message.id,
+                        attachmentID: attachment.id
+                    ),
+                    name: attachment.name,
+                    mimeType: attachment.mimeType,
+                    size: attachment.size,
+                    kind: attachment.kind.rawValue
+                ))
+            }
             sourceMessages.append(.init(
                 relation: source.relation.rawValue,
                 content: message.content,
-                attachmentNames: message.attachmentItems.map(\.name),
+                attachments: attachmentResponses,
                 createdAtUnixMs: message.createdAtUnixMs
             ))
         }
@@ -40,17 +55,18 @@ extension LocalAgentChatToolProvider {
             includeArchived: true
         )
         let names = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.draft.name) })
-        var prerequisites: [TodoDependencyResponse] = []
-        for dependency in try await store.listAgentTodoDependencies(
+        let dependencies = try await store.listTodoDependencies(
             ownerUserID: context.ownerUserID,
-            agentID: todo.agentID,
-            todoID: todo.id
-        ) {
-            guard let prerequisite = try await store.agentTodo(
-                ownerUserID: context.ownerUserID,
-                agentID: dependency.prerequisiteAgentID,
-                todoID: dependency.prerequisiteTodoID
-            ) else { continue }
+            todoIDs: [todo.id]
+        )
+        let prerequisitesByID = try await store.todos(
+            ownerUserID: context.ownerUserID,
+            todoIDs: dependencies.map(\.prerequisiteTodoID)
+        )
+        var prerequisites: [TodoDependencyResponse] = []
+        for dependency in dependencies {
+            guard let prerequisite = prerequisitesByID[dependency.prerequisiteTodoID],
+                  prerequisite.agentID == dependency.prerequisiteAgentID else { continue }
             prerequisites.append(.init(
                 todoReference: await references.todoReference(
                     todoID: prerequisite.id,
@@ -94,6 +110,7 @@ extension LocalAgentChatToolProvider {
             scope: todo.executionContract.scope,
             expectedOutputs: todo.executionContract.expectedOutputs,
             acceptanceCriteria: todo.executionContract.acceptanceCriteria,
+            acceptanceChecks: todo.acceptanceChecks.map(TodoAcceptanceCheckResponse.init(check:)),
             constraints: todo.executionContract.constraints,
             priority: todo.priority,
             builtinCapabilities: todo.executionPlan.builtinCapabilities.map(\.rawValue),
@@ -129,6 +146,82 @@ extension LocalAgentChatToolProvider {
         return try Self.outcome(TodoProgressResponse(progress: progress))
     }
 
+    func updateTodoAcceptance(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        let arguments = try Self.arguments(call)
+        guard let todo = try await currentExecutionTodo() else {
+            return Self.structuredFailure(
+                code: "todo_execution_context_mismatch",
+                field: "delivery",
+                message: "当前线程不是有效的 Todo 执行线程。",
+                retryable: false
+            )
+        }
+        guard let rawPosition = try Self.optionalInteger(arguments, key: "criterion_index") else {
+            throw AgentGroupChatError.invalidField("criterion_index")
+        }
+        let position = Int(rawPosition)
+        guard let status = LocalAgentTodoAcceptanceStatus(
+            rawValue: try Self.requiredString(arguments, key: "status")
+        ), [.passed, .failed, .blocked].contains(status) else {
+            throw AgentGroupChatError.invalidField("status")
+        }
+        let evidence = try Self.requiredString(arguments, key: "evidence")
+        let blockedReason = try Self.optionalString(arguments, key: "blocked_reason") ?? ""
+        let requiresHuman = try Self.optionalBoolean(arguments, key: "requires_human") ?? false
+        if status == .blocked && blockedReason.isEmpty {
+            return Self.structuredFailure(
+                code: "acceptance_block_reason_required",
+                field: "blocked_reason",
+                message: "blocked 验收项必须说明无法继续的具体原因。",
+                retryable: true,
+                nextTool: Self.todoAcceptanceUpdateToolName
+            )
+        }
+        let timestamp = now()
+        let updated = try await store.updateAgentTodoAcceptanceCheck(
+            ownerUserID: context.ownerUserID,
+            agentID: context.agentID,
+            todoID: todo.id,
+            position: position,
+            status: status,
+            evidence: evidence,
+            blockedReason: blockedReason,
+            requiresHuman: requiresHuman,
+            nowUnixMs: timestamp
+        )
+        let check = updated.acceptanceChecks[position - 1]
+        _ = try await store.appendAgentTodoProgress(
+            ownerUserID: context.ownerUserID,
+            agentID: context.agentID,
+            todoID: todo.id,
+            kind: .progress,
+            runID: context.runID,
+            stage: "acceptance.\(position).\(status.rawValue)",
+            detail: status == .blocked ? blockedReason : evidence,
+            assetUpdateSuggestions: [],
+            nowUnixMs: timestamp
+        )
+        let gateChecks = updated.acceptanceChecks.map(\.gateCheck)
+        if AgentExecutionAcceptanceGate.canFinishBlocked(gateChecks) {
+            let humanBlocks = updated.acceptanceChecks.filter {
+                $0.status == .blocked && $0.requiresHuman
+            }
+            let reason = humanBlocks.compactMap { check -> String? in
+                let value = check.blockedReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? nil : "#\(check.position) \(value)"
+            }.joined(separator: "；")
+            return try await finishExecutionTodo(
+                status: .blocked,
+                progressKind: .blocked,
+                detail: reason.isEmpty ? "剩余验收项需要 Human 介入。" : reason,
+                blockedReason: reason.isEmpty ? "剩余验收项需要 Human 介入。" : reason,
+                result: "",
+                assetUpdateSuggestions: []
+            )
+        }
+        return try Self.outcome(TodoAcceptanceCheckResponse(check: check))
+    }
+
     func readTodoProgress(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
         let reference = try Self.requiredString(arguments, key: "todo_ref")
@@ -156,6 +249,24 @@ extension LocalAgentChatToolProvider {
         let arguments = try Self.arguments(call)
         let summary = try Self.requiredString(arguments, key: "summary")
         let suggestions = try Self.assetUpdateSuggestions(arguments)
+        guard let todo = try await currentExecutionTodo() else {
+            return Self.structuredFailure(
+                code: "todo_execution_context_mismatch",
+                field: "delivery",
+                message: "当前线程不是有效的 Todo 执行线程。",
+                retryable: false
+            )
+        }
+        guard AgentExecutionAcceptanceGate.canComplete(todo.acceptanceChecks.map(\.gateCheck)) else {
+            let notPassed = todo.acceptanceChecks.filter { $0.status != .passed }
+            return Self.structuredFailure(
+                code: "acceptance_checks_incomplete",
+                field: "acceptance_checks",
+                message: "Todo 不能完成，以下验收项尚未通过：\(Self.acceptanceCheckSummary(notPassed))。继续处理并逐项调用 todo_acceptance_update；确实需要 Human 的项目标记 blocked + requires_human=true 后，仍须完成其他独立项目。",
+                retryable: true,
+                nextTool: Self.todoAcceptanceUpdateToolName
+            )
+        }
         if let evidenceFailure = try await projectWriteCompletionEvidenceFailure() {
             return evidenceFailure
         }
@@ -209,6 +320,42 @@ extension LocalAgentChatToolProvider {
     func blockTodo(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
         let reason = try Self.requiredString(arguments, key: "reason")
+        guard let todo = try await currentExecutionTodo() else {
+            return Self.structuredFailure(
+                code: "todo_execution_context_mismatch",
+                field: "delivery",
+                message: "当前线程不是有效的 Todo 执行线程。",
+                retryable: false
+            )
+        }
+        let gateChecks = todo.acceptanceChecks.map(\.gateCheck)
+        let humanBlocks = todo.acceptanceChecks.filter {
+            $0.status == .blocked && $0.requiresHuman
+        }
+        guard !humanBlocks.isEmpty else {
+            return Self.structuredFailure(
+                code: "human_acceptance_block_required",
+                field: "acceptance_checks",
+                message: "结束为 blocked 前，必须先用 todo_acceptance_update 把确实需要 Human 的验收项标记为 blocked 且 requires_human=true。",
+                retryable: true,
+                nextTool: Self.todoAcceptanceUpdateToolName
+            )
+        }
+        guard AgentExecutionAcceptanceGate.canFinishBlocked(gateChecks) else {
+            let actionablePositions = Set(
+                AgentExecutionAcceptanceGate.actionableChecks(gateChecks).map(\.criterionIndex)
+            )
+            let stillActionable = todo.acceptanceChecks.filter {
+                actionablePositions.contains($0.position - 1)
+            }
+            return Self.structuredFailure(
+                code: "actionable_acceptance_checks_remaining",
+                field: "acceptance_checks",
+                message: "存在 Human 阻塞项，但以下独立项目仍须继续处理，不能一起跳过：\(Self.acceptanceCheckSummary(stillActionable))。",
+                retryable: true,
+                nextTool: Self.todoAcceptanceUpdateToolName
+            )
+        }
         return try await finishExecutionTodo(
             status: .blocked,
             progressKind: .blocked,
@@ -217,6 +364,14 @@ extension LocalAgentChatToolProvider {
             result: "",
             assetUpdateSuggestions: []
         )
+    }
+
+    static func acceptanceCheckSummary(
+        _ checks: [LocalAgentTodoAcceptanceCheck]
+    ) -> String {
+        checks.map {
+            "#\($0.position) [\($0.status.rawValue)] \($0.criterion)"
+        }.joined(separator: "；")
     }
 
     func finishExecutionTodo(
@@ -319,66 +474,116 @@ extension LocalAgentChatToolProvider {
     }
 
     func currentExecutionTodo() async throws -> LocalAgentTodo? {
-        guard let delivery = try await store.delivery(
+        try await store.runningTodoForDelivery(
             ownerUserID: context.ownerUserID,
-            deliveryID: context.deliveryID
-        ), delivery.status == .running, delivery.lane == .executor,
-        let todo = try await store.todoForDelivery(
+            deliveryID: context.deliveryID,
+            agentID: context.agentID,
+            roomID: context.roomID
+        )
+    }
+
+    func todoBoundToDelivery(_ delivery: ProjectAgentDelivery) async throws -> LocalAgentTodo? {
+        guard let todoID = delivery.todoID else { return nil }
+        guard let todo = try await store.todos(
             ownerUserID: context.ownerUserID,
-            deliveryID: context.deliveryID
-        ), todo.agentID == context.agentID, todo.status == .inProgress,
-        todo.teamRoomID == context.roomID else { return nil }
+            todoIDs: [todoID]
+        )[todoID], todo.agentID == delivery.targetAgentID else { return nil }
         return todo
     }
 
     func todoResponses(includeTerminal: Bool) async throws -> [TodoResponse] {
-        let rooms = try await store.listRooms(
+        let todos = try await store.listVisibleTeamTodos(
             ownerUserID: context.ownerUserID,
-            includeArchived: false
+            agentID: context.agentID,
+            includeTerminal: includeTerminal
         )
-        var response: [TodoResponse] = []
-        for room in rooms where room.conversationKind == .projectTeam {
-            guard try await isTeamMember(teamRoomID: room.id) else { continue }
-            for todo in try await store.listTeamTodos(
-                ownerUserID: context.ownerUserID,
-                teamRoomID: room.id,
-                includeTerminal: includeTerminal
-            ) {
-                response.append(try await todoResponse(todo))
-            }
-        }
-        response.sort {
-            if $0.priority != $1.priority { return $0.priority > $1.priority }
-            return $0.updatedAtUnixMs > $1.updatedAtUnixMs
-        }
-        return response
+        return try await todoResponses(todos)
     }
 
-    func todoResponse(_ todo: LocalAgentTodo) async throws -> TodoResponse {
-        let todoReference = await references.todoReference(
-            todoID: todo.id,
-            agentID: todo.agentID,
-            teamRoomID: todo.teamRoomID
-        )
-        let team = try await store.room(
+    func todoResponses(
+        _ todos: [LocalAgentTodo],
+        sortResponses: Bool = true
+    ) async throws -> [TodoResponse] {
+        guard !todos.isEmpty else { return [] }
+        let rooms = try await store.listRooms(
             ownerUserID: context.ownerUserID,
-            roomID: todo.teamRoomID
+            includeArchived: true
         )
+        let teamNames = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.draft.name) })
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
             includeArchived: true
         )
         let names = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.draft.name) })
-        var sourceReferences: [TodoSourceReferenceResponse] = []
-        for source in try await store.listAgentTodoSources(
-            ownerUserID: context.ownerUserID,
+        let todoIDs = Array(Set(todos.map(\.id))).sorted()
+        var sources: [LocalAgentTodoSourceLink] = []
+        var dependencies: [LocalAgentTodoDependency] = []
+        for start in stride(from: 0, to: todoIDs.count, by: 500) {
+            let batch = Array(todoIDs[start..<min(start + 500, todoIDs.count)])
+            sources.append(contentsOf: try await store.listTodoSources(
+                ownerUserID: context.ownerUserID,
+                todoIDs: batch
+            ))
+            dependencies.append(contentsOf: try await store.listTodoDependencies(
+                ownerUserID: context.ownerUserID,
+                todoIDs: batch
+            ))
+        }
+        let sourcesByTodoID = Dictionary(grouping: sources, by: \.todoID)
+        let dependenciesByTodoID = Dictionary(grouping: dependencies, by: \.todoID)
+        let prerequisiteIDs = Array(Set(dependencies.map(\.prerequisiteTodoID))).sorted()
+        var prerequisitesByID: [String: LocalAgentTodo] = [:]
+        for start in stride(from: 0, to: prerequisiteIDs.count, by: 500) {
+            let batch = Array(prerequisiteIDs[start..<min(start + 500, prerequisiteIDs.count)])
+            prerequisitesByID.merge(try await store.todos(
+                ownerUserID: context.ownerUserID,
+                todoIDs: batch
+            )) { current, _ in current }
+        }
+        var response: [TodoResponse] = []
+        response.reserveCapacity(todos.count)
+        for todo in todos {
+            response.append(await todoResponse(
+                todo,
+                teamName: teamNames[todo.teamRoomID] ?? "Team",
+                names: names,
+                sources: sourcesByTodoID[todo.id] ?? [],
+                dependencies: dependenciesByTodoID[todo.id] ?? [],
+                prerequisitesByID: prerequisitesByID
+            ))
+        }
+        if sortResponses {
+            response.sort {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.updatedAtUnixMs > $1.updatedAtUnixMs
+            }
+        }
+        return response
+    }
+
+    func todoResponse(_ todo: LocalAgentTodo) async throws -> TodoResponse {
+        guard let response = try await todoResponses([todo]).first else {
+            throw AgentGroupChatError.notFound
+        }
+        return response
+    }
+
+    func todoResponse(
+        _ todo: LocalAgentTodo,
+        teamName: String,
+        names: [String: String],
+        sources: [LocalAgentTodoSourceLink],
+        dependencies: [LocalAgentTodoDependency],
+        prerequisitesByID: [String: LocalAgentTodo]
+    ) async -> TodoResponse {
+        let todoReference = await references.todoReference(
+            todoID: todo.id,
             agentID: todo.agentID,
-            todoID: todo.id
-        ) {
+            teamRoomID: todo.teamRoomID
+        )
+        var sourceReferences: [TodoSourceReferenceResponse] = []
+        for source in sources {
             sourceReferences.append(.init(
-                conversationReference: await references.conversationReference(
-                    roomID: source.conversationID
-                ),
                 messageReference: await references.messageReference(
                     roomID: source.conversationID,
                     messageID: source.messageID
@@ -386,18 +591,11 @@ extension LocalAgentChatToolProvider {
                 relation: source.relation.rawValue
             ))
         }
-        var dependencies: [TodoDependencyResponse] = []
-        for dependency in try await store.listAgentTodoDependencies(
-            ownerUserID: context.ownerUserID,
-            agentID: todo.agentID,
-            todoID: todo.id
-        ) {
-            guard let prerequisite = try await store.agentTodo(
-                ownerUserID: context.ownerUserID,
-                agentID: dependency.prerequisiteAgentID,
-                todoID: dependency.prerequisiteTodoID
-            ) else { continue }
-            dependencies.append(.init(
+        var dependencyResponses: [TodoDependencyResponse] = []
+        for dependency in dependencies {
+            guard let prerequisite = prerequisitesByID[dependency.prerequisiteTodoID],
+                  prerequisite.agentID == dependency.prerequisiteAgentID else { continue }
+            dependencyResponses.append(.init(
                 todoReference: await references.todoReference(
                     todoID: prerequisite.id,
                     agentID: prerequisite.agentID,
@@ -412,7 +610,7 @@ extension LocalAgentChatToolProvider {
         }
         return .init(
             todoReference: todoReference,
-            team: team?.draft.name ?? "Team",
+            team: teamName,
             assignee: names[todo.agentID] ?? "Agent",
             assignedToCurrentAgent: todo.agentID == context.agentID,
             title: todo.title,
@@ -421,6 +619,7 @@ extension LocalAgentChatToolProvider {
             scope: todo.executionContract.scope,
             expectedOutputs: todo.executionContract.expectedOutputs,
             acceptanceCriteria: todo.executionContract.acceptanceCriteria,
+            acceptanceChecks: todo.acceptanceChecks.map(TodoAcceptanceCheckResponse.init(check:)),
             constraints: todo.executionContract.constraints,
             priority: todo.priority,
             status: todo.status.rawValue,
@@ -429,7 +628,7 @@ extension LocalAgentChatToolProvider {
             builtinCapabilities: todo.executionPlan.builtinCapabilities.map(\.rawValue),
             plugins: todo.executionPlan.plugins.map(\.displayName),
             sources: sourceReferences,
-            dependencies: dependencies,
+            dependencies: dependencyResponses,
             updatedAtUnixMs: todo.updatedAtUnixMs
         )
     }

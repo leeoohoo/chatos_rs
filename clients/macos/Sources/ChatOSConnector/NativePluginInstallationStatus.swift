@@ -71,11 +71,12 @@ enum NativePluginInstallationStatusBuilder {
     ) throws -> GatewayPluginInstallationStatusItem {
         let installationURL = URL(fileURLWithPath: record.installationPath, isDirectory: true)
             .standardizedFileURL
-        let manifestURL = installationURL.appendingPathComponent("chatos.plugin.json")
-        let manifest = try JSONDecoder().decode(
-            NativePluginManifest.self,
-            from: Data(contentsOf: manifestURL, options: .mappedIfSafe)
+        try NativePluginInstallationIntegrity.verify(
+            record: record,
+            installationURL: installationURL
         )
+        let manifestURL = installationURL.appendingPathComponent("chatos.plugin.json")
+        let manifest = try NativePluginManifestLoader.loadManifest(from: manifestURL)
         guard manifest.schemaVersion == 3, manifest.version == record.version else {
             throw NativePluginRuntimeError.invalidManifest("Plugin manifest 与已安装 Release 不一致")
         }
@@ -127,9 +128,30 @@ enum NativePluginInstallationStatusBuilder {
                     lastCheckedAt: checkedAt
                 )
             }
-        let componentStatuses = skillStatuses + mcpStatuses + uiStatuses
+        let hookStatuses = manifest.hooks
+            .sorted { $0.componentKey < $1.componentKey }
+            .map { contribution in
+                let validationError: String?
+                do {
+                    _ = try NativePluginHookBundleParser.load(
+                        contribution: contribution,
+                        installationRoot: installationURL
+                    )
+                    validationError = nil
+                } catch let validationFailure {
+                    validationError = validationFailure.localizedDescription
+                }
+                return GatewayPluginComponentStatus(
+                    componentKey: contribution.componentKey,
+                    kind: "hook_set",
+                    availabilityStatus: validationError == nil ? "ready" : "unavailable",
+                    lastError: validationError,
+                    lastCheckedAt: checkedAt
+                )
+            }
+        let componentStatuses = skillStatuses + mcpStatuses + hookStatuses + uiStatuses
         guard !componentStatuses.isEmpty else {
-            throw NativePluginRuntimeError.invalidManifest("Plugin 没有可运行的 MCP 组件")
+            throw NativePluginRuntimeError.invalidManifest("Plugin 没有可运行的组件")
         }
 
         let readyCount = componentStatuses.count(where: { $0.availabilityStatus == "ready" })

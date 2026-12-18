@@ -7,7 +7,6 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
     case overview = "总览"
     case chat = "聊天"
     case tasks = "任务"
-    case research = "需求调研"
     case assets = "共享资产"
     case runs = "运行"
 
@@ -15,6 +14,7 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
 }
 
 struct ProjectAgentGroupChatView: View {
+    private struct MemorySelection: Identifiable { let id: String }
     @EnvironmentObject var model: AppModel
     @StateObject var viewModel: AgentGroupChatViewModel
     @State private var showsCreateRoom = false
@@ -22,6 +22,7 @@ struct ProjectAgentGroupChatView: View {
     @State var showsAddExistingAgent = false
     @State var showsAgentBuilder = false
     @State private var showsStopAllConfirmation = false
+    @State private var memorySelection: MemorySelection?
     @State var editingMember: AgentGroupChatViewModel.MemberPresentation?
     @State var preparingMemberEditorAgentID: String?
     @State var selectedSection: AgentTeamSection = .overview
@@ -45,7 +46,8 @@ struct ProjectAgentGroupChatView: View {
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
-        projectsService: NativeLocalProjectsService
+        projectsService: NativeLocalProjectsService,
+        focusedTodoID: String? = nil
     ) {
         _viewModel = StateObject(
             wrappedValue: AgentGroupChatViewModel(
@@ -57,12 +59,14 @@ struct ProjectAgentGroupChatView: View {
                 projectsService: projectsService
             )
         )
+        _selectedSection = State(initialValue: focusedTodoID == nil ? .overview : .tasks)
+        _focusedTodoID = State(initialValue: focusedTodoID)
     }
 
     var body: some View {
         Group {
             if viewModel.isLoading, viewModel.room == nil {
-                ProgressView("正在读取本地 Agent 群聊…")
+                ProgressView("正在读取Agent 群聊…")
             } else if viewModel.room == nil {
                 emptyRoom
             } else {
@@ -70,8 +74,17 @@ struct ProjectAgentGroupChatView: View {
             }
         }
         .task { await viewModel.activate() }
+        .onChange(of: selectedSection) { _, section in
+            guard section == .runs else { return }
+            Task { await viewModel.loadRunHistory() }
+        }
         .sheet(isPresented: $showsCreateRoom) {
             CreateAgentRoomSheet(viewModel: viewModel)
+        }
+        .sheet(item: $memorySelection) { selected in
+            AgentMemoryReviewSheet(
+                tenantID: viewModel.ownerUserID, agentID: selected.id, projectID: viewModel.projectID
+            )
         }
         .sheet(isPresented: $showsCreateAgent) {
             CreateLocalAgentSheet(viewModel: viewModel)
@@ -96,10 +109,16 @@ struct ProjectAgentGroupChatView: View {
                 isActionPending: viewModel.recentRunDeliveries[run.id].map {
                     viewModel.runActionDeliveryIDs.contains($0.id)
                 } ?? false,
-                onRetryInterrupted: run.checkpoint.status == .needsReview
+                onRecovery: [.needsReview, .paused].contains(run.checkpoint.status)
+                    && run.checkpoint.waitingForUser != true
+                    && viewModel.recentRunDeliveries[run.id]?.status == .running
                     ? {
                         guard let deliveryID = viewModel.recentRunDeliveries[run.id]?.id else { return }
-                        await viewModel.retryInterruptedRun(deliveryID: deliveryID)
+                        if run.checkpoint.status == .needsReview {
+                            await viewModel.retryInterruptedRun(deliveryID: deliveryID)
+                        } else {
+                            await viewModel.resumeRun(deliveryID: deliveryID)
+                        }
                         inspectingRun = nil
                     }
                     : nil
@@ -142,16 +161,20 @@ struct ProjectAgentGroupChatView: View {
     }
 
     private var roomContent: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 0) {
                 roomHeader
+                    .fixedSize(horizontal: false, vertical: true)
                 Divider()
                 workspaceContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             Divider()
             memberSidebar
                 .frame(width: 264)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppPalette.canvas)
     }
 
@@ -163,9 +186,8 @@ struct ProjectAgentGroupChatView: View {
                 room: viewModel.room,
                 dashboard: viewModel.projectDashboard,
                 todos: viewModel.teamTodos,
-                surveys: viewModel.requirementSurveys,
                 runs: viewModel.recentRuns,
-                deliveriesByRunID: viewModel.recentRunDeliveries,
+                runsByTodoID: viewModel.todoRunPresentationsByTodoID,
                 profilesByID: viewModel.profilesByID,
                 pendingApprovalCount: viewModel.pendingProposals.count
                     + viewModel.pendingRemovalProposals.count
@@ -177,42 +199,28 @@ struct ProjectAgentGroupChatView: View {
                 }
             )
         case .chat:
-            if !viewModel.pendingProposals.isEmpty
-                || !viewModel.pendingRemovalProposals.isEmpty
-                || !viewModel.pendingTeamProposals.isEmpty
-                || !viewModel.pendingMembershipProposals.isEmpty {
-                pendingProposals
-                Divider()
-            }
-            transcript
-            Divider()
-            composer
+            chatWorkspace
         case .tasks:
             TeamTodoBoardView(
                 todos: viewModel.teamTodos,
                 profilesByID: viewModel.profilesByID,
                 runsByTodoID: viewModel.todoRunPresentationsByTodoID,
                 focusedTodoID: focusedTodoID,
+                wakeupStates: viewModel.todoWakeupStates,
+                onRetryWakeup: viewModel.retryTodoWakeup,
+                onOpenRequirement: openRequirement,
                 onInspectRun: { runID in
-                    inspectingRun = viewModel.recentRuns.first { $0.id == runID }
-                }
-            )
-        case .research:
-            ProjectRequirementSurveysView(
-                surveys: viewModel.requirementSurveys,
-                submittingSurveyIDs: viewModel.submittingRequirementSurveyIDs,
-                creatorNamesByID: viewModel.profilesByID.mapValues(\.draft.name),
-                onSubmit: { survey, selections, notes in
-                    await viewModel.submitRequirementSurvey(
-                        survey,
-                        selections: selections,
-                        notes: notes
-                    )
+                    Task { inspectingRun = await viewModel.loadRun(runID) }
                 }
             )
         case .assets:
             TeamAssetsView(
                 assets: viewModel.teamAssets,
+                pendingReviews: viewModel.pendingTeamAssetReviews,
+                todosByID: Dictionary(
+                    uniqueKeysWithValues: viewModel.teamTodos.map { ($0.id, $0) }
+                ),
+                profilesByID: viewModel.profilesByID,
                 onCreate: {
                     editingAsset = nil
                     showsAssetEditor = true
@@ -230,14 +238,34 @@ struct ProjectAgentGroupChatView: View {
             )
         case .runs:
             TeamRunsView(
-                runs: viewModel.recentRuns,
+                runs: viewModel.recentRunHistorySummaries,
                 profilesByID: viewModel.profilesByID,
-                deliveriesByRunID: viewModel.recentRunDeliveries,
+                isLoading: viewModel.isLoadingRunHistory,
                 selectedAgentID: selectedRunAgentID,
                 onSelectAgent: { selectedRunAgentID = $0 },
-                onInspect: { inspectingRun = $0 }
+                onInspect: { runID in
+                    Task { inspectingRun = await viewModel.loadRun(runID) }
+                }
             )
         }
+    }
+
+    private var chatWorkspace: some View {
+        VStack(spacing: 0) {
+            if !viewModel.pendingProposals.isEmpty
+                || !viewModel.pendingRemovalProposals.isEmpty
+                || !viewModel.pendingTeamProposals.isEmpty
+                || !viewModel.pendingMembershipProposals.isEmpty {
+                pendingProposals
+                Divider()
+            }
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            composer
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var pendingProposals: some View {
@@ -432,7 +460,7 @@ struct ProjectAgentGroupChatView: View {
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         } else if let projectID = proposal.draft.existingProjectID {
-                            Text("项目：\(model.workspaceProjects.first(where: { $0.id == projectID })?.name ?? "本地项目")")
+                            Text("项目：\(model.workspaceProjects.first(where: { $0.id == projectID })?.name ?? "项目")")
                                 .appFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -508,80 +536,50 @@ struct ProjectAgentGroupChatView: View {
     }
 
     private var roomHeader: some View {
-        HStack(alignment: .center, spacing: 14) {
-            HStack(spacing: 11) {
-                Image(systemName: "person.3.fill")
-                    .appFont(.headline)
-                    .foregroundStyle(AppPalette.ai)
-                    .frame(width: 34, height: 34)
-                    .background(AppPalette.aiSoft, in: RoundedRectangle(cornerRadius: 10))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(viewModel.room?.draft.name ?? "Agent 群聊")
-                        .appFont(.headline.weight(.semibold))
-                    if let goal = viewModel.room?.draft.goal, !goal.isEmpty {
-                        Text(goal)
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .layoutPriority(1)
-
-            Spacer()
-
-            if viewModel.isRunningAgents {
-                Button {
-                    Task { await viewModel.pauseAgents() }
-                } label: {
-                    if viewModel.isPausingAgents {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("暂停", systemImage: "pause.fill")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isPausingAgents || viewModel.isStoppingAgents)
-            }
-            if viewModel.isRunningAgents || !viewModel.interruptedRuns.isEmpty {
-                Button(role: .destructive) {
-                    showsStopAllConfirmation = true
-                } label: {
-                    if viewModel.isStoppingAgents {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("停止全部", systemImage: "stop.fill")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isStoppingAgents)
-            }
-
-            Picker("团队区域", selection: $selectedSection) {
-                ForEach(AgentTeamSection.allCases) { section in
-                    Label(section.rawValue, systemImage: section.iconName)
-                        .tag(section)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 470)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(AppPalette.surface)
+        AgentTeamHeader(
+            name: viewModel.room?.draft.name ?? "Agent 群聊",
+            goal: viewModel.room?.draft.goal,
+            selectedSection: $selectedSection,
+            isRunning: viewModel.isRunningAgents,
+            hasInterruptedRuns: !viewModel.interruptedRuns.isEmpty,
+            isPausing: viewModel.isPausingAgents,
+            isStopping: viewModel.isStoppingAgents,
+            onPause: { Task { await viewModel.pauseAgents() } },
+            onStop: { showsStopAllConfirmation = true },
+            memoryAgents: viewModel.members.compactMap { member in
+                viewModel.profilesByID[member.agentID].map { (member.agentID, $0.draft.name) }
+            },
+            onInspectMemory: { memorySelection = .init(id: $0) }
+        )
     }
 
+    private func openRequirement(for todo: LocalAgentTodo) async {
+        guard let host = model.localAgentHost else { return }
+        let owner = viewModel.ownerUserID
+        let surveys = NativeLocalAgentRequirementSurveyClient(host: host)
+        do {
+            let candidates = try await surveys.list(
+                ownerUserID: owner, projectResourceID: viewModel.projectID, sourceTaskID: todo.id
+            )
+            for survey in candidates.sorted(by: { $0.status == .open && $1.status != .open }) {
+                guard let route = try await surveys.sourceTeamRoute(ownerUserID: owner, survey: survey),
+                      route.todoID == todo.id, route.roomID == todo.teamRoomID else { continue }
+                model.requestedRequirementSurvey = .init(ownerUserID: owner, surveyID: survey.id)
+                break
+            }
+            model.selection = .requirementSurveys
+        } catch {
+            viewModel.errorMessage = error.localizedDescription
+        }
+    }
 }
 
-private extension AgentTeamSection {
+extension AgentTeamSection {
     var iconName: String {
         switch self {
         case .overview: "rectangle.3.group"
         case .chat: "bubble.left.and.bubble.right"
         case .tasks: "checklist"
-        case .research: "list.clipboard"
         case .assets: "folder"
         case .runs: "waveform.path.ecg"
         }

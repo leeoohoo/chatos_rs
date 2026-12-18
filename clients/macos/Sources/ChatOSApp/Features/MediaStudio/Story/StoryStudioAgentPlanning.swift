@@ -1,5 +1,4 @@
 import AppKit
-import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
@@ -8,44 +7,175 @@ extension StoryStudioViewModel {
     func loadAgentHistory(_ projectID: UUID) {
         guard let owner else { return }
         let token = session
+        let request = storyHistoryLoadState.begin(
+            ownerUserID: owner,
+            accountSessionID: token,
+            kind: .initial(projectID: projectID)
+        )
+        let storyHistory = storyHistory
+        let canonical = projects.first(where: { $0.id == projectID })
         historyTask?.cancel(); isLoadingAgentRuns = true
-        historyTask = Task {
-            defer { if session == token, selectedProjectID == projectID { isLoadingAgentRuns = false } }
+        historyTask = Task { [weak self, storyHistory] in
+            let result: Result<StoryHistoryInitialPage, Error>
             do {
-                let result = try await store.loadRuns(owner: owner, projectID: projectID)
-                let batches = try await store.loadMediaBatches(owner: owner, projectID: projectID)
-                guard session == token, selectedProjectID == projectID, !Task.isCancelled else { return }
-                var runs = result.runs
-                var loadedBatches = batches.batches
-                if let canonical = projects.first(where: { $0.id == projectID }) {
-                    let canonicalDigest = try StoryAgentRun.digest(canonical)
-                    if let candidateIndex = runs.firstIndex(where: {
-                        !$0.applied && $0.abandonedAt == nil
-                            && ((try? StoryAgentRun.matchesPersistedDigest($0.baseDigest, project: canonical)) == true
-                                || (try? StoryAgentRun.digest($0.draft)) == canonicalDigest)
-                    }), let recovered = try await store.applyValidatedRunIfPossible(runs[candidateIndex], owner: owner) {
-                        runs[candidateIndex] = recovered.0
-                        if let projectIndex = projects.firstIndex(where: { $0.id == projectID }) {
-                            projects[projectIndex] = recovered.1
-                        }
-                    }
-                    for index in loadedBatches.indices {
-                        if let recovered = try await store.reconcileCompletedVideoBatch(loadedBatches[index]) {
-                            guard session == token, selectedProjectID == projectID, !Task.isCancelled else { return }
-                            loadedBatches[index] = recovered
-                        }
-                    }
+                result = .success(try await storyHistory.loadInitial(
+                    ownerUserID: owner,
+                    accountSessionID: token,
+                    projectID: projectID,
+                    currentProject: canonical
+                ))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self,
+                  self.storyHistoryLoadState.accepts(
+                    request,
+                    ownerUserID: self.owner,
+                    accountSessionID: self.session,
+                    projectID: self.selectedProjectID
+                  ), !Task.isCancelled else { return }
+            _ = self.storyHistoryLoadState.finish(request)
+            self.isLoadingAgentRuns = false
+            self.historyTask = nil
+            switch result {
+            case .success(let outcome):
+                self.agentRunCursor = outcome.planningRuns.nextCursor
+                self.mediaBatchCursor = outcome.mediaBatches.nextCursor
+                self.hasMoreAgentRuns = outcome.planningRuns.nextCursor != nil
+                self.hasMoreMediaBatches = outcome.mediaBatches.nextCursor != nil
+                if let recovered = outcome.planningRuns.recoveredProject,
+                   let projectIndex = self.projects.firstIndex(where: { $0.id == projectID }) {
+                    self.projects[projectIndex] = recovered
                 }
-                for run in runs { publishAgentRun(run, token: token) }
-                for batch in loadedBatches { publishMediaBatch(batch, token: token, updateProject: false) }
-                if result.unreadable > 0 { errorMessage = "有 \(result.unreadable) 条规划运行记录无法读取，原文件已保留。" }
-                if batches.unreadable > 0 { errorMessage = "有 \(batches.unreadable) 条制作批次无法读取，原文件已保留。" }
-            } catch { if session == token { errorMessage = error.localizedDescription } }
+                if let migrated = outcome.mediaBatches.migratedProject,
+                   let projectIndex = self.projects.firstIndex(where: { $0.id == projectID }) {
+                    self.projects[projectIndex] = migrated
+                }
+                for run in outcome.planningRuns.runs {
+                    self.publishAgentRun(run, token: token)
+                }
+                for batch in outcome.mediaBatches.batches {
+                    self.publishMediaBatch(batch, token: token)
+                }
+                if outcome.planningRuns.unreadableCount > 0 {
+                    self.errorMessage = "有 \(outcome.planningRuns.unreadableCount) 条规划运行记录无法读取，原文件已保留。"
+                }
+                if outcome.mediaBatches.unreadableCount > 0 {
+                    self.errorMessage = "有 \(outcome.mediaBatches.unreadableCount) 条制作批次无法读取，原文件已保留。"
+                }
+                if outcome.mediaBatches.migrationIssueCount > 0 {
+                    self.errorMessage = "有 \(outcome.mediaBatches.migrationIssueCount) 条旧制作批次未能切换到持久任务，原文件已保留。"
+                }
+            case .failure(let error):
+                self.errorMessage = error.localizedDescription
+            }
         }
     }
 
-    func publishAgentRun(_ value: StoryAgentRun, token: UUID) {
-        guard session == token, owner == value.owner else { return }
+    func loadMoreAgentRuns() {
+        guard let owner, let projectID = selectedProjectID, let cursor = agentRunCursor,
+              !isLoadingAgentRuns, !isLoadingMoreAgentRuns else { return }
+        let token = session
+        let request = storyHistoryLoadState.begin(
+            ownerUserID: owner,
+            accountSessionID: token,
+            kind: .planningRuns(projectID: projectID, cursor: cursor)
+        )
+        let storyHistory = storyHistory
+        isLoadingMoreAgentRuns = true
+        agentRunPageTask = Task { [weak self, storyHistory] in
+            let result: Result<StoryPlanningRunHistoryPage, Error>
+            do {
+                result = .success(try await storyHistory.loadMorePlanningRuns(
+                    ownerUserID: owner,
+                    projectID: projectID,
+                    after: cursor
+                ))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self,
+                  self.storyHistoryLoadState.accepts(
+                    request,
+                    ownerUserID: self.owner,
+                    accountSessionID: self.session,
+                    projectID: self.selectedProjectID
+                  ), !Task.isCancelled else { return }
+            _ = self.storyHistoryLoadState.finish(request)
+            self.isLoadingMoreAgentRuns = false
+            self.agentRunPageTask = nil
+            switch result {
+            case .success(let page):
+                for run in page.runs { self.publishAgentRun(run, token: token) }
+                self.agentRunCursor = page.nextCursor
+                self.hasMoreAgentRuns = page.nextCursor != nil
+                if page.unreadableCount > 0 {
+                    self.errorMessage = "有 \(page.unreadableCount) 条更早规划运行记录无法读取，原文件已保留。"
+                }
+            case .failure(let error):
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func loadMoreMediaBatches() {
+        guard let owner, let projectID = selectedProjectID, let cursor = mediaBatchCursor,
+              !isLoadingAgentRuns, !isLoadingMoreMediaBatches else { return }
+        let token = session
+        let request = storyHistoryLoadState.begin(
+            ownerUserID: owner,
+            accountSessionID: token,
+            kind: .mediaBatches(projectID: projectID, cursor: cursor)
+        )
+        let storyHistory = storyHistory
+        isLoadingMoreMediaBatches = true
+        mediaBatchPageTask = Task { [weak self, storyHistory] in
+            let result: Result<StoryMediaBatchHistoryPage, Error>
+            do {
+                result = .success(try await storyHistory.loadMoreMediaBatches(
+                    ownerUserID: owner,
+                    accountSessionID: token,
+                    projectID: projectID,
+                    after: cursor
+                ))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self,
+                  self.storyHistoryLoadState.accepts(
+                    request,
+                    ownerUserID: self.owner,
+                    accountSessionID: self.session,
+                    projectID: self.selectedProjectID
+                  ), !Task.isCancelled else { return }
+            _ = self.storyHistoryLoadState.finish(request)
+            self.isLoadingMoreMediaBatches = false
+            self.mediaBatchPageTask = nil
+            switch result {
+            case .success(let page):
+                if let migrated = page.migratedProject,
+                   let projectIndex = self.projects.firstIndex(where: { $0.id == projectID }) {
+                    self.projects[projectIndex] = migrated
+                }
+                for batch in page.batches {
+                    self.publishMediaBatch(batch, token: token)
+                }
+                self.mediaBatchCursor = page.nextCursor
+                self.hasMoreMediaBatches = page.nextCursor != nil
+                if page.unreadableCount > 0 {
+                    self.errorMessage = "有 \(page.unreadableCount) 条更早制作批次无法读取，原文件已保留。"
+                }
+                if page.migrationIssueCount > 0 {
+                    self.errorMessage = "有 \(page.migrationIssueCount) 条更早旧制作批次未能切换到持久任务，原文件已保留。"
+                }
+            case .failure(let error):
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func publishAgentRun(_ value: StoryPlanningRunSnapshot, token: UUID) {
+        guard session == token, owner == value.ownerUserID else { return }
         if let index = agentRuns.firstIndex(where: { $0.id == value.id }) {
             if agentRuns[index].updatedAt <= value.updatedAt { agentRuns[index] = value }
         } else { agentRuns.append(value) }
@@ -53,119 +183,220 @@ extension StoryStudioViewModel {
         if isBusy, activeProjectID == value.projectID, let event = value.events.last { operation = event.detail }
     }
 
-    func startAgent(stage: StoryAgentRun.Stage, targets: [String], userIdeas: String = "") {
-        guard let project else { return }
-        run("启动分步剧情规划") { owner, token in
-            let draft = try StoryAgentRun(project: project, owner: owner, stage: stage, targetIDs: targets,
-                                           policy: self.effectiveAgentPolicy(), userIdeas: userIdeas)
-            try await self.executeAgent(draft, resume: false, owner: owner, token: token)
+    func startAgent(stage: StoryPlanningStage, targets: [String], userIdeas: String = "") {
+        guard let project, let storyPlanning else { return }
+        do {
+            try validateStoryPlanningAvailability()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        run("启动分步剧情规划") { [weak self, storyPlanning] owner, token in
+            guard let self,
+                  let request = self.storyPlanningExecutionState.begin(
+                    ownerUserID: owner,
+                    accountSessionID: token,
+                    kind: .start(projectID: project.id, stage: stage)
+                  ) else { throw CancellationError() }
+            defer { _ = self.storyPlanningExecutionState.finish(request) }
+            do {
+                let outcome = try await storyPlanning.execute(
+                    ownerUserID: owner,
+                    command: .start(
+                        project: project,
+                        stage: stage,
+                        targetIDs: targets,
+                        userIdeas: userIdeas
+                    ),
+                    continuationCheck: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try await self.checkStoryPlanning(request, session: token)
+                    },
+                    shouldPause: { [weak self] in await self?.shouldPauseAgent(token) ?? true },
+                    onEvent: { [weak self] event in
+                        await self?.receiveStoryPlanningEvent(
+                            event,
+                            request: request,
+                            token: token
+                        )
+                    }
+                )
+                self.applyAgentExecutionOutcome(
+                    outcome,
+                    request: request,
+                    token: token
+                )
+            } catch {
+                self.clearActiveAgentRun(token: token)
+                throw error
+            }
         }
     }
 
     func resumeAgent(_ runID: UUID) {
-        guard let project else { return }
-        run("恢复剧情规划记录") { owner, token in
-            let history = try await self.store.loadRuns(owner: owner, projectID: project.id)
-            try self.check(token)
-            guard let saved = history.runs.first(where: { $0.id == runID }),
-                  !saved.applied, saved.abandonedAt == nil else { throw StoryAgentError.invalidRun }
-            let digest = try StoryAgentRun.digest(project)
-            let draftDigest = try StoryAgentRun.digest(saved.draft)
-            guard try StoryAgentRun.matchesPersistedDigest(saved.baseDigest, project: project)
-                    || (saved.checkpoint.status == .completed && digest == draftDigest) else {
-                throw StoryAgentError.projectChanged
+        guard let project, let storyPlanning else { return }
+        do {
+            try validateStoryPlanningAvailability()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        run("恢复剧情规划记录") { [weak self, storyPlanning] owner, token in
+            guard let self,
+                  let request = self.storyPlanningExecutionState.begin(
+                    ownerUserID: owner,
+                    accountSessionID: token,
+                    kind: .resume(projectID: project.id, runID: runID)
+                  ) else { throw CancellationError() }
+            defer { _ = self.storyPlanningExecutionState.finish(request) }
+            self.activeAgentRunID = runID
+            do {
+                let outcome = try await storyPlanning.execute(
+                    ownerUserID: owner,
+                    command: .resume(project: project, runID: runID),
+                    continuationCheck: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try await self.checkStoryPlanning(request, session: token)
+                    },
+                    shouldPause: { [weak self] in await self?.shouldPauseAgent(token) ?? true },
+                    onEvent: { [weak self] event in
+                        await self?.receiveStoryPlanningEvent(
+                            event,
+                            request: request,
+                            token: token
+                        )
+                    }
+                )
+                self.applyAgentExecutionOutcome(
+                    outcome,
+                    request: request,
+                    token: token
+                )
+            } catch {
+                self.clearActiveAgentRun(runID, token: token)
+                throw error
             }
-            try await self.executeAgent(saved, resume: true, owner: owner, token: token)
         }
     }
 
     func abandonAgent(_ runID: UUID) {
-        guard let project else { return }
-        run("放弃中断的剧情规划草稿") { owner, token in
-            let history = try await self.store.loadRuns(owner: owner, projectID: project.id)
-            try self.check(token)
-            guard var saved = history.runs.first(where: { $0.id == runID }),
-                  !saved.applied, saved.abandonedAt == nil else { throw StoryAgentError.invalidRun }
-            saved.abandonedAt = Date()
-            saved.checkpoint.stopReason = "用户已放弃这份中断草稿；正式项目未被修改。"
-            saved.events.append(.init(kind: "abandoned", detail: "用户放弃中断草稿，正式项目保持不变",
-                                      modelCalls: saved.checkpoint.modelCalls))
-            saved.updatedAt = Date()
-            try await self.store.saveRun(saved, owner: owner)
-            try self.check(token)
-            self.publishAgentRun(saved, token: token)
+        guard let projectID = selectedProjectID, let storyPlanning else { return }
+        run("放弃中断的剧情规划草稿") { [weak self, storyPlanning] owner, token in
+            guard let self,
+                  let request = self.storyPlanningExecutionState.begin(
+                    ownerUserID: owner,
+                    accountSessionID: token,
+                    kind: .abandon(projectID: projectID, runID: runID)
+                  ) else { throw CancellationError() }
+            defer { _ = self.storyPlanningExecutionState.finish(request) }
+            let outcome = try await storyPlanning.execute(
+                ownerUserID: owner,
+                command: .abandon(projectID: projectID, runID: runID),
+                continuationCheck: { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    try await self.checkStoryPlanning(request, session: token)
+                },
+                shouldPause: { false },
+                onEvent: { [weak self] event in
+                    await self?.receiveStoryPlanningEvent(
+                        event,
+                        request: request,
+                        token: token
+                    )
+                }
+            )
+            self.applyAgentExecutionOutcome(
+                outcome,
+                request: request,
+                token: token
+            )
         }
     }
 
-    func executeAgent(_ initial: StoryAgentRun, resume: Bool, owner: String, token: UUID) async throws {
-        guard let services = agentServices else { throw StoryAgentError.unavailable }
-        try check(token)
-        var saved = initial
-        activeAgentRunID = saved.id
-        defer {
-            if session == token, activeAgentRunID == initial.id { activeAgentRunID = nil }
-        }
-        var context: AgentMemoryContextProvider?
-        if saved.checkpoint.status != .completed {
-            let scope = try AgentMemoryScope(tenantID: owner, profile: "story", projectID: saved.projectID,
-                                            runID: saved.id, runtimeScope: saved.checkpoint.scope)
-            let memory = try await services.makeAgentMemory(scope: scope)
-            try check(token)
-            let provider = AgentMemoryContextProvider(scope: scope, service: memory)
-            saved.checkpoint = try provider.bind(saved.checkpoint)
-            context = provider
-        }
-        try await store.saveRun(saved, owner: owner)
-        publishAgentRun(saved, token: token)
-        let coordinator = StoryAgentSession(run: saved, store: store) { [weak self] snapshot in
-            await self?.publishAgentRun(snapshot, token: token)
-        }
-        do {
-            if resume { saved = try await coordinator.prepareForResume(policy: effectiveAgentPolicy()) }
-            if saved.checkpoint.status != .completed {
-                let model = try await services.makeAgentModel(configID: saved.draft.models.textModelID, policy: saved.policy)
-                try check(token)
-                let result = try await AgentRuntime().run(checkpoint: saved.checkpoint, scope: saved.checkpoint.scope, policy: saved.policy,
-                    model: model, tools: StoryAgentTools.definitions(stage: saved.stage), execute: { call in try await coordinator.execute(call) },
-                    completionCheck: { await coordinator.validatedCompletion() },
-                    contextProvider: context, shouldPause: { [weak self] in
-                        await self?.shouldPauseAgent(token) ?? true
-                    }, onModelStreamEvent: { [weak self] event in
-                        await self?.receiveModelStream(event, token: token)
-                    }, record: { checkpoint, event in try await coordinator.record(checkpoint, event: event) })
-                saved = try await coordinator.finish(result)
+    private func applyAgentExecutionOutcome(
+        _ outcome: StoryPlanningExecutionOutcome,
+        request: StoryPlanningExecutionToken,
+        token: UUID
+    ) {
+        guard storyPlanningExecutionState.accepts(
+            request,
+            ownerUserID: owner,
+            accountSessionID: token
+        ) else { return }
+        if let project = outcome.project {
+            if let index = projects.firstIndex(where: { $0.id == project.id }) {
+                projects[index] = project
             }
-            try check(token)
-            if saved.checkpoint.status == .completed {
-                let (applied, project) = try await store.applyRun(saved, owner: owner)
-                try check(token)
-                if let index = projects.firstIndex(where: { $0.id == project.id }) { projects[index] = project }
-                publishAgentRun(applied, token: token)
-                if selectedSegmentID == nil { selectedSegmentID = project.segments.first?.id }
-            } else if let reason = saved.checkpoint.stopReason { errorMessage = reason }
-        } catch {
-            try await coordinator.abort(error.localizedDescription)
-            throw error
+            if selectedSegmentID == nil { selectedSegmentID = project.segments.first?.id }
         }
+        publishAgentRun(outcome.run, token: token)
+        if let reason = outcome.stopReason { errorMessage = reason }
+        clearActiveAgentRun(outcome.run.id, token: token)
+    }
+
+    func clearActiveAgentRun(_ id: UUID, token: UUID) {
+        guard session == token, activeAgentRunID == id else { return }
+        activeAgentRunID = nil
+    }
+
+    func clearActiveAgentRun(token: UUID) {
+        guard session == token else { return }
+        activeAgentRunID = nil
     }
 
     func shouldPauseAgent(_ token: UUID) -> Bool { session != token || pauseRequested }
 
-    func receiveModelStream(_ event: AgentModelStreamEvent, token: UUID) {
+    func checkStoryPlanning(
+        _ request: StoryPlanningExecutionToken,
+        session token: UUID
+    ) throws {
+        try check(token)
+        guard storyPlanningExecutionState.accepts(
+            request,
+            ownerUserID: owner,
+            accountSessionID: token
+        ) else { throw CancellationError() }
+    }
+
+    func receiveStoryPlanningEvent(
+        _ event: StoryPlanningExecutionEvent,
+        request: StoryPlanningExecutionToken,
+        token: UUID
+    ) {
+        guard storyPlanningExecutionState.accepts(
+            request,
+            ownerUserID: owner,
+            accountSessionID: token
+        ) else { return }
+        switch event {
+        case let .run(snapshot):
+            if isBusy, activeProjectID == snapshot.projectID, activeAgentRunID == nil {
+                activeAgentRunID = snapshot.id
+            }
+            publishAgentRun(snapshot, token: token)
+        case let .modelStream(stream):
+            receiveModelStream(stream, token: token)
+        }
+    }
+
+    func receiveModelStream(_ event: StoryPlanningModelStreamEvent, token: UUID) {
         guard session == token else { return }
         switch event {
         case .activity:
             break
         case .responseCreated:
-            streamingModelText = ""; streamingToolName = nil
+            planningActivity.beginResponse()
             operation = "文本模型正在流式分析…"
         case let .textDelta(delta):
-            streamingModelText += delta
-            if streamingModelText.count > 12_000 { streamingModelText.removeFirst(streamingModelText.count - 12_000) }
-            operation = "文本模型正在流式输出…"
-        case let .toolCallDelta(_, _, name, _):
-            if let name, !name.isEmpty { streamingToolName = (streamingToolName ?? "") + name }
-            operation = "正在组装工具调用：\(streamingToolName ?? "参数")"
+            planningActivity.appendModelText(delta)
+            if operation != "文本模型正在流式输出…" {
+                operation = "文本模型正在流式输出…"
+            }
+        case let .toolCallDelta(name):
+            planningActivity.appendToolName(name)
+            if operation != "正在组装工具调用…" {
+                operation = "正在组装工具调用…"
+            }
         case .completed:
             operation = streamingToolName.map { "已接收完整工具调用：\($0)" } ?? "本轮流式响应已完成"
         }

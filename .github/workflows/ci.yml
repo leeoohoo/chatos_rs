@@ -7,6 +7,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -30,28 +32,41 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Setup Rust for Clippy policy tests and formatting
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting in every Rust workspace
+        run: bash scripts/verify-repository.sh rust-fmt
+
       - name: Test source-quality policies
         run: python3 -m unittest discover -s scripts/tests -p "test_code_quality_*.py"
 
-      - name: Reject new oversized source and baseline growth
+      - name: Reject all first-party source files with 800 lines or more
         env:
           CODE_QUALITY_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           CODE_QUALITY_DIFF_HEAD: ${{ github.sha }}
         run: python3 scripts/check_source_size_policy.py --scope owned
+
+      - name: Reject new production-code clones
+        env:
+          CODE_QUALITY_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          CODE_QUALITY_DIFF_HEAD: ${{ github.sha }}
+        run: python3 scripts/check_new_code_clones.py --min-lines 25
 
       - name: Reject hand-edited registry generated output
         run: node plugins/web-design-studio/scripts/registry-generated-integrity.mjs --check
 
   static-security:
     name: Secret and Container Config Scan
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Scan repository secrets
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -61,20 +76,19 @@ jobs:
           hide-progress: true
           skip-dirs: node_modules,target,target-shared
 
-      - name: Report container configuration findings
-        uses: aquasecurity/trivy-action@0.28.0
+      - name: Reject high-risk container configuration findings
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: .
           severity: HIGH,CRITICAL
           format: table
-          exit-code: "0"
+          exit-code: "1"
           hide-progress: true
           skip-dirs: node_modules,target,target-shared
 
   dependency-security:
     name: Dependency Security
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -87,10 +101,13 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Audit Rust lockfiles
+        shell: bash
         run: |
-          cargo audit --file Cargo.lock
-          cargo audit --file memory_engine/backend/Cargo.lock
-          cargo audit --file user_service/backend/Cargo.lock
+          set -euo pipefail
+          while IFS= read -r -d '' lockfile; do
+            echo "Auditing $lockfile"
+            cargo audit --file "$lockfile"
+          done < <(find . -type d \( -name .git -o -name node_modules -o -name target -o -name target-shared \) -prune -o -type f -name Cargo.lock -print0 | sort -z)
 
       - name: Setup Node
         uses: actions/setup-node@v5
@@ -101,193 +118,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in \
-            admin_console \
-            official_website_service/frontend \
-            plugins/diagram-studio \
-            plugins/document
-          do
+          while IFS= read -r -d '' lockfile; do
+            dir="$(dirname "$lockfile")"
             echo "Auditing $dir"
             npm --prefix "$dir" audit --omit=dev --audit-level=high
-          done
-
-  api-surface-contract:
-    name: API Surface Contract
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Verify API surface baseline
-        run: bash scripts/check_api_surface.sh
-
-      - name: Verify API path baseline
-        run: bash scripts/check_api_path_baseline.sh
-
-      - name: Verify OpenAPI assembly
-        run: bash scripts/check_openapi_contract_assembly.sh
-
-      - name: OpenAPI fragment owner report
-        env:
-          OPENAPI_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          OPENAPI_DIFF_HEAD: ${{ github.sha }}
-        run: bash scripts/report_openapi_fragment_owners.sh
-
-      - name: OpenAPI fragment owner policy
-        env:
-          OPENAPI_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          OPENAPI_DIFF_HEAD: ${{ github.sha }}
-        run: bash scripts/check_openapi_fragment_owner_policy.sh
-
-      - name: OpenAPI ownership map consistency
-        env:
-          OPENAPI_OWNERSHIP_DISCREPANCY_OUTPUT: ${{ runner.temp }}/openapi-ownership-discrepancy.json
-        run: bash scripts/check_openapi_ownership_map_consistency.sh
-
-      - name: OpenAPI contract advisory
-        run: bash scripts/check_openapi_contract_advisory.sh
-
-      - name: Large file policy
-        run: bash scripts/check-large-files.sh --fail
-
-      - name: OpenAPI contract gate
-        run: bash scripts/check_openapi_contract_gate.sh
-
-      - name: OpenAPI method contract gate
-        run: bash scripts/check_openapi_method_contract_gate.sh
-
-      - name: OpenAPI quality gate
-        run: bash scripts/check_openapi_contract_quality_gate.sh
-
-      - name: OpenAPI semantic gate
-        run: bash scripts/check_openapi_contract_semantic_gate.sh
-
-      - name: Generate OpenAPI contract change summary
-        if: always()
-        env:
-          OPENAPI_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          OPENAPI_DIFF_HEAD: ${{ github.sha }}
-          OPENAPI_CHANGE_SUMMARY_OUTPUT: ${{ runner.temp }}/openapi-contract-change-summary.md
-          OPENAPI_CHANGE_SUMMARY_JSON_OUTPUT: ${{ runner.temp }}/openapi-contract-change-summary.json
-          OPENAPI_PR_COMMENT_BODY_OUTPUT: ${{ runner.temp }}/openapi-contract-pr-comment.md
-        run: bash scripts/generate_openapi_contract_change_summary.sh
-
-      - name: Validate OpenAPI owner report schema
-        if: always()
-        run: bash scripts/check_openapi_owner_report_schema.sh --file "${{ runner.temp }}/openapi-contract-change-summary.json"
-
-      - name: Generate OpenAPI ownership drift trend snapshot
-        if: always()
-        env:
-          OPENAPI_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          OPENAPI_DIFF_HEAD: ${{ github.sha }}
-          OPENAPI_OWNERSHIP_DRIFT_TREND_OUTPUT: ${{ runner.temp }}/openapi-ownership-drift-trend.md
-          OPENAPI_OWNERSHIP_DRIFT_TREND_JSON_OUTPUT: ${{ runner.temp }}/openapi-ownership-drift-trend.json
-        run: bash scripts/generate_openapi_ownership_drift_trend.sh
-
-      - name: Generate OpenAPI governance bundle
-        if: always()
-        env:
-          OPENAPI_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          OPENAPI_DIFF_HEAD: ${{ github.sha }}
-          OPENAPI_GOVERNANCE_BUNDLE_DIR: ${{ runner.temp }}/openapi-governance-bundle
-          OPENAPI_GOVERNANCE_BUNDLE_REUSE_EXISTING: "true"
-          OPENAPI_CHANGE_SUMMARY_INPUT: ${{ runner.temp }}/openapi-contract-change-summary.md
-          OPENAPI_OWNER_REPORT_INPUT: ${{ runner.temp }}/openapi-contract-change-summary.json
-          OPENAPI_PR_COMMENT_DRAFT_INPUT: ${{ runner.temp }}/openapi-contract-pr-comment.md
-          OPENAPI_OWNERSHIP_DISCREPANCY_INPUT: ${{ runner.temp }}/openapi-ownership-discrepancy.json
-          OPENAPI_OWNERSHIP_DRIFT_TREND_INPUT: ${{ runner.temp }}/openapi-ownership-drift-trend.md
-          OPENAPI_OWNERSHIP_DRIFT_TREND_JSON_INPUT: ${{ runner.temp }}/openapi-ownership-drift-trend.json
-        run: bash scripts/generate_openapi_governance_bundle.sh
-
-      - name: Validate OpenAPI governance bundle integrity
-        if: always()
-        env:
-          OPENAPI_GOVERNANCE_BUNDLE_DIR: ${{ runner.temp }}/openapi-governance-bundle
-        run: bash scripts/check_openapi_governance_bundle_integrity.sh
-
-      - name: Upload OpenAPI contract change summary
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-contract-change-summary
-          path: ${{ runner.temp }}/openapi-contract-change-summary.md
-          if-no-files-found: error
-
-      - name: Upload OpenAPI contract change summary JSON
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-contract-change-summary-json
-          path: ${{ runner.temp }}/openapi-contract-change-summary.json
-          if-no-files-found: error
-
-      - name: Upload OpenAPI ownership discrepancy JSON
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-ownership-discrepancy
-          path: ${{ runner.temp }}/openapi-ownership-discrepancy.json
-          if-no-files-found: error
-
-      - name: Upload OpenAPI ownership drift trend snapshot
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-ownership-drift-trend
-          path: |
-            ${{ runner.temp }}/openapi-ownership-drift-trend.md
-            ${{ runner.temp }}/openapi-ownership-drift-trend.json
-          if-no-files-found: error
-
-      - name: Upload OpenAPI governance bundle
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-governance-bundle
-          path: ${{ runner.temp }}/openapi-governance-bundle
-          if-no-files-found: error
-
-      - name: Upload OpenAPI PR comment draft
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: openapi-contract-pr-comment-draft
-          path: ${{ runner.temp }}/openapi-contract-pr-comment.md
-          if-no-files-found: error
-
-  chat-app-server-rs:
-    name: chatos/backend (Rust)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: chatos/backend
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.94.0
-          components: clippy
-
-      - name: Cache Rust deps
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: chatos/backend -> target
-
-      - name: Rust format
-        working-directory: .
-        run: cargo +1.94.0 fmt --all -- --check
-
-      - name: Backend Clippy
-        run: cargo +1.94.0 clippy --all-targets --no-deps -- -D warnings
-
-      - name: Backend tests
-        run: cargo +1.94.0 test --all-targets --no-fail-fast
+          done < <(find . -type d \( -name .git -o -name node_modules -o -name target -o -name target-shared \) -prune -o -type f -name package-lock.json -print0 | sort -z)
 
   production-rust-services:
     name: Production Rust services
@@ -298,6 +133,8 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy
 
       - name: Cache production service builds
         uses: Swatinem/rust-cache@v2
@@ -309,6 +146,56 @@ jobs:
 
       - name: Check every production Rust service
         run: bash scripts/verify-repository.sh rust-build
+
+      - name: Check production Rust unwrap and expect calls outside Tauri
+        run: python3 scripts/check-non-test-unwrap-expect.py --scope portable
+
+  memory-and-relay-contracts:
+    name: Memory and Relay contracts
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: chatos_ci
+          POSTGRES_PASSWORD: ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d chatos_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      MEMORY_ENGINE_DATABASE_URL: postgres://postgres:ci_only@127.0.0.1:5432/chatos_ci
+      CHATOS_REQUIRE_MEMORY_POSTGRES_TESTS: "1"
+      CHATOS_TEST_VALKEY_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target-shared
+            memory_engine/backend -> target
+      - name: Migrate the isolated Memory database
+        run: MEMORY_ENGINE_MIGRATION_DATABASE_URL="$MEMORY_ENGINE_DATABASE_URL" cargo run --locked --manifest-path memory_engine/backend/Cargo.toml --bin migrate
+      - name: Run Memory tests with PostgreSQL
+        shell: bash
+        run: |
+          # The rebuild queue and audit counters are shared by the entire database.
+          set -euo pipefail
+          cargo test --locked --manifest-path memory_engine/backend/Cargo.toml --bin memory_engine -- --test-threads=1 | tee "$RUNNER_TEMP/memory-tests.log"
+          count=$(grep -c '^test repositories::postgres_contract_tests::.* \.\.\. ok$' "$RUNNER_TEMP/memory-tests.log")
+          echo "$count PostgreSQL repository contracts passed" >> "$GITHUB_STEP_SUMMARY"
+          test "$count" -gt 0
+      - name: Run Relay tests with Valkey
+        run: cargo test --locked -p local_connector_service_backend --lib -- --include-ignored
 
   native-platform-contracts:
     name: Native platform (${{ matrix.platform }})
@@ -325,25 +212,220 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Setup Node for native plugin contracts
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+
       - name: Setup .NET
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
-      - name: Select current Xcode toolchain
+      - name: Prepare macOS native toolchain
         if: runner.os == 'macOS'
         run: |
+          sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
           sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
           swift --version
 
+      - name: Setup Rust for macOS Local Agent startup tests
+        if: runner.os == 'macOS'
+        uses: dtolnay/rust-toolchain@1.94.0
+
       - name: Verify native platform contracts
+        timeout-minutes: 60
         shell: bash
         run: bash scripts/verify-repository.sh native-platform
+
+      - name: Test Computer Use package validators
+        run: npm --prefix plugins/computer-use run test:packaging
+
+      - name: Publish the Windows x64 Computer Use payload
+        if: runner.os == 'Windows'
+        run: npm --prefix plugins/computer-use run build:windows -- --runtime win-x64
+
+      - name: Smoke-test the packaged Windows Computer Use launcher
+        if: runner.os == 'Windows'
+        run: npm --prefix plugins/computer-use run smoke:windows
 
       - name: Audit Computer Use Plugin Skill gates
         if: runner.os == 'macOS'
         run: npm --prefix plugins/computer-use run audit:skill-gates
+
+  native-document-sandbox:
+    name: Native Document sandbox (macos-arm64)
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: plugins/document/package-lock.json
+
+      - name: Prepare macOS native toolchain
+        run: |
+          sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          swift --version
+
+      - name: Prepare Document renderer on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          if brew list --cask google-chrome >/dev/null 2>&1; then
+            brew upgrade --cask --greedy google-chrome
+          else
+            brew install --cask google-chrome
+          fi
+          if ! brew list --cask microsoft-edge >/dev/null 2>&1; then
+            brew install --cask microsoft-edge
+          fi
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --version
+          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' --version
+          '/Applications/Firefox.app/Contents/MacOS/firefox' --version
+          npm --prefix plugins/document ci
+          npm --prefix plugins/document run vendor:fetch:current
+          npm --prefix plugins/document run sbom:generate
+
+      - name: Render an unpacked Document package inside the Native sandbox
+        run: bash clients/evals/native-document-sandbox-smoke.sh
+
+      - name: Report Document sandbox denials
+        if: failure()
+        shell: bash
+        run: |
+          /usr/bin/log show --last 5m --style compact \
+            --predicate 'eventMessage CONTAINS[c] "Sandbox:" AND (eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "Edge" OR eventMessage CONTAINS[c] "Firefox")' \
+            | tail -n 400
+
+  windows-react-client:
+    name: Windows React client
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24.15.0"
+          cache: npm
+          cache-dependency-path: clients/windows-react/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Windows client builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target-shared
+
+      - name: Install frontend dependencies
+        run: npm --prefix clients/windows-react ci
+
+      - name: Verify React application
+        run: |
+          npm --prefix clients/windows-react run audit:architecture
+          npm --prefix clients/windows-react run typecheck
+          npm --prefix clients/windows-react test
+          npm --prefix clients/windows-react run build
+          npm --prefix clients/windows-react run audit:bundle
+
+      - name: Prepare Windows Local Agent Host resource
+        env:
+          TAURI_ENV_DEBUG: "true"
+        run: npm --prefix clients/windows-react run prepare:sidecar
+
+      - name: Assert sidecar resource exists
+        shell: pwsh
+        run: |
+          $sidecar = "clients/windows-react/src-tauri/resources/chatos_local_agent_host.exe"
+          if (-not (Test-Path $sidecar -PathType Leaf)) {
+            throw "Missing Windows Local Agent Host resource: $sidecar"
+          }
+
+      - name: Check shared Windows AppContainer code and test targets
+        run: cargo check --locked -p chatos_windows_appcontainer --all-targets
+
+      - name: Exercise AppContainer isolation and lease recovery on Windows
+        run: cargo test --locked -p chatos_windows_appcontainer --lib -- --test-threads=1
+
+      - name: Check AppContainer unwrap and expect calls
+        run: cargo clippy --locked -p chatos_windows_appcontainer --lib --no-deps -- -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Check Tauri production unwrap and expect calls
+        run: python scripts/check-non-test-unwrap-expect.py --scope windows
+
+      - name: Check Tauri formatting
+        run: cargo fmt --manifest-path clients/windows-react/src-tauri/Cargo.toml -- --check
+
+      - name: Test the Tauri Rust layer
+        env:
+          RUST_TEST_THREADS: "1"
+        run: cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml
+
+      - name: Verify real Host handshake and offline history
+        env:
+          CHATOS_LOCAL_AGENT_HOST_TEST_PATH: ${{ github.workspace }}\clients\windows-react\src-tauri\resources\chatos_local_agent_host.exe
+          RUST_TEST_THREADS: "1"
+        run: |
+          cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml --lib prepared_sidecar_ -- --ignored |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($results -match 'prepared_sidecar_accepts_account_scoped_business_requests \.\.\. ok$')) {
+            throw "The real Host account and offline history contract did not run"
+          }
+
+      - name: Build Windows NSIS installer
+        run: npm --prefix clients/windows-react run tauri -- build --bundles nsis
+
+      - name: Assert Windows installer exists
+        shell: pwsh
+        run: |
+          $installers = Get-ChildItem "target-shared/release/bundle/nsis/*.exe" -File
+          if ($installers.Count -lt 1) {
+            throw "Windows NSIS installer was not produced"
+          }
+          $installers | ForEach-Object { Write-Host $_.FullName }
+
+      - name: Smoke-test installed Windows application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem "target-shared/release/bundle/nsis/*.exe" -File | Select-Object -First 1
+          $preparedSidecar = "clients/windows-react/src-tauri/resources/chatos_local_agent_host.exe"
+          $sidecarHash = (Get-FileHash -LiteralPath $preparedSidecar -Algorithm SHA256).Hash
+          $report = Join-Path $env:RUNNER_TEMP "chatos-windows-install-smoke.json"
+          & "clients/windows-react/scripts/smoke-installed-app.ps1" `
+            -InstallerPath $installer.FullName `
+            -ExpectedSidecarSha256 $sidecarHash `
+            -ReportPath $report
+
+      - name: Upload Windows install smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatos-windows-install-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/chatos-windows-install-smoke.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatos-windows-installer-${{ github.sha }}
+          path: target-shared/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
 
   browser-plugin:
     name: Browser plugin (Rust)

@@ -15,6 +15,19 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 244, max: 290)
         } detail: {
             detail
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let error = model.localAgentHostError {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("任务服务提示", systemImage: "exclamationmark.triangle")
+                                .appFont(.callout.weight(.semibold))
+                            Text(error).appFont(.caption)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(.orange.opacity(0.08))
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     GlobalApprovalOverlayHost(viewModel: model.localConnectorControl)
                         .padding(18)
@@ -36,10 +49,22 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar(removing: .sidebarToggle)
+        .toolbar {
+            WorkspaceToolbar(model: model)
+        }
         .tint(.accentColor)
-        .sheet(isPresented: $model.isNotepadPresented) {
-            NotepadSheet(service: model.notepadService) {
-                model.isNotepadPresented = false
+        .disabled(model.isNotepadPresented)
+        .accessibilityHidden(model.isNotepadPresented)
+        .overlay {
+            if model.isNotepadPresented {
+                // Keep the modal in the workspace's native full-screen Space.
+                NotepadSheet(
+                    service: model.notepadService,
+                    eventHub: model.localAgentEventHub,
+                    ownerUserID: model.localProjectOwnerUserID
+                ) {
+                    model.isNotepadPresented = false
+                }
             }
         }
     }
@@ -66,7 +91,8 @@ struct RootView: View {
                         service: model.agentGroupChatService,
                         scheduler: model.agentGroupChatScheduler,
                         builderService: model.agentGroupChatBuilderService,
-                        skillLibrary: model.agentSkillLibrary
+                        skillLibrary: model.agentSkillLibrary,
+                        viewModel: model.agentWorkspaceViewModel(ownerUserID: ownerUserID)
                     )
                     .id(ownerUserID)
                 } else {
@@ -76,35 +102,48 @@ struct RootView: View {
                     )
                 }
             case .requirementSurveys:
-                if let ownerUserID = model.localProjectOwnerUserID {
+                if let ownerUserID = model.localProjectOwnerUserID,
+                   let requirementSurveyClient = model.requirementSurveyClient,
+                   let localAgentEventHub = model.localAgentEventHub {
                     RequirementSurveyCenterView(
                         ownerUserID: ownerUserID,
                         projects: model.projects,
-                        service: model.agentGroupChatService,
-                        scheduler: model.agentGroupChatScheduler
+                        contacts: model.contacts,
+                        client: requirementSurveyClient,
+                        eventHub: localAgentEventHub,
+                        navigationTarget: $model.requestedRequirementSurvey
                     )
                     .id(ownerUserID)
                 } else {
                     ContentUnavailableView(
-                        model.localized("请先登录", english: "Sign in required"),
-                        systemImage: "person.crop.circle.badge.exclamationmark"
+                        model.localized("需求调研暂不可用", english: "Requirement surveys unavailable"),
+                        systemImage: "externaldrive.badge.exclamationmark"
                     )
                 }
             case let .pluginApplication(pluginID, componentKey):
                 if let application = model.pluginApplication(
                     pluginID: pluginID,
                     componentKey: componentKey
+                ), let viewModel = model.makePluginApplicationHostViewModel(
+                    application: application
                 ) {
-                    PluginApplicationHostView(application: application)
-                        .id(application.id)
+                    PluginApplicationHostView(
+                        application: application,
+                        viewModel: viewModel
+                    )
+                    .id("\(application.id):\(model.workspaceAccountGeneration)")
                 } else {
                     PluginApplicationsView()
                 }
             case .terminal:
                 TerminalWorkspaceView(workspace: model.terminalWorkspace)
             case let .remote(remoteID):
-                RemoteConnectionDetailView(connectionID: remoteID)
-                    .id(remoteID)
+                RemoteConnectionDetailView(
+                    connectionID: remoteID,
+                    useCase: model.remoteConnectionManagementUseCase,
+                    onDeleted: model.remoteConnectionDeletionHandler
+                )
+                    .id("\(remoteID):\(model.workspaceAccountGeneration)")
             case nil:
                 ContentUnavailableView(
                     model.localized("选择一个资源开始", english: "Select a resource to begin"),
@@ -123,34 +162,16 @@ struct RootView: View {
     }
 }
 
-struct WorkspaceTitlebarActionsView: View {
+struct WorkspaceToolbar: ToolbarContent {
     @ObservedObject var model: AppModel
-    @ObservedObject private var authentication: AuthenticationViewModel
 
-    init(model: AppModel) {
-        self.model = model
-        _authentication = ObservedObject(wrappedValue: model.authentication)
-    }
-
-    var body: some View {
-        Group {
-            if case .authenticated = authentication.phase {
-                controls
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 36)
-    }
-
-    private var controls: some View {
-        HStack(spacing: 8) {
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
             Button { model.isNotepadPresented = true } label: {
                 Image(systemName: "note.text")
-                    .frame(width: 28, height: 28)
-                    .background(Color(nsColor: .controlBackgroundColor), in: Circle())
             }
-            .buttonStyle(.plain)
             .help(model.localized("打开记事本", english: "Open Notepad"))
+            .disabled(model.isNotepadPresented)
 
             Menu {
                 Button {
@@ -167,12 +188,9 @@ struct WorkspaceTitlebarActionsView: View {
                 }
             } label: {
                 Image(systemName: "person.crop.circle")
-                    .frame(width: 28, height: 28)
-                    .background(Color(nsColor: .controlBackgroundColor), in: Circle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
             .help(model.localized("账号", english: "Account"))
+            .disabled(model.isNotepadPresented)
         }
     }
 }

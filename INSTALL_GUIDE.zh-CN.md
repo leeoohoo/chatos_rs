@@ -24,7 +24,6 @@ cp docker/bootstrap.conf.example docker/bootstrap.conf
 - `POSTGRES_ADMIN_PASSWORD`
 - `POSTGRES_APP_PASSWORD`
 - `POSTGRES_MIGRATION_PASSWORD`
-- `RABBITMQ_DEFAULT_PASS`
 - `VALKEY_PASSWORD`
 - `HARNESS_ADMIN_PASSWORD`
 - 10 个 `CONFIG_CENTER_*_CALLER_SIGNING_SECRET`
@@ -79,11 +78,11 @@ make docker-fast
 本地只改了某个服务时，不要全量 `dev`，直接重建对应 Compose service：
 
 ```bash
-docker/deploy.sh rebuild task-runner-backend
-docker/deploy.sh rebuild chatos-backend
+docker/deploy.sh rebuild local-connector-service-backend
+docker/deploy.sh rebuild memory-engine-backend
 docker/deploy.sh build-services
 # 或
-make docker-rebuild SERVICES="task-runner-backend"
+make docker-rebuild SERVICES="local-connector-service-backend"
 ```
 
 部署脚本默认会在成功更新镜像后自动清理 `<none>:<none>` dangling 镜像。如果调试时需要保留这些镜像，可以在 `docker/bootstrap.conf` 里设置：
@@ -97,11 +96,11 @@ CHATOS_DOCKER_PRUNE_DANGLING_IMAGES=false
 ```bash
 docker/deploy.sh ps
 docker/deploy.sh logs
-docker/deploy.sh logs task-runner-backend
+docker/deploy.sh logs local-connector-service-backend
 docker/deploy.sh restart
 docker/deploy.sh fast
 docker/deploy.sh dev
-docker/deploy.sh rebuild task-runner-backend
+docker/deploy.sh rebuild local-connector-service-backend
 docker/deploy.sh build
 docker/deploy.sh clean-images
 docker/deploy.sh down
@@ -124,7 +123,6 @@ make local-dev-stop
 
 - 官网：`39251`
 - 统一 API 网关：`9080`
-- 主后端：`3997`
 - Configuration Center 内部 mTLS：`39272`（仅服务调用，不对浏览器开放）
 - Harness Web：`3000`
 - Harness SSH：`3022`
@@ -132,8 +130,6 @@ make local-dev-stop
 - User Service backend：`39190`
 - Memory Engine：`4178`
 - Memory Engine backend：`7081`
-- Task Runner：`39091`
-- Task Runner backend：`39090`
 - Local Connector Service backend：`39230`
 - Official Website：`39251`
 - Official Website backend：`39250`
@@ -202,14 +198,14 @@ Harness 使用 Apache License 2.0。开源说明见 `THIRD_PARTY_NOTICES.md`，�
 
 ## 9. 原生客户端
 
-`local_connector_service` 在 Docker 栈中运行；访问工作区、本机凭据和设备能力的 Local Connector 已内置于 macOS 与 Windows 原生客户端。
+`local_connector_service` 在 Docker 栈中运行；访问工作区、本机凭据和设备能力的 Local Connector 已内置于 macOS 客户端。新的 Windows React 客户端将在 Tauri 原生层接入同一个 Rust Local Agent Host。
 
 ```bash
 make build-macos-client
 make test-macos-client
 ```
 
-Windows 端使用 `clients/windows/scripts/start-client.ps1` 启动，构建与安装说明见 `clients/windows/README.md`。
+旧 Windows C# 客户端已经删除。新的 Windows 构建与安装流程将在 `clients/windows-react` 工程骨架完成后提供，当前实施依据见 [Windows React 实施方案](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)。
 
 ## 10. 检查
 

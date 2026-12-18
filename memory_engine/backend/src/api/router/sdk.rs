@@ -55,6 +55,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/memory-engine/v1/sdk/context/compose",
             post(sdk_api::compose_context),
         )
+        .route("/api/memory-engine/v1/sdk/context/recall-epoch",post(sdk_api::recall_epoch))
         .route(
             "/api/memory-engine/v1/sdk/threads/{thread_id}/snapshots/{snapshot_type}/turns/{turn_id}",
             put(sdk_api::upsert_thread_snapshot).post(sdk_api::get_thread_snapshot_by_turn),
@@ -84,8 +85,8 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(sdk_api::get_thread_active_summary_status),
         )
         .route(
-            "/api/memory-engine/v1/sdk/threads/{thread_id}/repair-summaries/run",
-            post(sdk_api::run_thread_repair_summary),
+            "/api/memory-engine/v1/sdk/threads/{thread_id}/pending-rebuild/run",
+            post(sdk_api::run_pending_summary_rebuild),
         )
         .route(
             "/api/memory-engine/v1/sdk/subject-memory-scopes/{scope_key}",

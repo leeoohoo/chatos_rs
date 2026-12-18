@@ -66,6 +66,7 @@ struct ProviderVideoJob: Sendable {
 enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailure {
     case preflightFailed(String)
     case invalidModelConfiguration
+    case unsupportedImageModel(String)
     case invalidInputImage
     case invalidProviderResponse
     case responseTooLarge
@@ -84,6 +85,7 @@ enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailur
     case mixedFrameAndReferenceVideoInputs
     case missingReferenceVideo
     case mediaUploadFailed(String)
+    case insufficientDiskSpace(String)
     case videoEndpointReturnedHTML(String)
 
     var errorDescription: String? {
@@ -92,6 +94,8 @@ enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailur
             detail
         case .invalidModelConfiguration:
             "模型缺少可用的 API 地址或密钥，请检查模型配置。"
+        case let .unsupportedImageModel(model):
+            "模型 \(model) 不支持图片生成，请选择图片生成模型。"
         case .invalidInputImage:
             "参考图无效或超过 20 MB。"
         case .invalidProviderResponse:
@@ -122,6 +126,8 @@ enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailur
             "视频编辑或延续需要先提供一段原视频。"
         case let .mediaUploadFailed(detail):
             "上传视频生成素材失败：\(detail)"
+        case let .insufficientDiskSpace(detail):
+            "无法保存生成的视频：\(detail)"
         case let .videoEndpointReturnedHTML(endpoint):
             "视频接口 \(endpoint) 返回了网页而非任务数据，请检查客户端协议与接口路径是否匹配。"
         case .invalidVideoContent:
@@ -135,7 +141,7 @@ enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailur
 
     var requestMayHaveBeenSubmitted: Bool {
         switch self {
-        case .preflightFailed, .invalidModelConfiguration, .invalidInputImage,
+        case .preflightFailed, .invalidModelConfiguration, .unsupportedImageModel, .invalidInputImage,
              .invalidVideoOptions, .invalidMiniMaxPrompt, .invalidMiniMaxImageDimensions,
              .unsupportedLastFrameProtocol, .invalidReferenceVideo,
              .invalidReferenceAudio,
@@ -144,7 +150,8 @@ enum MediaGenerationClientError: LocalizedError, MediaGenerationSubmissionFailur
              .missingReferenceVideo, .mediaUploadFailed:
             false
         case .invalidProviderResponse, .responseTooLarge, .providerRejected,
-             .invalidVideoContent, .videoTimedOut, .videoFailed, .videoEndpointReturnedHTML:
+             .invalidVideoContent, .videoTimedOut, .videoFailed, .insufficientDiskSpace,
+             .videoEndpointReturnedHTML:
             true
         }
     }

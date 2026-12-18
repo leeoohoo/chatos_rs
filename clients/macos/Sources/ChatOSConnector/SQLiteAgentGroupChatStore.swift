@@ -1,20 +1,21 @@
 import ChatOSAgentRuntime
+import ChatOSCodeReadWorkerClient
 import ChatOSCore
 import CryptoKit
 import Foundation
 import SQLite3
 
-public struct ProjectAgentArtifactUploadJob: Sendable, Equatable {
+public struct ProjectAgentArtifactWriteJob: Sendable, Equatable {
     public let attachmentID: String
     public let roomID: String
     public let attempt: Int
-    public let request: AgentArtifactUploadRequest
+    public let request: AgentArtifactWriteRequest
 
     public init(
         attachmentID: String,
         roomID: String,
         attempt: Int,
-        request: AgentArtifactUploadRequest
+        request: AgentArtifactWriteRequest
     ) {
         self.attachmentID = attachmentID
         self.roomID = roomID
@@ -28,18 +29,21 @@ public struct ProjectAgentArtifactUploadJob: Sendable, Equatable {
 public actor SQLiteAgentGroupChatStore: AgentGroupChatStore, LocalAgentGroupChatRunStoring {
     nonisolated(unsafe) var database: OpaquePointer?
     let attachmentsRootURL: URL
-    let agentArtifactService: (any AgentArtifactRemoteServing)?
+    let agentArtifactStore: (any AgentArtifactServing)?
+    let codeReadWorker: any CodeReadWorkerExecuting
 #if DEBUG
     var debugPreparedStatementCount = 0
 #endif
 
     public init(
         databaseURL: URL,
-        agentArtifactService: (any AgentArtifactRemoteServing)? = nil
+        agentArtifactStore: (any AgentArtifactServing)? = nil,
+        codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) throws {
         attachmentsRootURL = databaseURL.deletingLastPathComponent()
             .appendingPathComponent("AgentGroupChatAttachments", isDirectory: true)
-        self.agentArtifactService = agentArtifactService
+        self.agentArtifactStore = agentArtifactStore
+        self.codeReadWorker = codeReadWorker
         database = try AgentGroupChatDatabase.open(at: databaseURL)
     }
 
@@ -50,11 +54,12 @@ public actor SQLiteAgentGroupChatStore: AgentGroupChatStore, LocalAgentGroupChat
     func preparedStatementCountForTesting() -> Int {
         debugPreparedStatementCount
     }
+#endif
 
+    /// On-demand SQLite metric; unlike statement instrumentation, this adds no per-query work.
     func totalDatabaseChangesForTesting() -> Int64 {
         Int64(sqlite3_total_changes(database))
     }
-#endif
 
     /// Creates a Run-scoped staging directory beneath the existing protected attachment root.
     /// The opaque directory name is never exposed to the model and is removed with the Run vault.

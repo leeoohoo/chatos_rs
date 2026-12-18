@@ -4,7 +4,208 @@ import CryptoKit
 import Foundation
 import SQLite3
 
+struct LocalAgentHistoryEntry: Sendable {
+    let message: ProjectAgentMessage
+    let conversationName: String
+    let projectAssigned: Bool
+    let projectNames: [String]
+}
+
+private struct AgentHistoryProject: Decodable {
+    let id: String
+    let name: String?
+}
+
+struct ProjectAgentConversationListSnapshot: Sendable, Equatable {
+    let activeMemberCountByRoomID: [String: Int]
+    let latestMessageByRoomID: [String: ProjectAgentMessage]
+}
+
 extension SQLiteAgentGroupChatStore {
+    /// Loads the two relation-backed values used by every row in the companion conversation
+    /// list with a constant number of SQLite statements. The former per-room implementation
+    /// performed a room lookup, member query, room lookup, message query and two relation queries
+    /// for every row, which made list refresh cost grow linearly by six statements per room.
+    func activeConversationListSnapshot(
+        ownerUserID: String
+    ) throws -> ProjectAgentConversationListSnapshot {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        let memberCounts = try query(
+            """
+            SELECT member.room_id, COUNT(*)
+            FROM project_agent_room_members member
+            JOIN project_agent_rooms room
+              ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
+            WHERE member.owner_user_id = ? AND member.status = 'active'
+              AND room.status = 'active'
+            GROUP BY member.room_id
+            """,
+            [.text(ownerUserID)]
+        ) { statement in
+            (Self.string(statement, 0), Int(sqlite3_column_int64(statement, 1)))
+        }
+        let latestMessageRows = try query(
+            """
+            WITH ranked_messages AS (
+                SELECT msg.owner_user_id, msg.id, msg.room_id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY msg.room_id
+                           ORDER BY msg.created_at_unix_ms DESC, msg.id DESC
+                       ) AS row_number
+                FROM project_agent_messages msg
+                JOIN project_agent_rooms room
+                  ON room.owner_user_id = msg.owner_user_id AND room.id = msg.room_id
+                WHERE msg.owner_user_id = ? AND room.status = 'active'
+                  AND NOT (
+                    msg.sender_kind = 'system'
+                    AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status')
+                  )
+            )
+            SELECT msg.owner_user_id, msg.id, msg.room_id, msg.sender_kind,
+                   msg.sender_id, msg.content, msg.reply_to_message_id,
+                   msg.source_run_id, msg.causation_id, msg.root_message_id,
+                   msg.hop_count, msg.created_at_unix_ms
+            FROM ranked_messages ranked
+            JOIN project_agent_messages msg
+              ON msg.owner_user_id = ranked.owner_user_id AND msg.id = ranked.id
+            WHERE ranked.row_number = 1
+            ORDER BY msg.room_id
+            """,
+            [.text(ownerUserID)],
+            row: readMessageBase
+        )
+        let latestMessages = try hydrateMessageRelations(
+            latestMessageRows,
+            ownerUserID: ownerUserID
+        )
+        return .init(
+            activeMemberCountByRoomID: Dictionary(
+                uniqueKeysWithValues: memberCounts
+            ),
+            latestMessageByRoomID: Dictionary(
+                uniqueKeysWithValues: latestMessages.map { ($0.roomID, $0) }
+            )
+        )
+    }
+
+    /// Conversation membership and project provenance govern all Agent history reads,
+    /// including wakeup context, explicit history queries and historical attachment access.
+    func agentHistory(
+        context: LocalAgentChatRunContext,
+        roomID: String?,
+        before: AgentMessageRepository.Cursor? = nil,
+        query search: String? = nil,
+        includeUnassigned: Bool = false,
+        onlyMessageID: String? = nil,
+        limit: Int
+    ) throws -> [LocalAgentHistoryEntry] {
+        let projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
+        let selectedNames = Dictionary(uniqueKeysWithValues: (context.selectedProjects ?? []).map { ($0.id, $0.name) })
+        let rows: [(ProjectAgentMessage, String, [AgentHistoryProject])] = try query(
+            """
+            WITH history AS NOT MATERIALIZED (
+                SELECT msg.*, room.name AS conversation_name,
+                       COALESCE(
+                           msg.project_selection_json,
+                           origin.project_selection_json,
+                           root_origin.project_selection_json,
+                           CASE WHEN room.conversation_kind = 'project_team'
+                                THEN json_array(json_object('id', room.project_id)) END
+                       ) AS project_provenance
+                FROM project_agent_room_members member
+                JOIN project_agent_rooms room
+                  ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
+                JOIN project_agent_messages msg
+                  ON msg.owner_user_id = room.owner_user_id AND msg.room_id = room.id
+                LEFT JOIN local_agent_group_chat_runs run
+                  ON run.owner_user_id = msg.owner_user_id AND run.id = msg.source_run_id
+                 AND run.agent_id = msg.sender_id AND run.delivery_id = msg.causation_id
+                LEFT JOIN project_agent_deliveries delivery
+                  ON delivery.owner_user_id = run.owner_user_id AND delivery.id = run.delivery_id
+                LEFT JOIN project_agent_messages origin
+                  ON origin.owner_user_id = delivery.owner_user_id AND origin.id = delivery.message_id
+                 AND origin.sender_kind = 'human'
+                LEFT JOIN project_agent_messages root
+                  ON root.owner_user_id = msg.owner_user_id AND root.id = msg.root_message_id
+                 AND root.room_id = msg.room_id AND root.id <> msg.id
+                LEFT JOIN local_agent_group_chat_runs root_run
+                  ON root_run.owner_user_id = root.owner_user_id AND root_run.id = root.source_run_id
+                 AND root_run.agent_id = root.sender_id AND root_run.delivery_id = root.causation_id
+                LEFT JOIN project_agent_deliveries root_delivery
+                  ON root_delivery.owner_user_id = root_run.owner_user_id AND root_delivery.id = root_run.delivery_id
+                LEFT JOIN project_agent_messages root_origin
+                  ON root_origin.owner_user_id = root_delivery.owner_user_id AND root_origin.id = root_delivery.message_id
+                 AND root_origin.sender_kind = 'human'
+                WHERE member.owner_user_id = ?1 AND member.agent_id = ?2 AND member.status = 'active'
+                  AND room.status = 'active' AND (?3 IS NULL OR room.id = ?3)
+                  AND (room.conversation_kind <> 'project_team' OR ?8 IS NULL
+                       OR room.project_id IN (SELECT value FROM json_each(?8)))
+                  AND (?4 IS NULL OR (msg.created_at_unix_ms, msg.id) < (?4, ?5))
+                  AND (?6 IS NULL OR instr(lower(msg.content), lower(?6)) > 0)
+                  AND (?7 IS NULL OR msg.id = ?7)
+                  AND NOT (msg.sender_kind = 'system' AND COALESCE(msg.causation_id, '') IN ('heartbeat', 'todo', 'todo_status'))
+            )
+            SELECT owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id,
+                   source_run_id, causation_id, root_message_id, hop_count, created_at_unix_ms,
+                   project_selection_json, conversation_name, project_provenance
+            FROM history
+            WHERE ?8 IS NULL OR (
+                (project_provenance IS NOT NULL OR ?9 = 1)
+                AND NOT EXISTS (
+                    SELECT 1 FROM json_each(project_provenance) AS project
+                    WHERE json_extract(project.value, '$.id') NOT IN (SELECT value FROM json_each(?8))
+                )
+            )
+            ORDER BY created_at_unix_ms DESC, id DESC
+            LIMIT ?10
+            """,
+            [
+                .text(context.ownerUserID), .text(context.agentID), .optionalText(roomID),
+                before.map { .integer($0.createdAtUnixMs) } ?? .null, .optionalText(before?.messageID),
+                .optionalText(search), .optionalText(onlyMessageID), .optionalText(projects),
+                .integer(includeUnassigned ? 1 : 0), .integer(Int64(limit)),
+            ]
+        ) { statement in
+            let recordProjects = try Self.optionalString(statement, 14).map {
+                try JSONDecoder().decode([AgentHistoryProject].self, from: Data($0.utf8))
+            } ?? []
+            return (try readMessageBase(statement), Self.string(statement, 13), recordProjects)
+        }
+        let messages = try hydrateMessageRelations(rows.map { $0.0 }, ownerUserID: context.ownerUserID)
+        return zip(messages, rows).map { message, row in
+            .init(
+                message: message, conversationName: row.1, projectAssigned: !row.2.isEmpty,
+                projectNames: row.2.compactMap { selectedNames[$0.id] ?? $0.name }
+            )
+        }
+    }
+
+    func canReadAgentHistory(context: LocalAgentChatRunContext, roomID: String) throws -> Bool {
+        guard let room = try readRoom(ownerUserID: context.ownerUserID, roomID: roomID), room.status == .active,
+              try readMember(ownerUserID: context.ownerUserID, roomID: roomID, agentID: context.agentID)?.status == .active
+        else { return false }
+        return room.conversationKind != .projectTeam
+            || (context.selectedProjects?.contains { $0.id == room.projectID } ?? true)
+    }
+
+    func agentHistoryConversations(context: LocalAgentChatRunContext) throws -> [(id: String, name: String)] {
+        let projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
+        return try query(
+            """
+            SELECT room.id, room.name
+            FROM project_agent_room_members member
+            JOIN project_agent_rooms room ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
+            WHERE member.owner_user_id = ? AND member.agent_id = ?
+              AND member.status = 'active' AND room.status = 'active'
+              AND (room.conversation_kind <> 'project_team' OR ? IS NULL
+                   OR room.project_id IN (SELECT value FROM json_each(?)))
+            ORDER BY room.updated_at_unix_ms DESC, room.id DESC
+            LIMIT 100
+            """,
+            [.text(context.ownerUserID), .text(context.agentID), .optionalText(projects), .optionalText(projects)]
+        ) { (Self.string($0, 0), Self.string($0, 1)) }
+    }
+
     public func listMessages(
         ownerUserID: String,
         roomID: String,
@@ -22,15 +223,16 @@ extension SQLiteAgentGroupChatStore {
         if let afterUnixMs {
             guard afterUnixMs >= 0 else { throw AgentGroupChatError.invalidField("afterUnixMs") }
         }
-        return try AgentMessageRepository.list(
+        let messages = try AgentMessageRepository.list(
             database,
             ownerUserID: ownerUserID,
             roomID: roomID,
             afterUnixMs: afterUnixMs,
             limit: limit,
             preparedStatement: recordPreparedStatement,
-            row: readMessage
+            row: readMessageBase
         )
+        return try hydrateMessageRelations(messages, ownerUserID: ownerUserID)
     }
 
     public func pageMessages(
@@ -59,15 +261,15 @@ extension SQLiteAgentGroupChatStore {
                 messageID: cursor.id
             )
         }
-        let loaded = try AgentMessageRepository.pageForward(
+        let loaded = try hydrateMessageRelations(AgentMessageRepository.pageForward(
             database,
             ownerUserID: ownerUserID,
             roomID: roomID,
             after: messageCursor,
             limit: limit,
             preparedStatement: recordPreparedStatement,
-            row: readMessage
-        )
+            row: readMessageBase
+        ), ownerUserID: ownerUserID)
         let messages = Array(loaded.prefix(limit))
         return .init(
             messages: messages,
@@ -102,15 +304,15 @@ extension SQLiteAgentGroupChatStore {
                 messageID: cursor.id
             )
         }
-        let loaded = try AgentMessageRepository.pageBackward(
+        let loaded = try hydrateMessageRelations(AgentMessageRepository.pageBackward(
             database,
             ownerUserID: ownerUserID,
             roomID: roomID,
             before: messageCursor,
             limit: limit,
             preparedStatement: recordPreparedStatement,
-            row: readMessage
-        )
+            row: readMessageBase
+        ), ownerUserID: ownerUserID)
         let newestFirst = Array(loaded.prefix(limit))
         let messages = Array(newestFirst.reversed())
         return .init(
@@ -149,7 +351,7 @@ extension SQLiteAgentGroupChatStore {
                 messageID: $0.messageID
             )
         }
-        let loaded = try AgentMessageRepository.listUnread(
+        let loaded = try hydrateMessageRelations(AgentMessageRepository.listUnread(
             database,
             ownerUserID: ownerUserID,
             roomID: roomID,
@@ -157,8 +359,8 @@ extension SQLiteAgentGroupChatStore {
             after: messageCursor,
             limit: limit,
             preparedStatement: recordPreparedStatement,
-            row: readMessage
-        )
+            row: readMessageBase
+        ), ownerUserID: ownerUserID)
         let messages = Array(loaded.prefix(limit))
         return .init(
             messages: messages,
@@ -203,23 +405,7 @@ extension SQLiteAgentGroupChatStore {
                 return existing
             }
             let updatedAt = max(nowUnixMs, message.createdAtUnixMs)
-            try execute(
-                """
-                INSERT INTO project_agent_read_cursors (
-                    owner_user_id, room_id, agent_id, message_id,
-                    message_created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner_user_id, room_id, agent_id) DO UPDATE SET
-                    message_id = excluded.message_id,
-                    message_created_at_unix_ms = excluded.message_created_at_unix_ms,
-                    updated_at_unix_ms = excluded.updated_at_unix_ms
-                """,
-                [
-                    .text(ownerUserID), .text(roomID), .text(agentID), .text(message.id),
-                    .integer(message.createdAtUnixMs), .integer(updatedAt),
-                ]
-            )
-            return .init(
+            let cursor = ProjectAgentReadCursor(
                 ownerUserID: ownerUserID,
                 roomID: roomID,
                 agentID: agentID,
@@ -227,6 +413,12 @@ extension SQLiteAgentGroupChatStore {
                 messageCreatedAtUnixMs: message.createdAtUnixMs,
                 updatedAtUnixMs: updatedAt
             )
+            try AgentReadCursorRepository.upsert(
+                database,
+                cursors: [cursor],
+                preparedStatement: recordPreparedStatement
+            )
+            return cursor
         }
     }
 
@@ -245,14 +437,14 @@ extension SQLiteAgentGroupChatStore {
             guard try readAgent(ownerUserID: ownerUserID, agentID: agentID)?.status == .active else {
                 throw AgentGroupChatError.notFound
             }
-            let messages = try AgentMessageRepository.listAllUnread(
+            let messages = try hydrateMessageRelations(AgentMessageRepository.listAllUnread(
                 database,
                 ownerUserID: ownerUserID,
                 agentID: agentID,
                 limit: limit,
                 preparedStatement: recordPreparedStatement,
-                row: readMessage
-            )
+                row: readMessageBase
+            ), ownerUserID: ownerUserID)
             guard !messages.isEmpty else { return [] }
 
             var lastMessageByRoom: [String: ProjectAgentMessage] = [:]
@@ -263,31 +455,98 @@ extension SQLiteAgentGroupChatStore {
                 grouped[message.roomID, default: []].append(message)
                 lastMessageByRoom[message.roomID] = message
             }
-            for (roomID, message) in lastMessageByRoom {
-                try execute(
-                    """
-                    INSERT INTO project_agent_read_cursors (
-                        owner_user_id, room_id, agent_id, message_id,
-                        message_created_at_unix_ms, updated_at_unix_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(owner_user_id, room_id, agent_id) DO UPDATE SET
-                        message_id = excluded.message_id,
-                        message_created_at_unix_ms = excluded.message_created_at_unix_ms,
-                        updated_at_unix_ms = excluded.updated_at_unix_ms
-                    """,
-                    [
-                        .text(ownerUserID), .text(roomID), .text(agentID), .text(message.id),
-                        .integer(message.createdAtUnixMs),
-                        .integer(max(nowUnixMs, message.createdAtUnixMs)),
-                    ]
+            let cursors = lastMessageByRoom.map { roomID, message in
+                ProjectAgentReadCursor(
+                    ownerUserID: ownerUserID,
+                    roomID: roomID,
+                    agentID: agentID,
+                    messageID: message.id,
+                    messageCreatedAtUnixMs: message.createdAtUnixMs,
+                    updatedAtUnixMs: max(nowUnixMs, message.createdAtUnixMs)
                 )
             }
+            try AgentReadCursorRepository.upsert(
+                database,
+                cursors: cursors,
+                preparedStatement: recordPreparedStatement
+            )
+            let rooms = try AgentConversationRepository.rooms(
+                database,
+                ownerUserID: ownerUserID,
+                roomIDs: roomOrder,
+                preparedStatement: recordPreparedStatement
+            )
+            let roomsByID = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0) })
             return try roomOrder.map { roomID in
-                guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID) else {
+                guard let room = roomsByID[roomID] else {
                     throw AgentGroupChatError.storage("unread conversation is missing")
                 }
                 return .init(room: room, messages: grouped[roomID] ?? [])
             }
+        }
+    }
+
+    public func listAllUnreadMessages(
+        ownerUserID: String,
+        agentID: String,
+        limit: Int = 200
+    ) throws -> [LocalAgentUnreadConversation] {
+        try listInboxMessagesAfter(ownerUserID: ownerUserID, agentID: agentID, readThrough: [:], limit: limit)
+    }
+
+    func hasNewInboxMessages(ownerUserID: String, agentID: String, readThrough: [String: String]) throws -> Bool {
+        try validateInboxReadBoundary(ownerUserID: ownerUserID, agentID: agentID, readThrough: readThrough)
+        return try AgentMessageRepository.hasNewInboxMessages(
+            database, ownerUserID: ownerUserID, agentID: agentID, readThrough: readThrough,
+            preparedStatement: recordPreparedStatement
+        )
+    }
+
+    private func validateInboxReadBoundary(ownerUserID: String, agentID: String, readThrough: [String: String]) throws {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        try AgentGroupChatValidation.identifier(agentID, field: "agentID")
+        guard readThrough.count <= 500 else { throw AgentGroupChatError.invalidField("readThrough") }
+        for (roomID, messageID) in readThrough {
+            try AgentGroupChatValidation.identifier(roomID, field: "roomID")
+            try AgentGroupChatValidation.identifier(messageID, field: "messageID")
+        }
+    }
+
+    public func listInboxMessagesAfter(
+        ownerUserID: String, agentID: String, readThrough: [String: String], limit: Int = 200
+    ) throws -> [LocalAgentUnreadConversation] {
+        try validateInboxReadBoundary(ownerUserID: ownerUserID, agentID: agentID, readThrough: readThrough)
+        guard (1...500).contains(limit) else {
+            throw AgentGroupChatError.invalidField("limit")
+        }
+        guard try readAgent(ownerUserID: ownerUserID, agentID: agentID)?.status == .active else {
+            throw AgentGroupChatError.notFound
+        }
+        let messages = try hydrateMessageRelations(AgentMessageRepository.listAllUnread(
+            database,
+            ownerUserID: ownerUserID,
+            agentID: agentID,
+            limit: limit,
+            readThrough: readThrough,
+            preparedStatement: recordPreparedStatement,
+            row: readMessageBase
+        ), ownerUserID: ownerUserID)
+        guard !messages.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: messages, by: \.roomID)
+        var seenRooms = Set<String>()
+        let roomOrder = messages.map(\.roomID).filter { seenRooms.insert($0).inserted }
+        let rooms = try AgentConversationRepository.rooms(
+            database,
+            ownerUserID: ownerUserID,
+            roomIDs: roomOrder,
+            preparedStatement: recordPreparedStatement
+        )
+        let roomsByID = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0) })
+        return try roomOrder.map { roomID in
+            guard let room = roomsByID[roomID] else {
+                throw AgentGroupChatError.storage("unread conversation is missing")
+            }
+            return .init(room: room, messages: grouped[roomID] ?? [])
         }
     }
 

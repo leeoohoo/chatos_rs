@@ -49,6 +49,8 @@ pub(crate) fn new_summary(
         subject_memory_summarized: 0,
         subject_memory_summarized_at: None,
         metadata,
+        payload_schema: None,
+        structured_payload: None,
         created_at: now.clone(),
         updated_at: now,
     }
@@ -62,9 +64,11 @@ pub(crate) fn build_summary_query<'a>(
     summary_type: Option<&'a str>,
     status: Option<&'a str>,
     level: Option<i64>,
-) -> QueryBuilder<'a, Postgres> {
+) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new(select);
-    query.push(" WHERE thread_id=").push_bind(thread_id);
+    query
+        .push(" WHERE recall_eligible AND thread_id=")
+        .push_bind(thread_id);
     append(&mut query, "tenant_id", tenant_id);
     append(&mut query, "source_id", source_id);
     append(&mut query, "summary_type", summary_type);
@@ -75,11 +79,7 @@ pub(crate) fn build_summary_query<'a>(
     query
 }
 
-pub(crate) fn append<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    column: &str,
-    value: Option<&'a str>,
-) {
+pub(crate) fn append(query: &mut QueryBuilder<Postgres>, column: &str, value: Option<&str>) {
     if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
         query.push(" AND ").push(column).push("=").push_bind(value);
     }

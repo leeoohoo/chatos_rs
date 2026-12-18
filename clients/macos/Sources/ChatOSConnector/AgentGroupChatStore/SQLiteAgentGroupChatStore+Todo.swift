@@ -41,6 +41,44 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
+    /// Loads every Todo in an active project team visible to one active member. This preserves
+    /// the account/team membership boundary while avoiding a member check and Todo query for
+    /// every room in model-facing `todo_list` calls.
+    public func listVisibleTeamTodos(
+        ownerUserID: String,
+        agentID: String,
+        includeTerminal: Bool = false
+    ) throws -> [LocalAgentTodo] {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        try AgentGroupChatValidation.identifier(agentID, field: "agentID")
+        return try AgentTodoRepository.listVisibleTeams(
+            database,
+            ownerUserID: ownerUserID,
+            agentID: agentID,
+            includeTerminal: includeTerminal,
+            preparedStatement: recordPreparedStatement
+        )
+    }
+
+    public func todos(
+        ownerUserID: String,
+        todoIDs: [String]
+    ) throws -> [String: LocalAgentTodo] {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        let ids = Array(Set(todoIDs)).sorted()
+        guard ids.count <= 500 else { throw AgentGroupChatError.invalidField("todoIDs") }
+        for id in ids {
+            try AgentGroupChatValidation.identifier(id, field: "todoID")
+        }
+        let todos = try AgentTodoRepository.findMany(
+            database,
+            ownerUserID: ownerUserID,
+            todoIDs: ids,
+            preparedStatement: recordPreparedStatement
+        )
+        return Dictionary(uniqueKeysWithValues: todos.map { ($0.id, $0) })
+    }
+
     public func createAgentTodo(
         ownerUserID: String,
         agentID: String,
@@ -61,6 +99,7 @@ extension SQLiteAgentGroupChatStore {
         try executionContract.validate()
         guard (0...100).contains(draft.priority), nowUnixMs >= 0,
               draft.dependencies.count <= 64,
+              draft.additionalSources.count <= 64,
               Set(draft.dependencies.map(\.prerequisiteTodoID)).count == draft.dependencies.count else {
             throw AgentGroupChatError.invalidField("todoPriority")
         }
@@ -73,6 +112,10 @@ extension SQLiteAgentGroupChatStore {
                 dependency.prerequisiteAgentID,
                 field: "todoDependencyAgent"
             )
+        }
+        for source in draft.additionalSources {
+            try AgentGroupChatValidation.identifier(source.roomID, field: "sourceConversation")
+            try AgentGroupChatValidation.identifier(source.messageID, field: "sourceMessage")
         }
         return try transaction {
             if let existing = try AgentTodoRepository.find(
@@ -90,34 +133,46 @@ extension SQLiteAgentGroupChatStore {
                 ownerUserID: ownerUserID,
                 agentID: creatorAgentID
             )?.status == .active else { throw AgentGroupChatError.notFound }
-            if let roomID = draft.sourceRoomID {
-                guard try readMember(
-                    ownerUserID: ownerUserID,
-                    roomID: roomID,
-                    agentID: creatorAgentID
-                )?.status == .active else { throw AgentGroupChatError.notMember }
-                if let messageID = draft.sourceMessageID {
-                    guard try readMessage(ownerUserID: ownerUserID, messageID: messageID)?.roomID == roomID else {
-                        throw AgentGroupChatError.notFound
-                    }
-                }
-            } else if draft.sourceMessageID != nil {
+            if draft.sourceRoomID == nil, draft.sourceMessageID != nil {
                 throw AgentGroupChatError.invalidField("sourceMessageID")
             }
-            for source in draft.additionalSources {
-                try AgentGroupChatValidation.identifier(source.roomID, field: "sourceConversation")
-                try AgentGroupChatValidation.identifier(source.messageID, field: "sourceMessage")
-                guard try readMember(
-                    ownerUserID: ownerUserID,
-                    roomID: source.roomID,
-                    agentID: creatorAgentID
-                )?.status == .active,
-                try readMessage(
-                    ownerUserID: ownerUserID,
-                    messageID: source.messageID
-                )?.roomID == source.roomID else {
-                    throw AgentGroupChatError.invalidField("sourceMessageRefs")
-                }
+            var sourceRoomIDs = draft.additionalSources.map(\.roomID)
+            if let primaryRoomID = draft.sourceRoomID {
+                sourceRoomIDs.append(primaryRoomID)
+            }
+            let activeSourceRoomIDs = try AgentConversationRepository.activeMemberRoomIDs(
+                database,
+                ownerUserID: ownerUserID,
+                agentID: creatorAgentID,
+                roomIDs: sourceRoomIDs,
+                preparedStatement: recordPreparedStatement
+            )
+            if let primaryRoomID = draft.sourceRoomID,
+               !activeSourceRoomIDs.contains(primaryRoomID) {
+                throw AgentGroupChatError.notMember
+            }
+            guard draft.additionalSources.allSatisfy({ activeSourceRoomIDs.contains($0.roomID) }) else {
+                throw AgentGroupChatError.invalidField("sourceMessageRefs")
+            }
+            var sourceMessageIDs = draft.additionalSources.map(\.messageID)
+            if let primaryMessageID = draft.sourceMessageID {
+                sourceMessageIDs.append(primaryMessageID)
+            }
+            let messageRoomIDs = try AgentMessageRepository.roomIDs(
+                database,
+                ownerUserID: ownerUserID,
+                messageIDs: sourceMessageIDs,
+                preparedStatement: recordPreparedStatement
+            )
+            if let primaryRoomID = draft.sourceRoomID,
+               let primaryMessageID = draft.sourceMessageID,
+               messageRoomIDs[primaryMessageID] != primaryRoomID {
+                throw AgentGroupChatError.notFound
+            }
+            guard draft.additionalSources.allSatisfy({
+                messageRoomIDs[$0.messageID] == $0.roomID
+            }) else {
+                throw AgentGroupChatError.invalidField("sourceMessageRefs")
             }
             let resolvedTeamRoomID: String
             if let requested = draft.teamRoomID {
@@ -165,6 +220,13 @@ extension SQLiteAgentGroupChatStore {
                 sortOrder: nextOrder,
                 executionContract: executionContract,
                 executionPlan: draft.executionPlan,
+                acceptanceChecks: executionContract.acceptanceCriteria.enumerated().map {
+                    LocalAgentTodoAcceptanceCheck(
+                        position: $0.offset + 1,
+                        criterion: $0.element,
+                        updatedAtUnixMs: nowUnixMs
+                    )
+                },
                 createdAtUnixMs: nowUnixMs,
                 updatedAtUnixMs: nowUnixMs
             )
@@ -175,8 +237,8 @@ extension SQLiteAgentGroupChatStore {
                     owner_user_id, id, agent_id, team_room_id, source_room_id, source_message_id,
                     request_key, title, detail, priority, sort_order, status,
                     blocked_reason, result, created_at_unix_ms, updated_at_unix_ms,
-                    execution_plan_json, execution_contract_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?, ?)
+                    execution_plan_json, execution_contract_json, acceptance_checks_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(todo.id), .text(agentID),
@@ -188,6 +250,7 @@ extension SQLiteAgentGroupChatStore {
                     .integer(nowUnixMs), .integer(nowUnixMs),
                     .text(try encodeJSON(draft.executionPlan)),
                     .text(try encodeJSON(executionContract)),
+                    .text(try encodeJSON(todo.acceptanceChecks)),
                 ]
             )
             var sources = draft.additionalSources
@@ -195,23 +258,18 @@ extension SQLiteAgentGroupChatStore {
                 sources.insert(.init(roomID: roomID, messageID: messageID), at: 0)
             }
             var inserted = Set<String>()
-            for source in sources {
+            let uniqueSources = sources.filter { source in
                 let key = "\(source.roomID)\u{0}\(source.messageID)\u{0}\(source.relation.rawValue)"
-                guard inserted.insert(key).inserted else { continue }
-                try execute(
-                    """
-                    INSERT INTO local_agent_todo_sources (
-                        owner_user_id, todo_id, conversation_id, message_id, relation,
-                        created_at_unix_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    [
-                        .text(ownerUserID), .text(todo.id), .text(source.roomID),
-                        .text(source.messageID), .text(source.relation.rawValue),
-                        .integer(nowUnixMs),
-                    ]
-                )
+                return inserted.insert(key).inserted
             }
+            try AgentTodoRepository.insertSources(
+                database,
+                ownerUserID: ownerUserID,
+                todoID: todo.id,
+                sources: uniqueSources,
+                nowUnixMs: nowUnixMs,
+                preparedStatement: recordPreparedStatement
+            )
             _ = try replaceAgentTodoDependencies(
                 ownerUserID: ownerUserID,
                 agentID: agentID,
@@ -300,6 +358,37 @@ extension SQLiteAgentGroupChatStore {
             let blockedReason = update.blockedReason ?? existing.blockedReason
             let result = update.result ?? existing.result
             let executionContract = update.executionContract ?? existing.executionContract
+            let acceptanceChecks: [LocalAgentTodoAcceptanceCheck]
+            if executionContract.acceptanceCriteria == existing.executionContract.acceptanceCriteria {
+                if existing.status == .blocked, status == .pending {
+                    // Reopening explicitly asks the executor to reassess the old blocks.
+                    // Otherwise a passed independent check can immediately finish the
+                    // new attempt against stale Human blocks before they are revisited.
+                    acceptanceChecks = existing.acceptanceChecks.map { check in
+                        guard check.status == .blocked else { return check }
+                        return LocalAgentTodoAcceptanceCheck(
+                            position: check.position,
+                            criterion: check.criterion,
+                            status: .pending,
+                            evidence: check.evidence,
+                            updatedAtUnixMs: nowUnixMs
+                        )
+                    }
+                } else {
+                    acceptanceChecks = existing.acceptanceChecks
+                }
+            } else {
+                guard [.pending, .blocked].contains(existing.status) else {
+                    throw AgentGroupChatError.conflict
+                }
+                acceptanceChecks = executionContract.acceptanceCriteria.enumerated().map {
+                    LocalAgentTodoAcceptanceCheck(
+                        position: $0.offset + 1,
+                        criterion: $0.element,
+                        updatedAtUnixMs: nowUnixMs
+                    )
+                }
+            }
             if existing.status == .blocked,
                status == .pending,
                !allowsInterruptedReviewRetry {
@@ -327,6 +416,7 @@ extension SQLiteAgentGroupChatStore {
                 result: result,
                 executionContract: executionContract,
                 executionPlan: existing.executionPlan,
+                acceptanceChecks: acceptanceChecks,
                 createdAtUnixMs: existing.createdAtUnixMs,
                 updatedAtUnixMs: max(nowUnixMs, existing.createdAtUnixMs)
             )
@@ -352,13 +442,15 @@ extension SQLiteAgentGroupChatStore {
                 """
                 UPDATE local_agent_todos
                 SET title = ?, detail = ?, priority = ?, status = ?, blocked_reason = ?,
-                    result = ?, execution_contract_json = ?, updated_at_unix_ms = ?
+                    result = ?, execution_contract_json = ?, acceptance_checks_json = ?,
+                    updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = ?
                 """,
                 [
                     .text(title), .text(detail), .integer(Int64(priority)),
                     .text(status.rawValue), .text(blockedReason), .text(result),
-                    .text(try encodeJSON(executionContract)), .integer(revised.updatedAtUnixMs),
+                    .text(try encodeJSON(executionContract)),
+                    .text(try encodeJSON(acceptanceChecks)), .integer(revised.updatedAtUnixMs),
                     .text(ownerUserID), .text(agentID),
                     .text(todoID), .text(existing.status.rawValue),
                 ]
@@ -372,16 +464,95 @@ extension SQLiteAgentGroupChatStore {
                     UPDATE project_agent_deliveries
                     SET status = 'cancelled', last_error = ?, completed_at_unix_ms = ?
                     WHERE owner_user_id = ? AND target_agent_id = ?
-                      AND deduplication_key = ? AND trigger_kind = 'todo'
+                      AND (deduplication_key = ? OR deduplication_key LIKE ?)
+                      AND trigger_kind = 'todo'
                       AND status IN ('pending', 'running')
                     """,
                     [
                         .text("Todo 已由项目经理停止。"), .integer(revised.updatedAtUnixMs),
                         .text(ownerUserID), .text(agentID), .text("todo:\(todoID)"),
+                        .text("todo:\(todoID):attempt:%"),
                     ]
                 )
             }
             return revised
+        }
+    }
+
+    public func updateAgentTodoAcceptanceCheck(
+        ownerUserID: String,
+        agentID: String,
+        todoID: String,
+        position: Int,
+        status: LocalAgentTodoAcceptanceStatus,
+        evidence: String,
+        blockedReason: String,
+        requiresHuman: Bool,
+        nowUnixMs: Int64
+    ) throws -> LocalAgentTodo {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        try AgentGroupChatValidation.identifier(agentID, field: "agentID")
+        try AgentGroupChatValidation.identifier(todoID, field: "todoID")
+        guard position > 0, nowUnixMs >= 0,
+              !requiresHuman || status == .blocked else {
+            throw AgentGroupChatError.invalidField("todoAcceptanceCheck")
+        }
+        return try transaction {
+            guard let existing = try readTodo(
+                ownerUserID: ownerUserID,
+                agentID: agentID,
+                todoID: todoID
+            ), existing.status == .inProgress,
+            existing.acceptanceChecks.indices.contains(position - 1) else {
+                throw AgentGroupChatError.conflict
+            }
+            var checks = existing.acceptanceChecks
+            let current = checks[position - 1]
+            let revisedCheck = LocalAgentTodoAcceptanceCheck(
+                position: current.position,
+                criterion: current.criterion,
+                status: status,
+                evidence: evidence,
+                blockedReason: blockedReason,
+                requiresHuman: requiresHuman,
+                updatedAtUnixMs: nowUnixMs
+            )
+            try revisedCheck.validate()
+            checks[position - 1] = revisedCheck
+            try execute(
+                """
+                UPDATE local_agent_todos
+                SET acceptance_checks_json = ?, updated_at_unix_ms = ?
+                WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = 'in_progress'
+                """,
+                [
+                    .text(try encodeJSON(checks)), .integer(nowUnixMs),
+                    .text(ownerUserID), .text(agentID), .text(todoID),
+                ]
+            )
+            guard sqlite3_changes(database) == 1 else {
+                throw AgentGroupChatError.conflict
+            }
+            return LocalAgentTodo(
+                id: existing.id,
+                ownerUserID: existing.ownerUserID,
+                agentID: existing.agentID,
+                teamRoomID: existing.teamRoomID,
+                sourceRoomID: existing.sourceRoomID,
+                sourceMessageID: existing.sourceMessageID,
+                title: existing.title,
+                detail: existing.detail,
+                priority: existing.priority,
+                sortOrder: existing.sortOrder,
+                status: existing.status,
+                blockedReason: existing.blockedReason,
+                result: existing.result,
+                executionContract: existing.executionContract,
+                executionPlan: existing.executionPlan,
+                acceptanceChecks: checks,
+                createdAtUnixMs: existing.createdAtUnixMs,
+                updatedAtUnixMs: nowUnixMs
+            )
         }
     }
 
@@ -399,13 +570,14 @@ extension SQLiteAgentGroupChatStore {
              AND run.delivery_id = delivery.id
             WHERE delivery.owner_user_id = ?
               AND delivery.target_agent_id = ?
-              AND delivery.deduplication_key = ?
+              AND (delivery.deduplication_key = ? OR delivery.deduplication_key LIKE ?)
               AND delivery.trigger_kind = 'todo'
               AND delivery.status = 'running'
               AND run.status = ?
             """,
             [
                 .text(ownerUserID), .text(agentID), .text("todo:\(todoID)"),
+                .text("todo:\(todoID):attempt:%"),
                 .text(AgentRunCheckpoint.Status.needsReview.rawValue),
             ]
         ) > 0
@@ -433,20 +605,14 @@ extension SQLiteAgentGroupChatStore {
             }
             let requested = Set(todoIDs)
             let ordered = todoIDs + active.map(\.id).filter { !requested.contains($0) }
-            for (offset, id) in ordered.enumerated() {
-                let reorderedPriority = max(0, 100 - offset)
-                try execute(
-                    """
-                    UPDATE local_agent_todos
-                    SET priority = ?, sort_order = ?, updated_at_unix_ms = ?
-                    WHERE owner_user_id = ? AND agent_id = ? AND id = ?
-                    """,
-                    [
-                        .integer(Int64(reorderedPriority)), .integer(Int64(offset)),
-                        .integer(nowUnixMs), .text(ownerUserID), .text(agentID), .text(id),
-                    ]
-                )
-            }
+            try AgentTodoRepository.reorderForAgent(
+                database,
+                ownerUserID: ownerUserID,
+                agentID: agentID,
+                orderedTodoIDs: ordered,
+                nowUnixMs: nowUnixMs,
+                preparedStatement: recordPreparedStatement
+            )
             return try listAgentTodos(
                 ownerUserID: ownerUserID,
                 agentID: agentID,
@@ -477,20 +643,14 @@ extension SQLiteAgentGroupChatStore {
             }
             let requested = Set(todoIDs)
             let ordered = todoIDs + active.map(\.id).filter { !requested.contains($0) }
-            for (offset, id) in ordered.enumerated() {
-                let reorderedPriority = max(0, 100 - offset)
-                try execute(
-                    """
-                    UPDATE local_agent_todos
-                    SET priority = ?, sort_order = ?, updated_at_unix_ms = ?
-                    WHERE owner_user_id = ? AND team_room_id = ? AND id = ?
-                    """,
-                    [
-                        .integer(Int64(reorderedPriority)), .integer(Int64(offset)),
-                        .integer(nowUnixMs), .text(ownerUserID), .text(teamRoomID), .text(id),
-                    ]
-                )
-            }
+            try AgentTodoRepository.reorderForTeam(
+                database,
+                ownerUserID: ownerUserID,
+                teamRoomID: teamRoomID,
+                orderedTodoIDs: ordered,
+                nowUnixMs: nowUnixMs,
+                preparedStatement: recordPreparedStatement
+            )
             return try listTeamTodos(
                 ownerUserID: ownerUserID,
                 teamRoomID: teamRoomID,

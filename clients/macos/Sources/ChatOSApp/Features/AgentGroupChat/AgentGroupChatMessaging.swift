@@ -96,10 +96,20 @@ extension AgentGroupChatViewModel {
             case .completed:
                 startScheduler()
             case .suspended, .failed:
-                errorMessage = result.detail ?? "本地 Agent Run 尚未完成。"
+                errorMessage = result.detail ?? "Agent Run 尚未完成。"
             }
         } catch {
             await load()
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func retryTodoWakeup(todoID: String) async {
+        guard let room else { return }
+        do {
+            try await scheduler.retryTodoWakeup(ownerUserID: ownerUserID, teamRoomID: room.id, todoID: todoID)
+            await load()
+        } catch {
             errorMessage = error.localizedDescription
         }
     }
@@ -190,29 +200,6 @@ extension AgentGroupChatViewModel {
         return store
     }
 
-    func loadAttachmentData(
-        messages: [ProjectAgentMessage],
-        roomID: String,
-        store: SQLiteAgentGroupChatStore
-    ) async throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        for message in messages {
-            for attachment in message.attachmentItems where attachment.kind == .image {
-                guard let payload = try await store.messageAttachment(
-                    ownerUserID: ownerUserID,
-                    roomID: roomID,
-                    messageID: message.id,
-                    attachmentID: attachment.id
-                ) else { continue }
-                result[attachment.id] = try Data(
-                    contentsOf: payload.localFileURL,
-                    options: [.mappedIfSafe]
-                )
-            }
-        }
-        return result
-    }
-
     func mergeMessages(
         _ current: [ProjectAgentMessage],
         with incoming: [ProjectAgentMessage]
@@ -233,51 +220,83 @@ extension AgentGroupChatViewModel {
         schedulerNeedsAnotherPass = true
         guard schedulerTask == nil else { return }
         isRunningAgents = true
+        let scheduler = scheduler
+        let service = service
+        let ownerUserID = ownerUserID
         schedulerTask = Task { [weak self] in
-            guard let self else { return }
             repeat {
-                schedulerNeedsAnotherPass = false
+                guard self != nil else { return }
+                self?.schedulerNeedsAnotherPass = false
+                var didProcessDelivery = false
                 do {
                     let results = try await scheduler.drainAccount(ownerUserID: ownerUserID)
-                    if let roomID = room?.id {
-                        try await reconcileSchedulerResults(results, roomID: roomID)
+                    didProcessDelivery = !results.isEmpty
+                    if let roomID = self?.room?.id {
+                        let roomIDs = try await Self.loadSchedulerRoomIDs(
+                            receipts: results,
+                            ownerUserID: ownerUserID,
+                            service: service
+                        )
+                        guard !Task.isCancelled else { return }
+                        self?.applySchedulerResults(
+                            results,
+                            roomIDByDeliveryID: roomIDs,
+                            roomID: roomID
+                        )
                     }
                 } catch is CancellationError {
                     // Account draining is process-wide. A competing surface owning the lease is
                     // normal and its durable updates will be observed by this room.
                 } catch {
-                    errorMessage = error.localizedDescription
+                    self?.errorMessage = error.localizedDescription
                 }
-                await load()
-                NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
-            } while schedulerNeedsAnotherPass
-            isRunningAgents = false
-            schedulerTask = nil
+                if didProcessDelivery {
+                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                }
+            } while self?.schedulerNeedsAnotherPass == true && !Task.isCancelled
+            self?.isRunningAgents = false
+            self?.schedulerTask = nil
         }
     }
 
     private func startCommunicationScheduler(roomID: String) {
         communicationSchedulerNeedsAnotherPass = true
         guard communicationSchedulerTask == nil else { return }
+        let scheduler = scheduler
+        let service = service
+        let ownerUserID = ownerUserID
         communicationSchedulerTask = Task { [weak self] in
-            guard let self else { return }
             repeat {
-                communicationSchedulerNeedsAnotherPass = false
+                guard self != nil else { return }
+                self?.communicationSchedulerNeedsAnotherPass = false
+                var didProcessDelivery = false
                 do {
                     let results = try await scheduler.drainCommunication(
                         ownerUserID: ownerUserID,
                         roomID: roomID
                     )
-                    try await reconcileSchedulerResults(results, roomID: roomID)
+                    didProcessDelivery = !results.isEmpty
+                    let roomIDs = try await Self.loadSchedulerRoomIDs(
+                        receipts: results,
+                        ownerUserID: ownerUserID,
+                        service: service
+                    )
+                    guard !Task.isCancelled else { return }
+                    self?.applySchedulerResults(
+                        results,
+                        roomIDByDeliveryID: roomIDs,
+                        roomID: roomID
+                    )
                 } catch is CancellationError {
                     break
                 } catch {
-                    errorMessage = error.localizedDescription
+                    self?.errorMessage = error.localizedDescription
                 }
-                await load()
-                NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
-            } while communicationSchedulerNeedsAnotherPass && !Task.isCancelled
-            communicationSchedulerTask = nil
+                if didProcessDelivery {
+                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                }
+            } while self?.communicationSchedulerNeedsAnotherPass == true && !Task.isCancelled
+            self?.communicationSchedulerTask = nil
         }
     }
 }

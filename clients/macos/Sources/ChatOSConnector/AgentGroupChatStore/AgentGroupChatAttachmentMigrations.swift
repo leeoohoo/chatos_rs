@@ -3,77 +3,16 @@ import SQLite3
 
 extension AgentGroupChatMigrations {
     static func migrateAttachmentSyncAndMetrics(_ handle: OpaquePointer) throws {
+        let migration = AgentGroupChatMigrationDatabase(handle: handle)
         func hasColumn(_ name: String, table: String) -> Bool {
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK,
-                  let statement else { return false }
-            defer { sqlite3_finalize(statement) }
-            while sqlite3_step(statement) == SQLITE_ROW {
-                guard let value = sqlite3_column_text(statement, 1) else { continue }
-                if String(cString: value) == name { return true }
-            }
-            return false
+            migration.hasColumn(name, table: table)
         }
         func execute(_ sql: String) throws {
-            guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
-                throw AgentGroupChatError.storage(String(cString: sqlite3_errmsg(handle)))
-            }
+            try migration.execute(sql)
         }
         func hasMigration(_ version: Int) -> Bool {
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(
-                handle,
-                "SELECT 1 FROM local_agent_group_chat_schema_migrations WHERE version = ? LIMIT 1",
-                -1,
-                &statement,
-                nil
-            ) == SQLITE_OK, let statement else { return false }
-            defer { sqlite3_finalize(statement) }
-            guard sqlite3_bind_int64(statement, 1, Int64(version)) == SQLITE_OK else {
-                return false
-            }
-            return sqlite3_step(statement) == SQLITE_ROW
+            migration.hasMigration(version)
         }
-        func createProjectRequirementSurveyTable(ifNotExists: Bool) throws {
-            let guardClause = ifNotExists ? "IF NOT EXISTS " : ""
-            try execute(
-                """
-                CREATE TABLE \(guardClause)local_agent_requirement_surveys (
-                    owner_user_id TEXT NOT NULL,
-                    id TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    creator_agent_id TEXT NOT NULL,
-                    source_delivery_id TEXT NOT NULL,
-                    request_key TEXT NOT NULL,
-                    draft_json TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('pending', 'submitted')),
-                    submission_json TEXT,
-                    resolution_json TEXT,
-                    created_at_unix_ms INTEGER NOT NULL,
-                    submitted_at_unix_ms INTEGER,
-                    resolved_at_unix_ms INTEGER,
-                    PRIMARY KEY(owner_user_id, id),
-                    UNIQUE(
-                        owner_user_id, project_id, creator_agent_id,
-                        source_delivery_id, request_key
-                    ),
-                    FOREIGN KEY(owner_user_id, creator_agent_id)
-                        REFERENCES local_agent_profiles(owner_user_id, id),
-                    FOREIGN KEY(owner_user_id, source_delivery_id)
-                        REFERENCES project_agent_deliveries(owner_user_id, id)
-                )
-                """
-            )
-            try execute(
-                """
-                CREATE INDEX \(guardClause)local_agent_requirement_surveys_project
-                ON local_agent_requirement_surveys(
-                    owner_user_id, project_id, status, created_at_unix_ms, id
-                )
-                """
-            )
-        }
-
         if !hasColumn("sha256", table: "project_agent_message_attachments") {
             try execute("ALTER TABLE project_agent_message_attachments ADD COLUMN sha256 TEXT")
         }
@@ -186,7 +125,7 @@ extension AgentGroupChatMigrations {
                 SELECT room.owner_user_id,
                        'asset-maintenance-message-' || replace(room.id, '-', ''),
                        room.id, 'system', 'system',
-                       '你是“' || room.name || '”的项目经理。请读取 Human 消息、团队目标、成员和 Todo 状态，主动维护真实的团队共享资产。信息充分时建立或更新“项目概览”和“当前进度”；信息不足时创建选择 requirement_survey_write 的 Todo（程序自动加入 requirement_survey_read）完成调研，不要在通讯层直接调用调研工具，也不要写空模板或臆测内容。完成本轮实际处理后再结束通讯周期。',
+                       '你是“' || room.name || '”的项目经理。请读取 Human 消息、团队目标、成员和 Todo 状态，主动维护真实的团队共享资产。信息充分时建立或更新“项目概览”和“当前进度”；信息不足时在项目总览中记录需要 Human 处理的明确事项，不要写空模板或臆测内容。完成本轮实际处理后再结束通讯周期。',
                        NULL, NULL, 'team-asset-maintenance:' || room.id || ':v1',
                        'asset-maintenance-message-' || replace(room.id, '-', ''),
                        0, \(timestamp)
@@ -258,19 +197,8 @@ extension AgentGroupChatMigrations {
             )
         }
         if !hasMigration(28) {
-            try createProjectRequirementSurveyTable(ifNotExists: true)
             try execute(
                 "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (28)"
-            )
-        }
-        if !hasColumn("resolution_json", table: "local_agent_requirement_surveys") {
-            try execute(
-                "ALTER TABLE local_agent_requirement_surveys ADD COLUMN resolution_json TEXT"
-            )
-        }
-        if !hasColumn("resolved_at_unix_ms", table: "local_agent_requirement_surveys") {
-            try execute(
-                "ALTER TABLE local_agent_requirement_surveys ADD COLUMN resolved_at_unix_ms INTEGER"
             )
         }
         if !hasMigration(29) {
@@ -279,56 +207,103 @@ extension AgentGroupChatMigrations {
             )
         }
         if !hasMigration(30) {
-            // Requirement surveys are project-owned. There is intentionally no legacy row
-            // conversion: this feature has no production data, so the obsolete team-owned
-            // table is replaced outright instead of preserving the wrong ownership model.
-            try execute("DROP INDEX IF EXISTS local_agent_requirement_surveys_team")
-            try execute("DROP TABLE IF EXISTS local_agent_requirement_surveys")
-            try createProjectRequirementSurveyTable(ifNotExists: false)
             try execute(
                 "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (30)"
             )
         }
         if !hasMigration(31) {
-            // Requirement Survey capability is task-scoped. Task Runner runs do not have local
-            // Agent profile or delivery rows, so provenance remains text without those FKs.
-            // There was no released survey data; replace the preview table directly.
+            try execute(
+                "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (31)"
+            )
+        }
+        if !hasMigration(32) {
+            // Requirement surveys are owned by Local Agent Host. Preview rows were never
+            // released and are intentionally discarded instead of migrated.
+            try execute("DROP INDEX IF EXISTS local_agent_requirement_surveys_team")
             try execute("DROP INDEX IF EXISTS local_agent_requirement_surveys_project")
             try execute("DROP TABLE IF EXISTS local_agent_requirement_surveys")
             try execute(
+                "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (32)"
+            )
+        }
+        if !hasMigration(33) {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try execute("DROP INDEX IF EXISTS one_running_manager_delivery_per_agent")
+                try execute("DROP INDEX IF EXISTS one_running_executor_delivery_per_agent")
+                try execute(
+                    """
+                    CREATE UNIQUE INDEX one_running_manager_delivery_per_agent
+                    ON project_agent_deliveries(owner_user_id, room_id, target_agent_id)
+                    WHERE status = 'running' AND trigger_kind != 'todo'
+                    """
+                )
+                try execute(
+                    """
+                    CREATE UNIQUE INDEX one_running_executor_delivery_per_agent
+                    ON project_agent_deliveries(owner_user_id, room_id, target_agent_id)
+                    WHERE status = 'running' AND trigger_kind = 'todo'
+                    """
+                )
+                try execute(
+                    "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (33)"
+                )
+                try execute("COMMIT")
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+        if !hasColumn("acceptance_checks_json", table: "local_agent_todos") {
+            try execute(
+                "ALTER TABLE local_agent_todos ADD COLUMN acceptance_checks_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        }
+        if !hasMigration(34) {
+            try execute(
+                "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (34)"
+            )
+        }
+        if !hasMigration(35) {
+            try execute(
                 """
-                CREATE TABLE local_agent_requirement_surveys (
-                    owner_user_id TEXT NOT NULL,
-                    id TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    creator_agent_id TEXT NOT NULL CHECK(length(creator_agent_id) > 0),
-                    source_delivery_id TEXT NOT NULL CHECK(length(source_delivery_id) > 0),
-                    request_key TEXT NOT NULL,
-                    draft_json TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('pending', 'submitted')),
-                    submission_json TEXT,
-                    resolution_json TEXT,
-                    created_at_unix_ms INTEGER NOT NULL,
-                    submitted_at_unix_ms INTEGER,
-                    resolved_at_unix_ms INTEGER,
-                    PRIMARY KEY(owner_user_id, id),
-                    UNIQUE(
-                        owner_user_id, project_id, creator_agent_id,
-                        source_delivery_id, request_key
+                UPDATE local_agent_group_chat_runs AS run
+                SET status = 'completed',
+                    run_json = json_set(
+                        run.run_json,
+                        '$.checkpoint.status', 'completed',
+                        '$.checkpoint.stopReason', NULL,
+                        '$.updatedAtUnixMs', MAX(
+                            run.updated_at_unix_ms,
+                            COALESCE((
+                                SELECT delivery.completed_at_unix_ms
+                                FROM project_agent_deliveries delivery
+                                WHERE delivery.owner_user_id = run.owner_user_id
+                                  AND delivery.id = run.delivery_id
+                            ), run.updated_at_unix_ms)
+                        )
+                    ),
+                    updated_at_unix_ms = MAX(
+                        run.updated_at_unix_ms,
+                        COALESCE((
+                            SELECT delivery.completed_at_unix_ms
+                            FROM project_agent_deliveries delivery
+                            WHERE delivery.owner_user_id = run.owner_user_id
+                              AND delivery.id = run.delivery_id
+                        ), run.updated_at_unix_ms)
                     )
-                )
+                WHERE run.status NOT IN ('completed', 'failed')
+                  AND EXISTS (
+                      SELECT 1 FROM project_agent_deliveries delivery
+                      WHERE delivery.owner_user_id = run.owner_user_id
+                        AND delivery.id = run.delivery_id
+                        AND delivery.trigger_kind = 'todo'
+                        AND delivery.status = 'completed'
+                  )
                 """
             )
             try execute(
-                """
-                CREATE INDEX local_agent_requirement_surveys_project
-                ON local_agent_requirement_surveys(
-                    owner_user_id, project_id, status, created_at_unix_ms, id
-                )
-                """
-            )
-            try execute(
-                "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (31)"
+                "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (35)"
             )
         }
     }

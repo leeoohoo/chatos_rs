@@ -1,6 +1,10 @@
 import AppKit
+import ChatOSAPI
 import ChatOSCore
+import ChatOSMediaWorkerClient
+import ChatOSNetworking
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProjectFileEditorView: View {
     @EnvironmentObject private var model: AppModel
@@ -181,17 +185,19 @@ struct ProjectFileEditorView: View {
                     )
                 }
                 Button(model.localized("复制", english: "Copy"), systemImage: "doc.on.doc") {
-                    copyToPasteboard(file)
+                    Task { await copyToPasteboard(file) }
                 }
                 Menu {
                     Button(model.localized("在 Finder 中显示", english: "Show in Finder"), systemImage: "folder") { Task { await viewModel.openSelected(mode: .reveal) } }
                     Button(model.localized("使用默认应用打开", english: "Open with Default App"), systemImage: "arrow.up.forward.app") { Task { await viewModel.openSelected(mode: .default) } }
                     Divider()
                     Button(model.localized("删除", english: "Delete"), systemImage: "trash", role: .destructive) { Task { await viewModel.deleteSelected() } }
+                        .disabled(viewModel.isMutating)
                 } label: { Image(systemName: "ellipsis.circle") }
                 if file.isWritable && !file.isBinary {
                     Button(model.localized("编辑", english: "Edit"), systemImage: "pencil") { viewModel.beginEditing() }
                         .buttonStyle(.borderedProminent)
+                        .disabled(viewModel.isMutating)
                 }
             }
         }
@@ -239,54 +245,198 @@ struct ProjectFileEditorView: View {
         }
     }
 
-    private func copyToPasteboard(_ file: ProjectFileContent) {
+    private func copyToPasteboard(_ file: ProjectFileContent) async {
+        let imageData: Data? = if file.supportsImagePreview {
+            await file.loadImagePreviewData()
+        } else {
+            nil
+        }
+        guard !Task.isCancelled else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if file.supportsImagePreview,
-           let data = file.imagePreviewData,
-           let image = NSImage(data: data) {
-            pasteboard.writeObjects([image])
+           let data = imageData,
+           let type = file.imagePasteboardType {
+            pasteboard.setData(data, forType: type)
         } else {
             pasteboard.setString(file.content, forType: .string)
         }
     }
 }
 
+enum ProjectImagePreviewLoader {
+    static let maximumSourceBytes = 20 * 1_024 * 1_024
+    private static let maximumSourcePixelCount = 64_000_000
+    private static let maximumDisplayPixelSize = 4_096
+
+    @MainActor
+    static func decodeSVG(content: String) -> NSImage? {
+        MarkdownInlineSVGRenderer.image(
+            from: content,
+            maximumSourceBytes: maximumSourceBytes,
+            maximumDisplaySize: NSSize(
+                width: maximumDisplayPixelSize,
+                height: maximumDisplayPixelSize
+            )
+        )
+    }
+
+    static func decode(
+        content: String,
+        isBinary: Bool,
+        sourceFileURL: URL? = nil,
+        ownerUserID: String,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        availableCapacityOverride: Int64? = nil,
+        mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
+    ) async throws -> AppDecodedThumbnail? {
+        guard !ownerUserID.isEmpty else { return nil }
+        try Task.checkCancellation()
+        let source: GeneratedMediaFile?
+        let sourceURL: URL
+        if let sourceFileURL {
+            guard sourceFileURL.isFileURL else {
+                throw CocoaError(.fileReadInvalidFileName)
+            }
+            source = nil
+            sourceURL = sourceFileURL
+        } else {
+            let materialized = try await materializeSource(
+                content: content,
+                isBinary: isBinary,
+                temporaryDirectory: temporaryDirectory,
+                availableCapacityOverride: availableCapacityOverride
+            )
+            source = materialized
+            sourceURL = materialized.url
+        }
+        defer { withExtendedLifetime(source) {} }
+        return try await AppImageThumbnailLoader.loadLocalFileUsingWorker(
+            sourceURL,
+            ownerUserID: ownerUserID,
+            maximumBytes: maximumSourceBytes,
+            maximumSourcePixelCount: maximumSourcePixelCount,
+            maximumDisplayPixelSize: maximumDisplayPixelSize,
+            temporaryDirectory: temporaryDirectory,
+            availableCapacityOverride: availableCapacityOverride,
+            mediaWorker: mediaWorker
+        )
+    }
+
+    private static func materializeSource(
+        content: String,
+        isBinary: Bool,
+        temporaryDirectory: URL,
+        availableCapacityOverride: Int64?
+    ) async throws -> GeneratedMediaFile {
+        let data: Data
+        if isBinary {
+            guard content.utf8.count <= 28 * 1_024 * 1_024,
+                  let decoded = Data(
+                    base64Encoded: content,
+                    options: .ignoreUnknownCharacters
+                  ),
+                  !decoded.isEmpty,
+                  decoded.count <= maximumSourceBytes else { throw CocoaError(.fileReadCorruptFile) }
+            data = decoded
+        } else {
+            guard content.utf8.count > 0,
+                  content.utf8.count <= maximumSourceBytes else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            data = Data(content.utf8)
+        }
+        try Task.checkCancellation()
+        let body = AsyncThrowingStream<Data, Error> { continuation in
+            continuation.yield(data)
+            continuation.finish()
+        }
+        return try await ChatOSMediaArtifactFileWriter.writeDownloadedImage(
+            body,
+            maximumBytes: maximumSourceBytes,
+            expectedBytes: data.count,
+            temporaryDirectory: temporaryDirectory,
+            availableCapacityOverride: availableCapacityOverride
+        )
+    }
+}
+
 private struct ProjectImagePreview: View {
     @EnvironmentObject private var model: AppModel
     let file: ProjectFileContent
-
-    private var image: NSImage? {
-        file.imagePreviewData.flatMap(NSImage.init(data:))
-    }
+    @State private var image: NSImage?
+    @State private var loadFailed = false
 
     var body: some View {
-        if let image {
-            GeometryReader { geometry in
-                ZStack {
-                    CheckerboardBackground()
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(
-                            maxWidth: max(geometry.size.width - 48, 1),
-                            maxHeight: max(geometry.size.height - 48, 1)
-                        )
-                        .padding(24)
+        Group {
+            if let image {
+                GeometryReader { geometry in
+                    ZStack {
+                        CheckerboardBackground()
+                        Image(nsImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(
+                                maxWidth: max(geometry.size.width - 48, 1),
+                                maxHeight: max(geometry.size.height - 48, 1)
+                            )
+                            .padding(24)
+                    }
                 }
+                .workspaceFill()
+            } else if loadFailed {
+                ContentUnavailableView(
+                    model.localized("无法预览图片", english: "Unable to preview image"),
+                    systemImage: "photo.badge.exclamationmark",
+                    description: Text(model.localized(
+                        "图片数据无效，或系统暂不支持此图片格式。",
+                        english: "The image data is invalid or this format is not currently supported."
+                    ))
+                )
+                    .workspaceFill()
+            } else {
+                ProgressView().workspaceFill()
             }
-            .workspaceFill()
-        } else {
-            ContentUnavailableView(
-                model.localized("无法预览图片", english: "Unable to preview image"),
-                systemImage: "photo.badge.exclamationmark",
-                description: Text(model.localized(
-                    "图片数据无效，或系统暂不支持此图片格式。",
-                    english: "The image data is invalid or this format is not currently supported."
-                ))
-            )
-            .workspaceFill()
+        }
+        .task(id: "\(model.authenticatedUserID ?? "signed-out")|\(file.path)|\(file.size)|\(file.modifiedAt?.timeIntervalSince1970 ?? 0)") {
+            image = nil
+            loadFailed = false
+            guard let ownerUserID = model.authenticatedUserID else {
+                loadFailed = true
+                return
+            }
+            let content = file.content
+            let isBinary = file.isBinary
+            if file.isSVGPreview {
+                guard let decoded = ProjectImagePreviewLoader.decodeSVG(content: content) else {
+                    loadFailed = true
+                    return
+                }
+                image = decoded
+                return
+            }
+            let decoded: AppDecodedThumbnail?
+            do {
+                decoded = try await ProjectImagePreviewLoader.decode(
+                    content: content,
+                    isBinary: isBinary,
+                    sourceFileURL: file.sourceFileURL,
+                    ownerUserID: ownerUserID
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                loadFailed = true
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard model.authenticatedUserID == ownerUserID else { return }
+            guard let decoded else {
+                loadFailed = true
+                return
+            }
+            image = decoded.makeNSImage()
         }
     }
 }
@@ -328,14 +478,30 @@ private extension ProjectFileContent {
         ) {
             return true
         }
-        guard isBinary, let data = imagePreviewData else { return false }
-        return NSImage(data: data) != nil
+        return false
     }
 
-    var imagePreviewData: Data? {
-        if isBinary {
-            return Data(base64Encoded: content, options: .ignoreUnknownCharacters)
+    var isSVGPreview: Bool {
+        URL(fileURLWithPath: name).pathExtension.lowercased() == "svg"
+    }
+
+    func loadImagePreviewData() async -> Data? {
+        if let sourceFileURL {
+            return try? await AppCancellableDetachedWork.run {
+                try AppBoundedFileReader.read(
+                    sourceFileURL,
+                    maximumBytes: ProjectImagePreviewLoader.maximumSourceBytes
+                )
+            }
         }
+        if isBinary { return Data(base64Encoded: content, options: .ignoreUnknownCharacters) }
         return Data(content.utf8)
+    }
+
+    var imagePasteboardType: NSPasteboard.PasteboardType? {
+        let type = contentType.flatMap { UTType(mimeType: $0) }
+            ?? UTType(filenameExtension: URL(fileURLWithPath: name).pathExtension)
+        guard let type, type.conforms(to: .image) else { return nil }
+        return NSPasteboard.PasteboardType(type.identifier)
     }
 }

@@ -2,6 +2,7 @@ import ChatOSAPI
 import ChatOSAgentRuntime
 import ChatOSConnector
 import ChatOSCore
+import ChatOSWorkerRuntime
 import AppKit
 import Combine
 import Foundation
@@ -10,66 +11,33 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding {
     @Published var selection: SidebarSelection?
+    @Published var requestedRequirementSurvey: RequirementSurveyNavigationTarget?
+    @Published var requestedAgentTeamNavigation: AgentTeamNavigationTarget?
     @Published var projectTab: ProjectWorkspaceTab = .messages
     @Published var isNotepadPresented = false
     @Published var navigationSplitVisibility: NavigationSplitViewVisibility = .all
-    @Published var interfaceLanguage = ChatOSLanguage(normalizing: UserDefaults.standard.string(
-        forKey: "ChatOS.interfaceLanguage"
-    )) {
-        didSet { languagePreferenceDidChange() }
-    }
-    @Published var contextLanguage = ChatOSLanguage(normalizing: UserDefaults.standard.string(
-        forKey: "ChatOS.internalContextLanguage"
-    )) {
-        didSet { languagePreferenceDidChange() }
-    }
-    @Published var isLanguagePreferencesLoading = false
-    @Published var isLanguagePreferencesSaving = false
-    @Published var languagePreferencesError: String?
     @Published var requestedConnectorSettingsTab: LocalConnectorControlTab?
-    @Published var preventsIdleSystemSleep = UserDefaults.standard.bool(
-        forKey: "ChatOS.preventsIdleSystemSleep"
-    ) {
-        didSet {
-            guard preventsIdleSystemSleep != oldValue else { return }
-            UserDefaults.standard.set(
-                preventsIdleSystemSleep,
-                forKey: "ChatOS.preventsIdleSystemSleep"
-            )
-            idleSleepController.setEnabled(preventsIdleSystemSleep)
-        }
+    var projectConversation: ConversationSessionViewModel? {
+        get { conversations.projectConversation }
+        set { conversations.projectConversation = newValue }
     }
-    @Published var interfaceFontSize: Double = UserDefaults.standard.object(
-        forKey: "ChatOS.interfaceFontSize"
-    ) as? Double ?? 14 {
-        didSet {
-            let normalized = min(18, max(12, interfaceFontSize))
-            if normalized != interfaceFontSize {
-                interfaceFontSize = normalized
-            } else {
-                UserDefaults.standard.set(normalized, forKey: "ChatOS.interfaceFontSize")
-            }
-        }
+    var contactConversation: ConversationSessionViewModel? {
+        get { conversations.contactConversation }
+        set { conversations.contactConversation = newValue }
     }
-    @Published var projectConversation: ConversationSessionViewModel?
-    @Published var contactConversation: ConversationSessionViewModel?
-    @Published var contacts: [ResourceItem] = []
-    @Published var projects: [ResourceItem] = []
-    @Published var workspaceProjects: [WorkspaceProject] = []
-    @Published var workspaceContacts: [WorkspaceContact] = []
-    var workspaceConversations: [WorkspaceConversation] = []
-    @Published var remoteConnections: [RemoteConnection] = []
-    @Published var pluginApplications: [LocalConnectorPluginApplication] = []
-    @Published var isPluginApplicationsLoading = false
-    @Published var pluginApplicationsError: String?
-    @Published var isRemoteConnectionsLoading = false
-    @Published var remoteConnectionsError: String?
-    @Published var isWorkspaceLoading = false
-    @Published var workspaceError: String?
-    @Published var preparingProjectConversationIDs: Set<String> = []
-    @Published var projectConversationPreparationErrors: [String: String] = [:]
+    var directory: WorkspaceDirectoryStore { resources.directory }
+    var contacts: [ResourceItem] { directory.contacts }
+    var projects: [ResourceItem] { directory.projects }
+    var workspaceProjects: [WorkspaceProject] { directory.workspaceProjects }
+    var workspaceContacts: [WorkspaceContact] { directory.workspaceContacts }
+    var workspaceConversations: [WorkspaceConversation] { directory.workspaceConversations }
+    var isWorkspaceLoading: Bool { directory.isWorkspaceLoading }
+    var workspaceError: String? { directory.workspaceError }
+    var localAgentHostError: String? { hostLifecycle.lastError }
+    var localAgentRuntimeState: LocalAgentRuntimeState { hostLifecycle.runtimeState }
+    var historyStore: ConversationHistoryStore { conversations.historyStore }
 
-    let historyStore: ConversationHistoryStore
+    let apiClient: ChatOSAPIClient
     let authentication: AuthenticationViewModel
     let localConnectorControl: LocalConnectorControlCenterViewModel
     let mediaStudio: MediaStudioViewModel
@@ -78,11 +46,23 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let petDefaultFileHandlerPrompt = PetDefaultFileHandlerPromptController()
     let petOverlayStore = PetOverlayStore()
     let globalUtilityPreferences = GlobalUtilityPreferencesStore()
-    let terminalWorkspace = TerminalWorkspaceViewModel()
-    private(set) lazy var globalUtilityCoordinator = GlobalUtilityCoordinator(
+    let terminalWorkspace: TerminalWorkspaceViewModel
+    private(set) lazy var globalUtilityCoordinator = GlobalUtilityCompanionClient(
         model: self,
         preferences: globalUtilityPreferences
     )
+    var conversationSessionFactory: ConversationSessionFactory {
+        ConversationSessionFactory(
+            historyStore: historyStore,
+            remoteService: conversationService,
+            realtimeService: conversationService,
+            commandService: commandService,
+            turnProcessService: turnProcessService,
+            messageTaskGraphService: messageTaskGraphService,
+            runtimeSettingsService: runtimeSettingsService,
+            askUserPromptService: askUserPromptService
+        )
+    }
 
     var terminals: [ResourceItem] {
         [
@@ -96,18 +76,25 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         ]
     }
 
-    let conversationService: ChatOSConversationService
-    let realtimeService: ChatOSRealtimeClient
-    let commandService: ChatOSConversationCommandService
-    let turnProcessService: ChatOSTurnProcessService
-    let messageTaskGraphService: ChatOSMessageTaskGraphService
-    let runtimeSettingsService: ChatOSConversationRuntimeSettingsService
-    let askUserPromptService: ChatOSAskUserPromptService
-    let petActivityInboxService: ChatOSPetActivityInboxService
-    let workspaceService: ChatOSWorkspaceService
+    let conversationService: NativeLocalAgentConversationService?
+    let commandService: NativeLocalAgentConversationService?
+    let petActivityService: NativeLocalAgentPetActivityService?
+    let turnProcessService: NativeLocalAgentTurnProcessService?
+    let messageTaskGraphService: NativeLocalAgentMessageTaskGraphService?
+    let runtimeSettingsService: NativeLocalAgentConversationRuntimeSettingsService?
+    let askUserPromptService: NativeLocalAgentAskUserPromptService?
+    let requirementSurveyClient: NativeLocalAgentRequirementSurveyClient?
+    let platformToolWorker: NativeLocalAgentPlatformToolWorker?
+    let localAgentTeamExecutor: NativeLocalAgentTeamExecutor?
+    let workspaceService: NativeLocalAgentWorkspaceService?
     let localConnectorService: NativeLocalConnectorService
-    let projectConversationService: ChatOSProjectConversationService
+    let resources: WorkspaceResourceStore
+    let localAgentHost: (any LocalAgentHostClientServicing)?
+    let localAgentEventHub: NativeLocalAgentEventHub?
+    let projectConversationService: NativeLocalAgentProjectConversationService?
+    let prepareProjectConversationUseCase: PrepareProjectConversationUseCase?
     let localProjectsService: NativeLocalProjectsService
+    let remoteConnectionMetadataService: NativeLocalAgentRemoteConnectionMetadataService
     let remoteConnectionService: NativeRemoteConnectionService
     let remoteFileService: NativeRemoteFileService
     let remoteConnectionWorkspaceStore: RemoteConnectionWorkspaceStore
@@ -119,109 +106,258 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let agentServices: any AgentServiceProviding
     let agentSkillLibrary: LocalAgentSkillLibrary
     let agentGroupChatScheduler: LocalAgentGroupChatScheduler
+    let machineResourceSnapshotProvider: NativeClientMachineResourceSnapshotProvider
+    let machineResourcePressureMonitor: ClientMachineResourcePressureMonitor
+    let machineConcurrencyAllocator: ClientMachineConcurrencyAllocator
     let agentGroupChatBuilderService: LocalAgentBuilderService
-    let notepadService: ChatOSNotepadService
+    let notepadService: NativeLocalAgentNotepadService
     let wechatCompanionService: ChatOSWeChatCompanionService
-    let userLanguagePreferencesService: ChatOSUserLanguagePreferencesService
-    var conversationCache: [String: ConversationSessionViewModel] = [:]
-    var conversationCacheRecency = ConversationCacheRecency(capacity: 8)
-    var projectConversationPreparationTasks: [String: Task<String, Error>] = [:]
-    var workspaceLoadGeneration: Int64 = 0
-    var pluginApplicationsLoadGeneration: Int64 = 0
+    let languages = LanguagePreferencesStore()
+    var interfaceLanguage: ChatOSLanguage { languages.interfaceLanguage }
+    let conversations = ConversationCoordinator()
+    var agentWorkspaceViewModels: [String: AgentGroupChatWorkspaceViewModel] = [:]
     var visualSessionExpansion: [String: Bool] = [:]
     var visualSessionSelection: [String: String] = [:]
-    var visualSessionMonitorTask: Task<Void, Never>?
+    let visualSessionMonitor = VisualSessionMonitor()
     var petOverlayCoordinator: PetOverlayCoordinator?
-    let idleSleepController = AppIdleSleepController()
-    var cancellables = Set<AnyCancellable>()
-    var authenticatedUserID: String?
-    var workspaceAccountGeneration: UInt64 = 0
-    var isApplyingLanguagePreferences = false
-    var languagePreferencesSaveTask: Task<Void, Never>?
-    var agentHeartbeatTask: Task<Void, Never>?
-    var agentCommunicationTask: Task<Void, Never>?
-    var agentArtifactSyncTask: Task<Void, Never>?
-    var agentArtifactSyncOwnerUserID: String?
-    var localConnectorRecoveryTask: Task<Void, Never>?
-    var localConnectorRecoveryGeneration: UInt64 = 0
-    var lastLocalConnectorRecoveryDate: Date?
+    let localPreferences = LocalPreferences()
+    let lifecycleObservers = ApplicationLifecycleObservers()
+    var authenticatedUserID: String? { resources.account?.ownerUserID }
+    var workspaceAccountGeneration: UInt64 { resources.generation }
+    let agentRuntimeCoordinator = AgentRuntimeCoordinator()
+    let artifactStorageCoordinator = AgentArtifactStorageCoordinator()
+    let temporaryFileCoordinator = TemporaryFileMaintenanceCoordinator()
+    let directProjectTasks: NativeLocalAgentDirectProjectTasks?
+    let connectorLifecycle = ConnectorLifecycleCoordinator()
+    let hostLifecycle = AgentHostLifecycleCoordinator()
     var mainWindowPresentationHandler: (() -> Void)?
     var settingsWindowPresentationHandler: (() -> Void)?
 
-    init() {
+    init(authenticationService injectedAuthenticationService: (any AuthenticationServicing)? = nil) throws {
         let credentialStore = KeychainCredentialStore()
         let apiClient = ChatOSAPIClient(
             configuration: .init(baseURL: RuntimeConfiguration.apiBaseURL),
             credentialStore: credentialStore
         )
-        let authenticationService = ChatOSAuthenticationService(
-            client: apiClient,
-            credentialStore: credentialStore
-        )
-        let conversationService = ChatOSConversationService(client: apiClient)
-        let historyStore = ConversationHistoryStore()
+        let localAgentHostConfiguration = RuntimeConfiguration.localAgentHostConfiguration
+        let localAgentHost = localAgentHostConfiguration.map {
+            NativeLocalAgentHostLifecycle(configuration: $0)
+        }
+        let authenticationService: any AuthenticationServicing = injectedAuthenticationService
+            ?? ChatOSAuthenticationService(
+                client: apiClient,
+                credentialStore: credentialStore
+            )
         let connectorTicketProvider = ChatOSLocalConnectorPairingTicketProvider(client: apiClient)
+        let remoteConnectionMetadataService = NativeLocalAgentRemoteConnectionMetadataService(
+            host: localAgentHost
+        )
         let remoteConnectionService = NativeRemoteConnectionService(
-            upstream: ChatOSRemoteConnectionService(client: apiClient),
+            upstream: remoteConnectionMetadataService,
             connectorStateURL: RuntimeConfiguration.nativeConnectorStateURL
         )
-        let localConnectorService = NativeLocalConnectorService(
+        let mediaService = ChatOSMediaGenerationService(client: apiClient)
+        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
+        let localConnectorService = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: RuntimeConfiguration.localConnectorCloudBaseURL,
                 stateURL: RuntimeConfiguration.nativeConnectorStateURL,
                 deploymentIdentifier: RuntimeConfiguration.deployment.identifier
             ),
             ticketProvider: connectorTicketProvider,
-            remoteConnectionRuntime: remoteConnectionService,
-            approvalMemoryProviderFactory: { tenantID, workspaceID, runID, runtimeScope in
+            scoutMedia: .init(service: mediaService, reviewer: remoteAgentServices),
+            approvalMemoryProviderFactory: { tenantID, projectID, runID, runtimeScope in
                 let scope = try AgentMemoryScope(
-                    tenantID: tenantID, profile: "approval", projectID: workspaceID,
+                    tenantID: tenantID, profile: "approval", projectID: projectID,
                     runID: runID, runtimeScope: runtimeScope
                 )
                 let memory = try await ChatOSMemoryEngineService(client: apiClient, scope: scope)
                 return AgentMemoryContextProvider(scope: scope, service: memory)
             }
         )
-
-        self.historyStore = historyStore
-        self.authentication = AuthenticationViewModel(service: authenticationService)
-        self.localConnectorControl = LocalConnectorControlCenterViewModel(
-            service: localConnectorService
-        )
-        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
-        let agentServices: any AgentServiceProviding
-        do {
-            agentServices = try OfflineCapableAgentServiceProvider(
-                upstream: remoteAgentServices,
-                databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                    .appendingPathComponent("AgentMemoryCache.sqlite3")
-            )
-        } catch {
-            // Storage initialization is validated again by the scheduler. Keep
-            // app startup recoverable if the local cache file needs repair.
-            agentServices = remoteAgentServices
-        }
-        self.agentServices = agentServices
-        self.mediaStudio = MediaStudioViewModel(
-            service: ChatOSMediaGenerationService(client: apiClient),
-            storyPlanner: remoteAgentServices
-        )
-        self.localConnectorService = localConnectorService
-        self.conversationService = conversationService
-        self.workspaceService = ChatOSWorkspaceService(client: apiClient)
-        self.projectConversationService = ChatOSProjectConversationService(client: apiClient)
         let localProjectsService = NativeLocalProjectsService(
             connector: localConnectorService,
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
                 .appendingPathComponent("Projects.sqlite3")
         )
-        self.localProjectsService = localProjectsService
         let agentGroupChatService = NativeAgentGroupChatService(
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
                 .appendingPathComponent("AgentGroupChat.sqlite3"),
-            agentArtifactService: ChatOSAgentArtifactService(client: apiClient)
+            agentArtifactStore: localAgentHost.flatMap { host in
+                localAgentHostConfiguration.map { configuration in
+                    NativeLocalAgentArtifactClient(
+                        host: host,
+                        artifactDirectoryURL: configuration.databaseURL
+                            .deletingPathExtension()
+                            .appendingPathExtension("artifacts"),
+                        stagingDirectoryURL: configuration.databaseURL
+                            .deletingPathExtension()
+                            .appendingPathExtension("artifact-staging")
+                    )
+                }
+            }
         )
-        Task { await localConnectorService.setAgentGroupChatService(agentGroupChatService) }
+
+        self.apiClient = apiClient
+        self.terminalWorkspace = TerminalWorkspaceViewModel(
+            useCase: LocalTerminalUseCase(
+                provider: NativeLocalTerminalSessionProvider()
+            )
+        )
+        self.authentication = AuthenticationViewModel(service: authenticationService)
+        self.localConnectorControl = LocalConnectorControlCenterViewModel(
+            service: localConnectorService
+        )
+        let agentServices: any AgentServiceProviding = remoteAgentServices
+        self.agentServices = agentServices
+        self.mediaStudio = MediaStudioViewModel(
+            service: mediaService,
+            storyPlanner: remoteAgentServices,
+            textGenerator: remoteAgentServices
+        )
+        self.localConnectorService = localConnectorService
+        let localAgentRuntimeSettingsService: NativeLocalAgentConversationRuntimeSettingsService?
+        let localAgentConversationService: NativeLocalAgentConversationService?
+        let localAgentPlatformToolWorker: NativeLocalAgentPlatformToolWorker?
+        let localAgentTeamExecutor: NativeLocalAgentTeamExecutor?
+        let localAgentEventHub: NativeLocalAgentEventHub?
+        if let localAgentHost {
+            let attachmentRootURL = RuntimeConfiguration.nativeConnectorStateURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("LocalAgent/Attachments", isDirectory: true)
+            let settings = NativeLocalAgentConversationRuntimeSettingsService(host: localAgentHost)
+            let eventHub = NativeLocalAgentEventHub(host: localAgentHost)
+            let worker = NativeLocalAgentPlatformToolWorker(
+                host: localAgentHost,
+                attachmentRootURL: attachmentRootURL,
+                projects: localProjectsService,
+                connector: localConnectorService,
+                agentGroupChatService: agentGroupChatService,
+                remoteConnectionProvider: remoteConnectionService,
+                eventHub: eventHub,
+                maximumConcurrentClaims: RuntimeConfiguration
+                    .localAgentMaximumConcurrentWorkItems
+            )
+            localAgentRuntimeSettingsService = settings
+            localAgentEventHub = eventHub
+            localAgentPlatformToolWorker = worker
+            localAgentTeamExecutor = NativeLocalAgentTeamExecutor(
+                host: localAgentHost,
+                groupChatService: agentGroupChatService,
+                platformToolWorker: worker
+            )
+            localAgentConversationService = NativeLocalAgentConversationService(
+                host: localAgentHost,
+                attachmentRootURL: attachmentRootURL,
+                runtimeSettings: settings,
+                platformToolWorker: worker,
+                eventHub: eventHub
+            )
+        } else {
+            localAgentRuntimeSettingsService = nil
+            localAgentEventHub = nil
+            localAgentConversationService = nil
+            localAgentPlatformToolWorker = nil
+            localAgentTeamExecutor = nil
+        }
+        self.localAgentHost = localAgentHost
+        self.localAgentEventHub = localAgentEventHub
+        self.conversationService = localAgentConversationService
+        self.petActivityService = localAgentHost.flatMap { host in
+            localAgentEventHub.map {
+                NativeLocalAgentPetActivityService(
+                    host: host,
+                    eventHub: $0,
+                    terminalActivities: { runIDs in
+                        await localAgentPlatformToolWorker?.terminalActivities(runIDs: runIDs) ?? [:]
+                    }
+                )
+            }
+        }
+        let localMessageTaskGraphService = localAgentHost.map {
+            NativeLocalAgentMessageTaskGraphService(
+                host: $0,
+                beforeRetry: { runID in
+                    await localAgentPlatformToolWorker?.releaseRun(runID)
+                },
+                afterRetry: {
+                    await localAgentPlatformToolWorker?.wake()
+                },
+                afterCancel: { runID in
+                    await localAgentPlatformToolWorker?.releaseRun(runID)
+                },
+                pluginActivities: { runIDs in
+                    await localConnectorService.agentPluginActivities(runIDs: runIDs)
+                },
+                terminalActivities: { runIDs in
+                    await localAgentPlatformToolWorker?.terminalActivities(runIDs: runIDs) ?? [:]
+                }
+            )
+        }
+        self.messageTaskGraphService = localMessageTaskGraphService
+        self.turnProcessService = localAgentHost.map {
+            NativeLocalAgentTurnProcessService(host: $0)
+        }
+        let localAskUserPromptService = localAgentHost.map {
+            NativeLocalAgentAskUserPromptService(host: $0)
+        }
+        self.askUserPromptService = localAskUserPromptService
+        self.requirementSurveyClient = localAgentHost.map {
+            NativeLocalAgentRequirementSurveyClient(host: $0)
+        }
+        self.platformToolWorker = localAgentPlatformToolWorker
+        self.localAgentTeamExecutor = localAgentTeamExecutor
+        let workspaceService = localAgentHost.map {
+            NativeLocalAgentWorkspaceService(host: $0)
+        }
+        self.workspaceService = workspaceService
+        let projectConversationService = localAgentHost.flatMap { host in
+            workspaceService.map {
+                NativeLocalAgentProjectConversationService(host: host, workspace: $0)
+            }
+        }
+        self.projectConversationService = projectConversationService
+        let directProjectTasks = localAgentHost.flatMap { host in
+            projectConversationService.map { conversations in
+                NativeLocalAgentDirectProjectTasks(
+                    host: host, conversations: conversations, projects: localProjectsService,
+                    groupChat: agentGroupChatService, wakeWorker: { await localAgentPlatformToolWorker?.wake() }
+                )
+            }
+        }
+        self.directProjectTasks = directProjectTasks
+        self.prepareProjectConversationUseCase = projectConversationService.map {
+            PrepareProjectConversationUseCase(
+                contextLoader: localProjectsService,
+                projectConversationPort: $0
+            )
+        }
+        self.localProjectsService = localProjectsService
+        let remoteList = RemoteConnectionListUseCase(service: remoteConnectionService)
+        let applicationList = PluginApplicationListUseCase(service: localConnectorService)
+        self.resources = WorkspaceResourceStore(
+            remotes: { owner in
+                let scope = try await remoteConnectionMetadataService.scope(for: owner)
+                let connections = try await remoteList.load()
+                guard try await remoteConnectionMetadataService.scope(for: owner) == scope else {
+                    throw CancellationError()
+                }
+                return connections
+            },
+            applications: { owner in try await applicationList.load(ownerUserID: owner) },
+            capabilities: { owner in
+                try await localConnectorService.installedAgentPlugins(ownerUserID: owner).map { plugin in
+                    ComposerCapabilityCandidate(
+                        selection: .plugin(
+                            key: plugin.pluginKey,
+                            componentKey: plugin.componentKey,
+                            displayName: plugin.displayName
+                        ),
+                        subtitle: plugin.description
+                    )
+                }
+            }
+        )
         let agentSkillLibrary = LocalAgentSkillLibrary(
             fileURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
                 .appendingPathComponent("AgentSkillOverrides.json")
@@ -231,6 +367,12 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         let agentGroupChatScheduler = LocalAgentGroupChatScheduler(
             service: agentGroupChatService,
             services: agentServices,
+            runtime: AgentWorkerProcessClient(),
+            nativeExecutor: localAgentTeamExecutor,
+            directPluginConnector: localConnectorService,
+            progressiveCommunication: true,
+            maximumConcurrentExecutions: RuntimeConfiguration.swiftAgentMaximumConcurrentRuns,
+            machineResourceGovernor: .shared,
             projectTypeKeyProvider: { ownerUserID, projectID in
                 try await localProjectsService.registry().get(
                     ownerUserID: ownerUserID,
@@ -251,20 +393,64 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     ownerUserID: ownerUserID
                 ).map {
                     LocalAgentTodoPluginOption(
-                        pluginID: $0.id,
+                        pluginID: $0.pluginID,
+                        componentKey: $0.componentKey,
                         displayName: $0.displayName,
-                        description: $0.description
+                        description: $0.description,
+                        pluginKey: $0.pluginKey,
+                        releaseID: $0.releaseID,
+                        version: $0.version,
+                        artifactSHA256: $0.artifactSHA256
                     )
                 }
             },
             contextLanguageProvider: { _ in
                 ChatOSLanguage(normalizing: UserDefaults.standard.string(
-                    forKey: "ChatOS.internalContextLanguage"
+                    forKey: LanguagePreferencesStore.contextKey
                 ))
+            },
+            teamHookContextProvider: { ownerUserID, projectID, roomID, runID, lane, prompt in
+                guard let localAgentHost else { return [] }
+                let projectContext = try await localProjectsService.pluginContext(
+                    ownerUserID: ownerUserID,
+                    projectID: projectID
+                )
+                guard let projectRoot = projectContext.projectRoot else {
+                    throw NativeConnectorError.workspaceUnavailable
+                }
+                let resolvedRoot = try await localConnectorService.conversationFileRoot(
+                    ownerUserID: ownerUserID,
+                    conversationID: roomID,
+                    projectRootPath: projectRoot
+                )
+                return try await NativeLocalAgentHookBundleClient(host: localAgentHost)
+                    .resolveAgentTeamContext(
+                        ownerUserID: ownerUserID,
+                        sessionID: roomID,
+                        runID: runID,
+                        prompt: prompt,
+                        lane: lane,
+                        workspaceRoot: resolvedRoot
+                    )
             },
             additionalToolProviders: { profile, member, runContext, productSkillSession in
                 var providers: [any AgentToolProvider] = []
-                if LocalAgentPermission.canAccessLocalProjects(profile.draft.defaultSkillIDs) {
+                if runContext.selectedProjects?.isEmpty == false {
+                    providers.append(LocalAgentDirectProjectTools(
+                        context: runContext,
+                        projectsService: localProjectsService,
+                        connector: localConnectorService,
+                        productSkills: productSkillSession,
+                        startTask: directProjectTasks.map { taskService in
+                            { @Sendable context, project, call in
+                                try await taskService.start(context: context, project: project, call: call)
+                            }
+                        }
+                    ))
+                }
+                if runContext.selectedProjects != nil { return providers }
+                if runContext.lane == .manager,
+                   LocalAgentPermission.canAccessLocalProjects(profile.draft.defaultSkillIDs) {
                     let store = try await agentGroupChatService.store()
                     let registry = try await localProjectsService.registry()
                     let projects = try await registry.list(
@@ -279,7 +465,15 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                         ),
                         projectsService: localProjectsService,
                         context: runContext,
-                        productSkillSession: productSkillSession
+                        productSkillSession: productSkillSession,
+                        roomChangeHandler: { roomID in
+                            await agentGroupChatService.publishChange(.init(
+                                ownerUserID: runContext.ownerUserID,
+                                roomID: roomID,
+                                agentID: runContext.agentID,
+                                kind: .roomUpdated
+                            ))
+                        }
                     ))
                 }
                 if runContext.lane == .executor {
@@ -307,7 +501,30 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             }
         )
         self.agentGroupChatScheduler = agentGroupChatScheduler
-        Task { await localConnectorService.setAgentGroupChatScheduler(agentGroupChatScheduler) }
+        self.machineResourceSnapshotProvider = NativeClientMachineResourceSnapshotProvider(
+            scheduler: agentGroupChatScheduler,
+            logicalJobBudget: RuntimeConfiguration.clientResourceBudget,
+            machineResourceGovernor: .shared,
+            hostSnapshot: {
+                await localAgentHost?.resourceSnapshot()
+            }
+        )
+        self.machineResourcePressureMonitor = ClientMachineResourcePressureMonitor(
+            governor: .shared,
+            hostPressureUpdate: { level in
+                await localAgentHost?.updateResourcePressure(level)
+            }
+        )
+        self.machineConcurrencyAllocator = ClientMachineConcurrencyAllocator(
+            budget: RuntimeConfiguration.clientResourceBudget,
+            governor: .shared,
+            hostSnapshot: {
+                await localAgentHost?.resourceSnapshot()
+            },
+            hostTargetUpdate: { target in
+                await localAgentHost?.updateConcurrencyTarget(target) ?? false
+            }
+        )
         self.agentGroupChatBuilderService = LocalAgentBuilderService(
             groupChatService: agentGroupChatService,
             projectsService: localProjectsService,
@@ -316,6 +533,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             skillLibrary: agentSkillLibrary
         )
         let remoteFileService = NativeRemoteFileService(runtime: remoteConnectionService)
+        self.remoteConnectionMetadataService = remoteConnectionMetadataService
         self.remoteConnectionService = remoteConnectionService
         self.remoteFileService = remoteFileService
         self.remoteConnectionWorkspaceStore = RemoteConnectionWorkspaceStore(
@@ -325,108 +543,49 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         self.projectFilesystemService = NativeProjectFilesystemService(connector: localConnectorService)
         self.projectCodeNavigationService = NativeProjectCodeNavigationService(connector: localConnectorService)
         self.projectGitService = NativeProjectGitService(connector: localConnectorService)
-        self.notepadService = ChatOSNotepadService(client: apiClient)
+        self.notepadService = NativeLocalAgentNotepadService(host: localAgentHost)
         self.wechatCompanionService = ChatOSWeChatCompanionService(client: apiClient)
-        self.userLanguagePreferencesService = ChatOSUserLanguagePreferencesService(client: apiClient)
         self.projectRunService = NativeProjectRunService(
             connector: localConnectorService,
             preferencesURL: RuntimeConfiguration.nativeConnectorStateURL
                 .deletingLastPathComponent()
                 .appendingPathComponent("ProjectRunSettings.json")
         )
-        self.commandService = ChatOSConversationCommandService(client: apiClient)
-        self.turnProcessService = ChatOSTurnProcessService(client: apiClient)
-        self.messageTaskGraphService = ChatOSMessageTaskGraphService(client: apiClient)
-        self.runtimeSettingsService = ChatOSConversationRuntimeSettingsService(client: apiClient)
-        self.askUserPromptService = ChatOSAskUserPromptService(client: apiClient)
-        self.petActivityInboxService = ChatOSPetActivityInboxService(client: apiClient)
-        self.realtimeService = ChatOSRealtimeClient(
-            apiClient: apiClient,
-            conversationService: conversationService
-        )
-        idleSleepController.setEnabled(preventsIdleSystemSleep)
-        authentication.$phase
-            .removeDuplicates()
-            .sink { [weak self] phase in
-                self?.applyAuthenticationPhase(phase)
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .chatOSAuthenticationDidExpire)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.authentication.expireSession()
-            }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let service = self?.localConnectorService else { return }
-                Task { await service.prepareForSystemSleep() }
-            }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recoverLocalConnector(forceReconnect: true)
-                self?.restartAgentHeartbeatCoordinator()
-                self?.restartAgentArtifactSyncCoordinator()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .agentHeartbeatConfigurationDidChange)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.restartAgentHeartbeatCoordinator()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recoverLocalConnector(forceReconnect: false)
-                self?.ensureAgentArtifactSyncCoordinator()
-                self?.startVisualSessionMonitoring()
-            }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.stopVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.stopVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.startVisualSessionMonitoring() }
-            .store(in: &cancellables)
-        localConnectorControl.$status
-            .map { $0?.connectorRunning == true }
-            .removeDuplicates()
-            .filter { $0 }
-            .sink { [weak self] _ in
-                self?.refreshWorkspace()
-            }
-            .store(in: &cancellables)
-        localConnectorControl.$plugins
-            .map { plugins in
-                plugins.map { "\($0.pluginID):\($0.installed):\($0.enabled):\($0.latestVersion)" }
-                    .sorted()
-            }
-            .removeDuplicates()
-            .sink { [weak self] _ in
-                self?.refreshPluginApplications()
-            }
-            .store(in: &cancellables)
-        $selection
-            .removeDuplicates()
-            .sink { [weak self] selection in
-                self?.activateConversation(for: selection)
-            }
-            .store(in: &cancellables)
+        self.commandService = localAgentConversationService
+        self.runtimeSettingsService = localAgentRuntimeSettingsService
+        lifecycleObservers.bind(self)
         startVisualSessionMonitoring()
-        Task { [weak self, localConnectorService] in
+        restartTemporaryFileMaintenance()
+        let connectorServicePreparationTask = Task { [weak self, localConnectorService] in
+            await localConnectorService.setLocalAgentCompanionServices(
+                host: localAgentHost,
+                conversation: localAgentConversationService,
+                messageTasks: localMessageTaskGraphService,
+                askUser: localAskUserPromptService
+            )
+            await localConnectorService.setAgentGroupChatService(agentGroupChatService)
+            await localConnectorService.setAgentGroupChatScheduler(agentGroupChatScheduler)
+            await localConnectorService.setPluginConfigurationChangedHandler { [weak self] in
+                await MainActor.run {
+                    guard let self, let ownerUserID = self.authenticatedUserID else { return }
+                    self.refreshLocalAgentControlPlane(ownerUserID: ownerUserID, force: true)
+                    self.refreshPluginApplications()
+                }
+            }
             guard let self else { return }
             await localConnectorService.setCompanionRuntime(self)
         }
+        localConnectorControl.setServicePreparationTask(connectorServicePreparationTask)
+        localConnectorControl.setModelConfigurationChangedHandler { [weak self] in
+            guard let self, let ownerUserID = authenticatedUserID else { return }
+            refreshLocalAgentControlPlane(ownerUserID: ownerUserID, force: true)
+        }
+        localConnectorControl.setPluginConfigurationChangedHandler { [weak self] in
+            guard let self, let ownerUserID = authenticatedUserID else { return }
+            refreshLocalAgentControlPlane(ownerUserID: ownerUserID, force: true)
+        }
+        machineResourcePressureMonitor.start()
+        Task { await machineConcurrencyAllocator.start() }
         authentication.start()
     }
 

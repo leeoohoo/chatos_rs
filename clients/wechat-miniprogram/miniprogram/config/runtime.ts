@@ -13,6 +13,14 @@ export function isDevelopmentEnvironment(): boolean {
   }
 }
 
+export function isTestEnvironment(): boolean {
+  try {
+    return wx.getAccountInfoSync().miniProgram.envVersion !== 'release'
+  } catch {
+    return false
+  }
+}
+
 function normalizeOrigin(value: unknown, allowLocalHttp: boolean): string | undefined {
   if (typeof value !== 'string') return undefined
   const origin = value.trim().replace(/\/+$/, '')
@@ -28,8 +36,4 @@ export function apiOrigin(): string {
     normalizeOrigin(ext?.apiOrigin, development) ??
     (development ? DEVELOPMENT_API_ORIGIN : DEFAULT_API_ORIGIN)
   )
-}
-
-export function websocketOrigin(): string {
-  return apiOrigin().replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
 }

@@ -47,6 +47,58 @@ struct PetOverlayStoreExpirationTests {
         #expect(store.activities.contains(where: { $0.id == later.id }))
     }
 
+    @Test("authoritative reconciliation removes a stale running projection")
+    @MainActor
+    func authoritativeReconciliationRemovesStaleRunningProjection() {
+        let store = PetOverlayStore()
+        store.apply(.upsert(PetActivity(
+            id: "local-run:cancelled",
+            source: .taskExecution,
+            kind: .working,
+            title: "任务",
+            activityVersion: "1"
+        )))
+        let versions = store.versions(for: [.taskExecution])
+
+        store.reconcileActivities(
+            [],
+            sources: [.taskExecution],
+            expectedVersions: versions
+        )
+
+        #expect(store.activities.isEmpty)
+        #expect(store.presentation.activeWorkCount == 0)
+    }
+
+    @Test("dismissed review stays hidden during recovery until the Run changes")
+    @MainActor
+    func dismissedReviewDoesNotReappearDuringRecovery() {
+        let store = PetOverlayStore()
+        var review = PetActivity(
+            id: "local-run:review",
+            source: .chat,
+            kind: .reviewing,
+            title: "对话",
+            route: .init(conversationID: "conversation-1", turnID: "turn-1", runID: "review"),
+            activityVersion: "3"
+        )
+        store.apply(.upsert(review))
+        store.dismiss(review, disposition: .ignored)
+        store.apply(.upsert(review))
+        store.reconcileActivities(
+            [review], sources: [.chat], expectedVersions: store.versions(for: [.chat])
+        )
+        #expect(store.activities.isEmpty)
+        #expect(store.presentation == .idle)
+
+        review.activityVersion = "4"
+        review.kind = .cancelled
+        store.reconcileActivities(
+            [review], sources: [.chat], expectedVersions: store.versions(for: [.chat])
+        )
+        #expect(store.activities.first?.kind == .cancelled)
+    }
+
     private func makeActivity(id: String, expiresAt: Date?) -> PetActivity {
         PetActivity(
             id: id,

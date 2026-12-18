@@ -20,19 +20,22 @@ public struct ChatMessage: Identifiable, Codable, Sendable, Equatable {
     public var text: String
     public var createdAt: Date
     public var attachments: [ConversationAttachmentReference]
+    public var storageOrdinal: UInt64?
 
     public init(
         id: String,
         role: Role,
         text: String,
         createdAt: Date,
-        attachments: [ConversationAttachmentReference] = []
+        attachments: [ConversationAttachmentReference] = [],
+        storageOrdinal: UInt64? = nil
     ) {
         self.id = id
         self.role = role
         self.text = text
         self.createdAt = createdAt
         self.attachments = attachments
+        self.storageOrdinal = storageOrdinal
     }
 }
 
@@ -50,7 +53,7 @@ public struct TurnProcessEvent: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
-public struct TaskRunnerCallbackReference: Codable, Sendable, Equatable {
+public struct TaskExecutionCallbackReference: Codable, Sendable, Equatable {
     public var taskID: String
     public var runID: String?
     public var event: String?
@@ -81,28 +84,43 @@ public struct TaskRunnerCallbackReference: Codable, Sendable, Equatable {
 public struct ConversationAssistantReply: Identifiable, Codable, Sendable, Equatable {
     public var id: String { message.id }
     public var message: ChatMessage
-    public var taskCallback: TaskRunnerCallbackReference?
+    public var taskCallback: TaskExecutionCallbackReference?
+    public var replacementKey: String?
+    public var planReviewSurveyID: String?
 
     public init(
         message: ChatMessage,
-        taskCallback: TaskRunnerCallbackReference? = nil
+        taskCallback: TaskExecutionCallbackReference? = nil,
+        replacementKey: String? = nil,
+        planReviewSurveyID: String? = nil
     ) {
         self.message = message
         self.taskCallback = taskCallback
+        self.replacementKey = replacementKey
+        self.planReviewSurveyID = planReviewSurveyID
     }
 }
 
 public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
+    enum CodingKeys: String, CodingKey {
+        case id, sessionID, sequence, revision, userMessage, additionalUserMessages
+        case processEvents, finalAssistantMessage, assistantReplies, messageTaskLookup
+        case isTaskGraphAvailable, status, startedAt, completedAt
+    }
+
     public let id: String
     public let sessionID: String
     public var sequence: Int64
     public var revision: Int64
     public var userMessage: ChatMessage
+    public var additionalUserMessages: [ChatMessage]
     public var processEvents: [TurnProcessEvent]
     public var finalAssistantMessage: ChatMessage?
     public var assistantReplies: [ConversationAssistantReply]
     public var messageTaskLookup: MessageTaskLookup?
     public var isTaskGraphAvailable: Bool
+    // Page-local observation. Never persist this with the capability flag.
+    public var hasStoredTaskGraph: Bool?
     public var status: TurnStatus
     public var startedAt: Date
     public var completedAt: Date?
@@ -113,11 +131,13 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         sequence: Int64,
         revision: Int64,
         userMessage: ChatMessage,
+        additionalUserMessages: [ChatMessage] = [],
         processEvents: [TurnProcessEvent] = [],
         finalAssistantMessage: ChatMessage? = nil,
         assistantReplies: [ConversationAssistantReply] = [],
         messageTaskLookup: MessageTaskLookup? = nil,
         isTaskGraphAvailable: Bool = true,
+        hasStoredTaskGraph: Bool? = nil,
         status: TurnStatus,
         startedAt: Date,
         completedAt: Date? = nil
@@ -127,11 +147,13 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         self.sequence = sequence
         self.revision = revision
         self.userMessage = userMessage
+        self.additionalUserMessages = additionalUserMessages
         self.processEvents = processEvents
         self.finalAssistantMessage = finalAssistantMessage
         self.assistantReplies = assistantReplies
         self.messageTaskLookup = messageTaskLookup
         self.isTaskGraphAvailable = isTaskGraphAvailable
+        self.hasStoredTaskGraph = hasStoredTaskGraph
         self.status = status
         self.startedAt = startedAt
         self.completedAt = completedAt
@@ -151,6 +173,8 @@ public struct ViewportAnchor: Codable, Sendable, Equatable {
 }
 
 public struct HistoryPage: Sendable, Equatable {
+    public var pendingTurnIDs: Set<String>?
+    public var unavailableTurnIDs: Set<String>
     public var turns: [ConversationTurn]
     public var olderCursor: String?
     public var hasOlder: Bool
@@ -162,8 +186,12 @@ public struct HistoryPage: Sendable, Equatable {
         olderCursor: String?,
         hasOlder: Bool,
         snapshotRevision: Int64,
-        requestGeneration: Int64
+        requestGeneration: Int64,
+        unavailableTurnIDs: Set<String> = [],
+        pendingTurnIDs: Set<String>? = nil
     ) {
+        self.pendingTurnIDs = pendingTurnIDs
+        self.unavailableTurnIDs = unavailableTurnIDs
         self.turns = turns
         self.olderCursor = olderCursor
         self.hasOlder = hasOlder
@@ -175,6 +203,14 @@ public struct HistoryPage: Sendable, Equatable {
 public enum ConversationHistoryPageOrigin: Sendable, Equatable {
     case latest
     case older
+    case live
+    case localPreview
+}
+
+public enum ConversationHistorySource: Sendable, Equatable {
+    case initial
+    case localPreview
+    case transcript
 }
 
 public struct RealtimeTurnEvent: Sendable, Equatable {
@@ -190,11 +226,15 @@ public struct RealtimeTurnEvent: Sendable, Equatable {
 }
 
 public struct ConversationHistorySnapshot: Sendable, Equatable {
+    public var source: ConversationHistorySource
+    public var pendingTurnCount: Int?
+    public var unavailableTurnCount: Int
     public var sessionID: String
     public var turns: [ConversationTurn]
     public var olderCursor: String?
     public var hasOlder: Bool
     public var snapshotRevision: Int64
+    public var presentationSequence: UInt64
     public var viewportAnchor: ViewportAnchor?
     public var unreadNewerCount: Int
 
@@ -205,13 +245,21 @@ public struct ConversationHistorySnapshot: Sendable, Equatable {
         hasOlder: Bool,
         snapshotRevision: Int64,
         viewportAnchor: ViewportAnchor?,
-        unreadNewerCount: Int
+        unreadNewerCount: Int,
+        presentationSequence: UInt64 = 0,
+        unavailableTurnCount: Int = 0,
+        source: ConversationHistorySource = .initial,
+        pendingTurnCount: Int? = nil
     ) {
+        self.source = source
+        self.pendingTurnCount = pendingTurnCount
+        self.unavailableTurnCount = unavailableTurnCount
         self.sessionID = sessionID
         self.turns = turns
         self.olderCursor = olderCursor
         self.hasOlder = hasOlder
         self.snapshotRevision = snapshotRevision
+        self.presentationSequence = presentationSequence
         self.viewportAnchor = viewportAnchor
         self.unreadNewerCount = unreadNewerCount
     }

@@ -16,7 +16,7 @@ struct MCPService: Sendable {
     func makeServer() async -> Server {
         let server = Server(
             name: "visual-computer-use",
-            version: "0.8.17",
+            version: "0.9.0",
             title: "Visual Computer Use for macOS",
             instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
             capabilities: .init(tools: .init(listChanged: false)),
@@ -139,14 +139,20 @@ struct MCPService: Sendable {
             return try await Self.jsonResult(controller.activeApplication())
 
         case "activate_application":
-            guard let bundleIdentifier = Self.string(arguments, "bundle_identifier") else {
+            let bundleIdentifier = Self.string(arguments, "bundle_identifier")
+            let application = Self.string(arguments, "application")
+            guard (bundleIdentifier == nil) != (application == nil) else {
                 throw VisualComputerUseError.invalidArgument(
-                    "bundle_identifier is required."
+                    "Provide exactly one of application or bundle_identifier."
                 )
             }
-            _ = try await controller.activateApplication(
-                bundleIdentifier: bundleIdentifier
-            )
+            if let application {
+                _ = try await controller.activateApplication(named: application)
+            } else if let bundleIdentifier {
+                _ = try await controller.activateApplication(
+                    bundleIdentifier: bundleIdentifier
+                )
+            }
             try await controller.wait(
                 milliseconds: try Self.settleMilliseconds(arguments, default: 120)
             )
@@ -284,21 +290,15 @@ struct MCPService: Sendable {
         Tool(
             name: "active_application",
             title: "Get active application",
-            description: "Return public process metadata for the frontmost application without inspecting its UI tree or internal state.",
+            description: "Return public process metadata and the first visible standard-window title for the frontmost application without inspecting its UI tree or internal state.",
             inputSchema: objectSchema(),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
         Tool(
             name: "activate_application",
             title: "Activate application and observe",
-            description: "Launch or activate an application through public NSWorkspace APIs, then return a real screenshot. Example bundle id: com.apple.Notes.",
-            inputSchema: objectSchema(
-                properties: mergedProperties([
-                    "bundle_identifier": .object(["type": "string"]),
-                    "settle_ms": settleProperty(default: 120)
-                ], captureProperties(defaultMaxWidth: 1400)),
-                required: ["bundle_identifier"]
-            ),
+            description: "Activate a running application by its exact visible name, executable name, or bundle id; alternatively launch or activate an installed application with bundle_identifier. Provide exactly one identifier, then verify the returned screenshot.",
+            inputSchema: activationSchema(),
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true)
         ),
         Tool(
@@ -607,6 +607,27 @@ struct MCPService: Sendable {
             schema["required"] = .array(required.map(Value.string))
         }
         return .object(schema)
+    }
+
+    private static func activationSchema() -> Value {
+        var schema = objectSchema(properties: mergedProperties([
+            "application": .object([
+                "type": "string",
+                "description": "Exact visible name, executable name, or bundle id of a running application, such as QQMusic or com.tencent.QQMusicMac."
+            ]),
+            "bundle_identifier": .object([
+                "type": "string",
+                "description": "Bundle identifier of an installed application to launch or activate, such as com.apple.Notes."
+            ]),
+            "settle_ms": settleProperty(default: 120)
+        ], captureProperties(defaultMaxWidth: 1400)))
+        guard var object = schema.objectValue else { return schema }
+        object["oneOf"] = .array([
+            .object(["required": .array([.string("application")])]),
+            .object(["required": .array([.string("bundle_identifier")])])
+        ])
+        schema = .object(object)
+        return schema
     }
 
     private static func bool(_ arguments: [String: Value], _ key: String, default fallback: Bool) -> Bool {

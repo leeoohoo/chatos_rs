@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
@@ -13,12 +13,14 @@ use tower_http::trace::{DefaultOnRequest, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::auth::{
-    bearer_token_from_headers, decode_any_user_service_token, unauthorized, CurrentPrincipal,
+    bearer_token_from_headers, credential_version_matches, decode_user_service_token,
+    renew_user_service_token, unauthorized, CurrentPrincipal,
 };
 use crate::models::{PRINCIPAL_TYPE_AGENT_ACCOUNT, PRINCIPAL_TYPE_HUMAN_USER};
 use crate::state::AppState;
 use crate::store::now_rfc3339;
 
+mod admin_session;
 mod agents;
 mod auth;
 mod device_proof;
@@ -27,7 +29,6 @@ mod internal_models;
 mod invite_codes;
 mod models;
 mod system;
-mod token_exchange;
 mod users;
 mod wechat_auth;
 
@@ -64,6 +65,7 @@ fn protected_api(state: AppState) -> Router<AppState> {
             "/api/auth/local-connector-ticket",
             post(auth::issue_local_connector_ticket),
         )
+        .route("/api/auth/change-password", post(users::change_password))
         .route(
             "/api/invite-codes",
             get(invite_codes::list_invite_codes).post(invite_codes::create_invite_code),
@@ -76,9 +78,16 @@ fn protected_api(state: AppState) -> Router<AppState> {
             "/api/users",
             get(users::list_users).post(users::create_user),
         )
-        .route("/api/users/page", get(users::list_users_page))
         .route("/api/users/options", get(users::list_user_options))
+        .route(
+            "/api/users/options/resolve",
+            post(users::resolve_user_options),
+        )
         .route("/api/users/{id}", patch(users::update_user))
+        .route(
+            "/api/users/{id}/reset-password",
+            post(users::reset_user_password),
+        )
         .route(
             "/api/users/{id}/harness-provisioning",
             post(users::provision_harness_user),
@@ -131,14 +140,6 @@ fn protected_api(state: AppState) -> Router<AppState> {
             "/api/model-configs/{id}/refresh",
             post(models::refresh_model_config_provider_models),
         )
-        .route(
-            "/api/token/exchange/task-runner",
-            post(token_exchange::exchange_task_runner_token),
-        )
-        .route(
-            "/api/token/exchange/agent",
-            post(token_exchange::exchange_task_runner_token),
-        )
         .route("/api/system/config", get(system::get_system_config))
         .route_layer(middleware::from_fn_with_state(state, require_auth))
 }
@@ -148,6 +149,10 @@ pub fn build_public_router(state: AppState) -> Router {
         .route("/api/health", get(system::health))
         .route("/metrics", get(system::metrics))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/refresh", post(auth::refresh))
+        .route("/api/auth/admin/login", post(admin_session::login))
+        .route("/api/auth/admin/session", post(admin_session::restore))
+        .route("/api/auth/admin/logout", post(admin_session::logout))
         .route("/api/auth/register", post(auth::register))
         .route(
             "/api/auth/wechat/mini-program/login",
@@ -160,6 +165,22 @@ pub fn build_public_router(state: AppState) -> Router {
         .route(
             "/api/auth/wechat/mini-program/bind-claims/{id}/result",
             post(wechat_auth::claim_result),
+        )
+        .route(
+            "/api/auth/wechat/desktop-login/tickets",
+            post(wechat_auth::issue_desktop_login_ticket),
+        )
+        .route(
+            "/api/auth/wechat/desktop-login/claims",
+            post(wechat_auth::claim_desktop_login_ticket),
+        )
+        .route(
+            "/api/auth/wechat/desktop-login/claims/{id}/confirm",
+            post(wechat_auth::confirm_desktop_login_ticket),
+        )
+        .route(
+            "/api/auth/wechat/desktop-login/tickets/{id}/result",
+            post(wechat_auth::desktop_login_result),
         )
         .route(
             "/api/auth/device-proof/verify",
@@ -197,14 +218,6 @@ pub fn build_internal_router(state: AppState) -> Router {
             .route(
                 "/api/internal/users/{user_id}/model-settings",
                 get(internal_models::get_user_model_settings),
-            )
-            .route(
-                "/api/internal/task-runner/model-configs",
-                get(internal_models::list_task_model_configs),
-            )
-            .route(
-                "/api/internal/task-runner/model-configs/{model_config_id}",
-                get(internal_models::get_task_model_config),
             )
             .with_state(state),
         "internal",
@@ -257,7 +270,7 @@ pub async fn require_auth(
     }
 
     let token = bearer_token_from_headers(request.headers()).map_err(|err| unauthorized(&err))?;
-    let claims = decode_any_user_service_token(token.as_str(), &state.config)
+    let claims = decode_user_service_token(token.as_str(), &state.config)
         .map_err(|_| unauthorized("invalid or expired token"))?;
     let is_wechat_companion = claims
         .scopes
@@ -301,8 +314,28 @@ pub async fn require_auth(
     let mut principal = CurrentPrincipal::from(claims);
     refresh_principal_identity(&state, &mut principal).await?;
 
+    // Keep an actively used login alive. Access tokens remain short-lived, while the stable jti
+    // preserves logout/revocation semantics across renewals.
+    let now = chrono::Utc::now().timestamp();
+    let renewal_threshold = (state.config.user_access_ttl_seconds / 2).clamp(60, 3_600);
+    let renewed_token = if i64::try_from(principal.exp)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(now)
+        <= renewal_threshold
+    {
+        Some(renew_user_service_token(&state.config, &principal).map_err(internal_error)?)
+    } else {
+        None
+    };
+
     request.extensions_mut().insert(principal);
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    if let Some(token) = renewed_token {
+        let value = HeaderValue::from_str(token.as_str())
+            .map_err(|_| internal_error("generated access token is not a valid response header"))?;
+        response.headers_mut().insert("x-access-token", value);
+    }
+    Ok(response)
 }
 
 fn wechat_companion_request_allowed(method: &Method, path: &str) -> bool {
@@ -318,7 +351,7 @@ fn wechat_companion_request_allowed(method: &Method, path: &str) -> bool {
                 .is_some_and(|id| !id.is_empty() && !id.contains('/')))
 }
 
-async fn refresh_principal_identity(
+pub(super) async fn refresh_principal_identity(
     state: &AppState,
     principal: &mut CurrentPrincipal,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -337,6 +370,9 @@ async fn refresh_principal_identity(
             };
             if !user.enabled {
                 return Err(unauthorized("user has been disabled"));
+            }
+            if !credential_version_matches(principal.credential_version, user.credential_version) {
+                return Err(unauthorized("token credentials are stale"));
             }
             principal.username = Some(user.username);
             principal.display_name = Some(user.display_name);
@@ -412,7 +448,7 @@ pub fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Jso
 }
 
 pub fn require_super_admin(principal: &CurrentPrincipal) -> Result<(), (StatusCode, Json<Value>)> {
-    if principal.is_super_admin() {
+    if principal.principal_type == PRINCIPAL_TYPE_HUMAN_USER && principal.is_super_admin() {
         Ok(())
     } else {
         Err(forbidden("super_admin permission required"))
@@ -444,9 +480,8 @@ mod tests {
             jwt_secret: "test-secret".to_string(),
             jwt_issuer: "user_service".to_string(),
             user_service_audience: "user_service".to_string(),
-            task_runner_audience: "task_runner".to_string(),
             user_access_ttl_seconds: 3600,
-            task_runner_access_ttl_seconds: 3600,
+            password_worker_concurrency: None,
             super_admin_username: "admin".to_string(),
             super_admin_password: "password".to_string(),
             super_admin_display_name: "Admin".to_string(),
@@ -454,7 +489,6 @@ mod tests {
             memory_engine_internal_api_secret: Some(
                 "test-memory-engine-user-service-secret".to_string(),
             ),
-            task_runner_internal_api_secret: None,
             downstream_request_timeout_ms: 5000,
             harness_provisioning_enabled: false,
             harness_base_url: None,
@@ -462,7 +496,6 @@ mod tests {
             harness_space_prefix: "u-".to_string(),
             harness_request_timeout_ms: 5000,
             harness_project_pat_prefix: "chatos-project".to_string(),
-            chatos_internal_api_secret: Some("test-chatos-service-secret".to_string()),
             smtp_host: None,
             smtp_port: 587,
             smtp_username: None,
@@ -496,6 +529,9 @@ mod tests {
             .expect("build router test state")
     }
 
+    #[path = "admin_session_contract.rs"]
+    mod admin_session_contract;
+
     async fn spawn_router(router: axum::Router) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -522,6 +558,12 @@ mod tests {
                 reqwest::Method::GET,
                 "/api/internal/users/user-1/model-configs/runtime",
             ),
+            (
+                reqwest::Method::GET,
+                "/api/internal/task-runner/model-configs",
+            ),
+            (reqwest::Method::POST, "/api/token/exchange/task-runner"),
+            (reqwest::Method::POST, "/api/token/exchange/agent"),
         ] {
             let status = client
                 .request(method, format!("{base_url}{path}"))
@@ -551,8 +593,16 @@ mod tests {
             (reqwest::Method::GET, "/api/health"),
             (reqwest::Method::POST, "/api/auth/login"),
             (reqwest::Method::GET, "/api/users"),
-            (reqwest::Method::GET, "/api/users/page"),
             (reqwest::Method::GET, "/api/users/options"),
+            (reqwest::Method::POST, "/api/users/options/resolve"),
+            (
+                reqwest::Method::GET,
+                "/api/internal/task-runner/model-configs",
+            ),
+            (
+                reqwest::Method::GET,
+                "/api/internal/task-runner/model-configs/model-1",
+            ),
         ] {
             let status = client
                 .request(method, format!("{base_url}{path}"))

@@ -1,9 +1,41 @@
 @testable import ChatOSConnector
 import ChatOSCore
+import Darwin
+import Dispatch
 import Foundation
 import XCTest
 
 final class NativeRemoteConnectionServiceTests: XCTestCase {
+    func testListingDoesNotMigrateLegacyCredentialsUntilConnectionIsUsed() async throws {
+        let upstream = RemoteConnectionUpstreamStub()
+        let saved = try await upstream.createConnection(Self.passwordDraft)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chatos-remote-lazy-migration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacyURL = root.appendingPathComponent(
+            "remote-connection-credentials-v1_\(saved.id)"
+        )
+        try JSONEncoder().encode(
+            NativeRemoteConnectionCredentials(password: "legacy-secret")
+        ).write(to: legacyURL)
+        let service = NativeRemoteConnectionService(
+            upstream: upstream,
+            tester: RemoteConnectionTesterSpy(),
+            credentialStore: NativeRemoteConnectionCredentialStore(
+                secretStore: NativeConnectorSecretStore(rootURL: root)
+            )
+        )
+
+        let listed = try await service.listConnections()
+
+        XCTAssertEqual(listed.first?.hasPassword, false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyURL.path))
+        let resolved = try await service.resolvedDraft(id: saved.id)
+        XCTAssertEqual(resolved.password, "legacy-secret")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
     func testStoresCredentialsLocallyAndNeverSendsThemToCloud() async throws {
         let upstream = RemoteConnectionUpstreamStub()
         let tester = RemoteConnectionTesterSpy()
@@ -55,6 +87,7 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         let testedDraft = try XCTUnwrap(capturedTestDraft)
         XCTAssertEqual(testedDraft.password, "local-secret")
         XCTAssertEqual(testedDraft.host, "server.example.com")
+        try await service.deleteConnection(id: created.id)
     }
 
     func testSSHConfigUsesNativeOpenSSHAndProxyJump() throws {
@@ -65,12 +98,17 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         draft.jumpUsername = "jump-user"
         draft.jumpPassword = "jump-secret"
 
-        let config = try NativeSSHConnectionTester.sshConfig(for: draft)
+        let config = try NativeSSHConnectionTester.sshConfig(
+            for: draft,
+            knownHostsPath: "/tmp/chatos-test-known-hosts"
+        )
 
         XCTAssertTrue(config.contains("Host chatos-target"))
         XCTAssertTrue(config.contains("Host chatos-jump"))
         XCTAssertTrue(config.contains("ProxyJump chatos-jump"))
         XCTAssertTrue(config.contains("StrictHostKeyChecking accept-new"))
+        XCTAssertTrue(config.contains("UserKnownHostsFile \"/tmp/chatos-test-known-hosts\""))
+        XCTAssertTrue(config.contains("GlobalKnownHostsFile /dev/null"))
         XCTAssertFalse(config.contains("local_connector"))
         XCTAssertFalse(config.contains("local-secret"))
         XCTAssertFalse(config.contains("jump-secret"))
@@ -98,6 +136,30 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         let listRequests = await upstream.listRequestCount()
         XCTAssertEqual(getRequests, 1)
         XCTAssertEqual(listRequests, 0)
+    }
+
+    func testDisabledConnectionCacheDoesNotRetainExpiredEntries() async throws {
+        let upstream = RemoteConnectionUpstreamStub()
+        let saved = try await upstream.createConnection(Self.passwordDraft)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chatos-remote-no-cache-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = NativeRemoteConnectionService(
+            upstream: upstream,
+            tester: RemoteConnectionTesterSpy(),
+            credentialStore: NativeRemoteConnectionCredentialStore(
+                secretStore: NativeConnectorSecretStore(rootURL: root)
+            ),
+            connectionCacheTTL: 0
+        )
+
+        _ = try await service.getConnection(id: saved.id)
+        _ = try await service.getConnection(id: saved.id)
+
+        let retained = await service.cachedConnectionCount()
+        let getRequests = await upstream.getRequestCount()
+        XCTAssertEqual(retained, 0)
+        XCTAssertEqual(getRequests, 2)
     }
 
     func testLegacyRouteMigratesToCurrentConnectorIdentifiers() async throws {
@@ -144,6 +206,7 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
     func testSSHConfigCanReuseAConnectionWithoutExposingTheControlPath() throws {
         let config = try NativeSSHConnectionTester.sshConfig(
             for: Self.passwordDraft,
+            knownHostsPath: "/tmp/chatos-test-known-hosts",
             controlPath: "/tmp/chatos-control-test"
         )
 
@@ -161,6 +224,7 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
 
         let config = try NativeSSHConnectionTester.sshConfig(
             for: draft,
+            knownHostsPath: "/tmp/chatos-test-known-hosts",
             targetConnectTimeoutSeconds: 300
         )
         let targetBlock = try XCTUnwrap(
@@ -173,6 +237,27 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         XCTAssertTrue(targetBlock.contains("ConnectTimeout 300"))
         XCTAssertTrue(jumpBlock.contains("ConnectTimeout 10"))
         XCTAssertFalse(jumpBlock.contains("ConnectTimeout 300"))
+    }
+
+    func testPrivateKnownHostsFileIsRegularOwnedAndPermissionRestricted() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chatos-known-hosts-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let knownHosts = try NativeSSHConnectionTester.privateKnownHostsFile(
+            rootDirectory: root
+        )
+        let directoryAttributes = try FileManager.default.attributesOfItem(atPath: root.path)
+        let fileAttributes = try FileManager.default.attributesOfItem(atPath: knownHosts.path)
+
+        XCTAssertEqual(knownHosts.lastPathComponent, "known_hosts")
+        XCTAssertEqual(directoryAttributes[.type] as? FileAttributeType, .typeDirectory)
+        XCTAssertEqual((directoryAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual(fileAttributes[.type] as? FileAttributeType, .typeRegular)
+        XCTAssertEqual((fileAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual((fileAttributes[.referenceCount] as? NSNumber)?.intValue, 1)
     }
 
     func testMFAAskpassWaitsForCodeFromTheExistingSSHSession() async throws {
@@ -194,7 +279,9 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
             ofItemAtPath: scriptURL.path
         )
 
-        let output = Pipe()
+        let outputURL = root.appendingPathComponent("submitted-code")
+        XCTAssertTrue(FileManager.default.createFile(atPath: outputURL.path, contents: nil))
+        let output = try FileHandle(forWritingTo: outputURL)
         let process = Process()
         process.executableURL = scriptURL
         process.arguments = ["(user@bastion.example.com) Please Input Mfa Code (SMS):"]
@@ -205,8 +292,12 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         environment["CHATOS_SSH_VERIFICATION_FILE"] = responseURL.path
         process.environment = environment
         try process.run()
+        output.closeFile()
+        let processID = process.processIdentifier
 
-        let promptDeadline = Date().addingTimeInterval(2)
+        // Fresh executable scripts can take a few seconds to start while macOS
+        // performs security inspection, especially during a concurrent build.
+        let promptDeadline = Date().addingTimeInterval(5)
         while !FileManager.default.fileExists(atPath: promptLogURL.path),
               Date() < promptDeadline {
             try await Task.sleep(for: .milliseconds(20))
@@ -216,110 +307,31 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
 
         try "614207".write(to: responseURL, atomically: true, encoding: .utf8)
         let completionDeadline = Date().addingTimeInterval(2)
-        while process.isRunning, Date() < completionDeadline {
+        while Self.processIsAlive(processID), Date() < completionDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        if process.isRunning {
-            process.terminate()
+        if Self.processIsAlive(processID) {
+            _ = Darwin.kill(processID, SIGTERM)
+            let terminationDeadline = Date().addingTimeInterval(1)
+            while Self.processIsAlive(processID), Date() < terminationDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            if Self.processIsAlive(processID) {
+                _ = Darwin.kill(processID, SIGKILL)
+            }
         }
-        process.waitUntilExit()
 
-        let submittedCode = String(
-            decoding: output.fileHandleForReading.readDataToEndOfFile(),
-            as: UTF8.self
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertEqual(process.terminationStatus, 0)
+        let submittedCode = try String(contentsOf: outputURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(Self.processIsAlive(processID))
         XCTAssertEqual(submittedCode, "614207")
     }
 
-    func testConnectionTestAcceptsOpenSSHAuthenticationBeforeBastionSessionExits() {
-        var draft = Self.passwordDraft
-        draft.host = "mwpxljyjsn-public.bastionhost.aliyuncs.com"
-        draft.port = 60_022
-        let diagnosticLog = """
-        debug1: Authentication succeeded (keyboard-interactive).
-        Authenticated to mwpxljyjsn-public.bastionhost.aliyuncs.com ([10.0.0.8]:60022) using "keyboard-interactive".
-        debug1: Entering interactive session.
-        """
-
-        XCTAssertTrue(
-            NativeSSHConnectionTester.diagnosticShowsAuthenticatedTarget(
-                diagnosticLog,
-                draft: draft
-            )
-        )
-    }
-
-    func testConnectionTestDoesNotMistakeJumpHostAuthenticationForTarget() {
-        var draft = Self.passwordDraft
-        draft.host = "target.example.com"
-        draft.port = 22
-        draft.jumpEnabled = true
-        draft.jumpHost = "jump.example.com"
-        let diagnosticLog = """
-        Authenticated to jump.example.com ([10.0.0.7]:22) using "publickey".
-        """
-
-        XCTAssertFalse(
-            NativeSSHConnectionTester.diagnosticShowsAuthenticatedTarget(
-                diagnosticLog,
-                draft: draft
-            )
-        )
-    }
-
-    func testPersistentSSHControlPathFitsMacOSUnixSocketLimit() throws {
-        let path = try NativeOpenSSHClient.persistentControlPath(for: Self.passwordDraft).path
-
-        XCTAssertTrue(path.hasPrefix("/tmp/chatos-ssh-"))
-        XCTAssertLessThan(path.utf8.count + 16, 104)
-    }
-
-    func testRemoteTerminalOutputKeepsVisibleTextAndUpdatesWorkingDirectory() {
-        let marker = "__CHATOS_REMOTE_CWD_TEST__"
-        let parsed = NativeRemoteConnectionService.parseTerminalOutput(
-            "first line\nsecond line\n\(marker)/srv/project\n",
-            marker: marker,
-            fallbackDirectory: "/root"
-        )
-
-        XCTAssertEqual(parsed.output, "first line\nsecond line")
-        XCTAssertEqual(parsed.workingDirectory, "/srv/project")
-    }
-
-    func testInteractiveRemoteTerminalUsesTTYAndCleansCredentialRuntime() throws {
-        let session = try NativeRemoteTerminalSession(
-            connectionID: "connection-1",
-            draft: Self.passwordDraft
-        )
-        let runtimeDirectory = session.runtimeDirectoryURL
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: runtimeDirectory.path))
-        XCTAssertEqual(Array(session.launchArguments.prefix(2)), ["-tt", "-F"])
-        XCTAssertTrue(session.launchArguments.contains("chatos-target"))
-        XCTAssertFalse(session.launchArguments.joined().contains("local-secret"))
-        XCTAssertTrue(
-            session.launchArguments.last?.contains("cd -- '/srv/app'") == true
-        )
-        let configPath = try XCTUnwrap(
-            session.launchArguments.dropFirst().first { $0.hasSuffix("/ssh_config") }
-        )
-        let config = try String(contentsOfFile: configPath, encoding: .utf8)
-        XCTAssertTrue(config.contains("ControlMaster auto"))
-        XCTAssertTrue(config.contains("ControlPersist 120"))
-        XCTAssertTrue(config.contains("ControlPath \"/tmp/chatos-ssh-"))
-
-        session.close()
-        session.close()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: runtimeDirectory.path))
-    }
-
-    func testSubmittedOneTimeCodeIsNotConsumedByAProbeConnection() async throws {
+    func testCoreTerminalPortWrapsNativeSession() async throws {
         let upstream = RemoteConnectionUpstreamStub()
         let tester = RemoteConnectionTesterSpy()
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("chatos-remote-otp-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("chatos-remote-port-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let service = NativeRemoteConnectionService(
             upstream: upstream,
@@ -329,18 +341,21 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
             )
         )
         let connection = try await service.createConnection(Self.passwordDraft)
+        let provider: any RemoteTerminalSessionProviding = service
 
-        let session = try await service.makeRemoteTerminalSession(
+        let session = try await provider.openRemoteTerminalSession(
             connectionID: connection.id,
             verificationCode: "123456"
         )
-        session.close()
 
+        XCTAssertFalse(session.isRunning)
+        session.close()
         let requestCount = await tester.requestCount()
         XCTAssertEqual(requestCount, 0)
+        try await service.deleteConnection(id: connection.id)
     }
 
-    private static let passwordDraft = RemoteConnectionDraft(
+    static let passwordDraft = RemoteConnectionDraft(
         name: "Server",
         host: "server.example.com",
         port: 22,
@@ -362,9 +377,81 @@ final class NativeRemoteConnectionServiceTests: XCTestCase {
         jumpCertificatePath: nil,
         jumpPassword: nil
     )
+
+    static func explicitSSHFixtureDraft() throws -> RemoteConnectionDraft {
+        let environment = ProcessInfo.processInfo.environment
+        guard let host = environment["CHATOS_SSH_TEST_HOST"],
+              let portText = environment["CHATOS_SSH_TEST_PORT"],
+              let port = Int(portText),
+              let username = environment["CHATOS_SSH_TEST_USER"] else {
+            throw XCTSkip(
+                "Set CHATOS_SSH_TEST_HOST/PORT/USER and a password or key for an isolated SSH fixture"
+            )
+        }
+        var draft = passwordDraft
+        draft.host = host
+        draft.port = port
+        draft.username = username
+        if let privateKey = environment["CHATOS_SSH_TEST_PRIVATE_KEY"],
+           !privateKey.isEmpty {
+            draft.authenticationType = .privateKey
+            draft.password = nil
+            draft.privateKeyPath = privateKey
+        } else if let password = environment["CHATOS_SSH_TEST_PASSWORD"] {
+            draft.password = password
+        } else {
+            throw XCTSkip("Set CHATOS_SSH_TEST_PASSWORD or CHATOS_SSH_TEST_PRIVATE_KEY")
+        }
+        draft.defaultRemotePath = "/tmp"
+        return draft
+    }
+
+    static func explicitSSHFixtureContainerName() throws -> String {
+        guard let name = ProcessInfo.processInfo.environment[
+            "CHATOS_SSH_TEST_DISCONNECT_CONTAINER"
+        ], !name.isEmpty else {
+            throw XCTSkip(
+                "Set CHATOS_SSH_TEST_DISCONNECT_CONTAINER to an isolated Docker SSH fixture"
+            )
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_.-"))
+        guard name.unicodeScalars.allSatisfy(allowed.contains) else {
+            throw XCTSkip("SSH fixture container name contains unsupported characters")
+        }
+        return name
+    }
+
+    private static func processIsAlive(_ processID: Int32) -> Bool {
+        errno = 0
+        return Darwin.kill(processID, 0) == 0 || errno == EPERM
+    }
+
+    @discardableResult
+    static func runDockerFixtureCommand(_ arguments: [String]) throws -> Int32 {
+        let process = Process()
+        let diagnostics = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["docker"] + arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = diagnostics
+        process.standardError = diagnostics
+        try process.run()
+        process.waitUntilExit()
+        let output = diagnostics.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else {
+            throw NSError(
+                domain: "ChatOSSSHFixture",
+                code: Int(process.terminationStatus),
+                userInfo: [
+                    NSLocalizedDescriptionKey: String(decoding: output, as: UTF8.self),
+                ]
+            )
+        }
+        return process.terminationStatus
+    }
 }
 
-private actor RemoteConnectionUpstreamStub: RemoteConnectionServicing {
+actor RemoteConnectionUpstreamStub: RemoteConnectionServicing {
     private var connections: [RemoteConnection] = []
     private var createdDraft: RemoteConnectionDraft?
     private var getRequests = 0
@@ -476,8 +563,8 @@ private actor RemoteConnectionUpstreamStub: RemoteConnectionServicing {
     func updateRequestCount() -> Int { updateRequests }
 }
 
-private actor RemoteConnectionTesterSpy: NativeRemoteConnectionTesting {
-    private var draft: RemoteConnectionDraft?
+actor RemoteConnectionTesterSpy: NativeRemoteConnectionTesting {
+    var draft: RemoteConnectionDraft?
     private var requests = 0
 
     func test(

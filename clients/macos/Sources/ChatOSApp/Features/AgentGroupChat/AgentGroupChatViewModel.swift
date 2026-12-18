@@ -7,13 +7,15 @@ struct AgentSchedulerIssue: Equatable {
     let deliveryID: String
     let outcome: LocalAgentGroupChatScheduler.DeliveryAttemptOutcome
     let message: String
+    let automaticallyRetrying: Bool
 
     init(_ receipt: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt) {
         deliveryID = receipt.deliveryID
         outcome = receipt.outcome
+        automaticallyRetrying = receipt.automaticallyRetrying
         let fallback = switch receipt.outcome {
-        case .failed: "本地 Agent 运行失败。"
-        case .suspended: "本地 Agent 已暂停，运行检查点已保存。"
+        case .failed: "Agent 运行失败。"
+        case .suspended: "Agent 已暂停，运行检查点已保存。"
         case .completed: ""
         }
         message = receipt.detail ?? fallback
@@ -77,7 +79,12 @@ final class AgentGroupChatViewModel: ObservableObject {
     let ownerUserID: String
 
     @Published var room: ProjectAgentRoom?
-    @Published var agents: [LocalAgentProfile] = []
+    @Published var agents: [LocalAgentProfile] = [] {
+        didSet {
+            guard oldValue != agents else { return }
+            profilesByID = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0) })
+        }
+    }
     @Published var members: [ProjectAgentRoomMember] = []
     @Published var messages: [ProjectAgentMessage] = []
     @Published var availableModels: [LocalAgentBuilderModelOption] = []
@@ -88,17 +95,19 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var pendingMembershipProposals: [LocalAgentMembershipProposal] = []
     @Published var teams: [ProjectAgentRoom] = []
     @Published var teamTodos: [LocalAgentTodo] = []
+    @Published var todoWakeupStates: [String: LocalAgentTodoWakeupState] = [:]
     @Published var teamAssets: [LocalAgentTeamAsset] = []
+    @Published var pendingTeamAssetReviews: [LocalAgentTeamAssetReview] = []
     @Published var projectDashboard: LocalAgentProjectDashboard?
-    @Published var requirementSurveys: [LocalAgentRequirementSurvey] = []
-    @Published var submittingRequirementSurveyIDs: Set<String> = []
     @Published var teamAssetRevisions: [String: [LocalAgentTeamAssetRevision]] = [:]
     @Published var loadingTeamAssetRevisionIDs: Set<String> = []
     @Published var recentRuns: [LocalAgentGroupChatRun] = []
     @Published var recentRunDeliveries: [UUID: ProjectAgentDelivery] = [:]
+    @Published var recentRunHistorySummaries: [LocalAgentRunHistorySummary] = []
     @Published var todoRunPresentationsByTodoID: [String: TeamTodoRunPresentation] = [:]
+    @Published private(set) var isLoadingRunHistory = false
     let composerState = AgentChatComposerState()
-    @Published var attachmentDataByID: [String: Data] = [:]
+    @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
     @Published var isLoading = false
     @Published var isLoadingModels = false
     @Published var isLoadingOlderMessages = false
@@ -129,8 +138,8 @@ final class AgentGroupChatViewModel: ObservableObject {
     var supplementaryLoadTask: Task<Void, Never>?
     var runRefreshTasks: [UUID: Task<Void, Never>] = [:]
     var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
-    var hasLoadedModels = false
     private var isLoadInFlight = false
+    var hasLoadedRunHistory = false
     let messagePageSize = 50
 
     var draftMessage: String {
@@ -177,9 +186,7 @@ final class AgentGroupChatViewModel: ObservableObject {
         for task in runRefreshTasks.values { task.cancel() }
     }
 
-    var profilesByID: [String: LocalAgentProfile] {
-        Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0) })
-    }
+    private(set) var profilesByID: [String: LocalAgentProfile] = [:]
 
     var activeMembers: [MemberPresentation] {
         let profiles = profilesByID
@@ -202,21 +209,31 @@ final class AgentGroupChatViewModel: ObservableObject {
         }
     }
 
-    func reconcileSchedulerResults(
+    func applySchedulerResults(
         _ receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
+        roomIDByDeliveryID: [String: String],
         roomID: String
-    ) async throws {
-        let store = try await resolveStore()
-        let deliveries = try await store.deliveries(
-            ownerUserID: ownerUserID,
-            deliveryIDs: receipts.map(\.deliveryID)
-        )
+    ) {
+        guard room?.id == roomID else { return }
         schedulerIssue = AgentSchedulerIssueReducer.reconcile(
             current: schedulerIssue,
             receipts: receipts,
-            roomIDByDeliveryID: deliveries.mapValues(\.roomID),
+            roomIDByDeliveryID: roomIDByDeliveryID,
             roomID: roomID
         )
+    }
+
+    nonisolated static func loadSchedulerRoomIDs(
+        receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
+        ownerUserID: String,
+        service: NativeAgentGroupChatService
+    ) async throws -> [String: String] {
+        guard !receipts.isEmpty else { return [:] }
+        let store = try await service.store()
+        return try await store.deliveries(
+            ownerUserID: ownerUserID,
+            deliveryIDs: receipts.map(\.deliveryID)
+        ).mapValues(\.roomID)
     }
 
     func displayName(senderID: String, kind: ProjectAgentMessageSenderKind) -> String {
@@ -257,6 +274,10 @@ final class AgentGroupChatViewModel: ObservableObject {
             }
             publishIfChanged(agents, at: \.agents)
             let isSameRoom = self.room?.id == room?.id
+            if !isSameRoom {
+                hasLoadedRunHistory = false
+                publishIfChanged([], at: \.recentRunHistorySummaries)
+            }
             publishIfChanged(room, at: \.room)
             publishIfChanged(members, at: \.members)
             try await reconcilePersistedSchedulerIssue(store: store, roomID: room?.id)
@@ -268,7 +289,7 @@ final class AgentGroupChatViewModel: ObservableObject {
                 publishIfChanged(messagePage?.hasMore ?? false, at: \.hasOlderMessages)
             }
             if room == nil {
-                publishIfChanged([:], at: \.attachmentDataByID)
+                publishIfChanged([:], at: \.attachmentThumbnailsByID)
                 publishIfChanged(false, at: \.hasOlderMessages)
             }
             publishIfChanged(teams, at: \.teams)
@@ -325,75 +346,107 @@ final class AgentGroupChatViewModel: ObservableObject {
             publishIfChanged([], at: \.pendingTeamProposals)
             publishIfChanged([], at: \.pendingMembershipProposals)
             publishIfChanged([], at: \.teamTodos)
+            publishIfChanged([:], at: \.todoWakeupStates)
             publishIfChanged([], at: \.teamAssets)
+            publishIfChanged([], at: \.pendingTeamAssetReviews)
             publishIfChanged(nil, at: \.projectDashboard)
-            publishIfChanged([], at: \.requirementSurveys)
             publishIfChanged([], at: \.recentRuns)
             publishIfChanged([:], at: \.recentRunDeliveries)
+            publishIfChanged([], at: \.recentRunHistorySummaries)
             publishIfChanged([:], at: \.todoRunPresentationsByTodoID)
             return
         }
 
+        let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
+        let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
+            mergeAttachments ? attachmentThumbnailsByID : [:],
+            for: attachmentPlan
+        )
+        let missingAttachmentRequests = AgentAttachmentThumbnailCachePolicy.missingRequests(
+            in: attachmentPlan,
+            cachedThumbnailsByID: retainedAttachmentThumbnails
+        )
+        let availableThumbnailMemory = AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
+            after: retainedAttachmentThumbnails
+        )
+        let ownerUserID = ownerUserID
+        let projectID = projectID
+
         supplementaryLoadTask = Task { [weak self] in
-            guard let self else { return }
             do {
-                let loadedAttachmentData = try await loadAttachmentData(
-                    messages: messages,
+                async let loadedAttachmentThumbnails = AgentMessageAttachmentThumbnailLoader.load(
+                    requests: missingAttachmentRequests,
                     roomID: room.id,
-                    store: store
+                    ownerUserID: ownerUserID,
+                    store: store,
+                    maximumMemoryCost: availableThumbnailMemory
                 )
                 let pendingProposals = try await store.listAgentProposals(
                     ownerUserID: ownerUserID,
                     roomID: room.id,
                     status: .pending
                 )
+                try Task.checkCancellation()
                 let pendingRemovalProposals = try await store.listAgentRemovalProposals(
                     ownerUserID: ownerUserID,
                     roomID: room.id,
                     status: .pending
                 )
+                try Task.checkCancellation()
                 let pendingTeamProposals = try await store.listTeamProposals(
                     ownerUserID: ownerUserID,
                     sourceRoomID: room.id,
                     status: .pending
                 )
+                try Task.checkCancellation()
                 let pendingMembershipProposals = try await store.listMembershipProposals(
                     ownerUserID: ownerUserID,
                     sourceRoomID: room.id,
                     status: .pending
                 )
+                try Task.checkCancellation()
                 let teamTodos = try await store.listTeamTodos(
                     ownerUserID: ownerUserID,
                     teamRoomID: room.id,
                     includeTerminal: true
                 )
+                try Task.checkCancellation()
+                let wakeupStates = try await store.todoWakeupStates(ownerUserID: ownerUserID, teamRoomID: room.id)
+                try Task.checkCancellation()
                 let teamAssets = try await store.listTeamAssets(
                     ownerUserID: ownerUserID,
                     teamRoomID: room.id,
                     includeArchived: false
                 )
+                try Task.checkCancellation()
+                let pendingTeamAssetReviews = try await store.listTeamAssetReviews(
+                    ownerUserID: ownerUserID,
+                    teamRoomID: room.id,
+                    reviewerAgentID: nil,
+                    status: .pending,
+                    limit: 500
+                )
+                try Task.checkCancellation()
                 let projectDashboard = try await store.projectDashboard(
                     ownerUserID: ownerUserID,
                     teamRoomID: room.id
                 )
-                let requirementSurveys = try await store.listRequirementSurveys(
-                    ownerUserID: ownerUserID,
-                    projectID: projectID,
-                    status: nil
-                )
-                let unfinishedRuns = try await store.listUnfinishedRuns(
+                try Task.checkCancellation()
+                let runningRuns = try await store.listRunsWithRunningDeliveries(
                     ownerUserID: ownerUserID,
                     projectID: projectID,
                     limit: 100
                 )
-                let unfinishedDeliveries = try await store.deliveries(
+                try Task.checkCancellation()
+                let runningDeliveries = try await store.deliveries(
                     ownerUserID: ownerUserID,
-                    deliveryIDs: unfinishedRuns.map(\.context.deliveryID)
+                    deliveryIDs: runningRuns.map(\.context.deliveryID)
                 )
+                try Task.checkCancellation()
                 let profileNames = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0.draft.name) })
                 var interruptedRuns: [InterruptedRunPresentation] = []
-                for run in unfinishedRuns where run.checkpoint.status != .completed {
-                    guard let delivery = unfinishedDeliveries[run.context.deliveryID],
+                for run in runningRuns where run.checkpoint.status != .completed {
+                    guard let delivery = runningDeliveries[run.context.deliveryID],
                           delivery.status == .running else { continue }
                     interruptedRuns.append(.init(
                         run: run,
@@ -401,57 +454,80 @@ final class AgentGroupChatViewModel: ObservableObject {
                         agentName: profileNames[run.context.agentID] ?? run.context.agentID
                     ))
                 }
-                let recentRuns = try await store.listRoomRuns(
+                let todoRunSummaries = try await store.listLatestTodoRunSummaries(
                     ownerUserID: ownerUserID,
                     roomID: room.id,
                     limit: 500
                 )
-                let deliveriesByID = try await store.deliveries(
-                    ownerUserID: ownerUserID,
-                    deliveryIDs: recentRuns.map(\.context.deliveryID)
-                )
-                let recentRunDeliveries: [UUID: ProjectAgentDelivery] = Dictionary(
-                    uniqueKeysWithValues: recentRuns.compactMap { run -> (UUID, ProjectAgentDelivery)? in
-                        guard let delivery = deliveriesByID[run.context.deliveryID] else { return nil }
-                        return (run.id, delivery)
+                try Task.checkCancellation()
+                let todoRunPresentationsByTodoID =
+                    TeamTodoRunPresentation.presentationsByTodoID(summaries: todoRunSummaries)
+                let visibleUnfinishedRuns = runningRuns.filter { $0.context.roomID == room.id }
+                let visibleUnfinishedDeliveries: [UUID: ProjectAgentDelivery] = Dictionary(
+                    uniqueKeysWithValues: visibleUnfinishedRuns.compactMap {
+                        guard let delivery = runningDeliveries[$0.context.deliveryID] else {
+                            return nil
+                        }
+                        return ($0.id, delivery)
                     }
                 )
-                let todoRunPresentationsByTodoID = await Task.detached(priority: .utility) {
-                    TeamTodoRunPresentation.presentationsByTodoID(
-                        runs: recentRuns,
-                        deliveriesByRunID: recentRunDeliveries
-                    )
-                }.value
-                guard !Task.isCancelled, self.room?.id == room.id else { return }
-                var nextAttachmentData = mergeAttachments ? attachmentDataByID : [:]
-                if mergeAttachments {
-                    nextAttachmentData.merge(loadedAttachmentData) { _, new in new }
-                }
-                publishIfChanged(nextAttachmentData, at: \.attachmentDataByID)
-                publishIfChanged(interruptedRuns, at: \.interruptedRuns)
-                publishIfChanged(pendingProposals, at: \.pendingProposals)
-                publishIfChanged(pendingRemovalProposals, at: \.pendingRemovalProposals)
-                publishIfChanged(pendingTeamProposals, at: \.pendingTeamProposals)
-                publishIfChanged(pendingMembershipProposals, at: \.pendingMembershipProposals)
-                publishIfChanged(teamTodos, at: \.teamTodos)
-                publishIfChanged(teamAssets, at: \.teamAssets)
-                publishIfChanged(projectDashboard, at: \.projectDashboard)
-                publishIfChanged(requirementSurveys, at: \.requirementSurveys)
+                var nextAttachmentThumbnails = retainedAttachmentThumbnails
+                nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                guard !Task.isCancelled,
+                      let self,
+                      self.room?.id == room.id else { return }
+                self.publishIfChanged(
+                    nextAttachmentThumbnails,
+                    at: \.attachmentThumbnailsByID
+                )
+                self.publishIfChanged(interruptedRuns, at: \.interruptedRuns)
+                self.publishIfChanged(pendingProposals, at: \.pendingProposals)
+                self.publishIfChanged(pendingRemovalProposals, at: \.pendingRemovalProposals)
+                self.publishIfChanged(pendingTeamProposals, at: \.pendingTeamProposals)
+                self.publishIfChanged(pendingMembershipProposals, at: \.pendingMembershipProposals)
+                self.publishIfChanged(teamTodos, at: \.teamTodos)
+                self.publishIfChanged(wakeupStates, at: \.todoWakeupStates)
+                self.publishIfChanged(teamAssets, at: \.teamAssets)
+                self.publishIfChanged(
+                    pendingTeamAssetReviews,
+                    at: \.pendingTeamAssetReviews
+                )
+                self.publishIfChanged(projectDashboard, at: \.projectDashboard)
                 let activeAssetIDs = Set(teamAssets.map(\.id))
-                publishIfChanged(
-                    teamAssetRevisions.filter { activeAssetIDs.contains($0.key) },
+                self.publishIfChanged(
+                    self.teamAssetRevisions.filter { activeAssetIDs.contains($0.key) },
                     at: \.teamAssetRevisions
                 )
-                publishIfChanged(
-                    loadingTeamAssetRevisionIDs.intersection(activeAssetIDs),
+                self.publishIfChanged(
+                    self.loadingTeamAssetRevisionIDs.intersection(activeAssetIDs),
                     at: \.loadingTeamAssetRevisionIDs
                 )
-                publishIfChanged(recentRuns, at: \.recentRuns)
-                publishIfChanged(recentRunDeliveries, at: \.recentRunDeliveries)
-                publishIfChanged(todoRunPresentationsByTodoID, at: \.todoRunPresentationsByTodoID)
+                if self.hasLoadedRunHistory {
+                    self.publishIfChanged(
+                        Self.mergingRuns(self.recentRuns, with: visibleUnfinishedRuns),
+                        at: \.recentRuns
+                    )
+                    var deliveries = self.recentRunDeliveries
+                    deliveries.merge(visibleUnfinishedDeliveries) { _, new in new }
+                    self.publishIfChanged(deliveries, at: \.recentRunDeliveries)
+                } else {
+                    self.publishIfChanged(visibleUnfinishedRuns, at: \.recentRuns)
+                    self.publishIfChanged(
+                        visibleUnfinishedDeliveries,
+                        at: \.recentRunDeliveries
+                    )
+                }
+                self.publishIfChanged(
+                    todoRunPresentationsByTodoID,
+                    at: \.todoRunPresentationsByTodoID
+                )
+                self.supplementaryLoadTask = nil
             } catch {
-                guard !Task.isCancelled, self.room?.id == room.id else { return }
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled,
+                      let self,
+                      self.room?.id == room.id else { return }
+                self.errorMessage = error.localizedDescription
+                self.supplementaryLoadTask = nil
             }
         }
     }
@@ -462,6 +538,64 @@ final class AgentGroupChatViewModel: ObservableObject {
     ) {
         guard self[keyPath: keyPath] != value else { return }
         self[keyPath: keyPath] = value
+    }
+
+    func loadRunHistory() async {
+        guard !hasLoadedRunHistory, !isLoadingRunHistory, let room else { return }
+        isLoadingRunHistory = true
+        defer { isLoadingRunHistory = false }
+        do {
+            let store = try await resolveStore()
+            let summaries = try await store.listRoomRunHistorySummaries(
+                ownerUserID: ownerUserID,
+                roomID: room.id,
+                limit: 500
+            )
+            guard self.room?.id == room.id else { return }
+            publishIfChanged(summaries, at: \.recentRunHistorySummaries)
+            hasLoadedRunHistory = true
+        } catch {
+            guard self.room?.id == room.id else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadRun(_ runID: UUID) async -> LocalAgentGroupChatRun? {
+        if let cached = recentRuns.first(where: { $0.id == runID }) { return cached }
+        guard let room else { return nil }
+        do {
+            let store = try await resolveStore()
+            guard let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                  run.context.roomID == room.id,
+                  let delivery = try await store.delivery(
+                    ownerUserID: ownerUserID,
+                    deliveryID: run.context.deliveryID
+                  ), delivery.roomID == room.id,
+                  self.room?.id == room.id else { return nil }
+            if run.checkpoint.status != .completed, run.checkpoint.status != .failed {
+                recentRuns = Self.mergingRuns(recentRuns, with: [run])
+            }
+            recentRunDeliveries[run.id] = delivery
+            return run
+        } catch {
+            guard self.room?.id == room.id else { return nil }
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private static func mergingRuns(
+        _ current: [LocalAgentGroupChatRun],
+        with incoming: [LocalAgentGroupChatRun]
+    ) -> [LocalAgentGroupChatRun] {
+        var byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+        for run in incoming { byID[run.id] = run }
+        return byID.values.sorted {
+            if $0.updatedAtUnixMs != $1.updatedAtUnixMs {
+                return $0.updatedAtUnixMs > $1.updatedAtUnixMs
+            }
+            return $0.id.uuidString > $1.id.uuidString
+        }
     }
 
 }

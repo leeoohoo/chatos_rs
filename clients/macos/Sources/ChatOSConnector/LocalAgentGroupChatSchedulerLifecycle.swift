@@ -16,7 +16,7 @@ extension LocalAgentGroupChatScheduler {
         let stopped = try await store.stopOutstandingDeliveries(
             ownerUserID: ownerUserID,
             roomID: room.id,
-            reason: "用户已停止当前项目中的全部本地 Agent。",
+            reason: "用户已停止当前项目中的全部Agent。",
             nowUnixMs: now()
         )
         await service.publishChange(.init(
@@ -35,19 +35,44 @@ extension LocalAgentGroupChatScheduler {
         projectID: String,
         deliveryID: String
     ) async throws -> DeliveryAttemptReceipt {
-        guard await activeDeliveryRegistry.acquire(deliveryID: deliveryID) else {
+        // Manual recovery is an interactive execution lane. Capacity must be acquired before
+        // in-process ownership or durable mutation so a queued resume cannot look active,
+        // age a lease, or bypass the process-wide Agent limit.
+        let store = try await service.store()
+        guard let delivery = try await store.delivery(
+            ownerUserID: ownerUserID, deliveryID: deliveryID
+        ) else { throw AgentGroupChatError.notFound }
+        let executionPermit = try await acquireExecutionPermit(priority: .interactive)
+        switch await activeDeliveryRegistry.acquire(
+            deliveryID: deliveryID, ownerUserID: ownerUserID,
+            agentID: delivery.targetAgentID, lane: delivery.lane
+        ) {
+        case .acquired:
+            break
+        case .deliveryActive:
+            await executionPermit.releaseAndWait()
             throw AgentGroupChatError.conflict
+        case .managerActive:
+            await executionPermit.releaseAndWait()
+            return .init(
+                deliveryID: deliveryID, agentID: delivery.targetAgentID,
+                outcome: .suspended,
+                detail: "该 Agent 的沟通层正在处理其他记录，请等待当前运行结束；新消息仍会进入收件箱。"
+            )
         }
         do {
             let result = try await resumeRegisteredDelivery(
                 ownerUserID: ownerUserID,
                 projectID: projectID,
-                deliveryID: deliveryID
+                deliveryID: deliveryID,
+                resumeNativeRun: true
             )
             await activeDeliveryRegistry.unregister(deliveryID: deliveryID)
+            await executionPermit.releaseAndWait()
             return result
         } catch {
             await activeDeliveryRegistry.unregister(deliveryID: deliveryID)
+            await executionPermit.releaseAndWait()
             throw error
         }
     }
@@ -58,7 +83,8 @@ extension LocalAgentGroupChatScheduler {
     func resumeRegisteredDelivery(
         ownerUserID: String,
         projectID: String,
-        deliveryID: String
+        deliveryID: String,
+        resumeNativeRun: Bool = false
     ) async throws -> DeliveryAttemptReceipt {
         let store = try await service.store()
         guard let delivery = try await store.delivery(
@@ -79,15 +105,17 @@ extension LocalAgentGroupChatScheduler {
            ) else {
             throw AgentGroupChatError.conflict
         }
+        let receipt: DeliveryAttemptReceipt
         do {
-            return try await runClaimedDelivery(
+            receipt = try await runClaimedDelivery(
                 store: store,
                 ownerUserID: ownerUserID,
                 projectID: projectID,
                 room: room,
                 member: member,
                 delivery: delivery,
-                savedRun: savedRun
+                savedRun: savedRun,
+                resumeNativeRun: resumeNativeRun
             )
         } catch {
             var paused = savedRun
@@ -107,13 +135,44 @@ extension LocalAgentGroupChatScheduler {
                 runID: paused.id,
                 kind: .runUpdated
             ))
-            return .init(
+            receipt = .init(
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,
                 outcome: .suspended,
                 detail: paused.checkpoint.stopReason
             )
         }
+        // Recovery can be owned by the process-wide coordinator while the corresponding chat is
+        // visible. A final room invalidation makes the durable response/Todo state observable;
+        // intermediate checkpoints remain lightweight `runUpdated` events.
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID,
+            roomID: room.id,
+            agentID: delivery.targetAgentID,
+            kind: .roomUpdated
+        ))
+        await publishTodoWakeupChange(store: store, delivery: delivery)
+        return receipt
+    }
+
+    public func retryTodoWakeup(ownerUserID: String, teamRoomID: String, todoID: String) async throws {
+        let store = try await service.store()
+        try await store.requeueTodoWakeup(
+            ownerUserID: ownerUserID, teamRoomID: teamRoomID, todoID: todoID, nowUnixMs: now()
+        )
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID, roomID: teamRoomID, kind: .roomUpdated
+        ))
+    }
+
+    func publishTodoWakeupChange(store: SQLiteAgentGroupChatStore, delivery: ProjectAgentDelivery) async {
+        guard delivery.triggerKind == .todoStatus,
+              let teamRoomID = try? await store.teamRoomForTodoWakeup(
+                ownerUserID: delivery.ownerUserID, deliveryID: delivery.id
+              ), teamRoomID != delivery.roomID else { return }
+        await service.publishChange(.init(
+            ownerUserID: delivery.ownerUserID, roomID: teamRoomID, kind: .roomUpdated
+        ))
     }
 
     /// Explicit Human authorization to retry the single write/billable call whose outcome could
@@ -125,8 +184,30 @@ extension LocalAgentGroupChatScheduler {
         projectID: String,
         deliveryID: String
     ) async throws -> DeliveryAttemptReceipt {
-        guard await activeDeliveryRegistry.acquire(deliveryID: deliveryID) else {
+        // Obtain capacity before clearing the uncertain-call marker or reactivating the Todo.
+        // Otherwise a saturated client can expose a durable "running" retry that is only waiting
+        // behind unrelated work and can also exceed the normal Agent Worker process limit.
+        let store = try await service.store()
+        guard let delivery = try await store.delivery(
+            ownerUserID: ownerUserID, deliveryID: deliveryID
+        ) else { throw AgentGroupChatError.notFound }
+        let executionPermit = try await acquireExecutionPermit(priority: .interactive)
+        switch await activeDeliveryRegistry.acquire(
+            deliveryID: deliveryID, ownerUserID: ownerUserID,
+            agentID: delivery.targetAgentID, lane: delivery.lane
+        ) {
+        case .acquired:
+            break
+        case .deliveryActive:
+            await executionPermit.releaseAndWait()
             throw AgentGroupChatError.conflict
+        case .managerActive:
+            await executionPermit.releaseAndWait()
+            return .init(
+                deliveryID: deliveryID, agentID: delivery.targetAgentID,
+                outcome: .suspended,
+                detail: "该 Agent 的沟通层正在处理其他记录，请等待当前运行结束；新消息仍会进入收件箱。"
+            )
         }
         do {
             let result = try await retryRegisteredInterruptedDelivery(
@@ -135,9 +216,11 @@ extension LocalAgentGroupChatScheduler {
                 deliveryID: deliveryID
             )
             await activeDeliveryRegistry.unregister(deliveryID: deliveryID)
+            await executionPermit.releaseAndWait()
             return result
         } catch {
             await activeDeliveryRegistry.unregister(deliveryID: deliveryID)
+            await executionPermit.releaseAndWait()
             throw error
         }
     }
@@ -148,20 +231,33 @@ extension LocalAgentGroupChatScheduler {
         deliveryID: String
     ) async throws -> DeliveryAttemptReceipt {
         let store = try await service.store()
-        guard let delivery = try await store.delivery(
+        guard var delivery = try await store.delivery(
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
         ), let room = try await store.room(
             ownerUserID: ownerUserID,
             roomID: delivery.roomID
         ), room.projectID == projectID, room.status == .active,
-           delivery.status == .running,
            var savedRun = try await store.run(
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
-           ), savedRun.checkpoint.status == .needsReview,
-           let inFlightCallID = savedRun.checkpoint.inFlightCallID,
-           savedRun.checkpoint.pendingCalls.contains(where: { $0.id == inFlightCallID }) else {
+           ), savedRun.checkpoint.status == .needsReview else {
+            throw AgentGroupChatError.conflict
+        }
+
+        let nativeReview = delivery.lane == .executor && nativeExecutor != nil
+        let inFlightCallID = savedRun.checkpoint.inFlightCallID
+        guard nativeReview || (inFlightCallID != nil && savedRun.checkpoint.pendingCalls.contains(
+            where: { $0.id == inFlightCallID }
+        )) else { throw AgentGroupChatError.conflict }
+
+        if delivery.status == .failed, delivery.lane == .manager {
+            delivery = try await store.reactivateManagerDeliveryForReview(
+                ownerUserID: ownerUserID,
+                deliveryID: deliveryID,
+                nowUnixMs: now()
+            )
+        } else if delivery.status != .running {
             throw AgentGroupChatError.conflict
         }
 
@@ -174,7 +270,7 @@ extension LocalAgentGroupChatScheduler {
         savedRun.checkpoint.elapsedSeconds = 0
         savedRun.events.append(.init(
             kind: "retry_authorized",
-            detail: "Human 已明确重试中断步骤：\(inFlightCallID)",
+            detail: "Human 已明确重试中断步骤：\(inFlightCallID ?? "Rust Host 当前步骤")",
             modelCalls: savedRun.checkpoint.modelCalls
         ))
         if delivery.triggerKind == .todo,
@@ -220,7 +316,8 @@ extension LocalAgentGroupChatScheduler {
         return try await resumeRegisteredDelivery(
             ownerUserID: ownerUserID,
             projectID: projectID,
-            deliveryID: deliveryID
+            deliveryID: deliveryID,
+            resumeNativeRun: true
         )
     }
 
@@ -241,7 +338,7 @@ extension LocalAgentGroupChatScheduler {
            var run = try await store.run(ownerUserID: ownerUserID, deliveryID: deliveryID) else {
             throw AgentGroupChatError.conflict
         }
-        let detail = "用户已结束这个未完成的本地 Agent Run。"
+        let detail = "用户已结束这个未完成的Agent Run。"
         run.checkpoint.status = .failed
         run.checkpoint.stopReason = detail
         run.events.append(.init(
@@ -275,6 +372,48 @@ extension LocalAgentGroupChatScheduler {
             runID: run.id,
             kind: .runUpdated
         ))
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID,
+            roomID: run.context.roomID,
+            agentID: run.context.agentID,
+            kind: .roomUpdated
+        ))
+    }
+
+    func recoverCommittedCommunicationTool(
+        run: LocalAgentGroupChatRun, store: SQLiteAgentGroupChatStore
+    ) async throws -> LocalAgentGroupChatRun? {
+        let context = run.context
+        guard context.lane == .manager, run.checkpoint.toolVisibility != nil,
+              let callID = run.checkpoint.inFlightCallID,
+              let call = run.checkpoint.pendingCalls.first(where: { $0.id == callID }) else { return nil }
+        let canRecover: Bool
+        switch call.name {
+        case LocalAgentChatToolProvider.sendMessageToolName:
+            canRecover = try await store.replayAgentSend(
+                ownerUserID: context.ownerUserID,
+                identity: LocalAgentChatToolProvider.sendIdentity(context: context, call: call)
+            ) != nil
+        case LocalAgentDirectProjectTools.startTaskName:
+            let key = NativePluginManifestLoader.sha256(context.runID + "\n" + callID)
+            canRecover = try await store.directTaskRequest(
+                ownerUserID: context.ownerUserID, graphID: "agent-direct-graph-\(key)"
+            )?.source == context
+        default:
+            return nil
+        }
+        guard canRecover else { return nil }
+        var recovered = run
+        recovered.checkpoint.inFlightCallID = nil
+        recovered.checkpoint.status = .running
+        recovered.checkpoint.stopReason = nil
+        recovered.events.append(.init(
+            kind: "communication_receipt_recovered",
+            detail: call.name, modelCalls: recovered.checkpoint.modelCalls
+        ))
+        recovered.updatedAtUnixMs = max(now(), recovered.updatedAtUnixMs)
+        try await store.saveRun(recovered)
+        return recovered
     }
 
     func runClaimedDeliveryHandlingFailure(
@@ -285,6 +424,7 @@ extension LocalAgentGroupChatScheduler {
         member: ProjectAgentRoomMember,
         delivery: ProjectAgentDelivery
     ) async throws -> DeliveryAttemptReceipt {
+        let receipt: DeliveryAttemptReceipt
         do {
             // A failed Todo delivery can be explicitly reactivated by moving its Todo back to
             // pending. Delivery and Run are intentionally one-to-one, so the next claim must
@@ -293,7 +433,7 @@ extension LocalAgentGroupChatScheduler {
                 ownerUserID: ownerUserID,
                 deliveryID: delivery.id
             )
-            return try await runClaimedDelivery(
+            receipt = try await runClaimedDelivery(
                 store: store,
                 ownerUserID: ownerUserID,
                 projectID: projectID,
@@ -305,16 +445,27 @@ extension LocalAgentGroupChatScheduler {
         } catch {
             let detail = Self.failureDetail(error)
             var savedRunID: String?
+            var interruptedInFlightCall = false
             if var savedRun = try await store.run(
                 ownerUserID: ownerUserID,
                 deliveryID: delivery.id
             ) {
+                if let recovered = try await recoverCommittedCommunicationTool(run: savedRun, store: store) {
+                    await service.publishChange(.init(
+                        ownerUserID: ownerUserID, roomID: room.id, agentID: recovered.context.agentID,
+                        runID: recovered.id, kind: .roomUpdated
+                    ))
+                    return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .suspended, detail: detail)
+                }
                 savedRunID = savedRun.context.runID
-                savedRun.checkpoint.status = .failed
-                savedRun.checkpoint.stopReason = detail
+                interruptedInFlightCall = savedRun.checkpoint.inFlightCallID != nil
+                savedRun.checkpoint.status = interruptedInFlightCall ? .needsReview : .failed
+                savedRun.checkpoint.stopReason = interruptedInFlightCall
+                    ? "独立执行进程在工具结果确认前中断；副作用结果未知，需要人工核实，不能自动重放。"
+                    : detail
                 savedRun.events.append(.init(
-                    kind: "stopped",
-                    detail: detail,
+                    kind: interruptedInFlightCall ? "needs_review" : "stopped",
+                    detail: savedRun.checkpoint.stopReason ?? detail,
                     modelCalls: savedRun.checkpoint.modelCalls
                 ))
                 savedRun.updatedAtUnixMs = max(now(), savedRun.updatedAtUnixMs)
@@ -328,21 +479,36 @@ extension LocalAgentGroupChatScheduler {
                 ))
             }
             if try await store.delivery(ownerUserID: ownerUserID, deliveryID: delivery.id)?.status == .running {
-                try await failDeliveryAndNotifyManager(
-                    store: store,
-                    ownerUserID: ownerUserID,
-                    delivery: delivery,
-                    runID: savedRunID,
-                    detail: detail,
-                    stage: "executor_failed"
-                )
+                if interruptedInFlightCall, delivery.lane == .executor {
+                    try await suspendTodoForReview(
+                        store: store,
+                        ownerUserID: ownerUserID,
+                        delivery: delivery,
+                        runID: savedRunID,
+                        detail: "独立执行进程中断时工具结果尚未确认；请核实副作用后再决定是否重试。"
+                    )
+                } else {
+                    try await failDeliveryAndNotifyManager(
+                        store: store,
+                        ownerUserID: ownerUserID,
+                        delivery: delivery,
+                        runID: savedRunID,
+                        detail: interruptedInFlightCall
+                            ? "通讯 Run 的工具结果未知，需要人工核实；后续通讯仍可继续。"
+                            : detail,
+                        stage: interruptedInFlightCall ? "worker_interrupted" : "executor_failed"
+                    )
+                }
             }
-            return .init(
+            receipt = .init(
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,
-                outcome: .failed,
-                detail: detail
+                outcome: interruptedInFlightCall ? .suspended : .failed,
+                detail: interruptedInFlightCall
+                    ? "独立执行进程中断，工具副作用结果待人工核实。"
+                    : detail
             )
         }
+        return receipt
     }
 }

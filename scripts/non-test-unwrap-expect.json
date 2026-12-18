@@ -1,0 +1,247 @@
+{
+  "clients/local_agent_host/layers/infrastructure/database/src/transaction.rs": [
+    "clippy::expect_used self.connection.as_ref().expect(\"owned write connection\")",
+    "clippy::expect_used self.connection.as_mut().expect(\"owned write connection\")",
+    "clippy::expect_used self.connection.as_mut().expect(\"owned cleanup connection\")",
+    "clippy::expect_used self.connection .connection .as_mut() .expect(\"owned write connection\")"
+  ],
+  "clients/local_agent_host/layers/interface/src/task/dependencies.rs": [
+    "clippy::expect_used indegree .get_mut(dependency.task_id.as_str()) .expect(\"validated task\")",
+    "clippy::expect_used indegree.get_mut(*dependent).expect(\"validated dependent\")"
+  ],
+  "clients/local_agent_host/src/application/hook_coordinator/outcome.rs": [
+    "clippy::expect_used digest.finalize()[..8] .try_into() .expect(\"SHA-256 prefix is eight bytes\")"
+  ],
+  "clients/windows-react/src-tauri/src/agent_management.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... rol\", \"no-store\") .body(body) .expect(\"valid Agent avatar response\") [e60e9e0ddab61e4562c50300]",
+    "clippy::expect_used http::Response::builder() .status(status) .header(ht ...  unavailable\".to_vec()) .expect(\"valid Agent avatar error response\") [bc8c5678fd10aa04590fb9ee]"
+  ],
+  "clients/windows-react/src-tauri/src/agent_management/validation.rs": [
+    "clippy::expect_used serde_json::from_str(MODEL_REASONING_CAPABILITIES) .expect(\"shared model reasoning capabilities must be valid\")"
+  ],
+  "clients/windows-react/src-tauri/src/ask_user/mod.rs": [
+    "clippy::expect_used context.expect(\"context was checked above\")"
+  ],
+  "clients/windows-react/src-tauri/src/clipboard_history.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... ntrol\", \"no-store\") .body(bytes) .expect(\"valid clipboard response\") [ad22081c3d29a78b7f2fcf36]",
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... iew unavailable\".to_vec()) .expect(\"valid clipboard error response\") [bef6b759872e63ffd085c955]"
+  ],
+  "clients/windows-react/src-tauri/src/control_plane_projection.rs": [
+    "clippy::expect_used serde_json::from_str(MODEL_REASONING_CAPABILITIES) .expect(\"shared model reasoning capabilities must be valid\")"
+  ],
+  "clients/windows-react/src-tauri/src/conversation_attachments/platform.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... \"no-store\") .body(body) .expect(\"valid attachment preview response\") [7dfeaf25c9373f8df03d4bdb]",
+    "clippy::expect_used http::Response::builder() .status(status) .header(ht ... ew unavailable\".to_vec()) .expect(\"valid attachment error response\") [370b183730875ae197229918]"
+  ],
+  "clients/windows-react/src-tauri/src/local_terminal/mod.rs": [
+    "clippy::expect_used state .presentations .get_mut(&token.key) .expect(\"accepted local terminal lifecycle\")"
+  ],
+  "clients/windows-react/src-tauri/src/media_studio/preview.rs": [
+    "clippy::expect_used http::Response::builder() .status(status) .header(ht ... unavailable\".to_vec()) .expect(\"valid media preview error response\") [ecd22adde109617de97471a2]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... GTH, 0), ) .body(Vec::new()) .expect(\"valid media options response\") [c7032c328b788e41cfa1ce62]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... al_length), ) .body(Vec::new()) .expect(\"valid media head response\") [3ef37b4b62c06ba01ccb5952]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... tore\") .body(Vec::new()) .expect(\"valid media range error response\") [27f388db9c52078d3c6eef99]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... , body.len()), ) .body(body) .expect(\"valid media preview response\") [f32a1b8efd3ab8f482f4ea6b]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... al_length}\"), ), ) .body(body) .expect(\"valid media range response\") [3f04e516d883d7cc8cc4baa4]",
+    "clippy::expect_used base_headers( http::Response::builder() .status(http ... , ) .body(multipart) .expect(\"valid multipart media range response\") [f0bd9551a2c82f2572ae5fea]"
+  ],
+  "clients/windows-react/src-tauri/src/pet.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... 536000, immutable\") .body(bytes) .expect(\"valid pet asset response\") [b08a64c59eb2690817a8a228]",
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... set unavailable\".to_vec()) .expect(\"valid pet asset error response\") [08a5341d89591adf021a51a4]"
+  ],
+  "clients/windows-react/src-tauri/src/plugin_application/icons.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... \".to_vec()) .expect(\"valid Plugin application icon method response\") [c47ba229f161e7e8c96bdf6b]",
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... tore\") .body(body) .expect(\"valid Plugin application icon response\") [ec064ee7624d7e144f0c07ba]",
+    "clippy::expect_used http::Response::builder() .status(status) .header(ht ... e\".to_vec()) .expect(\"valid Plugin application icon error response\") [a4490108705b6c0916368784]"
+  ],
+  "clients/windows-react/src-tauri/src/plugin_application/runtime.rs": [
+    "clippy::expect_used Client::builder() .redirect(Policy::none()) .no_proxy() .build() .expect(\"static loopback health client configuration\")"
+  ],
+  "clients/windows-react/src-tauri/src/plugin_installer/compatibility_manifest.rs": [
+    "clippy::expect_used identity.as_ref().expect(\"identity checked above\")"
+  ],
+  "clients/windows-react/src-tauri/src/remote_connection/ssh.rs": [
+    "clippy::expect_used verification_prompts .last() .expect(\"new verification prompt\")"
+  ],
+  "clients/windows-react/src-tauri/src/remote_connection/terminal.rs": [
+    "clippy::expect_used state .presentations .get_mut(&token.key) .expect(\"accepted presentation lifecycle\")"
+  ],
+  "clients/windows-react/src-tauri/src/story_studio/application/images.rs": [
+    "clippy::expect_used project .segments .iter_mut() .find(|segment| segment.id == input.segment_id) .expect(\"validated story segment\")"
+  ],
+  "clients/windows-react/src-tauri/src/story_studio/media/presentation.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... trol\", \"no-store\") .body(body) .expect(\"valid story media response\") [8261e2b4b536fc4b0f1d578b]",
+    "clippy::expect_used http::Response::builder() .status(status) .header(ht ... a unavailable\".to_vec()) .expect(\"valid story media error response\") [c10dd1b88866a3525a6ffc7b]"
+  ],
+  "clients/windows-react/src-tauri/src/terminal_runtime/projection.rs": [
+    "clippy::expect_used value .as_object_mut() .expect(\"process snapshot is an object\")",
+    "clippy::expect_used polled.as_object().expect(\"poll result is an object\")"
+  ],
+  "clients/windows-react/src-tauri/src/wechat_companion.rs": [
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ... ontrol\", \"no-store\") .body(body) .expect(\"valid WeChat QR response\") [32be0998e5c91686fe4827b8]",
+    "clippy::expect_used http::Response::builder() .status(http::StatusCode:: ...  QR unavailable\".to_vec()) .expect(\"valid WeChat QR error response\") [cae37f48ede549586475c446]"
+  ],
+  "crates/chatos_ai_runtime/src/model_reasoning.rs": [
+    "clippy::expect_used serde_json::from_str(include_str!( \"../../../clients ... ilities.json\" )).expect(\"valid shared model reasoning capabilities\") [acea91b2fff1319b08564880]"
+  ],
+  "crates/chatos_plugin_management_sdk/src/plugin_runtime/components.rs": [
+    "clippy::expect_used serde_json::to_value(runtime).expect(\"Plugin UI runtime must serialize\")"
+  ],
+  "crates/chatos_service_runtime/src/model_workload.rs": [
+    "clippy::expect_used serde_json::from_str(include_str!( \"../../../clients ... delWorkloads.json\" )) .expect(\"valid shared model workload catalog\") [2786856172a11551e374a4f9]"
+  ],
+  "crates/chatos_service_runtime/src/runtime.rs": [
+    "clippy::expect_used build_http_client(HttpClientTimeouts::new(std::time::Duration::from_millis( config.request_timeout_ms, ))) .expect(\"build service runtime HTTP client\")"
+  ],
+  "local_connector_service/backend/src/api/controlled_network_readiness.rs": [
+    "clippy::expect_used permission_profile.expect(\"allowed hosts require a profile\")"
+  ],
+  "local_connector_service/backend/src/api/devices_part01.rs": [
+    "clippy::expect_used active_session.expect(\"active session checked above\")"
+  ],
+  "local_connector_service/backend/src/controlled_network.rs": [
+    "clippy::expect_used path.expect(\"checked controlled-network key path\")",
+    "clippy::expect_used key_id .expect(\"checked controlled-network key id\")"
+  ],
+  "local_connector_service/backend/src/managed_requirements.rs": [
+    "clippy::expect_used config .managed_requirements_signing_key_path .as_deref() .expect(\"validated managed requirements signing key path\")",
+    "clippy::expect_used config .managed_requirements_signing_key_id .as_deref() .expect(\"validated managed requirements signing key id\")"
+  ],
+  "mcp/src/catalog.rs": [
+    "clippy::expect_used SYSTEM_MCP_CATALOG .iter() .find(|descriptor| descriptor.key == key) .expect(\"every SystemMcpKey must have a descriptor\")"
+  ],
+  "mcp/src/implementations/mod.rs": [
+    "clippy::expect_used SystemMcpKey::ALL .iter() .position(|candidate| *candidate == key) .expect(\"every SystemMcpKey must have a definition\")"
+  ],
+  "memory_engine/backend/src/cloud_agent_queue.rs": [
+    "clippy::expect_used CloudAgentProfileRegistry::new(\"memory-engine\", stat ... ate }, ) .expect(\"Memory Engine Cloud Agent profiles must be valid\") [355365aec2cdccac9426a749]"
+  ],
+  "memory_engine/backend/src/services/context/mod.rs": [
+    "clippy::expect_used units.last_mut().expect(\"record unit exists\")"
+  ],
+  "memory_engine/backend/src/services/structured_payload.rs": [
+    "clippy::expect_used object .get(\"scope\") .and_then(serde_json::Value::as_object) .expect(\"scope object was checked above\")"
+  ],
+  "memory_engine/backend/src/services/summary/selectors.rs": [
+    "clippy::expect_used units.last_mut().expect(\"record unit exists\")"
+  ],
+  "official_website_service/backend/src/service_status.rs": [
+    "clippy::expect_used reqwest::Client::builder() .timeout(Duration::from_millis(timeout_ms)) .build() .expect(\"reqwest client should build with a valid timeout\")"
+  ],
+  "plugin_management_service/backend/src/api/plugin_catalog_sync.rs": [
+    "clippy::expect_used chrono::Duration::from_std(lock_timeout) .expect(\"validated Plugin Catalog lock timeout\")"
+  ],
+  "plugin_management_service/backend/src/api/plugin_package_publish_part01.rs": [
+    "clippy::expect_used package_relative_path .strip_prefix(format!(\"{}/\", files.collection_path).as_str()) .expect(\"matched Skill collection prefix\")",
+    "clippy::expect_used by_name.get(name).expect(\"validated Skill dependency\")"
+  ],
+  "plugin_management_service/backend/src/seed/system_mcps.rs": [
+    "clippy::expect_used system_mcp_catalog() .iter() .find(|descriptor| desc ... criptor.resource_id.to_string()) .expect(\"embedded MCP resource id\") [463b53983fef79c2aef28c69]"
+  ],
+  "plugins/browser/crates/browser-cdp-bridge/src/bin/bridge.rs": [
+    "clippy::expect_used serde_json::to_string(&ready).expect(\"ready state serializes\")"
+  ],
+  "plugins/browser/crates/browser-cdp-bridge/src/server.rs": [
+    "clippy::expect_used callback_slot.lock().expect(\"route lock\")",
+    "clippy::expect_used route_slot .lock() .expect(\"route lock\")"
+  ],
+  "plugins/browser/crates/browser-cdp-core/src/runtime_input.rs": [
+    "clippy::unwrap_used serde_json::to_string(&selector).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(&selector).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(text).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(key).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(selector).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(text).unwrap()"
+  ],
+  "plugins/browser/crates/browser-cdp-core/src/runtime_operations.rs": [
+    "clippy::unwrap_used serde_json::to_string(&selector).unwrap()"
+  ],
+  "plugins/browser/crates/browser-cdp-core/src/runtime_support.rs": [
+    "clippy::unwrap_used serde_json::to_string(VIRTUAL_CURSOR_ID).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(VIRTUAL_CURSOR_MARKUP).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(VIRTUAL_CURSOR_ID).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(VIRTUAL_CURSOR_MARKUP).unwrap()",
+    "clippy::unwrap_used serde_json::to_string(VIRTUAL_CURSOR_ID).unwrap()"
+  ],
+  "plugins/browser/crates/browser-cdp-mcp/src/lib.rs": [
+    "clippy::expect_used serde_json::to_vec(&message).expect(\"JSON-RPC response is serializable\")",
+    "clippy::unwrap_used serde_json::to_value(opened).unwrap()",
+    "clippy::unwrap_used serde_json::to_value( runtime .session_status( browser_session_id .as_deref() .expect(\"browser session ID resolved\"), ) .await?, ) .unwrap()",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .tabs( browser_session_id .as_deref() .expect(\"browser session ID resolved\"), ) .await?, ) .unwrap()",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .new_tab( browser_sess ... hen(Value::as_str) .unwrap_or(\"about:blank\"), ) .await?, ) .unwrap() [e27bf8a5e9d8f31bc05b8ffd]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .switch_tab( browser_s ... d\"), &required_string(&arguments, \"tab_id\")?, ) .await?, ) .unwrap() [c2cc2745f08ace63f2c6f069]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .snapshot( browser_ses ... uments.get(\"tab_id\").and_then(Value::as_str), ) .await?, ) .unwrap() [a64d385b5f65d1cf129a0520]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .find( browser_session ... _then(Value::as_u64) .unwrap_or(20) as usize, ) .await?, ) .unwrap() [7c0406ef2e542b4a530a5c35]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value(capture.artifact).unwrap()",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .cdp_events( browser_s ... duration_ms(&arguments, \"wait_ms\", 0, 5_000), ) .await?, ) .unwrap() [7896f0d7d1c29fc145e3736a]",
+    "clippy::unwrap_used serde_json::to_value( runtime .downloads_collect( br ... duration_ms(&arguments, \"wait_ms\", 0, 5_000), ) .await?, ) .unwrap() [cd56660e9a1125ac1d15b3a4]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value(batch).unwrap()",
+    "clippy::expect_used browser_session_id.as_deref().expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .har_stop( browser_ses ... uired_string(&arguments, \"subscription_id\")?, ) .await?, ) .unwrap() [fd3f554a2afe4b1f4fa22af7]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id.as_deref().expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .cdp_events( browser_s ... duration_ms(&arguments, \"wait_ms\", 0, 5_000), ) .await?, ) .unwrap() [c3cbbd282f96f5960fd219aa]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .route_add( browser_se ... tring(&arguments, \"url_pattern\")?, action, }, ) .await?, ) .unwrap() [cb65ce1e74cd7bbb79fbad6e]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .route_list( browser_session_id .as_deref() .expect(\"browser session ID resolved\"), ) .await?, ) .unwrap()",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id.as_deref().expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id.as_deref().expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id.as_deref().expect(\"browser session ID resolved\")",
+    "clippy::unwrap_used serde_json::to_value( runtime .cdp_events( browser_s ... duration_ms(&arguments, \"wait_ms\", 0, 5_000), ) .await?, ) .unwrap() [c3cbbd282f96f5960fd219aa]",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")",
+    "clippy::expect_used browser_session_id .as_deref() .expect(\"browser session ID resolved\")"
+  ],
+  "plugins/browser/crates/browser-cdp-mcp/src/lib_part01.rs": [
+    "clippy::unwrap_used serde_json::to_value( runtime .cdp_events( browser_s ...  duration_ms(arguments, \"wait_ms\", 0, 5_000), ) .await?, ) .unwrap() [56f2360f1215aa364b3f33a9]"
+  ],
+  "plugins/browser/crates/browser-cdp-mcp/src/lib_part02.rs": [
+    "clippy::expect_used signal(SignalKind::terminate()).expect(\"install SIGTERM handler\")"
+  ],
+  "plugins/browser/crates/browser-cdp-policy/src/lib.rs": [
+    "clippy::unwrap_used Regex::new(r\"^[A-Za-z][A-Za-z0-9]*\\.[A-Za-z][A-Za-z0-9]*$\").unwrap()"
+  ],
+  "user_service/backend/src/api/admin_session.rs": [
+    "clippy::expect_used HeaderValue::from_str(&format!( \"{COOKIE_NAME}={toke ... ; Max-Age={max_age}\" )).expect(\"issued JWT is a valid cookie value\") [b47aa01edb31d097a6b2ceea]"
+  ],
+  "user_service/backend/src/api/auth.rs": [
+    "clippy::expect_used user.expect(\"validated password user must exist\")"
+  ],
+  "user_service/backend/src/api/internal_models.rs": [
+    "clippy::expect_used model_config .model_capability_revision .expect(\"validated capability revision\")",
+    "clippy::expect_used model_config .context_window_tokens .expect(\"validated context window\")",
+    "clippy::expect_used model_config .output_reserve_tokens .expect(\"validated output reserve\")",
+    "clippy::expect_used model_config .protocol_overhead_estimator_id .expect(\"validated overhead estimator\")"
+  ],
+  "user_service/backend/src/trace_context.rs": [
+    "clippy::expect_used HeaderName::from_bytes(key.as_bytes()) .expect(\"OpenTelemetry propagator produced an invalid header name\")",
+    "clippy::expect_used HeaderValue::from_str(value.as_str()) .expect(\"OpenTelemetry propagator produced an invalid header value\")"
+  ]
+}

@@ -74,6 +74,88 @@ struct PetQuickActionSizingTests {
     }
 }
 
+@Suite("Pet completed activity sizing")
+@MainActor
+struct PetCompletedActivitySizingTests {
+    @Test("fits a single completed activity without excess empty space")
+    func singleCompletionUsesCompactHeight() {
+        let store = PetOverlayStore()
+        let activity = PetActivity(
+            id: "completed-1",
+            source: .taskExecution,
+            kind: .succeeded,
+            title: "对话"
+        )
+        store.apply(.upsert(activity))
+        let interactionState = PetOverlayInteractionState()
+        interactionState.selectedActivityID = activity.id
+
+        let size = PetOverlaySizing.expandedMessageSize(
+            scope: .primary,
+            store: store,
+            interactionState: interactionState
+        )
+
+        #expect(size.height == 160)
+    }
+
+    @Test("keeps room for multiple completed task rows")
+    func multipleCompletionsUseListHeight() {
+        let store = PetOverlayStore()
+        let first = PetActivity(
+            id: "completed-1",
+            source: .taskExecution,
+            kind: .succeeded,
+            title: "对话"
+        )
+        let second = PetActivity(
+            id: "completed-2",
+            source: .taskBoard,
+            kind: .succeeded,
+            title: "另一个任务"
+        )
+        store.apply(.upsert(first))
+        store.apply(.upsert(second))
+        let interactionState = PetOverlayInteractionState()
+        interactionState.selectedActivityID = first.id
+
+        let size = PetOverlaySizing.expandedMessageSize(
+            scope: .primary,
+            store: store,
+            interactionState: interactionState
+        )
+
+        #expect(size.height == 280)
+    }
+}
+
+@Suite("Pet waiting input sizing")
+@MainActor
+struct PetWaitingInputSizingTests {
+    @Test("keeps the inline reply form compact")
+    func waitingInputUsesCompactFormHeight() {
+        let store = PetOverlayStore()
+        let activity = PetActivity(
+            id: "waiting-input",
+            source: .taskExecution,
+            kind: .waitingForUser,
+            title: "任务",
+            route: .init(promptID: "local-ask:run-1")
+        )
+        store.apply(.upsert(activity))
+        let interactionState = PetOverlayInteractionState()
+        interactionState.selectedActivityID = activity.id
+
+        let size = PetOverlaySizing.expandedMessageSize(
+            scope: .primary,
+            store: store,
+            interactionState: interactionState
+        )
+
+        #expect(size.height == 380)
+    }
+}
+
 @Suite("Pet task inspector placement")
 struct PetTaskInspectorPlacementTests {
     @Test("places the inspector to the left and shifts the conversation when needed")
@@ -150,11 +232,11 @@ struct PetStackedPanelPlacementTests {
 
 @Suite("Pet activity panel scopes")
 struct PetActivityPanelScopeTests {
-    @Test("running work and new messages are routed to different panels")
+    @Test("only live work is routed to the running panel")
     func separatesRunningWorkFromMessages() {
         let running = PetActivity(
             id: "running",
-            source: .taskRunner,
+            source: .taskExecution,
             kind: .working,
             title: "正在执行"
         )
@@ -164,10 +246,43 @@ struct PetActivityPanelScopeTests {
             kind: .succeeded,
             title: "AI 已完成本轮任务"
         )
+        let review = PetActivity(
+            id: "review",
+            source: .taskExecution,
+            kind: .reviewing,
+            title: "需要检查"
+        )
 
         #expect(PetMessageActivityScope.running.contains(running))
         #expect(!PetMessageActivityScope.running.contains(completion))
+        #expect(!PetMessageActivityScope.running.contains(review))
         #expect(PetMessageActivityScope.primary.contains(completion))
+        #expect(PetMessageActivityScope.primary.contains(review))
         #expect(!PetMessageActivityScope.primary.contains(running))
+    }
+
+    @Test("task routes do not require a cloud message identifier")
+    @MainActor
+    func localTaskActionsUseDurableLocalIdentifiers() {
+        let activity = PetActivity(
+            id: "local-run:run-1",
+            source: .taskExecution,
+            kind: .reviewing,
+            title: "需要检查",
+            route: .init(taskID: "task-1", runID: "run-1")
+        )
+
+        #expect(PetActivityPresentation.canLoadTask(activity))
+        #expect(PetActivityPresentation.canRetry(activity))
+        #expect(PetActivityPresentation.canCancel(activity))
+
+        let dependencyBlocked = PetActivity(
+            id: "task-execution:task-2",
+            source: .taskExecution,
+            kind: .blocked,
+            title: "前置任务未满足，任务未启动",
+            route: .init(taskID: "task-2")
+        )
+        #expect(!PetActivityPresentation.canRetry(dependencyBlocked))
     }
 }

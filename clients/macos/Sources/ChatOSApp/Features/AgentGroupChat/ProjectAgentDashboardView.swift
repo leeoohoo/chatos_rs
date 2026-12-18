@@ -8,9 +8,8 @@ struct ProjectAgentDashboardView: View {
     let room: ProjectAgentRoom?
     let dashboard: LocalAgentProjectDashboard?
     let todos: [LocalAgentTodo]
-    let surveys: [LocalAgentRequirementSurvey]
     let runs: [LocalAgentGroupChatRun]
-    let deliveriesByRunID: [UUID: ProjectAgentDelivery]
+    let runsByTodoID: [String: TeamTodoRunPresentation]
     let profilesByID: [String: LocalAgentProfile]
     let pendingApprovalCount: Int
     let onOpen: (AgentTeamSection) -> Void
@@ -18,21 +17,56 @@ struct ProjectAgentDashboardView: View {
 
     @State private var milestonePage = 0
     @State private var milestonePageSize = 5
+    @State private var isLegacyBriefExpanded = false
+
+    private let managerBriefMaximumLength = 800
 
     private var needsReviewRuns: [LocalAgentGroupChatRun] {
         runs.filter { $0.checkpoint.status == .needsReview }
-    }
-
-    private var pendingSurveys: [LocalAgentRequirementSurvey] {
-        surveys.filter { $0.status == .pending }
     }
 
     private var blockedTodos: [LocalAgentTodo] {
         todos.filter { $0.status == .blocked }
     }
 
+    private var recoveredIssueIDs: Set<String> {
+        guard let dashboard else { return [] }
+        return Self.recoveredIssueIDs(
+            dashboard: dashboard, todoStatuses: Dictionary(uniqueKeysWithValues: todos.map { ($0.id, $0.status) }),
+            runsByTodoID: runsByTodoID
+        )
+    }
+
+    nonisolated static func recoveredIssueIDs(
+        dashboard: LocalAgentProjectDashboard,
+        todoStatuses: [String: LocalAgentTodoStatus],
+        runsByTodoID: [String: TeamTodoRunPresentation]
+    ) -> Set<String> {
+        let linkedIssues = dashboard.issues.filter { $0.owner == .human && $0.relatedTodoID != nil }
+        let issuesByTodo = Dictionary(grouping: linkedIssues, by: \.relatedTodoID)
+        return Set(issuesByTodo.compactMap { todoID, issues in
+            // Older brief entries have no action type. Require a single linked action
+            // and a verified recovery newer than the brief before hiding it.
+            guard let todoID, issues.count == 1, let issue = issues.first,
+                  let todoStatus = todoStatuses[todoID], let run = runsByTodoID[todoID],
+                  let retriedAt = run.latestAuthorizedRetryAtUnixMs, retriedAt > dashboard.updatedAtUnixMs
+            else { return nil }
+            switch (todoStatus, run.status) {
+            case (.inProgress, .running), (.completed, .completed):
+                return issue.id
+            default:
+                return nil
+            }
+        })
+    }
+
     private var humanIssues: [LocalAgentProjectIssue] {
-        dashboard?.issues.filter { $0.owner == .human } ?? []
+        let recovered = recoveredIssueIDs
+        return dashboard?.issues.filter { $0.owner == .human && !recovered.contains($0.id) } ?? []
+    }
+
+    private var showsRecoveredPhase: Bool {
+        !recoveredIssueIDs.isEmpty && needsReviewRuns.isEmpty && blockedTodos.isEmpty && humanIssues.isEmpty
     }
 
     private var effectiveHealth: LocalAgentProjectHealth {
@@ -52,7 +86,7 @@ struct ProjectAgentDashboardView: View {
     }
 
     private var attentionCount: Int {
-        needsReviewRuns.count + pendingSurveys.count + pendingApprovalCount + humanIssues.count
+        needsReviewRuns.count + pendingApprovalCount + humanIssues.count
     }
 
     var body: some View {
@@ -80,9 +114,14 @@ struct ProjectAgentDashboardView: View {
                     .appFont(.caption2)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    Text(dashboard?.phase ?? "等待项目经理建立总览")
-                        .appFont(.title3.weight(.semibold))
-                    healthBadge(effectiveHealth)
+                    if showsRecoveredPhase {
+                        Label("任务已恢复", systemImage: "arrow.clockwise")
+                            .appFont(.title3.weight(.semibold))
+                    } else {
+                        Text(dashboard?.phase ?? "等待项目经理建立总览")
+                            .appFont(.title3.weight(.semibold))
+                        healthBadge(effectiveHealth)
+                    }
                 }
                 Text(room?.draft.goal.isEmpty == false ? room?.draft.goal ?? "" : "项目目标尚未填写")
                     .appFont(.caption)
@@ -133,15 +172,6 @@ struct ProjectAgentDashboardView: View {
                     icon: "exclamationmark.triangle.fill",
                     color: .orange,
                     action: { onInspectRun(run) }
-                )
-            }
-            if !pendingSurveys.isEmpty {
-                attentionRow(
-                    title: "填写需求调研",
-                    detail: "\(pendingSurveys.count) 张调研单等待你的选择",
-                    icon: "list.clipboard.fill",
-                    color: AppPalette.ai,
-                    action: { onOpen(.research) }
                 )
             }
             if pendingApprovalCount > 0 {
@@ -243,22 +273,58 @@ struct ProjectAgentDashboardView: View {
     }
 
     private var managerBriefPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let recovered = !recoveredIssueIDs.isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
             dashboardSectionHeader(
                 "项目经理简报",
                 subtitle: dashboard.map { "第 \($0.revision) 版" } ?? "尚未维护"
             )
-            Text(dashboard?.summary ?? "项目经理会在收到任务状态、调研和审批变化后维护阶段判断、风险与下一步。")
-                .appFont(.body)
-                .foregroundStyle(dashboard == nil ? .secondary : .primary)
-                .textSelection(.enabled)
-            if let steps = dashboard?.nextSteps, !steps.isEmpty {
+            if let summary = dashboard?.summary, recovered || summary.count > managerBriefMaximumLength {
+                Label(
+                    recovered
+                        ? String(localized: "这份简报早于任务恢复，当前状态以任务板为准。")
+                        : String(localized: "历史简报包含较多技术记录，已默认收起。最新状态请看当前阶段、里程碑和执行情况。"),
+                    systemImage: "text.badge.checkmark"
+                )
+                .appFont(.callout)
+                .foregroundStyle(.secondary)
+                DisclosureGroup("查看历史完整记录", isExpanded: $isLegacyBriefExpanded) {
+                    ScrollView {
+                        Text(summary)
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let steps = dashboard?.nextSteps, !steps.isEmpty {
+                            Divider()
+                            Text("下一步").appFont(.caption.weight(.semibold))
+                            ForEach(Array(steps.prefix(5).enumerated()), id: \.offset) { index, step in
+                                Text("\(index + 1). \(step)")
+                                    .appFont(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                    .padding(.top, 6)
+                }
+                .appFont(.caption.weight(.medium))
+            } else {
+                Text(dashboard?.summary ?? "项目经理会在收到任务状态、调研和审批变化后维护阶段判断、风险与下一步。")
+                    .appFont(.body)
+                    .foregroundStyle(dashboard == nil ? .secondary : .primary)
+                    .textSelection(.enabled)
+            }
+            if !recovered, let steps = dashboard?.nextSteps,
+               !steps.isEmpty,
+               dashboard?.summary.count ?? 0 <= managerBriefMaximumLength {
                 Divider()
                 Text("下一步").appFont(.caption.weight(.semibold))
                 ForEach(Array(steps.prefix(5).enumerated()), id: \.offset) { index, step in
                     Text("\(index + 1). \(step)")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
             HStack {

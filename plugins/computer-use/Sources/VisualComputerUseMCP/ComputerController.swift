@@ -2,6 +2,7 @@
 @preconcurrency import ApplicationServices
 @preconcurrency import CoreGraphics
 @preconcurrency import ImageIO
+@preconcurrency import ScreenCaptureKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -76,6 +77,55 @@ actor ComputerController {
         )
     }
 
+    func activateApplication(named applicationName: String) async throws -> ActiveApplicationDTO {
+        virtualCursorTrail = []
+        return try await Self.activateApplicationOnMain(
+            named: applicationName
+        )
+    }
+
+    @MainActor
+    private static func activateApplicationOnMain(
+        named applicationName: String
+    ) async throws -> ActiveApplicationDTO {
+        let query = applicationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            throw VisualComputerUseError.invalidArgument("application must not be empty.")
+        }
+
+        let matches = NSWorkspace.shared.runningApplications.filter { application in
+            !application.isTerminated && application.activationPolicy == .regular &&
+                applicationMatches(
+                    query,
+                    name: application.localizedName,
+                    bundleIdentifier: application.bundleIdentifier,
+                    executableName: application.executableURL?.lastPathComponent,
+                    bundleName: application.bundleURL?.lastPathComponent
+                )
+        }
+        guard !matches.isEmpty else {
+            throw VisualComputerUseError.invalidArgument(
+                "No running application matches '\(query)'. Use bundle_identifier to launch an installed application."
+            )
+        }
+
+        let bundleIdentifiers = Set(matches.compactMap(\.bundleIdentifier))
+        guard matches.count == 1 || bundleIdentifiers.count == 1 else {
+            let candidates = matches.map {
+                "\($0.localizedName ?? "unknown") (\($0.bundleIdentifier ?? "pid \($0.processIdentifier)"))"
+            }.sorted().joined(separator: ", ")
+            throw VisualComputerUseError.invalidArgument(
+                "Application name '\(query)' is ambiguous. Use bundle_identifier. Matches: \(candidates)."
+            )
+        }
+
+        let application = matches[0]
+        return try await activateRunningApplication(
+            application,
+            identifier: application.bundleIdentifier ?? query
+        )
+    }
+
     @MainActor
     private static func activateApplicationOnMain(
         bundleIdentifier: String
@@ -87,20 +137,9 @@ actor ComputerController {
         if let application = NSRunningApplication.runningApplications(
             withBundleIdentifier: bundleIdentifier
         ).first {
-            var activationAccepted = false
-            for _ in 0..<3 {
-                if application.activate(options: [.activateAllWindows]) {
-                    activationAccepted = true
-                    break
-                }
-                try await Task.sleep(nanoseconds: 40_000_000)
-            }
-            guard activationAccepted else {
-                throw VisualComputerUseError.applicationActivationFailed(bundleIdentifier)
-            }
-            return try await waitForFrontmost(
+            return try await activateRunningApplication(
                 application,
-                bundleIdentifier: bundleIdentifier
+                identifier: bundleIdentifier
             )
         }
 
@@ -136,13 +175,37 @@ actor ComputerController {
     }
 
     @MainActor
+    private static func activateRunningApplication(
+        _ application: NSRunningApplication,
+        identifier: String
+    ) async throws -> ActiveApplicationDTO {
+        var activationAccepted = false
+        for _ in 0..<3 {
+            if application.activate(options: [.activateAllWindows]) {
+                activationAccepted = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        guard activationAccepted else {
+            throw VisualComputerUseError.applicationActivationFailed(identifier)
+        }
+        return try await waitForFrontmost(
+            application,
+            bundleIdentifier: application.bundleIdentifier
+        )
+    }
+
+    @MainActor
     private static func waitForFrontmost(
         _ application: NSRunningApplication,
-        bundleIdentifier: String
+        bundleIdentifier: String?
     ) async throws -> ActiveApplicationDTO {
         for attempt in 0..<40 {
-            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier {
-                return applicationDTO(NSWorkspace.shared.frontmostApplication)
+            if let frontmost = NSWorkspace.shared.frontmostApplication,
+               frontmost.processIdentifier == application.processIdentifier ||
+                (bundleIdentifier != nil && frontmost.bundleIdentifier == bundleIdentifier) {
+                return applicationDTO(frontmost)
             }
             if application.isTerminated {
                 break
@@ -152,7 +215,33 @@ actor ComputerController {
             }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        throw VisualComputerUseError.applicationActivationFailed(bundleIdentifier)
+        throw VisualComputerUseError.applicationActivationFailed(
+            bundleIdentifier ?? application.localizedName ?? "pid \(application.processIdentifier)"
+        )
+    }
+
+    static func applicationMatches(
+        _ query: String,
+        name: String?,
+        bundleIdentifier: String?,
+        executableName: String?,
+        bundleName: String?
+    ) -> Bool {
+        let normalizedQuery = normalizedApplicationName(query)
+        return [name, bundleIdentifier, executableName, bundleName]
+            .compactMap { $0 }
+            .contains { normalizedApplicationName($0) == normalizedQuery }
+    }
+
+    private static func normalizedApplicationName(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutAppSuffix = trimmed.lowercased().hasSuffix(".app")
+            ? String(trimmed.dropLast(4))
+            : trimmed
+        return withoutAppSuffix.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: .current
+        )
     }
 
     func displays() throws -> [DisplayDTO] {
@@ -227,13 +316,6 @@ actor ComputerController {
             width: captureRegion.width,
             height: captureRegion.height
         )
-        guard let captured = CGDisplayCreateImage(
-            selected.id,
-            rect: displaySpaceRegion
-        ) else {
-            throw VisualComputerUseError.screenCaptureFailed(selected.id)
-        }
-
         let nativeWidth = max(
             1,
             Int((captureRegion.width * selected.nativePixelsPerPointX).rounded())
@@ -251,6 +333,39 @@ actor ComputerController {
                     .rounded()
             )
         )
+        guard #available(macOS 14.0, *) else {
+            // CGDisplayCreateImage enters a private WindowServer path that can
+            // terminate a sandboxed Plugin process instead of returning an
+            // error. Keep the failure recoverable on older systems.
+            throw VisualComputerUseError.screenCaptureFailed(selected.id)
+        }
+        let captured: CGImage
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(
+                false,
+                onScreenWindowsOnly: true
+            )
+            guard let display = content.displays.first(where: {
+                $0.displayID == selected.id
+            }) else {
+                throw VisualComputerUseError.displayNotFound(selected.id)
+            }
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let configuration = SCStreamConfiguration()
+            configuration.sourceRect = displaySpaceRegion
+            configuration.width = targetWidth
+            configuration.height = targetHeight
+            configuration.showsCursor = false
+            configuration.capturesAudio = false
+            configuration.ignoreShadowsSingleWindow = true
+            captured = try await SCScreenshotManager.captureImage(
+                contentFilter: filter,
+                configuration: configuration
+            )
+        } catch {
+            Self.logCaptureFailure(error, displayID: selected.id)
+            throw VisualComputerUseError.screenCaptureFailed(selected.id)
+        }
 
         guard let rendered = Self.render(
             image: captured,

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Required Notice: Copyright (c) 2025 AI Chat Team
+
+[package]
+name = "chatos_local_agent_runtime"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-trait = "0.1"
+chatos_ai_runtime = { path = "../../../../crates/chatos_ai_runtime" }
+base64 = "0.22"
+chrono = "0.4"
+chatos_local_agent_domain = { path = "../domain" }
+chatos_local_agent_ports = { path = "../ports" }
+chatos_local_agent_protocol = { path = "../interface" }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+chatos_client_storage = { path = "../infrastructure/database" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

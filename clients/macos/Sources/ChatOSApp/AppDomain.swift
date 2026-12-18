@@ -1,5 +1,6 @@
 import ChatOSCore
 import CoreGraphics
+import Foundation
 
 enum SidebarSelection: Hashable {
     case contact(String)
@@ -12,6 +13,18 @@ enum SidebarSelection: Hashable {
     case pluginApplication(String, String)
     case terminal(String)
     case remote(String)
+}
+
+struct RequirementSurveyNavigationTarget: Equatable {
+    let id = UUID()
+    let ownerUserID: String
+    let surveyID: String
+}
+
+struct AgentTeamNavigationTarget: Equatable {
+    let id = UUID()
+    let roomID: String
+    let todoID: String?
 }
 
 enum ProjectWorkspaceTab: String, CaseIterable, Identifiable {
@@ -31,7 +44,7 @@ enum ProjectWorkspaceTab: String, CaseIterable, Identifiable {
     }
 }
 
-struct ResourceItem: Identifiable, Hashable {
+struct ResourceItem: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let subtitle: String?

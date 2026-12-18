@@ -8,8 +8,8 @@ import XCTest
 
 @MainActor
 final class AgentGroupChatErrorPresentationTests: XCTestCase {
-    func testComposerDraftDoesNotPublishTeamWorkspaceUpdates() {
-        let fixture = makeFixture()
+    func testComposerDraftDoesNotPublishTeamWorkspaceUpdates() throws {
+        let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let viewModel = AgentGroupChatViewModel(
             projectID: "project-1",
@@ -34,12 +34,12 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
 
         XCTAssertEqual(viewModel.composerState.draftMessage.count, 200)
         XCTAssertEqual(workspaceUpdateCount, 0)
-        XCTAssertEqual(composerUpdateCount, 200)
+        XCTAssertEqual(composerUpdateCount, 1)
         withExtendedLifetime((workspaceCancellable, composerCancellable)) {}
     }
 
-    func testComposerDraftDoesNotPublishDirectTimelineUpdates() {
-        let fixture = makeFixture()
+    func testComposerDraftDoesNotPublishDirectTimelineUpdates() throws {
+        let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let viewModel = AgentDirectChatViewModel(
             ownerUserID: "alice",
@@ -64,8 +64,30 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
 
         XCTAssertEqual(viewModel.composerState.draftMessage.count, 200)
         XCTAssertEqual(timelineUpdateCount, 0)
-        XCTAssertEqual(composerUpdateCount, 200)
+        XCTAssertEqual(composerUpdateCount, 1)
         withExtendedLifetime((timelineCancellable, composerCancellable)) {}
+    }
+
+    func testComposerDraftPublishesMentionAndSendPresentationChanges() {
+        let state = AgentChatComposerState()
+        var updateCount = 0
+        let cancellable = state.objectWillChange.sink {
+            updateCount += 1
+        }
+
+        state.draftMessage = "ordinary"
+        state.draftMessage = "ordinary text"
+        XCTAssertEqual(updateCount, 1, "ordinary typing should stay inside NSTextView")
+
+        state.draftMessage = "@"
+        state.draftMessage = "@知"
+        state.draftMessage = "@知绘"
+        state.draftMessage = "@知绘 "
+        XCTAssertEqual(updateCount, 5, "mention suggestions must follow their active query")
+
+        state.draftMessage = ""
+        XCTAssertEqual(updateCount, 6, "clearing the draft must disable the send button")
+        withExtendedLifetime(cancellable) {}
     }
 
     func testSchedulerIssueIgnoresAnotherConversation() {
@@ -117,7 +139,7 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
     }
 
     func testWorkspaceRefreshDoesNotDismissRunActionError() async throws {
-        let fixture = makeFixture()
+        let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let viewModel = AgentGroupChatWorkspaceViewModel(
             ownerUserID: "alice",
@@ -133,7 +155,7 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
     }
 
     func testTeamRefreshDoesNotDismissRunActionError() async throws {
-        let fixture = makeFixture()
+        let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let viewModel = AgentGroupChatViewModel(
             projectID: "project-1",
@@ -150,13 +172,13 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         XCTAssertEqual(viewModel.errorMessage, "运行历史或记忆范围不一致")
     }
 
-    private func makeFixture() -> Fixture {
+    private func makeFixture() throws -> Fixture {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-error-presentation-\(UUID().uuidString)")
         let groupChatService = NativeAgentGroupChatService(
             databaseURL: rootURL.appendingPathComponent("group-chat.db")
         )
-        let connector = NativeLocalConnectorService(
+        let connector = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: URL(string: "https://error-presentation.invalid")!,
                 stateURL: rootURL.appendingPathComponent("connector-state.json")

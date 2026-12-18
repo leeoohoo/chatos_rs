@@ -39,6 +39,11 @@ extension LocalAgentGroupChatScheduler {
               room.status == .active else {
             throw AgentGroupChatError.notFound
         }
+        guard try await store.hasPendingDeliveries(
+            ownerUserID: ownerUserID,
+            roomID: roomID,
+            lane: .manager
+        ) else { return [] }
         return try await drain(
             store: store,
             ownerUserID: ownerUserID,
@@ -79,12 +84,23 @@ extension LocalAgentGroupChatScheduler {
     ) async throws -> [DeliveryAttemptReceipt] {
         guard maximumRuns > 0 else { return [] }
         let store = try await service.store()
-        return try await drainAccountQueue(
+        _ = try await store.quarantineNeedsReviewManagerDeliveries(
+            ownerUserID: ownerUserID,
+            nowUnixMs: now()
+        )
+        guard try await store.hasOutstandingDeliveries(ownerUserID: ownerUserID, lane: .manager) else {
+            return []
+        }
+        let recovered = try await recoverInterruptedRuns(
+            store: store, ownerUserID: ownerUserID, maximumRuns: 1, lane: .manager
+        )
+        let fresh = try await drainAccountQueue(
             store: store,
             ownerUserID: ownerUserID,
-            maximumRuns: maximumRuns,
+            maximumRuns: maximumRuns - recovered.count,
             lane: .manager
         )
+        return recovered + fresh
     }
 
     /// Drains all account-owned conversations so a Relay message that opens another private
@@ -94,28 +110,88 @@ extension LocalAgentGroupChatScheduler {
         maximumRuns: Int = 64
     ) async throws -> [DeliveryAttemptReceipt] {
         guard maximumRuns > 0 else { return [] }
-        guard await accountDrainCoordinator.acquire(ownerUserID: ownerUserID) else {
-            throw CancellationError()
-        }
-        do {
-            try Task.checkCancellation()
-            let results = try await drainAccountWithLease(
-                ownerUserID: ownerUserID,
-                maximumRuns: maximumRuns
-            )
-            await accountDrainCoordinator.release(ownerUserID: ownerUserID)
-            return results
-        } catch {
-            await accountDrainCoordinator.release(ownerUserID: ownerUserID)
-            throw error
-        }
+        try Task.checkCancellation()
+        return try await drainAccountPass(
+            ownerUserID: ownerUserID,
+            maximumRuns: maximumRuns
+        )
     }
 
-    func drainAccountWithLease(
+    func drainAccountPass(
         ownerUserID: String,
         maximumRuns: Int
     ) async throws -> [DeliveryAttemptReceipt] {
         let store = try await service.store()
+        guard try await store.hasOutstandingDeliveries(ownerUserID: ownerUserID) else {
+            return []
+        }
+        let hasInterruptedRuns = try await store.listInterruptedRuns(
+            ownerUserID: ownerUserID,
+            limit: 1,
+            dueAtUnixMs: now()
+        ).isEmpty == false
+        let hasFreshDeliveries = try await store.hasPendingDeliveries(ownerUserID: ownerUserID)
+        if maximumRuns > 1, hasInterruptedRuns, hasFreshDeliveries {
+            let recoveryBudget = max(1, maximumRuns / 2)
+            let freshBudget = maximumRuns - recoveryBudget
+            var recovered: [DeliveryAttemptReceipt] = []
+            var fresh: [DeliveryAttemptReceipt] = []
+            var firstError: Error?
+            await withTaskGroup(of: AccountPassCompletion.self) { group in
+                group.addTask {
+                    do {
+                        return .recovered(try await recoverInterruptedRuns(
+                            store: store,
+                            ownerUserID: ownerUserID,
+                            maximumRuns: recoveryBudget
+                        ))
+                    } catch {
+                        return .failed(error)
+                    }
+                }
+                group.addTask {
+                    do {
+                        return .fresh(try await drainAccountQueue(
+                            store: store,
+                            ownerUserID: ownerUserID,
+                            maximumRuns: freshBudget,
+                            lane: nil
+                        ))
+                    } catch {
+                        return .failed(error)
+                    }
+                }
+                for await completion in group {
+                    switch completion {
+                    case let .recovered(receipts):
+                        recovered = receipts
+                    case let .fresh(receipts):
+                        fresh = receipts
+                    case let .failed(error):
+                        if firstError == nil { firstError = error }
+                    }
+                }
+            }
+            if let firstError { throw firstError }
+
+            var results = recovered + fresh
+            if results.count < maximumRuns {
+                results.append(contentsOf: try await recoverInterruptedRuns(
+                    store: store,
+                    ownerUserID: ownerUserID,
+                    maximumRuns: maximumRuns - results.count
+                ))
+            }
+            if results.count < maximumRuns {
+                results.append(contentsOf: try await drainAccountQueue(
+                    store: store,
+                    ownerUserID: ownerUserID,
+                    maximumRuns: maximumRuns - results.count,
+                    lane: nil
+                ))
+            }
+            return results
+        }
         var results = try await recoverInterruptedRuns(
             store: store,
             ownerUserID: ownerUserID,
@@ -132,216 +208,244 @@ extension LocalAgentGroupChatScheduler {
         return results
     }
 
+    private enum AccountPassCompletion: @unchecked Sendable {
+        case recovered([DeliveryAttemptReceipt])
+        case fresh([DeliveryAttemptReceipt])
+        case failed(Error)
+    }
+
     func drainAccountQueue(
         store: SQLiteAgentGroupChatStore,
         ownerUserID: String,
         maximumRuns: Int,
         lane: LocalAgentRunLane?
     ) async throws -> [DeliveryAttemptReceipt] {
-        var results: [DeliveryAttemptReceipt] = []
-        while results.count < maximumRuns, !Task.isCancelled {
-            let teams = try await store.listRooms(ownerUserID: ownerUserID, includeArchived: false)
-            let directs = try await store.listDirectConversations(
-                ownerUserID: ownerUserID,
-                includeArchived: false
-            )
-            let rooms = teams + directs
-            let remainingCapacity = maximumRuns - results.count
-            var roomByID = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0) })
-            var memberByRoomAndAgent: [String: ProjectAgentRoomMember] = [:]
-            var agentIDs: [String] = []
-            var seenAgentIDs = Set<String>()
-            for room in rooms {
-                for member in try await store.listMembers(
-                    ownerUserID: ownerUserID,
-                    roomID: room.id
-                ) where member.status == .active {
-                    memberByRoomAndAgent[Self.memberKey(
-                        roomID: room.id,
-                        agentID: member.agentID
-                    )] = member
-                    if seenAgentIDs.insert(member.agentID).inserted {
-                        agentIDs.append(member.agentID)
+        guard maximumRuns > 0,
+              try await store.hasPendingDeliveries(
+                  ownerUserID: ownerUserID,
+                  lane: lane
+              ) else {
+            return []
+        }
+        let executionPriority: LocalAgentExecutionPriority = lane == .manager
+            ? .interactive
+            : .background
+        var claimContext = try await accountDrainClaimContext(
+            store: store,
+            ownerUserID: ownerUserID
+        )
+        return try await withThrowingTaskGroup(
+            of: ScheduledWorkCompletion.self,
+            returning: [DeliveryAttemptReceipt].self
+        ) { group in
+            var completed: [OrderedDeliveryAttemptReceipt] = []
+            var inFlightCount = 0
+            var nextOrder = 0
+            var nextAgentIndex = 0
+            var shouldSchedule = true
+            var firstError: Error?
+
+            while inFlightCount > 0
+                    || (shouldSchedule
+                        && !Task.isCancelled
+                        && completed.count < maximumRuns) {
+                var exhaustedAgentIDs = Set<String>()
+                while shouldSchedule,
+                      !Task.isCancelled,
+                      !claimContext.agentIDs.isEmpty,
+                      exhaustedAgentIDs.count < claimContext.agentIDs.count,
+                      completed.count + inFlightCount < maximumRuns {
+                    let agentID = claimContext.agentIDs[
+                        nextAgentIndex % claimContext.agentIDs.count
+                    ]
+                    nextAgentIndex = (nextAgentIndex + 1) % claimContext.agentIDs.count
+                    guard !exhaustedAgentIDs.contains(agentID) else { continue }
+                    do {
+                        try await runtime.checkExecutionAdmission()
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
                     }
-                }
-            }
-            var claimedWork: [ClaimedWork] = []
-            claimedWork.reserveCapacity(remainingCapacity)
-            for agentID in agentIDs where claimedWork.count < remainingCapacity {
-                // A full drain may claim both independent lanes for one Agent. A lane-specific
-                // drain claims once so the same manager or executor lane remains serialized.
-                let claimsPerAgent = lane == nil ? 2 : 1
-                for _ in 0..<claimsPerAgent where claimedWork.count < remainingCapacity {
+                    let executionPermit: LocalAgentExecutionPermit?
+                    if inFlightCount == 0 {
+                        executionPermit = await executionGovernor.acquire(
+                            priority: executionPriority
+                        )
+                    } else {
+                        executionPermit = await executionGovernor.tryAcquire()
+                    }
+                    guard let executionPermit else { break }
+                    if Task.isCancelled {
+                        await executionPermit.releaseAndWait()
+                        shouldSchedule = false
+                        break
+                    }
                     let delivery: ProjectAgentDelivery?
-                    if let lane {
-                        delivery = try await store.claimNextDelivery(
-                            ownerUserID: ownerUserID,
-                            agentID: agentID,
-                            lane: lane,
-                            nowUnixMs: now()
-                        )
-                    } else {
-                        delivery = try await store.claimNextDelivery(
-                            ownerUserID: ownerUserID,
-                            agentID: agentID,
-                            nowUnixMs: now()
-                        )
+                    do {
+                        if let lane {
+                            delivery = try await store.claimNextDelivery(
+                                ownerUserID: ownerUserID,
+                                agentID: agentID,
+                                lane: lane,
+                                nowUnixMs: now()
+                            )
+                        } else {
+                            delivery = try await store.claimNextDelivery(
+                                ownerUserID: ownerUserID,
+                                agentID: agentID,
+                                nowUnixMs: now()
+                            )
+                        }
+                    } catch {
+                        await executionPermit.releaseAndWait()
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
                     }
-                    guard let delivery else { break }
-                    let room: ProjectAgentRoom
-                    if let known = roomByID[delivery.roomID] {
-                        room = known
-                    } else if let loaded = try await store.room(
-                        ownerUserID: ownerUserID,
-                        roomID: delivery.roomID
-                    ) {
-                        room = loaded
-                        roomByID[loaded.id] = loaded
-                    } else {
-                        throw AgentGroupChatError.notFound
-                    }
-                    let key = Self.memberKey(roomID: room.id, agentID: agentID)
-                    let member: ProjectAgentRoomMember
-                    if let known = memberByRoomAndAgent[key] {
-                        member = known
-                    } else if let loaded = try await store.listMembers(
-                        ownerUserID: ownerUserID,
-                        roomID: room.id
-                    ).first(where: { $0.agentID == agentID && $0.status == .active }) {
-                        member = loaded
-                        memberByRoomAndAgent[key] = loaded
-                    } else {
-                        throw AgentGroupChatError.notMember
-                    }
-                    claimedWork.append(.init(
-                        order: claimedWork.count,
-                        room: room,
-                        member: member,
-                        delivery: delivery
-                    ))
-                }
-            }
-            if claimedWork.isEmpty { break }
-            results.append(contentsOf: try await runClaimedWork(
-                claimedWork,
-                store: store,
-                ownerUserID: ownerUserID
-            ))
-        }
-        return results
-    }
-
-    /// Chat surfaces only append/display messages. Recovery belongs to the Agent trigger runtime.
-    /// The account lease serializes recovery passes, while the active-delivery registry excludes
-    /// live communication work that intentionally runs beside a long executor task. Any remaining
-    /// durable `running` checkpoint was left behind by an app exit or interrupted provider request.
-    /// Resuming is safe even with an in-flight write marker because AgentRuntime converts that
-    /// checkpoint to `needsReview` before any replay. Review states are never replayed
-    /// automatically, but are reconciled onto the shared Todo board as a visible blocker.
-    func recoverInterruptedRuns(
-        store: SQLiteAgentGroupChatStore,
-        ownerUserID: String,
-        maximumRuns: Int
-    ) async throws -> [DeliveryAttemptReceipt] {
-        let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
-        var results: [DeliveryAttemptReceipt] = []
-        for agent in agents where results.count < maximumRuns {
-            let runs = try await store.listAgentRuns(
-                ownerUserID: ownerUserID,
-                agentID: agent.id,
-                limit: 20
-            )
-            for run in runs where results.count < maximumRuns {
-                guard let delivery = try await store.delivery(
-                        ownerUserID: ownerUserID,
-                        deliveryID: run.context.deliveryID
-                      ), delivery.status == .running else { continue }
-                guard await activeDeliveryRegistry.acquire(deliveryID: delivery.id) else { continue }
-                do {
-                    // Re-read after acquiring ownership. A Human retry may have changed both the
-                    // checkpoint and Todo between the list query above and this recovery attempt.
-                    guard let currentDelivery = try await store.delivery(
-                        ownerUserID: ownerUserID,
-                        deliveryID: delivery.id
-                    ), currentDelivery.status == .running,
-                       let currentRun = try await store.run(
-                        ownerUserID: ownerUserID,
-                        deliveryID: delivery.id
-                       ) else {
-                        await activeDeliveryRegistry.unregister(deliveryID: delivery.id)
+                    guard let delivery else {
+                        await executionPermit.releaseAndWait()
+                        exhaustedAgentIDs.insert(agentID)
                         continue
                     }
-                    if currentRun.checkpoint.status == .needsReview {
-                        try await suspendTodoForReview(
+                    do {
+                        let room: ProjectAgentRoom
+                        if let known = claimContext.roomByID[delivery.roomID] {
+                            room = known
+                        } else if let loaded = try await store.room(
+                            ownerUserID: ownerUserID,
+                            roomID: delivery.roomID
+                        ) {
+                            room = loaded
+                            claimContext.roomByID[loaded.id] = loaded
+                        } else {
+                            throw AgentGroupChatError.notFound
+                        }
+                        let key = Self.memberKey(roomID: room.id, agentID: agentID)
+                        let member: ProjectAgentRoomMember
+                        if let known = claimContext.memberByRoomAndAgent[key] {
+                            member = known
+                        } else if let loaded = try await store.listMembers(
+                            ownerUserID: ownerUserID,
+                            roomID: room.id
+                        ).first(where: { $0.agentID == agentID && $0.status == .active }) {
+                            member = loaded
+                            claimContext.memberByRoomAndAgent[key] = loaded
+                        } else {
+                            throw AgentGroupChatError.notMember
+                        }
+                        let work = ClaimedWork(
+                            order: nextOrder,
+                            room: room,
+                            member: member,
+                            delivery: delivery,
+                            executionPermit: executionPermit
+                        )
+                        nextOrder += 1
+                        guard let prepared = try await prepareClaimedWork(
+                            work,
                             store: store,
+                            ownerUserID: ownerUserID
+                        ) else {
+                            exhaustedAgentIDs.insert(agentID)
+                            continue
+                        }
+                        inFlightCount += 1
+                        group.addTask {
+                            .finished(await runPreparedClaimedWork(
+                                prepared,
+                                store: store,
+                                ownerUserID: ownerUserID
+                            ))
+                        }
+                    } catch {
+                        await executionPermit.releaseAndWait()
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
+                    }
+                }
+
+                guard inFlightCount > 0 else { break }
+                guard let completion = try await group.next() else { break }
+                inFlightCount -= 1
+                switch completion {
+                case let .finished(receipt):
+                    if let receipt { completed.append(receipt) }
+                case let .failed(error):
+                    if firstError == nil { firstError = error }
+                    shouldSchedule = false
+                }
+                if shouldSchedule, !Task.isCancelled {
+                    do {
+                        guard try await store.hasPendingDeliveries(
                             ownerUserID: ownerUserID,
-                            delivery: currentDelivery,
-                            runID: currentRun.context.runID,
-                            detail: currentRun.checkpoint.stopReason
-                                ?? "执行中断，需要检查副作用后再决定是否重试。"
+                            lane: lane
+                        ) else {
+                            shouldSchedule = false
+                            continue
+                        }
+                        claimContext = try await accountDrainClaimContext(
+                            store: store,
+                            ownerUserID: ownerUserID
                         )
-                        await activeDeliveryRegistry.unregister(deliveryID: delivery.id)
-                        continue
+                        if !claimContext.agentIDs.isEmpty {
+                            nextAgentIndex %= claimContext.agentIDs.count
+                        } else {
+                            nextAgentIndex = 0
+                        }
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
                     }
-                    var isRecoveryEligible = Self.isAutomaticTriggerRecoveryEligible(
-                        currentRun.checkpoint
-                    )
-                    // Older builds could leave a Todo blocked while its durable delivery stayed
-                    // running and its Run later paused on repeated identity rejections. Once the
-                    // Human explicitly resolves that blocker, the Todo becomes pending but cannot
-                    // be claimed again because the original delivery is still running. Repair that
-                    // split state in place and resume the same durable Run.
-                    if !isRecoveryEligible,
-                       currentDelivery.triggerKind == .todo,
-                       currentRun.checkpoint.status == .paused,
-                       currentRun.checkpoint.pendingCalls.isEmpty,
-                       currentRun.checkpoint.inFlightCallID == nil,
-                       let todo = try await store.todoForDelivery(
-                        ownerUserID: ownerUserID,
-                        deliveryID: currentDelivery.id
-                       ), todo.status == .pending {
-                        _ = try await store.updateAgentTodo(
-                            ownerUserID: ownerUserID,
-                            agentID: todo.agentID,
-                            todoID: todo.id,
-                            update: .init(status: .inProgress, blockedReason: ""),
-                            nowUnixMs: now()
-                        )
-                        isRecoveryEligible = true
-                    }
-                    guard isRecoveryEligible else {
-                        await activeDeliveryRegistry.unregister(deliveryID: delivery.id)
-                        continue
-                    }
-                    let result = try await resumeRegisteredDelivery(
-                        ownerUserID: ownerUserID,
-                        projectID: currentRun.context.projectID,
-                        deliveryID: delivery.id
-                    )
-                    await activeDeliveryRegistry.unregister(deliveryID: delivery.id)
-                    results.append(result)
-                    if result.outcome != .completed { break }
-                } catch {
-                    await activeDeliveryRegistry.unregister(deliveryID: delivery.id)
-                    throw error
                 }
             }
+
+            if let firstError { throw firstError }
+            completed.sort { $0.order < $1.order }
+            return completed.map(\.receipt)
         }
-        return results
     }
 
-    static func isAutomaticTriggerRecoveryEligible(
-        _ checkpoint: AgentRunCheckpoint
-    ) -> Bool {
-        if checkpoint.status == .running { return true }
-        guard checkpoint.status == .paused,
-              checkpoint.pendingCalls.isEmpty,
-              checkpoint.inFlightCallID == nil,
-              let reason = checkpoint.stopReason else { return false }
-        return [
-            AgentContextError.unavailable.localizedDescription,
-            AgentContextError.syncUncertain.localizedDescription,
-        ].contains(reason)
+    private struct AccountDrainClaimContext {
+        var roomByID: [String: ProjectAgentRoom]
+        var memberByRoomAndAgent: [String: ProjectAgentRoomMember]
+        var agentIDs: [String]
+    }
+
+    private func accountDrainClaimContext(
+        store: SQLiteAgentGroupChatStore,
+        ownerUserID: String
+    ) async throws -> AccountDrainClaimContext {
+        let teams = try await store.listRooms(ownerUserID: ownerUserID, includeArchived: false)
+        let directs = try await store.listDirectConversations(
+            ownerUserID: ownerUserID,
+            includeArchived: false
+        )
+        let roomByID = Dictionary(uniqueKeysWithValues: (teams + directs).map { ($0.id, $0) })
+        var memberByRoomAndAgent: [String: ProjectAgentRoomMember] = [:]
+        var agentIDs: [String] = []
+        var seenAgentIDs = Set<String>()
+        for member in try await store.listActiveMembers(ownerUserID: ownerUserID) {
+            guard roomByID[member.roomID] != nil else { continue }
+            memberByRoomAndAgent[Self.memberKey(
+                roomID: member.roomID,
+                agentID: member.agentID
+            )] = member
+            if seenAgentIDs.insert(member.agentID).inserted {
+                agentIDs.append(member.agentID)
+            }
+        }
+        return .init(
+            roomByID: roomByID,
+            memberByRoomAndAgent: memberByRoomAndAgent,
+            agentIDs: agentIDs
+        )
+    }
+
+    enum ScheduledWorkCompletion: @unchecked Sendable {
+        case finished(OrderedDeliveryAttemptReceipt?)
+        case failed(Error)
     }
 
     func drain(
@@ -351,116 +455,261 @@ extension LocalAgentGroupChatScheduler {
         maximumRuns: Int,
         lane: LocalAgentRunLane? = nil
     ) async throws -> [DeliveryAttemptReceipt] {
-        var results: [DeliveryAttemptReceipt] = []
-        while results.count < maximumRuns {
-            if Task.isCancelled { break }
-            let members = try await store.listMembers(ownerUserID: ownerUserID, roomID: room.id)
-            let remainingCapacity = maximumRuns - results.count
-            var claimedWork: [ClaimedWork] = []
-            claimedWork.reserveCapacity(min(remainingCapacity, members.count * 2))
-            for member in members where claimedWork.count < remainingCapacity {
-                for _ in 0..<2 where claimedWork.count < remainingCapacity {
-                    if Task.isCancelled { break }
-                    let delivery: ProjectAgentDelivery?
-                    if let lane {
-                        delivery = try await store.claimNextDelivery(
-                            ownerUserID: ownerUserID,
-                            roomID: room.id,
-                            agentID: member.agentID,
-                            lane: lane,
-                            nowUnixMs: now()
+        guard maximumRuns > 0,
+              try await store.hasPendingDeliveries(
+                  ownerUserID: ownerUserID,
+                  roomID: room.id,
+                  lane: lane
+              ) else {
+            return []
+        }
+        let executionPriority: LocalAgentExecutionPriority = lane == .manager
+            ? .interactive
+            : .background
+        var members = try await store.listMembers(ownerUserID: ownerUserID, roomID: room.id)
+        return try await withThrowingTaskGroup(
+            of: ScheduledWorkCompletion.self,
+            returning: [DeliveryAttemptReceipt].self
+        ) { group in
+            var completed: [OrderedDeliveryAttemptReceipt] = []
+            var inFlightCount = 0
+            var nextOrder = 0
+            var nextMemberIndex = 0
+            var shouldSchedule = true
+            var firstError: Error?
+
+            while inFlightCount > 0
+                    || (shouldSchedule
+                        && !Task.isCancelled
+                        && completed.count < maximumRuns) {
+                var exhaustedAgentIDs = Set<String>()
+                while shouldSchedule,
+                      !Task.isCancelled,
+                      !members.isEmpty,
+                      exhaustedAgentIDs.count < members.count,
+                      completed.count + inFlightCount < maximumRuns {
+                    let member = members[nextMemberIndex % members.count]
+                    nextMemberIndex = (nextMemberIndex + 1) % members.count
+                    guard !exhaustedAgentIDs.contains(member.agentID) else { continue }
+                    do {
+                        try await runtime.checkExecutionAdmission()
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
+                    }
+                    let executionPermit: LocalAgentExecutionPermit?
+                    if inFlightCount == 0 {
+                        executionPermit = await executionGovernor.acquire(
+                            priority: executionPriority
                         )
                     } else {
-                        delivery = try await store.claimNextDelivery(
-                            ownerUserID: ownerUserID,
-                            roomID: room.id,
-                            agentID: member.agentID,
-                            nowUnixMs: now()
-                        )
+                        executionPermit = await executionGovernor.tryAcquire()
                     }
-                    guard let delivery else { break }
-                    claimedWork.append(.init(
-                        order: claimedWork.count,
+                    guard let executionPermit else { break }
+                    if Task.isCancelled {
+                        await executionPermit.releaseAndWait()
+                        shouldSchedule = false
+                        break
+                    }
+                    let delivery: ProjectAgentDelivery?
+                    do {
+                        if let lane {
+                            delivery = try await store.claimNextDelivery(
+                                ownerUserID: ownerUserID,
+                                roomID: room.id,
+                                agentID: member.agentID,
+                                lane: lane,
+                                nowUnixMs: now()
+                            )
+                        } else {
+                            delivery = try await store.claimNextDelivery(
+                                ownerUserID: ownerUserID,
+                                roomID: room.id,
+                                agentID: member.agentID,
+                                nowUnixMs: now()
+                            )
+                        }
+                    } catch {
+                        await executionPermit.releaseAndWait()
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
+                    }
+                    guard let delivery else {
+                        await executionPermit.releaseAndWait()
+                        exhaustedAgentIDs.insert(member.agentID)
+                        continue
+                    }
+                    let work = ClaimedWork(
+                        order: nextOrder,
                         room: room,
                         member: member,
-                        delivery: delivery
-                    ))
+                        delivery: delivery,
+                        executionPermit: executionPermit
+                    )
+                    nextOrder += 1
+                    do {
+                        guard let prepared = try await prepareClaimedWork(
+                            work,
+                            store: store,
+                            ownerUserID: ownerUserID
+                        ) else {
+                            exhaustedAgentIDs.insert(member.agentID)
+                            continue
+                        }
+                        inFlightCount += 1
+                        group.addTask {
+                            .finished(await runPreparedClaimedWork(
+                                prepared,
+                                store: store,
+                                ownerUserID: ownerUserID
+                            ))
+                        }
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                        break
+                    }
+                }
+
+                guard inFlightCount > 0 else { break }
+                guard let completion = try await group.next() else { break }
+                inFlightCount -= 1
+                switch completion {
+                case let .finished(receipt):
+                    if let receipt { completed.append(receipt) }
+                case let .failed(error):
+                    if firstError == nil { firstError = error }
+                    shouldSchedule = false
+                }
+                if shouldSchedule, !Task.isCancelled {
+                    do {
+                        guard try await store.hasPendingDeliveries(
+                            ownerUserID: ownerUserID,
+                            roomID: room.id,
+                            lane: lane
+                        ) else {
+                            shouldSchedule = false
+                            continue
+                        }
+                        members = try await store.listMembers(
+                            ownerUserID: ownerUserID,
+                            roomID: room.id
+                        )
+                        if !members.isEmpty {
+                            nextMemberIndex %= members.count
+                        } else {
+                            nextMemberIndex = 0
+                        }
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        shouldSchedule = false
+                    }
                 }
             }
-            if claimedWork.isEmpty { break }
-            results.append(contentsOf: try await runClaimedWork(
-                claimedWork,
-                store: store,
-                ownerUserID: ownerUserID
-            ))
+
+            if let firstError { throw firstError }
+            completed.sort { $0.order < $1.order }
+            return completed.map(\.receipt)
         }
-        return results
     }
 
-    func runClaimedWork(
-        _ claimedWork: [ClaimedWork],
+    private struct PreparedClaimedWork: Sendable {
+        let work: ClaimedWork
+        let todoID: String?
+        let cancellationHandle: LocalAgentExecutorCancellationHandle?
+    }
+
+    /// Registers scheduler ownership and executor cancellation before any model task starts. A
+    /// manager launched in the same rolling-window fill can therefore cancel its executor even if
+    /// the manager reaches `todo_update` before the executor child receives CPU time.
+    private func prepareClaimedWork(
+        _ work: ClaimedWork,
         store: SQLiteAgentGroupChatStore,
         ownerUserID: String
-    ) async throws -> [DeliveryAttemptReceipt] {
-        var running: [(task: Task<OrderedDeliveryAttemptReceipt, Never>, todoID: String?, handle: LocalAgentExecutorCancellationHandle?)] = []
-        running.reserveCapacity(claimedWork.count)
-        // Register executor handles before manager tasks can invoke todo_update(status=cancelled).
-        let launchOrder = claimedWork.sorted {
-            if $0.delivery.lane != $1.delivery.lane {
-                return $0.delivery.lane == .executor
-            }
-            return $0.order < $1.order
-        }
-        for work in launchOrder {
-            let todoID = work.delivery.lane == .executor
-                ? try await store.todoForDelivery(
+    ) async throws -> PreparedClaimedWork? {
+        do {
+            let todoID: String?
+            if work.delivery.lane == .executor,
+               let candidateTodoID = work.delivery.todoID {
+                let todos = try await store.todos(
                     ownerUserID: ownerUserID,
-                    deliveryID: work.delivery.id
-                )?.id
-                : nil
-            let handle = todoID == nil ? nil : LocalAgentExecutorCancellationHandle()
-            guard await activeDeliveryRegistry.acquire(deliveryID: work.delivery.id) else {
-                continue
+                    todoIDs: [candidateTodoID]
+                )
+                todoID = todos[candidateTodoID]?.agentID == work.delivery.targetAgentID
+                    ? candidateTodoID
+                    : nil
+            } else {
+                todoID = nil
             }
-            let task: Task<OrderedDeliveryAttemptReceipt, Never> = Task {
-                let receipt: DeliveryAttemptReceipt
-                do {
-                    receipt = try await runClaimedDeliveryHandlingFailure(
-                        store: store,
-                        ownerUserID: ownerUserID,
-                        projectID: work.room.projectID,
-                        room: work.room,
-                        member: work.member,
-                        delivery: work.delivery
-                    )
-                } catch {
-                    receipt = .init(
-                        deliveryID: work.delivery.id,
-                        agentID: work.delivery.targetAgentID,
-                        outcome: .failed,
-                        detail: Self.failureDetail(error)
+            let handle = todoID == nil ? nil : LocalAgentExecutorCancellationHandle()
+            let ownership = await activeDeliveryRegistry.acquire(
+                deliveryID: work.delivery.id, ownerUserID: ownerUserID,
+                agentID: work.delivery.targetAgentID, lane: work.delivery.lane
+            )
+            guard ownership == .acquired else {
+                if ownership == .managerActive {
+                    try await store.deferUnstartedManagerDelivery(
+                        ownerUserID: ownerUserID, deliveryID: work.delivery.id
                     )
                 }
-                return OrderedDeliveryAttemptReceipt(order: work.order, receipt: receipt)
+                await work.executionPermit.releaseAndWait()
+                return nil
             }
-            handle?.install { task.cancel() }
             if let todoID, let handle {
                 await executorTaskRegistry.register(todoID: todoID, handle: handle)
             }
-            running.append((task, todoID, handle))
+            return .init(work: work, todoID: todoID, cancellationHandle: handle)
+        } catch {
+            await work.executionPermit.releaseAndWait()
+            throw error
         }
-        var round: [OrderedDeliveryAttemptReceipt] = []
-        round.reserveCapacity(running.count)
-        for entry in running {
-            let completed = await entry.task.value
-            round.append(completed)
-            await activeDeliveryRegistry.unregister(deliveryID: completed.receipt.deliveryID)
-            if let todoID = entry.todoID, let handle = entry.handle {
-                await executorTaskRegistry.unregister(todoID: todoID, handle: handle)
+    }
+
+    private func runPreparedClaimedWork(
+        _ prepared: PreparedClaimedWork,
+        store: SQLiteAgentGroupChatStore,
+        ownerUserID: String
+    ) async -> OrderedDeliveryAttemptReceipt {
+        let work = prepared.work
+        let task: Task<OrderedDeliveryAttemptReceipt, Never> = Task {
+            let receipt: DeliveryAttemptReceipt
+            do {
+                receipt = try await runClaimedDeliveryHandlingFailure(
+                    store: store,
+                    ownerUserID: ownerUserID,
+                    projectID: work.room.projectID,
+                    room: work.room,
+                    member: work.member,
+                    delivery: work.delivery
+                )
+            } catch {
+                receipt = .init(
+                    deliveryID: work.delivery.id,
+                    agentID: work.delivery.targetAgentID,
+                    outcome: .failed,
+                    detail: Self.failureDetail(error)
+                )
             }
+            return OrderedDeliveryAttemptReceipt(order: work.order, receipt: receipt)
         }
-        round.sort { $0.order < $1.order }
-        return round.map(\.receipt)
+        prepared.cancellationHandle?.install { task.cancel() }
+        let completed = await task.value
+        await activeDeliveryRegistry.unregister(deliveryID: completed.receipt.deliveryID)
+        if let todoID = prepared.todoID,
+           let handle = prepared.cancellationHandle {
+            await executorTaskRegistry.unregister(todoID: todoID, handle: handle)
+        }
+        await work.executionPermit.releaseAndWait()
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID,
+            roomID: work.room.id,
+            agentID: work.delivery.targetAgentID,
+            kind: .roomUpdated
+        ))
+        await publishTodoWakeupChange(store: store, delivery: work.delivery)
+        return completed
     }
 
     static func memberKey(roomID: String, agentID: String) -> String {
