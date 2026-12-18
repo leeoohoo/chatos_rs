@@ -316,11 +316,12 @@ fn build_app() -> Result<tauri::App, String> {
         .manage(ConversationRuntimeSettingsManager::default())
         .manage(ProjectCreationManager::default())
         .setup(move |app| {
-            authentication::replication::start(app.handle().clone());
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            authentication::device::initialize(&data_dir);
+            authentication::replication::start(app.handle().clone());
             let journal = ApprovalDecisionJournal::open(
                 data_dir.join("local-agent").join("approval-decisions"),
             )

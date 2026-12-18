@@ -6,7 +6,7 @@ struct LocalConnectorProviderManagerSheet: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var viewModel: LocalConnectorControlCenterViewModel
     @State private var editingProvider: LocalConnectorModelProvider?
-    @AppStorage("ChatOSDeviceMemory") private var nextDeviceMode = false
+    @AppStorage("ChatOSDeviceMemory") private var nextDeviceMode = DeviceMemoryMode.next
     @State private var isCreating = false
     @State private var pendingDeletion: LocalConnectorModelProvider?
 
@@ -82,8 +82,8 @@ struct LocalConnectorProviderManagerSheet: View {
                     "本机模式 · 只需地址和密钥。首次连接后自动总结，可能产生模型费用。", english: "Device mode. Enter the URL and key. Automatic summaries may incur model charges."
                 ) : isCreating || editingProvider != nil
                      ? appModel.localized(
-                        "保存供应商连接信息和模型能力。",
-                        english: "Save provider connection details and model capabilities."
+                        "旧模式会将 API Key 保存到服务器。仅在本机使用请先切换到本机模式。",
+                        english: "Legacy mode saves API keys on the server. Switch to device mode for local storage."
                      )
                      : appModel.localized(
                         "供应商负责凭据、Base URL 和模型目录同步。",

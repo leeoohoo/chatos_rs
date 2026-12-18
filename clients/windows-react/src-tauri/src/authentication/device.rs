@@ -8,8 +8,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, OnceLock},
 };
+
+static CLEAN_INSTALL: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn initialize(data_dir: &Path) {
+    let _ = CLEAN_INSTALL.set(!data_dir.join("local-agent").join("agent.sqlite3").is_file());
+    let _ = enabled();
+}
 
 static DEVICE: LazyLock<bool> = LazyLock::new(next);
 static CATALOG_LOCK: Mutex<()> = Mutex::new(());
@@ -28,7 +35,22 @@ fn directory() -> Result<PathBuf, String> {
         .join(digest(&runtime_api_base_url())))
 }
 pub(crate) fn next() -> bool {
-    forced() || directory().is_ok_and(|p| p.join("enabled").is_file())
+    forced()
+        || directory().map_or(true, |p| {
+            read_mode(
+                &p.join("enabled"),
+                CLEAN_INSTALL.get().copied().unwrap_or(false),
+            )
+        })
+}
+
+fn read_mode(path: &Path, clean_install: bool) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<bool>(&bytes).unwrap_or(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => clean_install,
+        // A corrupt preference must not redirect a device key to a cloud provider store.
+        Err(_) => true,
+    }
 }
 
 #[tauri::command]
@@ -39,15 +61,7 @@ pub(crate) fn set_device_memory_next_launch(active: bool) -> Result<(), String> 
         return Err("本次启动使用环境变量指定了本机模式。".into());
     }
     let path = directory()?.join("enabled");
-    if active {
-        atomic_write(&path, &true)
-    } else {
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("无法更新本机模式。".into()),
-        }
-    }
+    atomic_write(&path, &active)
 }
 
 fn digest(value: &str) -> String {
@@ -540,6 +554,20 @@ mod tests {
                 .remove(&(owner.into(), credential_id(id).into()));
             Ok(())
         }
+    }
+
+    #[test]
+    fn new_install_defaults_local_and_explicit_choice_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("enabled");
+        assert!(read_mode(&path, true));
+        assert!(!read_mode(&path, false));
+        atomic_write(&path, &false).unwrap();
+        assert!(!read_mode(&path, true));
+        atomic_write(&path, &true).unwrap();
+        assert!(read_mode(&path, false));
+        std::fs::write(&path, b"incomplete").unwrap();
+        assert!(read_mode(&path, false));
     }
 
     #[test]
