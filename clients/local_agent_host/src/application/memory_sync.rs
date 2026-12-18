@@ -191,6 +191,7 @@ pub enum LocalMemorySyncError {
 pub struct LocalMemorySyncWorker {
     store: Arc<dyn LocalMemoryOutboxStore>,
     remote: Arc<dyn MemoryRecordWriter>,
+    expected_source: Option<String>,
     tenant_id: String,
     clock: SyncClock,
     lease_duration: Duration,
@@ -220,10 +221,16 @@ impl LocalMemorySyncWorker {
         Ok(Self {
             store,
             remote,
+            expected_source: None,
             tenant_id: tenant_id.to_string(),
             clock,
             lease_duration: Duration::from_secs(60),
         })
+    }
+
+    pub(crate) fn with_source(mut self, source: String) -> Self {
+        self.expected_source = Some(source);
+        self
     }
 
     pub fn with_lease_duration(mut self, lease_duration: Duration) -> Result<Self, String> {
@@ -282,6 +289,22 @@ impl LocalMemorySyncWorker {
                     .await;
             }
         };
+        if let Some(source) = &self.expected_source {
+            if record.source_id != *source
+                || record.tenant_id != self.tenant_id
+                || record.thread_id != input.conversation_id
+                || input.message_id.as_deref() != Some(&record.record_id)
+            {
+                return self
+                    .schedule_retry(
+                        &record,
+                        &claim_token,
+                        "device memory outbox identity mismatch",
+                        (self.clock)().map_err(LocalMemorySyncError::Clock)?,
+                    )
+                    .await;
+            }
+        }
         let result = self.remote.save_record(input).await;
         let completed_at = (self.clock)().map_err(LocalMemorySyncError::Clock)?;
         match result {

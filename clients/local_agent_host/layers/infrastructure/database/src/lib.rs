@@ -154,6 +154,21 @@ pub struct SqliteClientStorage {
 }
 
 impl SqliteClientStorage {
+    /// The device engine uses the same WAL and writer queue as the conversation store.
+    pub async fn device_memory(
+        &self,
+        owner: &str,
+        source: &str,
+    ) -> chatos_memory_core::Result<chatos_memory_core::LocalMemory> {
+        chatos_memory_core::LocalMemory::open(
+            self.pool.clone(),
+            self.write_pool.clone(),
+            owner,
+            source,
+        )
+        .await
+    }
+
     pub fn with_isolated_project_terminals(mut self, enabled: bool) -> Self {
         self.isolated_project_terminals = enabled;
         self

@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+-- Required Notice: Copyright (c) 2025 AI Chat Team
+
+CREATE TABLE IF NOT EXISTS mem_accounts(
+    ns TEXT PRIMARY KEY, epoch INTEGER NOT NULL DEFAULT 0,
+    pull_cursor INTEGER NOT NULL DEFAULT 0, push_cursor INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS mem_scopes(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, thread TEXT NOT NULL,
+    agent TEXT NOT NULL, project TEXT NOT NULL,
+    PRIMARY KEY(ns,scope), UNIQUE(ns,thread,project)
+);
+CREATE TABLE IF NOT EXISTS mem_records(
+    rowid INTEGER PRIMARY KEY,
+    ns TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL,
+    conversation TEXT NOT NULL, turn TEXT NOT NULL, unit TEXT NOT NULL,
+    at_us INTEGER NOT NULL, body TEXT NOT NULL, payload TEXT NOT NULL,
+    digest TEXT NOT NULL, local_origin INTEGER NOT NULL,
+    UNIQUE(ns,scope,id)
+);
+CREATE INDEX IF NOT EXISTS mem_by_time ON mem_records(ns,scope,at_us DESC,id DESC);
+CREATE INDEX IF NOT EXISTS mem_by_unit ON mem_records(ns,scope,unit,at_us,id);
+CREATE INDEX IF NOT EXISTS mem_by_conversation ON mem_records(ns,conversation,scope,at_us);
+CREATE VIRTUAL TABLE IF NOT EXISTS mem_search USING fts5(body,tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS mem_index_insert AFTER INSERT ON mem_records BEGIN
+    INSERT INTO mem_search(rowid,body) VALUES(NEW.rowid,NEW.body);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_index_remove AFTER DELETE ON mem_records BEGIN
+    DELETE FROM mem_search WHERE rowid=OLD.rowid;
+END;
+-- A tombstone identifies the entire atomic turn, even when it arrives before its records.
+CREATE TABLE IF NOT EXISTS mem_forgotten(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, unit TEXT NOT NULL,
+    PRIMARY KEY(ns,scope,unit)
+);
+CREATE TABLE IF NOT EXISTS mem_jobs(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, due_ms INTEGER NOT NULL,
+    lease TEXT, until_ms INTEGER, leased_units TEXT, requested INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(ns,scope)
+);
+CREATE TABLE IF NOT EXISTS mem_summaries(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(ns,scope,id)
+);
+-- Inverted lineage also tracks encrypted summaries that arrived before their evidence.
+CREATE TABLE IF NOT EXISTS mem_inputs(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, unit TEXT NOT NULL, summary_id TEXT NOT NULL,
+    PRIMARY KEY(ns,scope,unit,summary_id)
+);
+CREATE INDEX IF NOT EXISTS mem_input_summary ON mem_inputs(ns,scope,summary_id);
+CREATE TRIGGER IF NOT EXISTS mem_link_inputs AFTER INSERT ON mem_summaries BEGIN
+    INSERT INTO mem_inputs(ns,scope,unit,summary_id)
+        SELECT NEW.ns,NEW.scope,key,NEW.id FROM json_each(NEW.payload,'$.sources');
+END;
+CREATE TRIGGER IF NOT EXISTS mem_unlink_inputs AFTER DELETE ON mem_summaries BEGIN
+    DELETE FROM mem_inputs WHERE ns=OLD.ns AND scope=OLD.scope AND summary_id=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS mem_coverage(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, unit TEXT NOT NULL, summary_id TEXT NOT NULL,
+    PRIMARY KEY(ns,scope,unit)
+);
+CREATE INDEX IF NOT EXISTS mem_by_summary ON mem_coverage(ns,scope,summary_id);
+-- Store references only. Forgotten bodies must never be replayed from a second plaintext log.
+CREATE TABLE IF NOT EXISTS mem_changes(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, scope TEXT NOT NULL,
+    kind TEXT NOT NULL, target TEXT NOT NULL, op TEXT NOT NULL, UNIQUE(ns,op)
+);
+CREATE INDEX IF NOT EXISTS mem_by_sequence ON mem_changes(ns,seq);
+CREATE TABLE IF NOT EXISTS mem_seen(ns TEXT NOT NULL, op TEXT NOT NULL, PRIMARY KEY(ns,op));

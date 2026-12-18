@@ -24,5 +24,8 @@ pub use hook_runner::WindowsAppContainerHookRunner;
 pub use hook_runner::{
     LocalHookInvocation, LocalHookInvocationResult, LocalHookRunner, MacOsSeatbeltHookRunner,
 };
-pub use memory::{LocalMemoryProjectHistory, LocalMemoryRuntimeConfig, LocalMemoryRuntimeServices};
+pub use memory::{
+    DeviceSummaryWorker, LocalMemoryProjectHistory, LocalMemoryRuntimeConfig,
+    LocalMemoryRuntimeServices,
+};
 pub use model_credentials::ChildEnvironmentModelCredentialResolver;

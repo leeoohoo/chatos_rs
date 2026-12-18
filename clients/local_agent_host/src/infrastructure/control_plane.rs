@@ -330,7 +330,7 @@ fn decode_capabilities(snapshot: LocalCapabilityPolicySnapshot) -> ResolvedLocal
     }
 }
 
-fn decode_model_config(
+pub(super) fn decode_model_config(
     snapshot: LocalModelConfigSnapshot,
     api_key: String,
 ) -> Result<ModelRuntimeConfig, String> {

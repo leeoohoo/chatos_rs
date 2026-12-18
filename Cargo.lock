@@ -430,6 +430,7 @@ dependencies = [
  "chatos_local_agent_domain",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
+ "chatos_memory_core",
  "chrono",
  "flate2",
  "fs2",
@@ -522,6 +523,7 @@ dependencies = [
  "chatos_local_agent_protocol",
  "chatos_local_agent_runtime",
  "chatos_mcp_runtime",
+ "chatos_memory_core",
  "chatos_windows_appcontainer",
  "chrono",
  "fs2",
@@ -609,6 +611,23 @@ dependencies = [
  "sha2 0.11.0",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "chatos_memory_core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "memory_engine_sdk",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 
