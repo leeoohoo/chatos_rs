@@ -7,13 +7,9 @@
     "lease_ms": 300000,
     "poll_ms": 15000,
     "request_timeout_ms": 90000,
-    "input_margin_tokens": 512,
     "max_turns": 64
   },
   "model_catalog": {
-    "request_timeout_ms": 15000,
-    "fallback_context_tokens": 32768,
-    "output_reserve_divisor": 8,
-    "max_output_reserve_tokens": 8192
+    "request_timeout_ms": 15000
   }
 }

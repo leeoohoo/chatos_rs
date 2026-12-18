@@ -5,8 +5,10 @@ import Foundation
 
 struct DeviceModelParameters: Codable, Sendable, Equatable {
     let model: String
-    let contextWindowTokens: Int
-    let outputReserveTokens: Int
+    // Earlier versions synthesized contextWindowTokens/outputReserveTokens.
+    // Only these new, source-specific fields are authoritative.
+    var reportedInputTokens: Int?
+    var reportedMaxOutputTokens: Int?
 }
 
 struct DiscoveredModels: Decodable, Sendable {
@@ -110,18 +112,21 @@ struct DeviceModelCatalog: Codable {
             let template = ModelPromptTemplate.resolve(item.promptVendor, provider: protocolKey)?.id
                 ?? item.promptVendor
             for params in models[item.id] ?? [] {
-                guard params.outputReserveTokens > 0,
-                      params.contextWindowTokens > params.outputReserveTokens else {
+                guard params.reportedInputTokens.map({ $0 > 0 }) ?? true,
+                      params.reportedMaxOutputTokens.map({ $0 > 0 }) ?? true else {
                     throw Self.invalid("本机模型目录损坏，请刷新。")
                 }
+                // Zero means unknown in the numeric Host snapshot, never an API limit.
+                let input = params.reportedInputTokens ?? 0
+                let requiredOutput = protocolKey == "anthropic_messages" ? params.reportedMaxOutputTokens : nil
                 configs.append(GatewayModelConfigDTO(
                     id: Self.modelID(item, params.model), sourceProviderID: item.id,
                     name: item.name + " · " + params.model, provider: protocolKey, promptVendor: template,
                     model: params.model, baseURL: item.baseURL,
-                    modelCapabilityRevision: "device-v1-\(params.contextWindowTokens)-\(params.outputReserveTokens)",
-                    contextWindowTokens: params.contextWindowTokens, outputReserveTokens: params.outputReserveTokens,
+                    maxOutputTokens: requiredOutput,
+                    modelCapabilityRevision: "device-v2-\(input)",
+                    contextWindowTokens: input, outputReserveTokens: 0,
                     protocolOverheadEstimatorID: "responses-json-v1",
-                    // The Host derives its own trigger. No explicit override from the catalog.
                     responsesCompactionThreshold: nil,
                     enabled: item.enabled, taskEnabled: item.enabled, hasAPIKey: item.hasAPIKey,
                     supportsImages: true, supportsReasoning: true,

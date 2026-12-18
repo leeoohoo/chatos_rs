@@ -125,8 +125,9 @@ pub(super) async fn prepare(
     handler: &AiRequestHandler,
     request: &mut ModelRequest,
     options: &AiRuntimeOptions,
+    rejected: bool,
 ) -> Result<Option<Value>, String> {
-    if !runtime_compaction(request) {
+    if !runtime_compaction(request) && !request.provider_managed_limits {
         return Ok(None);
     }
     // If the Claude beta became unavailable during a run, its last summary
@@ -157,14 +158,19 @@ pub(super) async fn prepare(
         validate_complete_request_budget(request)?;
         return Ok(Some(usage));
     }
+    // ID-only catalogs have no threshold. Do not even estimate or partition
+    // until a provider explicitly rejects this input for context overflow.
+    if !rejected && !runtime_compaction(request) {
+        return Ok(None);
+    }
     let estimate = estimated_input_tokens(request)?;
     let limit = request.context_window_tokens - request.output_reserve_tokens;
     let trigger = request
         .responses_compaction_threshold
         .unwrap_or(limit)
-        .min(limit.saturating_mul(85) / 100);
+        .min(limit);
     validate_output_limit(request)?;
-    if estimate < trigger {
+    if !rejected && estimate <= trigger {
         validate_complete_request_budget(request)?;
         return Ok(None);
     }
@@ -186,7 +192,7 @@ pub(super) async fn prepare(
     let original = std::mem::replace(&mut request.input, Value::Array(kept));
     let fixed = estimated_input_tokens(request)?;
     let available = limit.saturating_sub(fixed);
-    if available < 128 || fixed.saturating_add(128) >= estimate {
+    if (!rejected && available < 128) || fixed >= estimate {
         request.input = original;
         validate_complete_request_budget(request)?;
         return Ok(None);
@@ -198,12 +204,22 @@ pub(super) async fn prepare(
     };
     notify(
         "compaction_started",
-        json!({"estimated_input_tokens":estimate,"threshold":trigger}),
+        if rejected {
+            json!({"estimated_input_tokens":estimate,"reason":"provider_context_exceeded"})
+        } else {
+            json!({"estimated_input_tokens":estimate,"threshold":trigger})
+        },
     );
-    let output_cap = request
-        .output_reserve_tokens
-        .min(available / 2)
-        .min(limit / 8);
+    let output_cap = if request.provider_managed_limits {
+        request.max_output_tokens
+    } else {
+        Some(
+            request
+                .output_reserve_tokens
+                .min(available / 2)
+                .min(limit / 8) as i64,
+        )
+    };
     let history = serde_json::to_string(&old).map_err(|e| e.to_string())?;
     let mut summary = String::new();
     let mut usage = json!({"requests":0});
@@ -221,6 +237,13 @@ pub(super) async fn prepare(
     };
     // Bound every auxiliary request, including JSON escaping and the
     // previous chunk's summary. Never send a partial call as a live tool.
+    // If even the old history alone is rejected, split that payload at a
+    // UTF-8 boundary. This is local to this attempt, never a learned window.
+    let mut chunk_bytes = if rejected {
+        history.len()
+    } else {
+        limit.saturating_mul(3)
+    };
     for _ in 0..16 {
         if remaining.is_empty() {
             break;
@@ -228,7 +251,7 @@ pub(super) async fn prepare(
         if options.is_aborted() {
             return Err("aborted".into());
         }
-        let mut end = remaining.len().min(limit.saturating_mul(3));
+        let mut end = remaining.len().min(chunk_bytes);
         let input = loop {
             end = remaining.floor_char_boundary(end);
             if end == 0 {
@@ -246,7 +269,7 @@ pub(super) async fn prepare(
             let body = json!([value]);
             let size = serde_json::to_vec(&body).map_err(|e| e.to_string())?.len()
                 + SUMMARY_INSTRUCTIONS.len();
-            if memory_engine_sdk::estimate_utf8_bytes_tokens(size) + 384 <= limit
+            if (rejected || memory_engine_sdk::estimate_utf8_bytes_tokens(size) + 384 <= limit)
                 && request
                     .request_body_limit_bytes
                     .is_none_or(|max| size + 512 <= max)
@@ -264,14 +287,7 @@ pub(super) async fn prepare(
                 Some(SUMMARY_INSTRUCTIONS.into()),
                 None,
                 None,
-                if request.provider_managed_limits {
-                    chatos_service_runtime::model_transport::ModelTransport::resolve(
-                        &request.provider,
-                    )
-                    .output_limit(request.max_output_tokens, output_cap)
-                } else {
-                    Some(output_cap as i64)
-                },
+                output_cap,
                 Some(request.provider.clone()),
                 None,
                 AiRequestOptions {
@@ -281,7 +297,18 @@ pub(super) async fn prepare(
                     ..Default::default()
                 },
             )
-            .await?;
+            .await;
+        let response = match response {
+            Err(error)
+                if request.provider_managed_limits
+                    && end > 1
+                    && crate::is_context_length_exceeded_error(&error) =>
+            {
+                chunk_bytes = end / 2;
+                continue;
+            }
+            other => other?,
+        };
         usage["requests"] = json!(usage["requests"].as_u64().unwrap_or_default() + 1);
         if let Some(details) = response.usage {
             add_tokens(&mut usage, &details);

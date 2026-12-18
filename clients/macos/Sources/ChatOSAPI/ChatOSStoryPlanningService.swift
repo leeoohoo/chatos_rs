@@ -72,13 +72,10 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
         let maximumOutputTokens = config.maxOutputTokens
-        let promptCacheKey = "story-agent:\(configID):\(resolvedThinking ?? "default")"
         let model: any AgentModelClient = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
             thinking: resolvedThinking,
             maximumOutputTokens: maximumOutputTokens,
-            promptCacheKey: promptCacheKey,
-            compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
             capabilitySnapshot: capability,
             provider: config.provider,
             transport: send, streamTransport: stream
@@ -91,8 +88,6 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
                 thinking: resolvedThinking,
                 maximumOutputTokens: maximumOutputTokens,
                 temperature: nil,
-                promptCacheKey: promptCacheKey,
-                compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
                 provider: config.provider, capability: capability
             ))
         } else {
@@ -126,7 +121,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
         }
         let model = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
-            promptCacheKey: "story-plan:\(request.modelConfigID)",
+            maximumOutputTokens: config.maxOutputTokens,
             capabilitySnapshot: try config.capabilityIfPublished(), provider: config.provider, transport: send
         )
         let response = try await model.complete(
@@ -200,7 +195,6 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             apiKey: key,
             thinking: config.taskThinkingLevel,
             maximumOutputTokens: config.maxOutputTokens,
-            promptCacheKey: "media-workflow:\(request.modelConfigID):\(config.taskThinkingLevel ?? "default")",
             capabilitySnapshot: capability, provider: config.provider, transport: send
         )
         let response = try await model.complete(

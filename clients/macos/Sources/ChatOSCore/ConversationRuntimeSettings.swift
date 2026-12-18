@@ -45,9 +45,9 @@ public struct ConversationModelOption: Sendable, Equatable, Identifiable {
         self.modelName = modelName
         self.provider = provider
         let capability = ModelReasoningCapabilities.forModel(modelName)
-        self.thinkingLevel = capability.map { $0.normalized(thinkingLevel) ?? $0.defaultLevel } ?? thinkingLevel
+        self.thinkingLevel = capability.map { $0.normalized(thinkingLevel) ?? "auto" } ?? thinkingLevel
         self.supportsReasoning = capability != nil || supportsReasoning
-        self.thinkingLevels = capability?.levels ?? thinkingLevels
+        self.thinkingLevels = capability?.selectableLevels ?? thinkingLevels
     }
 }
 

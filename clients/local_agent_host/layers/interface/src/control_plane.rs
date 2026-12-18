@@ -103,9 +103,13 @@ impl LocalModelConfigSnapshot {
         if self.max_output_tokens.is_some_and(|value| value <= 0) {
             return Err("max_output_tokens must be greater than zero".to_string());
         }
-        if self.context_window_tokens == 0
-            || self.output_reserve_tokens == 0
-            || self.output_reserve_tokens >= self.context_window_tokens
+        // v2 stores only a reported input capacity. Zero means unavailable.
+        // Published (non-device) snapshots retain their strict contract.
+        let provider_managed = self.model_capability_revision.starts_with("device-v2-")
+            && self.output_reserve_tokens == 0;
+        if !provider_managed
+            && (self.output_reserve_tokens == 0
+                || self.output_reserve_tokens >= self.context_window_tokens)
         {
             return Err(
                 "output_reserve_tokens must be smaller than context_window_tokens".to_string(),

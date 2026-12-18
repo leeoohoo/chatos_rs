@@ -5,7 +5,7 @@ import XCTest
 @testable import ChatOSAPI
 
 final class ChatOSStoryPlanningServiceTests: XCTestCase {
-    func testAgentFactoryUsesAutomaticFunctionChoiceAndVisibleOutputReserve() async throws {
+    func testAgentFactoryOmitsDefaultToolChoiceAndOutputLimit() async throws {
         let transport = StoryPlanningTransport()
         let policy = AgentRunPolicy()
         let model = try await makeService(transport).makeAgentModel(configID: "text-model", policy: policy)
@@ -15,7 +15,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         XCTAssertEqual(calls[0].url.absoluteString, "https://relay.example/prefix/v1/responses")
         XCTAssertEqual(calls[0].timeoutInterval, 42)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any])
-        XCTAssertEqual(body["tool_choice"] as? String, "auto")
+        XCTAssertNil(body["tool_choice"])
         XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["model"] as? String, "chosen-text-model")
     }
@@ -74,7 +74,8 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         XCTAssertEqual(configuration.baseURL.absoluteString, "https://relay.example/prefix/v1/")
         XCTAssertEqual(configuration.model, "chosen-text-model")
         XCTAssertEqual(configuration.thinking, "high")
-        XCTAssertEqual(configuration.promptCacheKey, "story-agent:text-model:high")
+        XCTAssertNil(configuration.promptCacheKey)
+        XCTAssertNil(configuration.compactionThreshold)
 
         try await model.validateWorkerTransportAuthorization()
         try await client.setAccessToken("bob")
@@ -93,12 +94,12 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         )
     }
 
-    func testStoryAgentUsesOfficialResponsesCompaction() async throws {
+    func testStoryAgentDoesNotInventCompactionThreshold() async throws {
         let transport = StoryPlanningTransport(scenario: "official")
         let model = try await makeService(transport).makeAgentModel(
             configID: "text-model", policy: .init()
         )
-        XCTAssertTrue(model.usesServerSideCompaction)
+        XCTAssertFalse(model.usesServerSideCompaction)
         _ = try await model.complete(
             messages: [.init(role: .user, content: "story")],
             tools: [AgentToolDefinition(
@@ -111,10 +112,8 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         let body = try XCTUnwrap(
             JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any]
         )
-        XCTAssertEqual(
-            ((body["context_management"] as? [[String: Any]])?.first?["compact_threshold"] as? Int),
-            170_000
-        )
+        XCTAssertNil(body["context_management"])
+        XCTAssertNil(body["prompt_cache_key"])
         XCTAssertNotNil(body["input"])
         XCTAssertNil(body["messages"])
     }

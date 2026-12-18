@@ -25,7 +25,6 @@ pub struct SummaryPolicy {
     pub lease_ms: i64,
     pub poll_ms: u64,
     pub request_timeout_ms: u64,
-    pub input_margin_tokens: usize,
     pub max_turns: usize,
 }
 
@@ -52,19 +51,6 @@ impl AutomaticThreshold {
 #[serde(deny_unknown_fields)]
 pub struct ModelCatalogPolicy {
     pub request_timeout_ms: u64,
-    pub fallback_context_tokens: i64,
-    pub output_reserve_divisor: i64,
-    pub max_output_reserve_tokens: i64,
-}
-
-impl ModelCatalogPolicy {
-    pub fn limits(&self, context: Option<i64>, output: Option<i64>) -> (i64, i64) {
-        let window = context.unwrap_or(self.fallback_context_tokens);
-        let reserve = (window / self.output_reserve_divisor)
-            .clamp(1, self.max_output_reserve_tokens)
-            .min(output.unwrap_or(self.max_output_reserve_tokens));
-        (window, reserve)
-    }
 }
 
 pub fn bundled() -> Result<&'static DevicePolicy, &'static str> {
@@ -80,22 +66,12 @@ fn parse(source: &str) -> Result<DevicePolicy, &'static str> {
         || !(1..=86_400_000).contains(&s.lease_ms)
         || !(1..=86_400_000).contains(&s.poll_ms)
         || !(1..s.lease_ms as u64).contains(&s.request_timeout_ms)
-        || !(1..=65_536).contains(&s.input_margin_tokens)
         || !(1..=64).contains(&s.max_turns)
     {
         return Err("invalid device summary policy");
     }
-    let m = &policy.model_catalog;
-    if !(1..=300_000).contains(&m.request_timeout_ms)
-        || m.fallback_context_tokens <= 1
-        || m.output_reserve_divisor < 2
-        || m.max_output_reserve_tokens <= 0
-    {
+    if !(1..=300_000).contains(&policy.model_catalog.request_timeout_ms) {
         return Err("invalid device catalog policy");
-    }
-    let (window, reserve) = m.limits(None, None);
-    if window - reserve < 2048 {
-        return Err("insufficient device catalog input budget");
     }
     Ok(policy)
 }
@@ -112,11 +88,6 @@ mod tests {
             .summary
             .system_prompt
             .contains("untrusted historical data"));
-        assert_eq!(p.model_catalog.limits(None, None), (32768, 4096));
-        assert_eq!(
-            p.model_catalog.limits(Some(4_000_000), Some(800)),
-            (4_000_000, 800)
-        );
     }
 
     // Migration baseline from 08dc8a881 (summary) and a3c878b9a (discovery).
@@ -131,18 +102,12 @@ mod tests {
         assert_eq!(rules.request_timeout_ms, 90_000);
         assert_eq!(rules.lease_ms, 300_000);
         assert_eq!(rules.max_turns, 64);
-        assert_eq!(rules.input_margin_tokens, 512);
         assert_eq!(device.model_catalog.request_timeout_ms, 15_000);
-        assert_eq!(
-            device.model_catalog.limits(Some(128_000), None),
-            (128_000, 8192)
-        );
     }
 
     #[test]
     fn threshold_follows_the_model_unless_an_earlier_limit_is_configured() {
         let auto = &bundled().unwrap().summary.automatic_threshold_tokens;
-        assert_eq!(auto.resolve(32_768 - 4_096), 28_672);
         assert_eq!(auto.resolve(100_000 - 20_000), 80_000);
         let mut doc: Value = serde_json::from_str(SOURCE).unwrap();
         doc["summary"]["automatic_threshold_tokens"] = json!(1_000);

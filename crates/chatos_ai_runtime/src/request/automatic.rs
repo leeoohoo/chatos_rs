@@ -26,6 +26,12 @@ impl From<String> for RequestFailure {
 }
 
 impl RequestFailure {
+    /// Never replay a completed stream, transport failure or unrelated HTTP error.
+    pub(crate) fn rejected_context(&self) -> bool {
+        matches!(self, Self::Rejected { status: 400 | 413 | 422, body, .. }
+            if crate::is_context_length_exceeded_error(body))
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Rejected { message, .. } | Self::Other(message) => message,

@@ -52,12 +52,10 @@ pub(super) fn resolved_model(
         context_window_tokens: model
             .context_window_tokens
             .and_then(|value| u64::try_from(value).ok())
-            .filter(|value| *value > 0)
             .ok_or_else(|| "文字模型缺少有效上下文窗口。".to_owned())?,
         output_reserve_tokens: model
             .output_reserve_tokens
             .and_then(|value| u64::try_from(value).ok())
-            .filter(|value| *value > 0)
             .ok_or_else(|| "文字模型缺少有效输出预留。".to_owned())?,
         protocol_overhead_estimator_id: model
             .protocol_overhead_estimator_id
@@ -65,7 +63,9 @@ pub(super) fn resolved_model(
             .ok_or_else(|| "文字模型缺少协议开销估算器。".to_owned())?,
         tokenizer_id: model.tokenizer_id.filter(|value| !value.trim().is_empty()),
     };
-    if capability.output_reserve_tokens >= capability.context_window_tokens
+    if !((capability.revision.starts_with("device-v2-") && capability.output_reserve_tokens == 0)
+        || (capability.output_reserve_tokens > 0
+            && capability.output_reserve_tokens < capability.context_window_tokens))
         || model.max_output_tokens.is_some_and(|value| value <= 0)
     {
         return Err("文字模型能力快照无效。".into());
@@ -193,10 +193,7 @@ pub(super) fn story_policy_from_managed_settings(
         run_timeout_seconds: u32::try_from(settings.run_timeout_seconds).ok()?,
         maximum_request_retries: u8::try_from(settings.maximum_request_retries).ok()?,
         maximum_no_progress_rounds: u8::try_from(settings.maximum_no_progress_rounds).ok()?,
-        context: StoryAgentContextPolicy {
-            window_tokens: u32::try_from(settings.context_window_tokens).ok()?,
-            output_reserve_tokens: u32::try_from(settings.output_reserve_tokens).ok()?,
-        },
+        context: None,
     };
     policy.validate().then_some(policy)
 }

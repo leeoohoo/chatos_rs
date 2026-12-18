@@ -32,6 +32,15 @@ describe("Agent memory review", () => {
         factId: "release-fact", revision: "9007199254740993", action: { kind: "pin" },
       });
       expect(review.mock.calls[2][0]).toEqual(original);
+
+      fireEvent.click(await screen.findByRole("button", { name: "更正" }));
+      const editor = screen.getByRole("textbox", { name: "更正内容" });
+      expect(editor).not.toHaveAttribute("maxlength");
+      const replacement = "更正后的项目规范。".repeat(300);
+      fireEvent.change(editor, { target: { value: replacement } });
+      fireEvent.click(screen.getByRole("button", { name: "保存更正" }));
+      await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+      expect(review.mock.calls[4][0].mutation?.action).toEqual({ kind: "correct", replacement });
     } finally {
       HTMLDialogElement.prototype.showModal = showModal;
     }

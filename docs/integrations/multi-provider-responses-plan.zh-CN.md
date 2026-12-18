@@ -4,7 +4,7 @@
 
 ## 当前分支实现范围
 
-共享 Rust 运行时按模型配置选择连接。每个任务保留自己的配置版本、凭据引用和预算，Agent 统一使用无状态 Responses 输入与输出。Memory 的新连接也复用该请求处理器。下面的接入表描述当前实现，后半部分为后续设计与验收计划。
+共享 Rust 运行时按模型配置选择连接。每个任务保留自己的配置版本和凭据引用，Agent 统一使用无状态 Responses 输入与输出。Memory 的新连接也复用该请求处理器。下面的接入表描述当前实现，后半部分为后续设计与验收计划。
 
 ### 添加供应商
 
@@ -14,23 +14,19 @@ macOS 和 Windows 只要求 Base URL 和 API Key。名称可选，留空时使�
 
 | 供应商 | 优先使用 | 历史压缩 |
 | --- | --- | --- |
-| [OpenAI](https://developers.openai.com/api/docs/guides/compaction/) | Responses | 上游 |
-| New API 和通用兼容网关 | Responses，不支持时回退 Chat Completions | 优先上游 |
+| [OpenAI](https://developers.openai.com/api/docs/guides/compaction/) | Responses | ChatOS |
+| New API 和通用兼容网关 | Responses，不支持时回退 Chat Completions | ChatOS |
 | [DeepSeek](https://api-docs.deepseek.com/guides/responses_api) | Responses | ChatOS，官方会静默忽略 `context_management` |
 | [Kimi](https://platform.moonshot.cn/docs/api/responses) | K3 系列用 Responses，K2 等旧模型用 Chat Completions | ChatOS |
 | [GLM](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction) | Responses，智谱官方目录和 Chat 使用 `/api/paas/v4`，Responses 使用 `/api/v1` | ChatOS |
-| [Claude](https://platform.claude.com/docs/en/api/openai-sdk) | Messages | 官方列出的型号优先用[阈值压缩](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold)，其他型号用 ChatOS |
+| [Claude](https://platform.claude.com/docs/en/api/openai-sdk) | Messages | ChatOS |
 | [Gemini](https://ai.google.dev/gemini-api/docs/openai) | GenerateContent | ChatOS |
 
-Claude 使用官方 `compact-2026-01-12` 测试版接口。目录中存在 `max_input_tokens` 时使用该值估算容量。旧目录的压缩阈值低于官方最小值 50,000 时，省略触发值，采用官方默认值。调用被明确拒绝时仍用 Messages，改为 ChatOS 压缩。非空的原生压缩块在当前任务中续传，空块不会清空历史，计费统计合并压缩和回答两步的用量。
-
-模型目录只发 GET。首次推理直接发送用户的实际请求，不额外发测试对话。网关明确拒绝压缩字段时，保留 Responses，由 ChatOS 在同一轮按需生成摘要。只有端点不可用才尝试同一地址的 Chat Completions。鉴权、限流、普通参数错误、连接中断、流式解析失败不触发切换。不会将凭据转交其他主机。
-
-兼容网关可能接受参数却不执行压缩。如果实际用量达到阈值，成功响应仍未返回压缩项，后续请求改用 ChatOS 摘要。上游不返回用量时无法靠这条规则识别。判断结果仅在当前进程内按连接、模型和密钥隔离，30 分钟后重新尝试。已经成功的请求不会重发。独立启动的 Worker 进程会重新判断。
+桌面端不自动启用上游的 `context_management`。模型目录只发 GET。首次推理直接发送实际请求，不额外发测试对话。只有端点不可用才尝试同一地址的 Chat Completions。鉴权、限流、普通参数错误、连接中断和流式解析失败不触发切换。
 
 ### 预算和费用
 
-本机连接的窗口和预留量用于估算，详见[本机记忆](../../clients/local_agent_host/DEVICE_MEMORY.md)。ChatOS 总结较早的消息时保留系统和开发者指令、当前用户目标、最近工具调用及结果。摘要使用同一模型，可能产生额外费用。没有可压缩历史时，客户端保留输入交给供应商处理。Memory Engine 长期记忆总结使用独立策略。
+目录未声明输入容量时，客户端不补窗口、不预留固定输出、不因估算超限提前压缩。供应商声明的容量仅用于本机规划。真实上下文超限、辅助摘要和定时总结的处理详见[本机记忆](../../clients/local_agent_host/DEVICE_MEMORY.md)。摘要使用在线模型时可能产生额外费用。下文涉及上游压缩和固定预算的示例仅描述其他接入方案。
 
 ### 实现和维护入口
 

@@ -217,7 +217,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         reasoningEnabled: Bool
     ) async throws -> LocalAgentConversationRuntimeSettings {
         let capability = ModelReasoningCapabilities.forModel(snapshot.model)
-        let level = capability.map { $0.normalized(selectedThinkingLevel) ?? $0.defaultLevel }
+        let level = capability.map { $0.normalized(selectedThinkingLevel) ?? "auto" }
             ?? selectedThinkingLevel
         return try await client.put(.init(
             ownerUserID: current.ownerUserID,
@@ -290,7 +290,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
             )
         }
         let level = capability.normalized(stored.reasoningEnabled ? stored.selectedThinkingLevel : "none")
-            ?? capability.defaultLevel
+            ?? "auto"
         guard revisionChanged || stored.selectedThinkingLevel != level || !stored.reasoningEnabled else {
             return stored
         }
@@ -340,7 +340,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
 
     private func defaultLevel(for snapshot: LocalAgentModelConfigSnapshot) -> String {
         if let capability = ModelReasoningCapabilities.forModel(snapshot.model) {
-            return capability.normalized(snapshot.thinkingLevel) ?? capability.defaultLevel
+            return capability.normalized(snapshot.thinkingLevel) ?? "auto"
         }
         guard let level = snapshot.thinkingLevel else { return "none" }
         return normalizedThinkingLevel(level, snapshot: snapshot)

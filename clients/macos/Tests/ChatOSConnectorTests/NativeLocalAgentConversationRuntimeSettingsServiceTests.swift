@@ -157,22 +157,23 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
     func testMandatoryReasoningModelDefaultsAndDisableRequestStayValid() async throws {
         let host = RuntimeSettingsHostStub()
         let service = NativeLocalAgentConversationRuntimeSettingsService(host: host)
-        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(firstModel: "gpt-6.1-sol"))
+        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(firstModel: "gpt-6.1-sol", firstThinkingLevel: nil))
         let initial = try await service.fetchSettings(sessionID: "conversation-1")
-        XCTAssertEqual(initial.selectedThinkingLevel, "medium")
+        XCTAssertEqual(initial.selectedThinkingLevel, "auto")
         let disabled = try await service.updateReasoning(sessionID: "conversation-1", enabled: false)
         XCTAssertEqual(disabled.selectedThinkingLevel, "low")
         XCTAssertTrue(disabled.reasoningEnabled)
         let max = try await service.updateReasoningLevel(sessionID: "conversation-1", level: "max", enabled: true)
         XCTAssertEqual(max.selectedThinkingLevel, "max")
         let options = try await service.fetchAvailableModels()
-        XCTAssertEqual(options[0].thinkingLevels, ["low", "medium", "high", "xhigh", "max"])
+        XCTAssertEqual(options[0].thinkingLevels, ["auto", "low", "medium", "high", "xhigh", "max"])
         XCTAssertEqual(NativeLocalConnectorService.thinkingLevels(provider: "gpt", model: "gpt-6.1-sol"),
                        options[0].thinkingLevels)
     }
 
     private func bootstrapResult(
         firstModel: String = "first",
+        firstThinkingLevel: String? = "medium",
         defaultModelConfigRef: String? = nil,
         firstID: String = "model-1",
         firstURL: String = "https://example.test/v1"
@@ -190,7 +191,7 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
             model: firstModel,
             provider: "openai",
             supportsResponses: true,
-            thinkingLevel: "medium"
+            thinkingLevel: firstThinkingLevel
         )
         let second = LocalAgentModelConfigSnapshot(
             ownerUserID: "user-1",

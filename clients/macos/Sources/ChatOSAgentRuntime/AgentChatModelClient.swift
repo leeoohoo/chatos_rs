@@ -117,7 +117,6 @@ public struct AgentChatModelClient: AgentModelClient {
                 ["type": "function", "function": ["name": tool.name, "description": tool.description,
                     "parameters": try JSONSerialization.jsonObject(with: tool.schema)]]
             }
-            payload["tool_choice"] = "auto"
         }
         if let thinking { payload["thinking_level"] = thinking }
         if let maximumOutputTokens { payload["max_tokens"] = maximumOutputTokens }

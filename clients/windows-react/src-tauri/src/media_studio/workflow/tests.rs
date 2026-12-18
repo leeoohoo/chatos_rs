@@ -266,3 +266,14 @@ fn preserves_assets_created_after_the_previous_manifest_until_a_later_save() {
     assert!(store.save("alice", &value).unwrap());
     assert!(!concurrent_asset.exists());
 }
+
+#[test]
+fn device_text_workflow_accepts_an_id_only_catalog() {
+    let mut model = text_model();
+    model.model_capability_revision = Some("device-v2-0".into());
+    model.context_window_tokens = Some(0);
+    model.output_reserve_tokens = Some(0);
+    model.max_output_tokens = None;
+    let (_, window, reserve, _) = validate_workflow_text_capability(&model).unwrap();
+    assert_eq!((window, reserve), (0, 0));
+}

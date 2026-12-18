@@ -129,6 +129,7 @@ where
                 &runtime.request_handler,
                 &mut iteration_request,
                 &runtime_options,
+                false,
             )
             .await
             {
@@ -158,6 +159,29 @@ where
                 break Ok(response);
             }
             Err(_) if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+            Err(error)
+                if iteration_request.provider_managed_limits
+                    && compaction_usage.is_none()
+                    && error.rejected_context() =>
+            {
+                // Retry the rejected inference once, and only with a complete,
+                // smaller history. No tool is invoked or replayed here.
+                match super::compaction::prepare(
+                    &runtime.request_handler,
+                    &mut iteration_request,
+                    &runtime_options,
+                    true,
+                )
+                .await
+                {
+                    _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+                    Ok(Some(usage)) if usage["skipped"] != true => {
+                        compaction_usage = Some(usage);
+                        continue;
+                    }
+                    _ => break Err(error.message()),
+                }
+            }
             Err(error)
                 if route.advance(
                     &error,

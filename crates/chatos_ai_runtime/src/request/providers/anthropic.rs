@@ -100,7 +100,7 @@ pub(super) fn encode(source: &Value, level: Option<&str>) -> Result<Value, Strin
     let max = source["max_output_tokens"]
         .as_u64()
         .filter(|v| *v > 0)
-        .ok_or("Claude requires a published max_tokens")?;
+        .ok_or("Anthropic Messages requires max_tokens. Refresh the model catalog to obtain the provider’s maximum output.")?;
     let mut body = json!({"model":source["model"],"messages":messages,"stream":source["stream"],"max_tokens":max});
     if let Some(threshold) = source
         .pointer("/context_management/0/compact_threshold")

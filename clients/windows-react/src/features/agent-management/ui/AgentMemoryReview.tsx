@@ -145,7 +145,7 @@ function AgentMemoryReviewDialog({ ownerUserId, target, review, onClose }: {
           <button disabled={saving} onClick={() => setForgetting(item)} type="button">遗忘</button>
         </div>
         {correction?.fact.factId === item.factId && <div>
-          <label>更正内容<textarea maxLength={2000} value={correction.text} onChange={(event) => setCorrection({ fact: item, text: event.target.value })} /></label>
+          <label>更正内容<textarea value={correction.text} onChange={(event) => setCorrection({ fact: item, text: event.target.value })} /></label>
           <button disabled={saving || !correction.text.trim()} onClick={() => change(item, { kind: "correct", replacement: correction.text.trim() })} type="button">保存更正</button>
           <button disabled={saving} onClick={() => setCorrection(undefined)} type="button">取消</button>
         </div>}

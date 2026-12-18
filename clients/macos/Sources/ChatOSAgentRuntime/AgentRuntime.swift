@@ -268,7 +268,7 @@ public struct AgentRuntime: Sendable {
                     guard state.memory == nil else { throw AgentContextError.unavailable }
                     messages = state.messages
                 }
-                if let modelCapability {
+                if let modelCapability, modelCapability.contextWindowTokens > 0 {
                     let softLimit = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens
                     var inputTokens = try AgentContextBudget.estimate(messages: messages, tools: modelTools)
                     // The active projection is intentionally stable throughout a tool loop, but

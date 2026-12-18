@@ -65,7 +65,6 @@ pub struct ModelRuntimeConfig {
     pub request_body_limit_bytes: Option<usize>,
     pub max_transient_retries: Option<usize>,
     /// Compaction trigger, independent of which side performs compaction.
-    /// Runtime-managed connections reserve additional space before the limit.
     pub responses_compaction_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<JsonSchemaOutputFormat>,
@@ -117,9 +116,9 @@ impl ModelRuntimeConfig {
     pub fn validate_model_capability(&self) -> Result<(), String> {
         if self.model_capability_revision.trim().is_empty()
             || self.protocol_overhead_estimator_id.trim().is_empty()
-            || self.context_window_tokens == 0
-            || self.output_reserve_tokens == 0
-            || self.output_reserve_tokens >= self.context_window_tokens
+            || (!self.provider_managed_limits && self.output_reserve_tokens == 0)
+            || (self.output_reserve_tokens > 0
+                && self.output_reserve_tokens >= self.context_window_tokens)
         {
             return Err("published model capability snapshot is required".to_string());
         }
@@ -160,7 +159,11 @@ impl ModelRuntimeConfig {
             .context_window_tokens
             .checked_sub(self.output_reserve_tokens)
             .filter(|limit| *limit >= 2_048);
-        let responses_compaction_threshold = if supports_responses {
+        let responses_compaction_threshold = if self.provider_managed_limits {
+            // A reported input size is local planning metadata, not permission
+            // to opt the user into a provider-specific compaction feature.
+            None
+        } else if supports_responses {
             published_input_limit.map(|input_limit| {
                 self.responses_compaction_threshold
                     .unwrap_or(input_limit)

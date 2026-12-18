@@ -4,7 +4,7 @@ import Foundation
 public struct ModelReasoningCapabilities: Decodable, Sendable {
     public let model: String
     public let levels: [String]
-    public let defaultLevel: String
+    public var selectableLevels: [String] { ["auto"] + levels }
     public let legacyAliases: [String: String]
 
     private struct Catalog: Decodable { let models: [ModelReasoningCapabilities] }

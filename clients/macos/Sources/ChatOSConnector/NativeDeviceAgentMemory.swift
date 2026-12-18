@@ -98,7 +98,7 @@ public struct NativeDeviceAgentMemory: AgentMemoryServicing {
             kind: "compose", current_turn_id: request.currentTurnID,
             revision: request.modelCapability.revision,
             // The device compose IPC bounds its own response, never the live model request.
-            budget: min(request.availableMemoryTokens, 2_000_000)
+            budget: min(request.availableMemoryTokens, AgentMemoryComposeRequest.maximumBridgeTokens)
         ))
         guard let context = response.context, context.thread_id == scope.threadID,
               context.meta.model_capability_revision == request.modelCapability.revision,

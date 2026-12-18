@@ -4,6 +4,9 @@
 use crate::validate_identifier;
 use serde::{Deserialize, Serialize};
 
+/// Local compose payload safety bound, never a model capacity or API parameter.
+pub const MAX_DEVICE_COMPOSE_TOKENS: usize = 2_000_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GetMemorySyncStatusCommand {
     pub tenant_id: String,
@@ -156,7 +159,7 @@ impl DeviceAgentMemoryCommand {
             } => {
                 validate_identifier("current turn", current_turn_id)?;
                 validate_identifier("revision", revision)?;
-                if !(1..=2_000_000).contains(budget) {
+                if !(1..=MAX_DEVICE_COMPOSE_TOKENS).contains(budget) {
                     return Err("invalid memory budget".into());
                 }
             }

@@ -221,9 +221,8 @@ public struct AgentModelCapabilitySnapshot: Codable, Equatable, Sendable {
                 protocolOverheadEstimatorID: String, tokenizerID: String?) throws {
         guard !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !protocolOverheadEstimatorID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              contextWindowTokens > 0,
-              outputReserveTokens > 0,
-              outputReserveTokens < contextWindowTokens else {
+              (revision.hasPrefix("device-v2-") && contextWindowTokens >= 0 && outputReserveTokens == 0)
+                || (outputReserveTokens > 0 && outputReserveTokens < contextWindowTokens) else {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
         self.revision = revision
@@ -235,6 +234,7 @@ public struct AgentModelCapabilitySnapshot: Codable, Equatable, Sendable {
 }
 
 public struct AgentMemoryComposeRequest: Equatable, Sendable {
+    public static let maximumBridgeTokens = 2_000_000
     public let modelCapability: AgentModelCapabilitySnapshot
     public let queryText: String
     public let currentTurnID: String
@@ -247,7 +247,8 @@ public struct AgentMemoryComposeRequest: Equatable, Sendable {
             throw AgentContextError.invalidHistory
         }
         guard availableMemoryTokens > 0,
-              availableMemoryTokens <= modelCapability.contextWindowTokens - modelCapability.outputReserveTokens else {
+              modelCapability.contextWindowTokens == 0
+                || availableMemoryTokens <= modelCapability.contextWindowTokens - modelCapability.outputReserveTokens else {
             throw AgentContextError.budgetExceeded
         }
         self.availableMemoryTokens = availableMemoryTokens

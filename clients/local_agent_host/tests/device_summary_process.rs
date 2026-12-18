@@ -62,6 +62,16 @@ async fn provider(server: TcpListener) {
                 socket.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
                 continue;
             }
+            for field in [
+                "temperature",
+                "max_output_tokens",
+                "max_tokens",
+                "context_management",
+                "reasoning_effort",
+                "prompt_cache_key",
+            ] {
+                assert!(request.get(field).is_none(), "unexpected {field}");
+            }
             let system = &request["messages"][0];
             assert_eq!(system["role"], "system");
             assert_eq!(
@@ -135,6 +145,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
     let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let model: DeviceModel = serde_json::from_value(catalog["models"][0].clone()).unwrap();
     assert_eq!(catalog["provider"], "auto_responses");
+    assert_eq!(catalog["models"][0], json!({"model":model.model}));
     let base = catalog["baseURL"].as_str().unwrap();
     assert!(base.ends_with("/v1"));
     let dir = tempfile::tempdir().unwrap();
@@ -150,9 +161,9 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         let store = SqliteClientStorage::connect_file(&file).await.unwrap();
         let mut snapshot:LocalModelConfigSnapshot=serde_json::from_value(json!({
             "owner_user_id":"account","model_config_ref":model_id,"model_config_revision":"pinned",
-            "model_capability_revision":"device-v1","credential_ref":format!("env:{variable}"),
+            "model_capability_revision":"device-v2-0","credential_ref":format!("env:{variable}"),
             "base_url":base,"model":model.model,"provider":catalog["provider"],"supports_responses":true,
-            "context_window_tokens":model.context_window_tokens,"output_reserve_tokens":model.output_reserve_tokens,
+            "context_window_tokens":model.reported_input_tokens.unwrap_or_default(),"output_reserve_tokens":0,
             "protocol_overhead_estimator_id":"responses-json-v1","include_prompt_cache_retention":false
         })).unwrap();
         for i in 1..=2 {
@@ -231,7 +242,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         assert_eq!(receipt["operation_id"], id);
         let ctx = device_command(
             &mut host,
-            json!({"kind":"compose","revision":"device-v1","budget":512,"current_turn_id":"new"}),
+            json!({"kind":"compose","revision":"device-v2-0","budget":512,"current_turn_id":"new"}),
         )
         .await;
         assert_eq!(ctx["blocks"][0]["selection_reason"], "pinned");
@@ -250,7 +261,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         .compose(
             &scope,
             None,
-            "device-v1",
+            "device-v2-0",
             &ComposeContextPolicy {
                 max_memory_tokens: 1000,
                 max_thread_summary_tokens: 800,

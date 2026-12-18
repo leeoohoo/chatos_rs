@@ -106,8 +106,6 @@ struct NativeApprovalAgent: Sendable {
             baseURL: model.baseURL, model: model.model, apiKey: model.apiKey,
             thinking: thinkingLevel, maximumOutputTokens: maximumOutputTokens,
             temperature: model.temperature,
-            promptCacheKey: "approval-agent:\(model.configID)",
-            compactionThreshold: model.capability.contextWindowTokens - model.capability.outputReserveTokens,
             capabilitySnapshot: model.capability, provider: model.provider
         )
     }

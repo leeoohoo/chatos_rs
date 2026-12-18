@@ -99,6 +99,66 @@ async fn chat(
 }
 
 #[tokio::test]
+async fn desktop_keeps_the_full_input_until_it_crosses_the_input_budget() {
+    let log = Requests::default();
+    let (url, server) = start_request_test_server(
+        Router::new()
+            .route("/responses", post(responses))
+            .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+            .with_state(log.clone()),
+    )
+    .await;
+    let runtime = AiRuntime::default();
+    for (budget, estimate) in [
+        (28_672, 24_853),
+        (28_672, 28_672),
+        (922_000, 40_687),
+        (28_672, 28_673),
+        (922_000, 922_000),
+        (922_000, 922_001),
+    ] {
+        let mut cfg = config(&url, "responses_compatible");
+        cfg.provider_managed_limits = true;
+        cfg.output_reserve_tokens = if budget == 922_000 { 128_000 } else { 4096 };
+        cfg.context_window_tokens = budget + cfg.output_reserve_tokens;
+        cfg.responses_compaction_threshold = None;
+        let mut req = cfg.to_model_request(
+            json!([user_text_item("history"),{"role":"assistant","content":""},user_text_item("current goal")]),
+            vec![],
+        );
+        assert_eq!(req.responses_compaction_threshold, None);
+        let base = crate::turn::budget::estimated_input_tokens(&req).unwrap();
+        let original = "x".repeat(3 * (estimate - base));
+        req.input[1]["content"] = json!(original);
+        assert_eq!(
+            crate::turn::budget::estimated_input_tokens(&req).unwrap(),
+            estimate
+        );
+        let step = AiSingleStepRequest::new(req, AiRuntimeOptions::for_conversation("budget"));
+        let AiSingleStepOutcome::Final(answer) = runtime.execute_once(step).await.unwrap() else {
+            panic!("expected answer")
+        };
+        let requests = std::mem::take(&mut *log.lock().unwrap());
+        if estimate <= budget {
+            assert_eq!(requests.len(), 1);
+            assert_eq!(answer.request_input_items[1]["content"], original);
+            assert!(answer.usage.unwrap().get("compaction_usage").is_none());
+        } else {
+            assert!(requests.len() > 1);
+            assert_eq!(
+                answer.request_input_items[0]["_meta"]["chatos_compaction"],
+                true
+            );
+        }
+        assert_eq!(
+            answer.request_input_items.last().unwrap()["content"],
+            "current goal"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn compatible_responses_compacts_in_process_while_chat_tools_survive_checkpoint() {
     let log = Requests::default();
     let (url, server) = start_request_test_server(
@@ -794,6 +854,8 @@ async fn device_keeps_full_input_when_auxiliary_summary_is_longer() {
     .await;
     let mut cfg = config(&url, "responses_compatible");
     cfg.provider_managed_limits = true;
+    cfg.context_window_tokens = 3_500;
+    cfg.output_reserve_tokens = 0;
     let items = vec![
         user_text_item("old"),
         json!({"role":"assistant","content":"z".repeat(9600)}),
@@ -852,8 +914,8 @@ async fn automatic_negotiation_keeps_responses_and_compacts_on_the_rejected_turn
             .with_state(log.clone()),
     )
     .await;
-    let mut cfg = config(&url, "auto_responses");
-    cfg.provider_managed_limits = true;
+    // Explicitly configured, non-device requests still negotiate this feature.
+    let cfg = config(&url, "auto_responses");
     let items = json!([user_text_item("old"), {"role":"assistant","content":"x".repeat(9000)},user_text_item("new")]);
     let req = cfg.to_model_request(items, vec![]);
     let outcome = AiRuntime::default()
@@ -932,11 +994,9 @@ async fn automatic_negotiation_changes_only_the_unsupported_endpoint_and_isolate
         [true, false, false, true, false, true, false]
     );
     for wire in &*requests {
-        assert_eq!(
-            wire.get("context_management").is_some(),
-            wire.get("input").is_some()
-        );
         for key in [
+            "context_management",
+            "prompt_cache_key",
             "temperature",
             "max_tokens",
             "max_output_tokens",
@@ -1126,5 +1186,95 @@ async fn claude_threshold_compaction_streams_and_resumes_without_exposing_the_su
     );
     assert_eq!(messages[0]["content"][1]["type"], "tool_use");
     assert_eq!(messages[1]["content"][0]["type"], "tool_result");
+    server.abort();
+}
+
+#[tokio::test]
+async fn unknown_window_sends_full_history_and_only_compacts_on_a_real_rejection() {
+    async fn endpoint(State(log): State<Requests>, Json(body): Json<Value>) -> Response {
+        log.lock().unwrap().push(body.clone());
+        let model = body["model"].as_str().unwrap();
+        let full = body["input"].as_array().unwrap().len() == 3;
+        if body["stream"] == true && (model == "always-full" || model == "over" && full) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"code":"context_length_exceeded"}})),
+            )
+                .into_response();
+        }
+        Json(
+            json!({"status":"completed","output":[{"type":"message","role":"assistant",
+          "content":[{"type":"output_text","text":"brief"}]}]}),
+        )
+        .into_response()
+    }
+    let log = Requests::default();
+    let (url, server) = start_request_test_server(
+        Router::new()
+            .route("/responses", post(endpoint))
+            .with_state(log.clone()),
+    )
+    .await;
+    for (model, expected_calls) in [
+        ("gpt-6.1-sol", 1),
+        ("custom", 1),
+        ("over", 3),
+        ("always-full", 3),
+    ] {
+        let mut cfg = config(&url, "auto_responses");
+        cfg.provider_managed_limits = true;
+        cfg.model = model.into();
+        cfg.context_window_tokens = 0;
+        cfg.output_reserve_tokens = 0;
+        cfg.responses_compaction_threshold = None;
+        cfg.validate_model_capability().unwrap();
+        let history = "对话".repeat(40_000);
+        let input = json!([user_text_item("old"),{"role":"assistant","content":history},user_text_item("goal")]);
+        let tools = vec![json!({"type":"function","name":"read","parameters":{"type":"object"}})];
+        let req = cfg.to_model_request(input, tools);
+        let result = AiRuntime::default()
+            .execute_once(AiSingleStepRequest::new(
+                req,
+                AiRuntimeOptions::for_conversation("private-id"),
+            ))
+            .await
+            .unwrap();
+        let sent = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(sent.len(), expected_calls, "{model}: {result:?}");
+        assert_eq!(sent[0]["input"][1]["content"], history);
+        assert_eq!(sent[0]["tools"][0]["name"], "read");
+        for wire in &sent {
+            for field in [
+                "context_window_tokens",
+                "output_reserve_tokens",
+                "context_management",
+                "max_output_tokens",
+                "max_tokens",
+                "max_completion_tokens",
+                "temperature",
+                "top_p",
+                "reasoning",
+                "prompt_cache_key",
+                "prompt_cache_retention",
+                "tool_choice",
+            ] {
+                assert!(wire.get(field).is_none(), "unexpected {field}");
+            }
+        }
+        if expected_calls > 1 {
+            assert_eq!(sent[1]["stream"], false);
+            assert!(sent[1].get("tools").is_none());
+            assert!(sent[2]["input"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("brief"));
+            assert_eq!(sent[2]["input"][1]["content"], "goal");
+        }
+        if model == "always-full" {
+            assert!(matches!(result, AiSingleStepOutcome::Failed { .. }));
+        } else {
+            assert!(matches!(result, AiSingleStepOutcome::Final(_)));
+        }
+    }
     server.abort();
 }

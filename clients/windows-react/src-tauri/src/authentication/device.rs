@@ -145,8 +145,8 @@ impl Entry {
     }
     fn config(&self, api_key: Option<String>) -> GatewayModelConfig {
         let m = &self.model;
-        let window = self.limits.context_window_tokens;
-        let reserve = self.limits.output_reserve_tokens;
+        // Host IPC uses zero for absent metadata. Never synthesize a model limit.
+        let window = self.limits.reported_input_tokens.unwrap_or_default();
         let provider = device_models::inference_connection(
             &m.provider,
             m.base_url.as_deref().unwrap_or_default(),
@@ -162,13 +162,16 @@ impl Entry {
             base_url: m.base_url.clone(),
             task_thinking_level: m.task_thinking_level.clone(),
             temperature: m.temperature,
-            max_output_tokens: m.max_output_tokens,
-            model_capability_revision: Some(format!("device-{window}-{reserve}")),
+            max_output_tokens: m.max_output_tokens.or_else(|| {
+                (provider == "anthropic_messages")
+                    .then_some(self.limits.reported_max_output_tokens)
+                    .flatten()
+            }),
+            model_capability_revision: Some(format!("device-v2-{window}")),
             context_window_tokens: Some(window),
-            output_reserve_tokens: Some(reserve),
+            output_reserve_tokens: Some(0),
             protocol_overhead_estimator_id: Some("responses-json-v1".into()),
             tokenizer_id: None,
-            // The Host derives the trigger from the current model metadata.
             responses_compaction_threshold: None,
             enabled: m.enabled,
             task_enabled: Some(m.enabled),
@@ -235,9 +238,11 @@ impl<'a> Catalog<'a> {
             m.supports_reasoning = true;
             let base = m.base_url.as_deref().ok_or("缺少本机模型地址。")?;
             device_models::endpoint(base)?;
-            let limits = &item.limits;
-            if limits.output_reserve_tokens <= 0
-                || limits.context_window_tokens <= limits.output_reserve_tokens
+            if item.limits.reported_input_tokens.is_some_and(|n| n <= 0)
+                || item
+                    .limits
+                    .reported_max_output_tokens
+                    .is_some_and(|n| n <= 0)
             {
                 return Err("模型目录损坏，请刷新。".into());
             }
@@ -548,11 +553,11 @@ mod tests {
             api_key: Some("synthetic-key"),
             clear_api_key: false,
         };
-        let models = ["gpt-image-2", "MiniMax-H3", "first", "second"]
+        let models = ["gpt-image-2", "MiniMax-H3", "gpt-6-luna", "gpt-6.1-sol"]
             .map(|name| Parameters {
                 model: name.into(),
-                context_window_tokens: 32768,
-                output_reserve_tokens: 4096,
+                reported_input_tokens: (name == "gpt-6.1-sol").then_some(32_768),
+                reported_max_output_tokens: Some(4096),
             })
             .to_vec();
         let mut catalog = Catalog::open(&vault, "owner", path.clone()).unwrap();
@@ -568,6 +573,11 @@ mod tests {
         let options = restored.models(None).unwrap();
         assert!(options.iter().all(|m| m.api_key.is_none()));
         assert_eq!(options.len(), 4);
+        assert!(options.iter().all(|o| o.max_output_tokens.is_none()));
+        assert_eq!(options[2].context_window_tokens, Some(0));
+        assert_eq!(options[2].output_reserve_tokens, Some(0));
+        assert_eq!(options[3].context_window_tokens, Some(32_768));
+        assert_eq!(options[3].output_reserve_tokens, Some(0));
         assert!(options
             .iter()
             .all(|m| m.supports_images && m.supports_reasoning && m.enabled));

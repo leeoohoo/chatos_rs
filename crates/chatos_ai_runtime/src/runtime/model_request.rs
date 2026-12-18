@@ -180,6 +180,9 @@ fn build_ai_request_options(
     force_identity_encoding: bool,
 ) -> AiRequestOptions {
     let prompt_cache_key = request.prompt_cache_key.clone().or_else(|| {
+        if request.provider_managed_limits {
+            return None;
+        }
         options
             .conversation_id
             .as_deref()

@@ -50,12 +50,10 @@ fn validate_workflow_text_capability(
     let context_window_tokens = model
         .context_window_tokens
         .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value > 0)
         .ok_or_else(|| "文本模型缺少有效上下文窗口。".to_owned())?;
     let output_reserve_tokens = model
         .output_reserve_tokens
         .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value > 0)
         .ok_or_else(|| "文本模型缺少有效输出预留。".to_owned())?;
     let model_capability_revision = model
         .model_capability_revision
@@ -67,7 +65,8 @@ fn validate_workflow_text_capability(
         .clone()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "文本模型缺少协议开销估算器。".to_owned())?;
-    if output_reserve_tokens >= context_window_tokens
+    if !((model_capability_revision.starts_with("device-v2-") && output_reserve_tokens == 0)
+        || (output_reserve_tokens > 0 && output_reserve_tokens < context_window_tokens))
         || model.max_output_tokens.is_some_and(|value| value <= 0)
     {
         return Err("文本模型能力快照无效。".into());

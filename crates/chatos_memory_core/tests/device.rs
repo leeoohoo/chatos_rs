@@ -389,6 +389,74 @@ async fn enrollment_separates_device_credentials_from_recovery_and_owner() {
 }
 
 #[tokio::test]
+async fn long_facts_and_corrections_survive_sync_and_use_the_recall_budget() {
+    use memory_engine_sdk::{MemoryReviewAction as Action, MemoryReviewScope as Layer};
+    let db = device().await;
+    let scope = scope();
+    db.import(&scope, &turn(1)).await.unwrap();
+    db.request_summary(&scope).await.unwrap();
+    let job = db.claim(4096).await.unwrap().unwrap();
+    let name = "项目规范".repeat(20);
+    let value = "保留完整内容。".repeat(200);
+    let result = json!({"summary":"规范","facts":[
+        {"scope":"thread","key":name,"value":value},
+        {"scope":"thread","key":"bad\nkey","value":"invalid identifier"},
+        {"scope":"thread","key":"empty","value":"  "}
+    ]});
+    db.finish(job, Some(result.to_string())).await.unwrap();
+    let facts = db.review(&scope, Layer::Thread).await.unwrap();
+    assert_eq!(facts.len(), 1);
+    let fact = &facts[0];
+    assert_eq!(fact.fact_key, name);
+    assert_eq!(fact.value, value);
+
+    let operation = uuid::Uuid::new_v4().to_string();
+    let correct = |replacement| {
+        db.change(
+            &scope,
+            Layer::Thread,
+            &fact.fact_id,
+            &operation,
+            fact.revision,
+            Action::Correct { replacement },
+        )
+    };
+    assert!(matches!(
+        correct(" \n ".into()).await,
+        Err(Error::Invalid("replacement"))
+    ));
+    let replacement = "更正后的项目规范。\n".repeat(300);
+    correct(replacement.clone()).await.unwrap();
+
+    let key = SyncKey::new(&[42; 32]).unwrap();
+    let page = db.prepare_upload(&key, 64).await.unwrap().unwrap();
+    let frames = page
+        .envelopes
+        .into_iter()
+        .enumerate()
+        .map(|(i, envelope)| (i as i64 + 1, envelope))
+        .collect::<Vec<_>>();
+    let peer = device().await;
+    peer.apply_page(&key, 0, &frames).await.unwrap();
+    let small = compose(&peer).await;
+    assert!(!small.blocks.iter().any(|b| b.block_id == fact.fact_id));
+    let restored = peer.review(&scope, Layer::Thread).await.unwrap().remove(0);
+    assert_eq!(restored.fact_key, name);
+    assert_eq!(restored.value, replacement);
+    assert!(restored.corrected);
+    let large = ComposeContextPolicy {
+        max_memory_tokens: 4096,
+        max_thread_summary_tokens: 4096,
+        ..policy()
+    };
+    let ctx = peer.compose(&scope, None, "rev", &large).await.unwrap();
+    assert!(ctx
+        .blocks
+        .iter()
+        .any(|b| b.block_id == fact.fact_id && b.text == format!("{name}: {replacement}")));
+}
+
+#[tokio::test]
 async fn dream_scopes_edits_and_encrypted_forget_converge_even_before_sources() {
     use memory_engine_sdk::{MemoryReviewAction as Action, MemoryReviewScope as Layer};
     let db = device().await;
@@ -680,4 +748,54 @@ async fn below_threshold_never_runs_on_time_alone_and_forced_retry_keeps_its_int
     db.import(&scope(), &turn(2)).await.unwrap();
     due(&p).await;
     assert!(db.claim(28_672).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn missing_window_uses_a_complete_batch_or_explicit_request() {
+    let p = pool().await;
+    let db = LocalMemory::open(p.clone(), p.clone(), "account", "chatos")
+        .await
+        .unwrap();
+    let mut records = (1..=64).flat_map(turn).collect::<Vec<_>>();
+    records[0].content = "x".repeat(100_000);
+    db.import(&scope(), &records[..126]).await.unwrap();
+    due(&p).await;
+    assert!(db.claim_without_window().await.unwrap().is_none());
+    db.import(&scope(), &records[126..]).await.unwrap();
+    due(&p).await;
+    let job = db.claim_without_window().await.unwrap().unwrap();
+    assert_eq!(job.input.len(), 128);
+    db.finish(job, Some("batch".into())).await.unwrap();
+    db.import(&scope(), &turn(65)).await.unwrap();
+    db.request_summary(&scope()).await.unwrap();
+    assert_eq!(
+        db.claim_without_window()
+            .await
+            .unwrap()
+            .unwrap()
+            .input
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn smaller_rejected_summary_batch_only_covers_the_sent_turns() {
+    let p = pool().await;
+    let db = LocalMemory::open(p.clone(), p, "account", "chatos")
+        .await
+        .unwrap();
+    let records = (1..=3).flat_map(turn).collect::<Vec<_>>();
+    db.import(&scope(), &records).await.unwrap();
+    db.request_summary(&scope()).await.unwrap();
+    let mut job = db.claim_without_window().await.unwrap().unwrap();
+    assert!(job.reduce_after_context_rejection());
+    assert!(!job.reduce_after_context_rejection());
+    assert_eq!(job.input.len(), 2);
+    let summarized = job.input[0].text.clone();
+    db.finish(job, Some("partial".into())).await.unwrap();
+    db.request_summary(&scope()).await.unwrap();
+    let tail = db.claim_without_window().await.unwrap().unwrap();
+    assert_eq!(tail.input.len(), 4);
+    assert!(tail.input.iter().all(|item| item.text != summarized));
 }

@@ -558,6 +558,16 @@ mod tests {
 
     #[test]
     fn model_options_reuse_the_shared_macos_reasoning_catalog() {
+        let unconfigured = model_option(
+            "model-1".into(),
+            "GPT 6.1".into(),
+            "gpt-6.1-sol".into(),
+            "auto_responses".into(),
+            None,
+            true,
+            "revision-1".into(),
+        );
+        assert_eq!(unconfigured.default_thinking_level, "auto");
         let option = model_option(
             "model-1".into(),
             "GPT 6.1".into(),
@@ -571,7 +581,7 @@ mod tests {
         assert_eq!(option.default_thinking_level, "low");
         assert_eq!(
             option.thinking_levels,
-            ["low", "medium", "high", "xhigh", "max"]
+            ["auto", "low", "medium", "high", "xhigh", "max"]
         );
     }
 

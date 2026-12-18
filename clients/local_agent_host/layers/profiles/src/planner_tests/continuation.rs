@@ -203,3 +203,122 @@ fn survey_answers_resume_the_matching_tool_call_for_main_chat_and_task() {
     )
     .is_err());
 }
+
+#[test]
+fn main_chat_reuses_skill_results_across_compaction_without_stopping_project_work() {
+    let mut history = vec![json!({"role":"user","content":"inspect the project"})];
+    let tools = [
+        "agent_skill_activate",
+        "agent_skill_read_resource",
+        "list_tasks",
+        "tool_result_query",
+        "create_task",
+    ]
+    .map(|name| json!({"type":"function","name":name}))
+    .to_vec();
+    let activate = json!({"activated":true,"skill_ref":"inspect","instructions_sha256":"v1","instructions":"long guide","bundle_revision":"rev"});
+    let page = json!({"skill_ref":"inspect","relative_path":"guide.md","sha256":"abc","offset":0,"returned_chars":10,"content":"first page"});
+    let args = json!({"skill_ref":"inspect"});
+    let read = json!({"skill_ref":"inspect","relative_path":"guide.md"});
+    let mut next_page = page.clone();
+    next_page["offset"] = json!(10);
+    next_page["content"] = json!("other page");
+    for (index, (name, arguments, result, expected_source)) in [
+        ("agent_skill_activate", args.clone(), activate.clone(), None),
+        (
+            "agent_skill_read_resource",
+            read.clone(),
+            page.clone(),
+            None,
+        ),
+        ("agent_skill_activate", args, activate, Some("call-0")),
+        ("agent_skill_read_resource", read, page, Some("call-1")),
+        (
+            "agent_skill_read_resource",
+            json!({"skill_ref":"inspect","relative_path":"guide.md","offset":10}),
+            next_page,
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("call-{index}");
+        let mut response = vec![
+            json!({"type":"function_call","name":name,"call_id":id,"arguments":arguments.to_string()}),
+        ];
+        if index == 2 {
+            response.insert(0, json!({"type":"compaction","encrypted_content":"opaque"}));
+        }
+        let mut claim = claim(
+            json!({"response":{"request_input_items":history,"response_output_items":response}}),
+            Some(
+                json!({"type":"tool_results","invocations":[{"call_id":id,"tool_name":name,"arguments":arguments,"status":"succeeded","result":result}]}),
+            ),
+        );
+        let (mut items, _) = durable_step_input(&claim, "message").unwrap();
+        let mut available = tools.clone();
+        discovery::prepare(&claim, &mut items, &mut available);
+        let output = items.last().unwrap()["output"].as_str().unwrap();
+        let markers = items
+            .iter()
+            .filter(|i| i["_meta"]["main_chat_discovery"].is_object())
+            .collect::<Vec<_>>();
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0]["content"].as_str().unwrap().contains("call-0"));
+        if let Some(source) = expected_source {
+            assert_eq!(
+                serde_json::from_str::<Value>(output).unwrap()["source_call_id"],
+                source
+            );
+            assert!(!available.iter().any(|t| t["name"] == name));
+            assert!(available.iter().any(|t| t["name"] == "create_task"));
+            assert!(available.iter().any(|t| t["name"] == "tool_result_query"));
+            claim.run.model_attempt = 2;
+            claim.run.checkpoint["retry_input_items"] = json!(items);
+            let mut retry = items.clone();
+            let mut retry_tools = tools.clone();
+            discovery::prepare(&claim, &mut retry, &mut retry_tools);
+            assert_eq!(retry, items);
+            assert_eq!(retry_tools, available);
+        } else {
+            assert_eq!(serde_json::from_str::<Value>(output).unwrap(), result);
+            assert_eq!(available, tools);
+        }
+        assert_eq!(
+            claim.run.continuation_input.unwrap()["invocations"][0]["result"],
+            result
+        );
+        history = items;
+    }
+}
+
+#[test]
+fn only_unchanged_empty_searches_are_paused_and_new_guidance_resets_them() {
+    let mut history = vec![];
+    for (index, (result, guidance, paused)) in [
+        (json!([]), json!([]), false),
+        (json!([]), json!([]), true),
+        (json!([]), json!([{"message":"new user direction"}]), false),
+        (json!([{"status":"running"}]), json!([]), false),
+        (json!([]), json!([]), false),
+        (json!([{"status":"running"}]), json!([]), false),
+        (json!([]), json!([]), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("search-{index}");
+        let claim = claim(
+            json!({"response":{"request_input_items":history,"response_output_items":[]}}),
+            Some(
+                json!({"type":"tool_results","guidance":guidance,"invocations":[{"call_id":id,"tool_name":"list_tasks","arguments":{},"status":"succeeded","result":result}]}),
+            ),
+        );
+        let (mut items, _) = durable_step_input(&claim, "message").unwrap();
+        let mut tools = vec![json!({"name":"list_tasks"})];
+        discovery::prepare(&claim, &mut items, &mut tools);
+        assert_eq!(tools.is_empty(), paused);
+        history = items;
+    }
+}

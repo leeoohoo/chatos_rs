@@ -165,11 +165,19 @@ impl LocalControlPlaneSnapshot {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "current published capacity is not synchronized".to_string())?;
+            let current = without_synthetic_limits(current);
             config.model_capability_revision = current.model_capability_revision;
             config.context_window_tokens = usize::try_from(current.context_window_tokens)
                 .map_err(|_| "context_window_tokens does not fit this platform".to_string())?;
             config.output_reserve_tokens = usize::try_from(current.output_reserve_tokens)
                 .map_err(|_| "output_reserve_tokens does not fit this platform".to_string())?;
+            config.responses_compaction_threshold = current
+                .responses_compaction_threshold
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| {
+                    "responses_compaction_threshold does not fit this platform".to_string()
+                })?;
             config.protocol_overhead_estimator_id = current.protocol_overhead_estimator_id;
             config.tokenizer_id = current.tokenizer_id;
             config.validate_model_capability()?;
@@ -333,11 +341,28 @@ fn decode_capabilities(snapshot: LocalCapabilityPolicySnapshot) -> ResolvedLocal
     }
 }
 
+/// A pinned older revision can outlive its catalog. Its two numeric fields
+/// have no provenance. Keep its identity, credential and explicit settings.
+pub(super) fn without_synthetic_limits(
+    mut snapshot: LocalModelConfigSnapshot,
+) -> LocalModelConfigSnapshot {
+    if snapshot.model_capability_revision.starts_with("device-")
+        && !snapshot.model_capability_revision.starts_with("device-v2-")
+    {
+        snapshot.model_capability_revision = "device-v2-0".into();
+        snapshot.context_window_tokens = 0;
+        snapshot.output_reserve_tokens = 0;
+        snapshot.responses_compaction_threshold = None;
+    }
+    snapshot
+}
+
 pub(super) fn decode_model_config(
     snapshot: LocalModelConfigSnapshot,
     api_key: String,
 ) -> Result<ModelRuntimeConfig, String> {
     snapshot.validate()?;
+    let snapshot = without_synthetic_limits(snapshot);
     Ok(ModelRuntimeConfig {
         provider_managed_limits: true,
         model_capability_revision: snapshot.model_capability_revision,

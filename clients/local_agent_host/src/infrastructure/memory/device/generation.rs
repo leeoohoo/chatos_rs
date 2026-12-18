@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use crate::infrastructure::control_plane::decode_model_config;
+use crate::infrastructure::control_plane::{decode_model_config, without_synthetic_limits};
 use crate::{LocalModelConfigSnapshot, LocalModelCredentialResolver};
 use chatos_ai_runtime::{
     build_responses_text_input, run_compatible_prompt_with, AiRequestHandler, SimplePromptOptions,
@@ -18,8 +18,7 @@ pub struct DeviceSummaryWorker {
     credentials: Arc<dyn LocalModelCredentialResolver>,
     handler: AiRequestHandler,
     policy: &'static chatos_device_policy::SummaryPolicy,
-    input_capacity: usize,
-    budget: usize,
+    limits: Option<(usize, usize)>,
 }
 
 impl DeviceSummaryWorker {
@@ -29,6 +28,7 @@ impl DeviceSummaryWorker {
         credentials: Arc<dyn LocalModelCredentialResolver>,
     ) -> Result<Self, String> {
         snapshot.validate()?;
+        let snapshot = without_synthetic_limits(snapshot);
         if snapshot.owner_user_id != db.owner() {
             return Err("summary model owner mismatch".into());
         }
@@ -47,10 +47,12 @@ impl DeviceSummaryWorker {
         let input_capacity =
             usize::try_from(snapshot.context_window_tokens - snapshot.output_reserve_tokens)
                 .map_err(|_| "unsupported model budget")?;
-        let budget = input_capacity.saturating_sub(
-            memory_engine_sdk::estimate_text_tokens(&policy.system_prompt)
-                + policy.input_margin_tokens,
-        );
+        let limits = (input_capacity > 0).then(|| {
+            let budget = input_capacity.saturating_sub(memory_engine_sdk::estimate_text_tokens(
+                &policy.system_prompt,
+            ));
+            (input_capacity, budget)
+        });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_millis(policy.request_timeout_ms))
             .redirect(reqwest::redirect::Policy::none())
@@ -62,11 +64,10 @@ impl DeviceSummaryWorker {
             credentials,
             handler: AiRequestHandler::from_client(http),
             policy,
-            input_capacity,
-            budget,
+            limits,
         })
     }
-    async fn generate(&self, job: &Generation) -> Result<String, String> {
+    async fn generate(&self, job: &mut Generation) -> Result<String, String> {
         let key = self
             .credentials
             .resolve_model_api_key(self.db.owner(), &self.snapshot.credential_ref)
@@ -79,25 +80,40 @@ impl DeviceSummaryWorker {
         config.validate_model_capability()?;
         // A standalone summary must not continue a foreground Responses conversation.
         config.responses_compaction_threshold = None;
-        let prompt = serde_json::to_string(&job.input).map_err(|_| "invalid memory input")?;
-        if memory_engine_sdk::estimate_text_tokens(&prompt) > self.budget
-            || !self.db.current(job).await.map_err(|e| e.to_string())?
-        {
-            return Err("local summary inputs changed or exceeded budget".into());
-        }
-        let response = run_compatible_prompt_with(
-            &self.handler,
-            &config,
-            &prompt,
-            SimplePromptOptions {
-                system_prompt: Some(self.policy.system_prompt.clone()),
-                max_transient_retries: Some(0),
-                ..Default::default()
-            },
-            build_responses_text_input,
-        )
-        .await
-        .map_err(|_| "local memory generation failed")?;
+        let response = loop {
+            let prompt = serde_json::to_string(&job.input).map_err(|_| "invalid memory input")?;
+            if self.limits.is_some_and(|(_, budget)| {
+                memory_engine_sdk::estimate_text_tokens(&prompt) > budget
+            }) || !self.db.current(job).await.map_err(|e| e.to_string())?
+            {
+                return Err("local summary inputs changed or exceeded budget".into());
+            }
+            match run_compatible_prompt_with(
+                &self.handler,
+                &config,
+                &prompt,
+                SimplePromptOptions {
+                    system_prompt: Some(self.policy.system_prompt.clone()),
+                    max_transient_retries: Some(0),
+                    ..Default::default()
+                },
+                build_responses_text_input,
+            )
+            .await
+            {
+                Ok(response) => break response,
+                Err(error)
+                    if ["status 400 ", "status 413 ", "status 422 "]
+                        .iter()
+                        .any(|s| error.starts_with(s))
+                        && chatos_ai_runtime::is_context_length_exceeded_error(&error)
+                        && job.reduce_after_context_rejection() =>
+                {
+                    continue
+                }
+                Err(_) => return Err("local memory generation failed".into()),
+            }
+        };
         if response.content.trim().is_empty()
             || response.content.contains(&config.api_key)
             || matches!(
@@ -117,18 +133,16 @@ impl DeviceSummaryWorker {
     pub async fn run_once(&self) -> Result<bool, String> {
         // A small summary model must not prevent the foreground Host from
         // starting. Keep the job pending for a later model selection.
-        if self.budget == 0 {
-            return Ok(false);
-        }
-        let Some(job) = self
-            .db
-            .claim_for_model(self.input_capacity, self.budget)
-            .await
-            .map_err(|e| e.to_string())?
+        let Some(mut job) = (match self.limits {
+            Some((_, 0)) => return Ok(false),
+            Some((capacity, budget)) => self.db.claim_for_model(capacity, budget).await,
+            None => self.db.claim_without_window().await,
+        })
+        .map_err(|e| e.to_string())?
         else {
             return Ok(false);
         };
-        let result = self.generate(&job).await;
+        let result = self.generate(&mut job).await;
         self.db
             .finish(job, result.as_ref().ok().cloned())
             .await

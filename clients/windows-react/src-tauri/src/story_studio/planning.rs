@@ -36,21 +36,6 @@ pub(super) struct StoryAgentContextPolicy {
     pub output_reserve_tokens: u32,
 }
 
-impl Default for StoryAgentContextPolicy {
-    fn default() -> Self {
-        Self {
-            window_tokens: 2_000_000,
-            output_reserve_tokens: 30_000,
-        }
-    }
-}
-
-impl StoryAgentContextPolicy {
-    fn validate(&self) -> bool {
-        (1..self.window_tokens).contains(&self.output_reserve_tokens)
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StoryAgentRunPolicy {
@@ -59,7 +44,9 @@ pub(super) struct StoryAgentRunPolicy {
     pub run_timeout_seconds: u32,
     pub maximum_request_retries: u8,
     pub maximum_no_progress_rounds: u8,
-    pub context: StoryAgentContextPolicy,
+    // Retired checkpoint field. Never create or apply a window from run policy.
+    #[serde(default, skip_serializing)]
+    pub context: Option<StoryAgentContextPolicy>,
 }
 
 impl Default for StoryAgentRunPolicy {
@@ -70,7 +57,7 @@ impl Default for StoryAgentRunPolicy {
             run_timeout_seconds: 7_200,
             maximum_request_retries: 2,
             maximum_no_progress_rounds: 8,
-            context: StoryAgentContextPolicy::default(),
+            context: None,
         }
     }
 }
@@ -82,7 +69,6 @@ impl StoryAgentRunPolicy {
             && (10..=86_400).contains(&self.run_timeout_seconds)
             && self.maximum_request_retries <= 10
             && (1..=100).contains(&self.maximum_no_progress_rounds)
-            && self.context.validate()
     }
 }
 

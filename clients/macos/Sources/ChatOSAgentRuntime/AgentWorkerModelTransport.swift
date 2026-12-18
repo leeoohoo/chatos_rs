@@ -15,7 +15,7 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
         public let thinking: String?
         public let maximumOutputTokens: Int?
         public let temperature: Double?
-        public let promptCacheKey: String
+        public let promptCacheKey: String?
         public let compactionThreshold: Int?
 
         public init(
@@ -25,7 +25,7 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
             thinking: String?,
             maximumOutputTokens: Int?,
             temperature: Double?,
-            promptCacheKey: String,
+            promptCacheKey: String? = nil,
             compactionThreshold: Int? = nil,
             provider: String? = nil,
             capability: AgentModelCapabilitySnapshot? = nil
@@ -36,7 +36,7 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
                   baseURL.password == nil,
                   !model.isEmpty,
                   !apiKey.isEmpty,
-                  !promptCacheKey.isEmpty,
+                  promptCacheKey?.isEmpty != true,
                   compactionThreshold.map({ $0 > 0 }) ?? true else {
                 throw AgentRuntimeError.invalidResponse
             }

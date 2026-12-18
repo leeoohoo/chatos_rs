@@ -258,13 +258,13 @@ extension NativeLocalConnectorService {
 
     static func modelThinkingLevel(_ level: String?, model: String) -> String? {
         if let capability = ModelReasoningCapabilities.forModel(model) {
-            return capability.normalized(level) ?? capability.defaultLevel
+            return capability.normalized(level) ?? "auto"
         }
         return level?.trimmedNonEmpty
     }
 
     static func thinkingLevels(provider: String, model: String) -> [String] {
-        if let capability = ModelReasoningCapabilities.forModel(model) { return capability.levels }
+        if let capability = ModelReasoningCapabilities.forModel(model) { return capability.selectableLevels }
         return switch provider.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased().replacingOccurrences(of: "-", with: "_") {
         case "gpt", "openai", "openai_responses":

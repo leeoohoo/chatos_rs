@@ -40,6 +40,24 @@ pub struct Generation {
     sources: Evidence,
     token: String,
     forced: bool,
+    // Input order can differ from BTreeMap order. Each offset ends a full turn.
+    turns: Vec<(String, usize)>,
+}
+
+impl Generation {
+    /// Retry a provider-rejected payload using only its older half. Keep
+    /// coverage in lockstep with the actual text; the rest stays unsummarized.
+    pub fn reduce_after_context_rejection(&mut self) -> bool {
+        let keep = self.turns.len() / 2;
+        if keep == 0 {
+            return false;
+        }
+        for (unit, _) in self.turns.drain(keep..) {
+            self.sources.remove(&unit);
+        }
+        self.input.truncate(self.turns[keep - 1].1);
+        true
+    }
 }
 
 impl LocalMemory {
@@ -69,8 +87,8 @@ impl LocalMemory {
         self.claim_for_model(input_tokens, input_tokens).await
     }
 
-    /// The trigger uses context minus output reserve. The smaller payload budget
-    /// already excludes the system prompt and protocol margin. Never compare the
+    /// The trigger uses reported capacity. The smaller payload budget
+    /// already excludes the system prompt. Never compare the
     /// threshold to a single batch: 64 short turns may fill only part of a window.
     pub async fn claim_for_model(
         &self,
@@ -80,8 +98,17 @@ impl LocalMemory {
         if input_tokens == 0 || input_tokens > input_capacity {
             return Err(Error::Invalid("input budget"));
         }
+        self.claim_batch(Some((input_capacity, input_tokens))).await
+    }
+
+    /// With no advertised window, don't guess a token threshold. Process a
+    /// complete sync batch, or a shorter one when explicitly requested.
+    pub async fn claim_without_window(&self) -> Result<Option<Generation>> {
+        self.claim_batch(None).await
+    }
+
+    async fn claim_batch(&self, limits: Option<(usize, usize)>) -> Result<Option<Generation>> {
         let policy = policy()?;
-        let threshold = policy.automatic_threshold_tokens.resolve(input_capacity);
         let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
         let now = Utc::now().timestamp_millis();
         let job = sqlx::query_as::<_, (String, String, String, String, bool)>(
@@ -116,7 +143,11 @@ impl LocalMemory {
         let pending = units.first().map_or(0, |(_, bytes)| {
             estimate_utf8_bytes_tokens(usize::try_from(*bytes).unwrap_or(usize::MAX))
         });
-        if units.is_empty() || (!forced && pending < threshold) {
+        let ready = match limits {
+            Some((capacity, _)) => pending >= policy.automatic_threshold_tokens.resolve(capacity),
+            None => units.len() == policy.max_turns,
+        };
+        if units.is_empty() || (!forced && !ready) {
             // A new local message or explicit compaction will enqueue the scope again.
             sqlx::query("DELETE FROM mem_jobs WHERE ns=? AND scope=?")
                 .bind(&self.ns)
@@ -129,6 +160,7 @@ impl LocalMemory {
         let mut input = Vec::new();
         let mut used = 1usize;
         let mut sources = Evidence::new();
+        let mut turns = Vec::new();
         for (unit, _) in units {
             let rows = sqlx::query_as::<_, (String, String, String, String)>(
                 "SELECT id,digest,json_extract(payload,'$.role'),body FROM mem_records
@@ -146,15 +178,16 @@ impl LocalMemory {
                 turn.push(SummaryInput { role, text });
             }
             let cost = estimate_text_tokens(&serde_json::to_string(&turn)?) + 1;
-            if used.saturating_add(cost) > input_tokens {
+            if limits.is_some_and(|(_, budget)| used.saturating_add(cost) > budget) {
                 if !input.is_empty() {
                     break;
                 }
                 continue;
             }
             used += cost;
-            sources.insert(unit, evidence);
             input.extend(turn);
+            turns.push((unit.clone(), input.len()));
+            sources.insert(unit, evidence);
         }
         if input.is_empty() {
             self.release(&mut tx, &key, policy.retry_delay_ms, forced)
@@ -181,6 +214,7 @@ impl LocalMemory {
             ns: self.ns.clone(),
             input,
             sources,
+            turns,
             token,
             forced,
         }))

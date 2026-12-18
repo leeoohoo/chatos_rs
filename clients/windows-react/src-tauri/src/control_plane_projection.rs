@@ -36,7 +36,6 @@ const MODEL_REASONING_CAPABILITIES: &str = include_str!(
 struct ModelReasoningCapability {
     model: String,
     levels: Vec<String>,
-    default_level: String,
     legacy_aliases: HashMap<String, String>,
 }
 
@@ -98,7 +97,7 @@ pub(super) fn model_option(
                     .as_deref()
                     .and_then(|level| capability.legacy_aliases.get(level).cloned())
             })
-            .unwrap_or_else(|| capability.default_level.clone());
+            .unwrap_or_else(|| "auto".into());
         return ControlPlaneModelOption {
             id,
             display_name,
@@ -106,7 +105,9 @@ pub(super) fn model_option(
             provider,
             default_thinking_level,
             supports_reasoning: true,
-            thinking_levels: capability.levels.clone(),
+            thinking_levels: std::iter::once("auto".to_owned())
+                .chain(capability.levels.iter().cloned())
+                .collect(),
             model_config_revision,
         };
     }

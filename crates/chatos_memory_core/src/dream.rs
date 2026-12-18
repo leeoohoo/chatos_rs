@@ -23,9 +23,7 @@ pub(crate) struct Observation {
 impl Observation {
     fn valid(&self) -> bool {
         checked(&self.key).is_ok()
-            && self.key.len() <= 160
             && !self.value.trim().is_empty()
-            && self.value.len() <= 2048
             && self
                 .expires_at
                 .as_ref()
@@ -303,9 +301,7 @@ impl LocalMemory {
             return Err(Error::Invalid("revision"));
         }
         let field = match &edit.action {
-            Action::Correct { replacement }
-                if replacement.trim().is_empty() || replacement.chars().count() > 2000 =>
-            {
+            Action::Correct { replacement } if replacement.trim().is_empty() => {
                 return Err(Error::Invalid("replacement"))
             }
             Action::Correct { .. } | Action::ClearCorrection => "value",

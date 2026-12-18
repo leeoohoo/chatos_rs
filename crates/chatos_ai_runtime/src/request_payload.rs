@@ -27,8 +27,6 @@ pub fn build_responses_request_payload(
         model.as_str(),
         thinking_level.as_deref(),
     );
-    let should_request_reasoning_summary =
-        should_request_responses_reasoning_summary(provider.as_deref(), model.as_str());
     let input = normalize_responses_request_input(&input);
     let mut payload = json!({
         "model": model,
@@ -48,7 +46,6 @@ pub fn build_responses_request_payload(
     }
     if let Some(tools) = tools.filter(|items| !items.is_empty()) {
         payload["tools"] = Value::Array(tools);
-        payload["tool_choice"] = Value::String("auto".to_string());
     }
     if let Some(cwd) = normalized_option(options.request_cwd.as_deref()) {
         payload["cwd"] = Value::String(cwd);
@@ -60,11 +57,7 @@ pub fn build_responses_request_payload(
         payload["max_output_tokens"] = json!(value);
     }
     if let Some(level) = reasoning_effort {
-        let mut reasoning_payload = json!({ "effort": level });
-        if should_request_reasoning_summary {
-            reasoning_payload["summary"] = Value::String("auto".to_string());
-        }
-        payload["reasoning"] = reasoning_payload;
+        payload["reasoning"] = json!({ "effort": level });
         payload["include"] = json!(["reasoning.encrypted_content"]);
     }
     if let Some(output_format) = options.output_format.clone() {
@@ -76,30 +69,14 @@ pub fn build_responses_request_payload(
     payload
 }
 
-fn should_request_responses_reasoning_summary(provider: Option<&str>, model: &str) -> bool {
-    let provider = normalize_provider(provider.unwrap_or("gpt"));
-    if provider == "gpt" {
-        return true;
-    }
-    provider == "openai_compatible" && looks_like_openai_reasoning_model(model)
-}
-
-fn looks_like_openai_reasoning_model(model: &str) -> bool {
-    let normalized = model.trim().to_ascii_lowercase();
-    normalized.starts_with("gpt-")
-        || normalized.starts_with("o1")
-        || normalized.starts_with("o3")
-        || normalized.starts_with("o4")
-        || normalized.starts_with("o5")
-        || normalized.starts_with("codex")
-        || normalized.contains("-codex-")
-}
-
 fn request_reasoning_effort(
     provider: Option<&str>,
     model: &str,
     thinking_level: Option<&str>,
 ) -> Option<String> {
+    if thinking_level.is_none_or(|level| level.trim().eq_ignore_ascii_case("auto")) {
+        return None;
+    }
     if let Some(capability) = crate::model_reasoning::capabilities_for_model(model) {
         return capability.normalized(thinking_level);
     }
@@ -118,7 +95,7 @@ fn request_reasoning_effort(
             "none" => None,
             "low" => Some("low".to_string()),
             "medium" | "high" => Some("high".to_string()),
-            "auto" | "xhigh" | "max" => Some("max".to_string()),
+            "xhigh" | "max" => Some("max".to_string()),
             _ => None,
         };
     }

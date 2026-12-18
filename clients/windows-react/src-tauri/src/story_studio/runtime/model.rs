@@ -62,8 +62,6 @@ impl StoryPlanningRuntime<'_> {
             request.protocol_overhead_estimator_id =
                 model.capability.protocol_overhead_estimator_id.clone();
             request.tokenizer_id = model.capability.tokenizer_id.clone();
-            request.responses_compaction_threshold =
-                Some(request.context_window_tokens - request.output_reserve_tokens);
             request.provider_managed_limits = true;
             let options = AiRuntimeOptions::for_conversation(run.checkpoint.scope.clone())
                 .with_conversation_turn_id(run.id().to_owned())

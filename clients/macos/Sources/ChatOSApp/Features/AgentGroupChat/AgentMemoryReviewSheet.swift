@@ -124,7 +124,7 @@ struct AgentMemoryReviewSheet: View {
                         pendingFact = nil
                         Task { await change(fact, action: .correct(text)) }
                     }
-                    .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || replacement.count > 2000)
+                    .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
                 }
             }

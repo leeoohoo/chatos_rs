@@ -139,6 +139,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .with_conversation_transcript_source(Arc::clone(transcript_source)),
         None => LocalAgentRuntime::new(storage.clone()),
     });
+    // DatabaseOwner fences the previous Host. Never do this in a bootstrap
+    // process, a live scheduler tick, or a shared runtime initialization.
+    if options.workers_enabled {
+        storage
+            .expire_previous_host_model_claims(
+                &options.owner_user_id,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?;
+    }
     let recovered = runtime.initialize(&options.owner_user_id).await?;
     if recovered > 0 {
         eprintln!("Local Agent Host recovered {recovered} expired claim(s) for the active owner");

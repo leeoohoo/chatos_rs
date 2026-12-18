@@ -22,7 +22,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
     private let thinking: String?
     private let maximumOutputTokens: Int?
     private let temperature: Double?
-    private let promptCacheKey: String
+    private let promptCacheKey: String?
     private nonisolated let compactionThreshold: Int?
     private nonisolated let capabilitySnapshot: AgentModelCapabilitySnapshot?
     private let httpTransport: AgentModelHTTPTransport
@@ -69,7 +69,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         self.maximumOutputTokens = maximumOutputTokens
         self.temperature = temperature
         self.promptCacheKey = promptCacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty ?? "chatos-native:\(model)"
+            .nonEmpty
         self.compactionThreshold = compactionThreshold
         self.capabilitySnapshot = capabilitySnapshot
         self.httpTransport = AgentModelHTTPTransport(data: transport, stream: streamTransport)
@@ -167,8 +167,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
             "input": try Self.inputItems(messages, sources: &sources),
             "stream": stream,
             "store": false,
-            "prompt_cache_key": promptCacheKey,
         ]
+        if let promptCacheKey { payload["prompt_cache_key"] = promptCacheKey }
         if let compactionThreshold, usesServerSideCompaction {
             payload["context_management"] = [[
                 "type": "compaction",
@@ -177,7 +177,6 @@ public actor AgentResponsesModelClient: AgentModelClient {
         }
         if !tools.isEmpty {
             payload["tools"] = try tools.map(Self.responseTool)
-            payload["tool_choice"] = "auto"
         }
         if let maximumOutputTokens { payload["max_output_tokens"] = maximumOutputTokens }
         if let temperature { payload["temperature"] = temperature }

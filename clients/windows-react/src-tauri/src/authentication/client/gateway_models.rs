@@ -140,22 +140,6 @@ pub(crate) struct GatewayNativeAgentRuntimeSettings {
     pub request_timeout_seconds: usize,
     pub run_timeout_seconds: usize,
     pub maximum_no_progress_rounds: usize,
-    // The managed runtime endpoint is shared with macOS and no longer carries
-    // model-specific context limits. Keep the fields for the story policy
-    // compatibility path, but default them to the product policy values when
-    // older Windows callers receive the current gateway shape.
-    #[serde(default = "default_story_context_window_tokens")]
-    pub context_window_tokens: usize,
-    #[serde(default = "default_story_output_reserve_tokens")]
-    pub output_reserve_tokens: usize,
-}
-
-fn default_story_context_window_tokens() -> usize {
-    2_000_000
-}
-
-fn default_story_output_reserve_tokens() -> usize {
-    30_000
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -60,7 +60,6 @@ pub(super) fn encode(source: &Value, features: ChatFeatures) -> Result<Value, St
             functions.push(json!({"type":"function","function":function}));
         }
         body["tools"] = Value::Array(functions);
-        body["tool_choice"] = json!("auto");
     }
     if let Some(format) = source.pointer("/text/format").and_then(Value::as_object) {
         if source["text"]["format"]["type"] == "json_object" {

@@ -136,7 +136,10 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
                 checkpoint: state, memory: state.memory!
             )
             let fixedTokens = try AgentContextBudget.estimate(messages: fixedMessages, tools: tools)
-            let available = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens - fixedTokens
+            // A provider may publish no window. Only the local compose IPC bound applies then.
+            let available = modelCapability.contextWindowTokens == 0
+                ? AgentMemoryComposeRequest.maximumBridgeTokens
+                : modelCapability.contextWindowTokens - modelCapability.outputReserveTokens - fixedTokens
             // A live turn may itself consume the whole soft recall budget. Memory Engine rejects
             // zero-token budgets, and asking it to summarize into one token is both invalid in
             // practice and unnecessary. Preserve the active turn for the provider.

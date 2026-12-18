@@ -261,6 +261,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
     current.model_capability_revision = "current-shared-capacity".into();
     current.context_window_tokens = 913_777;
     current.output_reserve_tokens = 3_777;
+    current.responses_compaction_threshold = None;
     current.max_output_tokens = None;
     current.tokenizer_id = None;
     current.model = "other-model-settings".into();
@@ -285,6 +286,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
             current.output_reserve_tokens
         );
         assert_eq!(runtime.model_config.tokenizer_id, None);
+        assert_eq!(runtime.model_config.responses_compaction_threshold, None);
     }
     let restarted = LocalControlPlaneSnapshot::new().with_model_store(storage, runner, credentials);
     let runtime = restarted
@@ -323,5 +325,9 @@ async fn device_model_preserves_explicit_output_even_above_the_recall_reserve() 
         .to_model_request(serde_json::Value::Null, vec![]);
     assert!(request.provider_managed_limits);
     assert_eq!(request.max_output_tokens, Some(12_000));
-    assert_eq!(request.responses_compaction_threshold, Some(28_672));
+    assert_eq!(
+        (request.context_window_tokens, request.output_reserve_tokens),
+        (0, 0)
+    );
+    assert_eq!(request.responses_compaction_threshold, None);
 }

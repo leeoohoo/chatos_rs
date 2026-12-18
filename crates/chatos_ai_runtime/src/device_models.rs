@@ -16,8 +16,12 @@ use std::{collections::HashSet, time::Duration};
 #[serde(rename_all = "camelCase")]
 pub struct DeviceModel {
     pub model: String,
-    pub context_window_tokens: i64,
-    pub output_reserve_tokens: i64,
+    // New keys deliberately ignore legacy synthesized window/reserve values.
+    // A missing field is unknown, even for familiar model names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_input_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_max_output_tokens: Option<i64>,
 }
 
 pub fn endpoint(base: &str) -> Result<Url, String> {
@@ -103,25 +107,27 @@ pub fn inference_connection<'a>(saved: &'a str, base: &str) -> &'a str {
     }
 }
 
-// Planning metadata for recall and compaction. A missing catalog limit
-// never imposes the fallback window on a foreground request.
-fn limits(item: &Value, policy: &chatos_device_policy::ModelCatalogPolicy) -> (i64, i64) {
+fn catalog_model(name: &str, item: &Value) -> DeviceModel {
     let positive = |v: &Value| v.as_i64().filter(|n| *n > 0);
-    let reported = [
+    let reported_input_tokens = [
+        "max_input_tokens",
+        "inputTokenLimit",
         "context_length",
         "context_window",
         "context_window_tokens",
         "max_context_length",
-        "max_input_tokens",
     ]
     .iter()
     .find_map(|key| positive(&item[*key]));
-    let input = positive(&item["inputTokenLimit"]);
-    let output = positive(&item["outputTokenLimit"])
+    let reported_max_output_tokens = positive(&item["outputTokenLimit"])
         .or_else(|| positive(&item["max_output_tokens"]))
         .or_else(|| positive(&item["max_tokens"]))
         .or_else(|| positive(&item["top_provider"]["max_completion_tokens"]));
-    policy.limits(reported.or(input), output)
+    DeviceModel {
+        model: name.to_owned(),
+        reported_input_tokens,
+        reported_max_output_tokens,
+    }
 }
 
 fn page(
@@ -130,7 +136,6 @@ fn page(
     key: &str,
     out: &mut Vec<DeviceModel>,
 ) -> Result<Option<(&'static str, String)>, String> {
-    let policy = &chatos_device_policy::bundled()?.model_catalog;
     let gemini = protocol == WireProtocol::GeminiGenerateContent;
     let items = if gemini {
         body["models"].as_array()
@@ -183,18 +188,10 @@ fn page(
         {
             continue;
         }
-        let (window, reserve) = limits(item, policy);
-        if window <= reserve {
-            continue;
-        }
         if out.len() >= 1024 {
             return Err("catalog_too_large".into());
         }
-        out.push(DeviceModel {
-            model: name.to_owned(),
-            context_window_tokens: window,
-            output_reserve_tokens: reserve,
-        });
+        out.push(catalog_model(name, item));
     }
     let next = match protocol {
         WireProtocol::GeminiGenerateContent => body["nextPageToken"]
@@ -291,28 +288,40 @@ mod tests {
     }
 
     #[test]
+    fn old_budgets_and_familiar_names_do_not_create_limits() {
+        for id in ["gpt-6.1-sol", "gpt-6-luna", "custom"] {
+            let old: DeviceModel = serde_json::from_value(json!({
+                "model":id, "contextWindowTokens":32768, "outputReserveTokens":4096
+            }))
+            .unwrap();
+            assert_eq!(old, catalog_model(id, &json!({"id":id})));
+            assert_eq!(serde_json::to_value(old).unwrap(), json!({"model":id}));
+        }
+    }
+
+    #[test]
     fn declared_limits_and_id_only_catalogs() {
         let mut models = vec![];
         page(WireProtocol::Responses,&json!({"data":[{"id":"a","context_length":16000,"max_output_tokens":1000},{"id":"b"},{"id":"b"},{"id":"embedding-test"}]}),"dummy-key",&mut models).unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(
             (
-                models[0].context_window_tokens,
-                models[0].output_reserve_tokens
+                models[0].reported_input_tokens,
+                models[0].reported_max_output_tokens
             ),
-            (16000, 1000)
+            (Some(16000), Some(1000))
         );
         assert_eq!(
             (
-                models[1].context_window_tokens,
-                models[1].output_reserve_tokens
+                models[1].reported_input_tokens,
+                models[1].reported_max_output_tokens
             ),
-            (32768, 4096)
+            (None, None)
         );
         let next=page(WireProtocol::GeminiGenerateContent,&json!({"models":[{"name":"models/c","inputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]}],"nextPageToken":"next"}),"dummy-key",&mut models).unwrap();
         assert_eq!(next, Some(("pageToken", "next".into())));
         assert_eq!(models[2].model, "c");
-        assert_eq!(models[2].context_window_tokens, 65536);
+        assert_eq!(models[2].reported_input_tokens, Some(65536));
         page(
             WireProtocol::Responses,
             &json!({"data":[
@@ -323,15 +332,15 @@ mod tests {
             &mut models,
         )
         .unwrap();
-        assert_eq!(models[3].context_window_tokens, 1024);
-        assert_eq!(models[4].context_window_tokens, 4_000_000);
+        assert_eq!(models[3].reported_input_tokens, Some(1024));
+        assert_eq!(models[4].reported_input_tokens, Some(4_000_000));
         page(WireProtocol::AnthropicMessages, &json!({"data":[{"id":"claude-sonnet-4-6","max_input_tokens":200000,"max_tokens":4096}]}), "dummy-key", &mut models).unwrap();
         assert_eq!(
             (
-                models[5].context_window_tokens,
-                models[5].output_reserve_tokens
+                models[5].reported_input_tokens,
+                models[5].reported_max_output_tokens
             ),
-            (200000, 4096)
+            (Some(200000), Some(4096))
         );
         assert!(endpoint("https://host/api?key=x").is_err());
         assert!(endpoint("http://example.org").is_err());

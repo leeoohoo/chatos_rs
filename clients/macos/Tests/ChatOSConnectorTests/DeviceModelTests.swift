@@ -5,6 +5,18 @@ import Foundation
 import Testing
 
 struct DeviceModelTests {
+    @Test func oldModelBudgetsAreNotProviderMetadata() throws {
+        for model in ["gpt-6.1-sol", "gpt-6-luna", "custom"] {
+            let data = Data("""
+                {"model":"\(model)","contextWindowTokens":32768,"outputReserveTokens":4096}
+                """.utf8)
+            let old = try JSONDecoder().decode(DeviceModelParameters.self, from: data)
+            #expect(old == DeviceModelParameters(model: model))
+            let encoded = try JSONEncoder().encode(old)
+            #expect(try JSONDecoder().decode([String: String].self, from: encoded) == ["model": model])
+        }
+    }
+
     @Test func deviceArgumentsExcludeMemoryServerCredentials() {
         let url = URL(fileURLWithPath: "/tmp/unused")
         let config = NativeLocalAgentHostConfiguration(
@@ -37,7 +49,7 @@ struct DeviceModelTests {
                 name: "Example", baseURL: "https://example.org/v1", apiKey: "synthetic-key"
             )
             let discovery = DiscoveredModels(provider: key, baseURL: draft.baseURL, models: [
-                .init(model: "demo", contextWindowTokens: 32768, outputReserveTokens: 4096)
+                .init(model: "demo", reportedMaxOutputTokens: 12_345)
             ])
             try store.save(id: nil, draft: draft, discovery: discovery)
             let item = try #require(store.read().providers.first)
@@ -47,9 +59,13 @@ struct DeviceModelTests {
             func snapshot(_ vendor: String) throws -> LocalAgentModelConfigSnapshot {
                 let config = try #require(store.read().payload().required.first)
                 #expect(config.promptVendor == vendor)
+                #expect(config.contextWindowTokens == 0)
+                #expect(config.outputReserveTokens == 0)
+                #expect(config.maxOutputTokens == (key == "anthropic_messages" ? 12_345 : nil))
+                #expect(config.responsesCompactionThreshold == nil)
                 let result = NativeLocalConnectorService.deviceModelSnapshot(
                     config, ownerUserID: store.owner, variable: "TEST_KEY", retries: 5, baseURL: item.baseURL,
-                    modelCapabilityRevision: "test", contextWindowTokens: 32768, outputReserveTokens: 4096,
+                    modelCapabilityRevision: "device-v2-0", contextWindowTokens: 0, outputReserveTokens: 0,
                     protocolOverheadEstimatorID: "responses-json-v1"
                 )
                 #expect(result.instructions?.isEmpty == false)
@@ -81,10 +97,10 @@ struct DeviceModelTests {
             name: "Example", baseURL: "https://example.org/v1", apiKey: "test-model-secret"
         )
         let discovery = DiscoveredModels(provider: "chat_compatible", baseURL: draft.baseURL, models: [
-            .init(model: "gpt-image-2", contextWindowTokens: 32768, outputReserveTokens: 4096),
-            .init(model: "MiniMax-H3", contextWindowTokens: 32768, outputReserveTokens: 4096),
-            .init(model: "my-model", contextWindowTokens: 16000, outputReserveTokens: 2000),
-            .init(model: "second", contextWindowTokens: 4_000_000, outputReserveTokens: 4096),
+            .init(model: "gpt-image-2"),
+            .init(model: "MiniMax-H3"),
+            .init(model: "my-model", reportedInputTokens: 16000, reportedMaxOutputTokens: 2000),
+            .init(model: "second", reportedInputTokens: 4_000_000, reportedMaxOutputTokens: 4096),
         ])
         try store.save(id: nil, draft: draft, discovery: discovery)
         var legacy = try store.read()
@@ -123,7 +139,8 @@ struct DeviceModelTests {
         }
         #expect(model.hasAPIKey == true)
         #expect(model.contextWindowTokens == 16000)
-        #expect(model.outputReserveTokens == 2000)
+        #expect(model.outputReserveTokens == 0)
+        #expect(model.maxOutputTokens == nil)
         #expect(model.responsesCompactionThreshold == nil)
         #expect(try !String(contentsOf: store.file, encoding: .utf8).contains(draft.apiKey))
         draft.apiKey = ""

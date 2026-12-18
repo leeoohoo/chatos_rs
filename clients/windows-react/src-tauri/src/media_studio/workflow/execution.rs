@@ -239,6 +239,7 @@ pub(super) async fn generate_workflow_text(
         protocol_overhead_estimator_id,
     ) = validate_workflow_text_capability(&model)?;
     let config = ModelRuntimeConfig {
+        provider_managed_limits: true,
         model_capability_revision,
         context_window_tokens,
         output_reserve_tokens,
