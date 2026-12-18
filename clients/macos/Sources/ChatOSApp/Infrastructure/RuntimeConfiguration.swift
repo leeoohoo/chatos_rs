@@ -1,4 +1,5 @@
 import ChatOSConnector
+import ChatOSCore
 import Foundation
 
 enum RuntimeConfiguration {
@@ -83,14 +84,16 @@ enum RuntimeConfiguration {
         } else {
             return nil
         }
+        let device = DeviceMemoryMode.enabled
         let database = nativeConnectorStateURL
             .deletingLastPathComponent()
-            .appendingPathComponent("LocalAgent", isDirectory: true)
+            .appendingPathComponent(device ? "DeviceAgent" : "LocalAgent", isDirectory: true)
             .appendingPathComponent("local-agent.sqlite3", isDirectory: false)
         return .init(
             executableURL: executable,
             databaseURL: database,
-            memoryBaseURL: memoryBaseURL,
+            deviceMemory: device,
+            memoryBaseURL: device ? nil : memoryBaseURL,
             memorySourceID: nonEmptyEnvironmentValue("CHATOS_MEMORY_SOURCE_ID") ?? "chatos",
             maximumConcurrentWorkItems: localAgentHostSchedulerMaximumConcurrentWorkItems,
             initialConcurrentWorkItems: localAgentMaximumConcurrentWorkItems,

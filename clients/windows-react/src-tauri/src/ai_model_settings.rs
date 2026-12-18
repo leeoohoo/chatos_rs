@@ -1,3 +1,4 @@
+use crate::authentication::device;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -18,6 +19,9 @@ const MAX_TEXT_LENGTH: usize = 1_024;
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelSettingsSnapshot {
+    device_memory: bool,
+    device_memory_forced: bool,
+    device_memory_next: bool,
     models: Vec<AiModelConfig>,
     providers: Vec<AiModelProvider>,
     settings: AiModelDefaults,
@@ -313,6 +317,9 @@ async fn load_snapshot(
         .await?;
 
     Ok(AiModelSettingsSnapshot {
+        device_memory: device::enabled(),
+        device_memory_forced: device::forced(),
+        device_memory_next: device::next(),
         models: models.into_iter().map(project_model).collect(),
         providers: providers.into_iter().map(project_provider).collect(),
         settings: project_settings(
@@ -427,6 +434,12 @@ fn validate_provider_input(
         });
     }
     input.provider = required_identifier("provider", input.provider)?;
+    if device::enabled() && input.name.trim().is_empty() {
+        input.name = reqwest::Url::parse(&input.base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+    }
     input.name = required_text("name", input.name)?;
     input.prompt_vendor = input.prompt_vendor.trim().to_ascii_lowercase();
     if !matches!(
@@ -436,6 +449,11 @@ fn validate_provider_input(
         return Err("Prompt 模板必须是 gpt、deepseek、kimi 或 glm。".into());
     }
     input.base_url = required_text("base_url", input.base_url)?;
+    if device::enabled() {
+        input.base_url =
+            chatos_ai_runtime::device_models::api_base(&input.provider, &input.base_url)
+                .map_err(|_| "请输入有效的 HTTPS 或本机回环地址。".to_owned())?;
+    }
     let url = reqwest::Url::parse(&input.base_url).map_err(|_| "Base URL 无效。".to_owned())?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("Base URL 必须是有效的 HTTP 或 HTTPS 地址。".into());

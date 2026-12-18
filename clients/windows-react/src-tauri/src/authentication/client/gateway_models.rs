@@ -31,7 +31,7 @@ pub(crate) struct GatewayModelConfig {
     pub supports_responses: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct GatewayManagedModelConfig {
     pub id: String,
     pub owner_user_id: String,
@@ -55,7 +55,7 @@ pub(crate) struct GatewayManagedModelConfig {
     pub supports_responses: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub(crate) struct GatewayModelSettings {
     pub model_request_max_retries: Option<i64>,
     pub memory_summary_model_config_id: Option<String>,

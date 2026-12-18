@@ -14,7 +14,7 @@ struct AppLocalAgentControlPlaneBootstrapAdapter: LocalAgentControlPlaneBootstra
 
     func bootstrap(ownerUserID: String) async throws {
         try validateCurrent()
-        let memoryAccessToken = await apiClient.currentAccessToken()
+        let memoryAccessToken = DeviceMemoryMode.enabled ? nil : await apiClient.currentAccessToken()
         try validateCurrent()
         let bootstrap = try await localConnectorService.bootstrapLocalAgentHost(
             host,

@@ -7,6 +7,14 @@ import {
 import type { AiModelSettingsPort } from "../ports/AiModelSettingsPort";
 
 export class TauriAiModelSettingsAdapter implements AiModelSettingsPort {
+  async setDeviceMemoryNextLaunch(active: boolean) {
+    await invoke("set_device_memory_next_launch", { active });
+  }
+
+  async reloadDeviceHost(ownerUserId: string) {
+    await invoke("reload_device_model_host", { ownerUserId });
+  }
+
   async load(ownerUserId: string) {
     return parse(await invoke("load_ai_model_settings", { ownerUserId }));
   }

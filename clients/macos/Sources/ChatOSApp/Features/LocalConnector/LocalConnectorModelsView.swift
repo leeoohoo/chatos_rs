@@ -87,7 +87,10 @@ struct LocalConnectorModelsView: View {
     private var actionBar: some View {
         LocalConnectorCard(
             model.localized("统一模型配置", english: "Unified Model Configuration"),
-            subtitle: model.localized(
+            subtitle: DeviceMemoryMode.enabled ? model.localized(
+                "已启用本机记忆。Key 保存在钥匙串，客户端直接请求模型供应商。",
+                english: "Device memory is active. Keys stay in Keychain and requests go directly to providers."
+            ) : model.localized(
                 "供应商与云端默认模型保存在 ChatOS；本机审批模型只保存在这台 Mac。",
                 english: "Providers and cloud defaults are stored in ChatOS; the local approval model stays on this Mac."
             ),

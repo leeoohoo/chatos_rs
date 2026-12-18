@@ -1,5 +1,6 @@
 mod client;
 mod credentials;
+pub(crate) mod device;
 
 use std::sync::Arc;
 
@@ -301,6 +302,11 @@ impl AuthenticationManager {
                 message,
                 unauthorized: true,
             })?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.models(None)
+            });
+        }
         self.client.model_configs(&token).await
     }
 
@@ -312,6 +318,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                Ok(catalog.managed())
+            });
+        }
         self.client.managed_model_configs(&token).await
     }
 
@@ -323,6 +334,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                Ok(catalog.settings())
+            });
+        }
         self.client.model_settings(&token).await
     }
 
@@ -334,6 +350,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                Ok(catalog.providers())
+            });
+        }
         self.client.model_providers(&token).await
     }
 
@@ -346,6 +367,12 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() != device::next() {
+            return Err(device::error("模型存储模式已改变，请重启后再配置。".into()));
+        }
+        if device::enabled() {
+            return device::discover(self, owner_user_id, None, input).await;
+        }
         self.client.create_model_provider(&token, input).await
     }
 
@@ -359,6 +386,12 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() != device::next() {
+            return Err(device::error("模型存储模式已改变，请重启后再配置。".into()));
+        }
+        if device::enabled() {
+            return device::discover(self, owner_user_id, Some(provider_id), input).await;
+        }
         self.client
             .update_model_provider(&token, provider_id, input)
             .await
@@ -373,6 +406,29 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            let item = device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.provider(provider_id)
+            })?;
+            return device::discover(
+                self,
+                owner_user_id,
+                Some(provider_id),
+                &GatewayModelProviderMutation {
+                    name: &item.name,
+                    provider: &item.provider,
+                    prompt_vendor: item.prompt_vendor.as_deref().unwrap_or("gpt"),
+                    api_key: None,
+                    clear_api_key: false,
+                    base_url: item.base_url.as_deref().unwrap_or_default(),
+                    enabled: item.enabled.unwrap_or(true),
+                    supports_images: item.supports_images.unwrap_or(false),
+                    supports_reasoning: item.supports_reasoning.unwrap_or(false),
+                    supports_responses: item.supports_responses.unwrap_or(false),
+                },
+            )
+            .await;
+        }
         self.client
             .refresh_model_provider(&token, provider_id)
             .await
@@ -387,6 +443,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.delete(provider_id)
+            });
+        }
         self.client.delete_model_provider(&token, provider_id).await
     }
 
@@ -400,6 +461,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.update(model_id, input)
+            });
+        }
         self.client
             .update_model_config(&token, model_id, input)
             .await
@@ -414,6 +480,11 @@ impl AuthenticationManager {
             .access_token_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.configure(input)
+            });
+        }
         self.client.update_model_settings(&token, input).await
     }
 
@@ -429,6 +500,11 @@ impl AuthenticationManager {
                 message,
                 unauthorized: true,
             })?;
+        if device::enabled() {
+            return device::access(self.credentials.as_ref(), owner_user_id, |catalog| {
+                catalog.models(Some(&model_config_refs))
+            });
+        }
         let concurrency = Arc::new(Semaphore::new(4));
         let mut tasks = JoinSet::new();
         for (index, model_config_ref) in model_config_refs.into_iter().enumerate() {

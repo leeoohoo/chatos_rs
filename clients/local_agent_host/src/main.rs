@@ -53,6 +53,10 @@ struct MemoryOptions {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // One-shot native Agent requests use inherited pipes and no database.
+    if env::args().skip(1).eq(["--device-models-stdio"]) {
+        model_stdio::discover().await;
+        return Ok(());
+    }
     if env::args().skip(1).eq(["--model-request-stdio"]) {
         model_stdio::serve().await;
         return Ok(());

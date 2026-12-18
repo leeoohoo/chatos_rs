@@ -587,6 +587,8 @@ fn build_app() -> Result<tauri::App, String> {
             adopt_requirement_survey_plan,
             load_general_settings,
             update_general_settings,
+            host_lifecycle::reload_device_model_host,
+            authentication::device::set_device_memory_next_launch,
             load_ai_model_settings,
             create_ai_model_provider,
             update_ai_model_provider,

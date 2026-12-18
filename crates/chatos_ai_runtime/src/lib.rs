@@ -3,6 +3,7 @@
 
 pub mod builder;
 pub mod compat;
+pub mod device_models;
 pub mod error_policy;
 pub mod input_transform;
 pub mod lifecycle;

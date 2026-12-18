@@ -10,6 +10,7 @@ pub trait CredentialStore: Send + Sync {
         owner_user_id: &str,
         model_config_ref: &str,
     ) -> Result<Option<String>, String>;
+    fn delete_model_credential(&self, owner: &str, id: &str) -> Result<(), String>;
     fn save_model_credential(
         &self,
         owner_user_id: &str,
@@ -69,6 +70,14 @@ impl CredentialStore for PlatformCredentialStore {
         }
     }
 
+    fn delete_model_credential(&self, owner: &str, id: &str) -> Result<(), String> {
+        let entry = credential_entry(MODEL_SERVICE, &model_credential_account(owner, id))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(safe_credential_error(error)),
+        }
+    }
+
     fn save_model_credential(
         &self,
         owner_user_id: &str,
@@ -115,6 +124,10 @@ impl CredentialStore for PlatformCredentialStore {
         Err("当前平台没有可用的系统凭据存储。".into())
     }
 
+    fn delete_model_credential(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("当前平台没有可用的系统凭据存储。".into())
+    }
+
     fn save_model_credential(
         &self,
         _owner_user_id: &str,
@@ -126,7 +139,7 @@ impl CredentialStore for PlatformCredentialStore {
 }
 
 pub(crate) fn model_credential_environment_variable(model_config_ref: &str) -> String {
-    let normalized: String = model_config_ref
+    let normalized: String = super::device::credential_id(model_config_ref)
         .chars()
         .map(|value| {
             let value = value.to_ascii_uppercase();
@@ -143,9 +156,12 @@ pub(crate) fn model_credential_environment_variable(model_config_ref: &str) -> S
 
 fn model_credential_account(owner_user_id: &str, model_config_ref: &str) -> String {
     let mut digest = Sha256::new();
+    if super::device::enabled() {
+        digest.update(b"device-only-v1\0");
+    }
     digest.update(owner_user_id.as_bytes());
     digest.update([0]);
-    digest.update(model_config_ref.as_bytes());
+    digest.update(super::device::credential_id(model_config_ref).as_bytes());
     format!("model-{:x}", digest.finalize())
 }
 

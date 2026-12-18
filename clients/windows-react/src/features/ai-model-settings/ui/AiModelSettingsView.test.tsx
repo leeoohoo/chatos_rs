@@ -1,11 +1,32 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
-import { aiModelSettingsPort } from "../../../test/aiModelSettingsFixture";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aiModelSettingsPort, aiModelSettingsSnapshot } from "../../../test/aiModelSettingsFixture";
 import { useAiModelSettingsStore } from "../application/aiModelSettingsStore";
 import { AiModelSettingsView } from "./AiModelSettingsView";
 
 describe("AiModelSettingsView", () => {
+  afterEach(cleanup);
   beforeEach(() => useAiModelSettingsStore.getState().reset());
+
+  it("creates a local connection using only the URL and key", async () => {
+    const snapshot = { ...aiModelSettingsSnapshot(), deviceMemory: true };
+    const port = aiModelSettingsPort({
+      load: vi.fn(async () => snapshot),
+      createProvider: vi.fn(async () => snapshot),
+      reloadDeviceHost: vi.fn(async () => {}),
+    });
+    render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);
+    fireEvent.click(await screen.findByRole("button", { name: "管理供应商" }));
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://provider.test/v1" } });
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "synthetic-key" } });
+    expect(screen.queryByLabelText(/上下文窗口|输出预留|Model ID/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "添加供应商" }));
+    await waitFor(() => expect(port.reloadDeviceHost).toHaveBeenCalledWith("owner-1"));
+    expect(port.createProvider).toHaveBeenCalledWith("owner-1", expect.objectContaining({
+      name: "provider.test", provider: "auto", apiKey: "synthetic-key",
+    }));
+  });
 
   it("renders defaults and provider management with model parameters collapsed", async () => {
     const port = aiModelSettingsPort();

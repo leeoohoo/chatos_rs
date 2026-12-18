@@ -170,7 +170,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         self.localAgentModelCredentialStore = NativeLocalAgentModelCredentialStore(
             rootURL: connectorRootURL
                 .appendingPathComponent("Secrets", isDirectory: true)
-                .appendingPathComponent("LocalAgentModels", isDirectory: true)
+                .appendingPathComponent(DeviceMemoryMode.enabled ? "DeviceAgentModels" : "LocalAgentModels", isDirectory: true)
         )
         self.pluginApplicationRuntime = NativePluginApplicationRuntime(
             processStateURL: pluginRuntimeRootURL
@@ -229,12 +229,17 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         await syncTrustedPluginHookBundles()
     }
 
+    var currentApprovalModelID: String? {
+        if DeviceMemoryMode.enabled { return try? deviceModels().read().settings.commandApprovalModelConfigID }
+        return state.commandApprovalModelConfigID
+    }
+
     public func configureLocalApprovalAgent(
         ownerUserID: String,
         bootstrap: NativeLocalAgentBootstrapResult
     ) {
         localApprovalAgentRuntime = nil
-        guard let modelConfigID = state.commandApprovalModelConfigID?.trimmedNonEmpty else {
+        guard let modelConfigID = currentApprovalModelID?.trimmedNonEmpty else {
             localApprovalAgentUnavailableReason = "本机审批 Agent 尚未配置模型。"
             return
         }
@@ -263,7 +268,9 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
                 ownerUserID: ownerUserID,
                 model: .init(snapshot: snapshot, apiKey: credential),
                 systemPrompt: LocalAgentPromptCatalog.render(.approvalSystem),
-                thinkingLevel: state.commandApprovalThinkingLevel?.trimmedNonEmpty
+                thinkingLevel: DeviceMemoryMode.enabled
+                    ? (try? deviceModels().read().settings.commandApprovalThinkingLevel)
+                    : state.commandApprovalThinkingLevel?.trimmedNonEmpty
             )
             localApprovalAgentUnavailableReason = ""
         } catch {
@@ -530,7 +537,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             )
         }
         if mode == .autoApproval,
-           state.commandApprovalModelConfigID?.trimmedNonEmpty == nil {
+           currentApprovalModelID?.trimmedNonEmpty == nil {
             throw NativeConnectorError.server(
                 status: 409,
                 message: "请先在 AI 模型配置中选择本机审批 Agent 模型。"

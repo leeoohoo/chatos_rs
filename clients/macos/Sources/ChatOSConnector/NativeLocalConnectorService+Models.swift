@@ -34,36 +34,76 @@ extension NativeLocalConnectorService {
                 modelRequestMaxRetries: settings?.modelRequestMaxRetries ?? 5,
                 memorySummaryModelConfigID: settings?.memorySummaryModelConfigID,
                 memorySummaryThinkingLevel: settings?.memorySummaryThinkingLevel,
-                commandApprovalModelConfigID: state.commandApprovalModelConfigID,
-                commandApprovalThinkingLevel: state.commandApprovalThinkingLevel
+                commandApprovalModelConfigID: DeviceMemoryMode.enabled ? settings?.commandApprovalModelConfigID : state.commandApprovalModelConfigID,
+                commandApprovalThinkingLevel: DeviceMemoryMode.enabled ? settings?.commandApprovalThinkingLevel : state.commandApprovalThinkingLevel
             )
         )
     }
 
     public func fetchModelProviders() async throws -> [LocalConnectorModelProvider] {
+        if DeviceMemoryMode.enabled {
+            return try deviceModels().read().providers
+        }
         let token = try requireAccessToken()
         return try await gateway.modelProviders(token: token).map(Self.mapModelProvider)
     }
 
     public func createModelProvider(_ draft: LocalConnectorModelProviderDraft) async throws {
+        guard DeviceMemoryMode.enabled == DeviceMemoryMode.next else {
+            throw DeviceModelCatalog.invalid("请重启后再配置模型。")
+        }
+        if DeviceMemoryMode.enabled {
+            try await saveDeviceProvider(nil, draft)
+            localApprovalAgentRuntime = nil
+            invalidateModelCatalog()
+            return
+        }
         let token = try requireAccessToken()
         _ = try await gateway.createModelProvider(token: token, draft: draft)
         invalidateModelCatalog()
     }
 
     public func updateModelProvider(id: String, draft: LocalConnectorModelProviderDraft) async throws {
+        guard DeviceMemoryMode.enabled == DeviceMemoryMode.next else {
+            throw DeviceModelCatalog.invalid("请重启后再配置模型。")
+        }
+        if DeviceMemoryMode.enabled {
+            try await saveDeviceProvider(id, draft)
+            localApprovalAgentRuntime = nil
+            invalidateModelCatalog()
+            return
+        }
         let token = try requireAccessToken()
         _ = try await gateway.updateModelProvider(token: token, id: id, draft: draft)
         invalidateModelCatalog()
     }
 
     public func refreshModelProvider(id: String) async throws {
+        if DeviceMemoryMode.enabled {
+            guard let item = try deviceModels().read().providers.first(where: { $0.id == id }) else {
+                throw DeviceModelCatalog.invalid("本机连接不存在。")
+            }
+            try await saveDeviceProvider(id, .init(
+                name: item.name, promptVendor: item.promptVendor, baseURL: item.baseURL,
+                apiKey: "", provider: item.provider, enabled: item.enabled,
+                supportsImages: item.supportsImages, supportsReasoning: item.supportsReasoning
+            ))
+            localApprovalAgentRuntime = nil
+            invalidateModelCatalog()
+            return
+        }
         let token = try requireAccessToken()
         _ = try await gateway.refreshModelProvider(token: token, id: id)
         invalidateModelCatalog()
     }
 
     public func deleteModelProvider(id: String) async throws {
+        if DeviceMemoryMode.enabled {
+            try deviceModels().delete(id)
+            localApprovalAgentRuntime = nil
+            invalidateModelCatalog()
+            return
+        }
         let token = try requireAccessToken()
         try await gateway.deleteModelProvider(token: token, id: id)
         invalidateModelCatalog()
@@ -78,6 +118,19 @@ extension NativeLocalConnectorService {
     }
 
     public func updateModelSettings(_ settings: LocalConnectorModelSettings) async throws {
+        if DeviceMemoryMode.enabled {
+            let store = try deviceModels()
+            var catalog = try store.read()
+            let available = Set(try catalog.payload().required.filter(\.isSelectableForChat).map(\.id))
+            for id in [settings.memorySummaryModelConfigID, settings.commandApprovalModelConfigID].compactMap({ $0 }) {
+                guard available.contains(id) else { throw DeviceModelCatalog.invalid("请选择已启用的本机模型。") }
+            }
+            catalog.settings = settings
+            try store.write(catalog)
+            localApprovalAgentRuntime = nil
+            invalidateModelCatalog()
+            return
+        }
         let token = try requireAccessToken()
         if let approvalID = settings.commandApprovalModelConfigID?.trimmedNonEmpty {
             let model = try await gateway.modelConfig(token: token, id: approvalID, includeSecret: false)
@@ -103,6 +156,7 @@ extension NativeLocalConnectorService {
         forceRefresh: Bool
     ) async throws -> NativeModelCatalogPayload {
         try Task.checkCancellation()
+        if DeviceMemoryMode.enabled { return try deviceModels().read().payload() }
         let now = Date()
         if !forceRefresh,
            let cache = modelCatalogCache,

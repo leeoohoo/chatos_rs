@@ -122,3 +122,26 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         "output":output,"status":"completed","usage":response.usage}),
     )
 }
+
+pub async fn discover() {
+    use chatos_ai_runtime::device_models;
+    #[derive(Deserialize)]
+    struct Input {
+        provider: String,
+        base_url: String,
+        api_key: String,
+    }
+    let Ok(input) = serde_json::from_reader::<_, Input>(io::stdin().lock().take(128 * 1024)) else {
+        return emit(json!({"error":"invalid_request"}));
+    };
+    let Ok(provider) = device_models::connection(&input.provider, &input.base_url) else {
+        return emit(json!({"error":"invalid_endpoint"}));
+    };
+    let Ok(base) = device_models::api_base(&provider, &input.base_url) else {
+        return emit(json!({"error":"invalid_endpoint"}));
+    };
+    match device_models::discover(&provider, &base, &input.api_key).await {
+        Ok(models) => emit(json!({"provider":provider,"baseURL":base,"models":models})),
+        Err(error) => emit(json!({"error":error})),
+    }
+}

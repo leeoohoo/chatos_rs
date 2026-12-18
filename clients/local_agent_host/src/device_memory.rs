@@ -15,16 +15,24 @@ pub(super) async fn assemble(
     summary_model: Option<&str>,
 ) -> Result<(LocalMemoryRuntimeServices, Option<DeviceSummaryWorker>), String> {
     let snapshot = if let Some(id) = summary_model {
-        let snapshot = storage
-            .get_latest_model_config_snapshot(owner, id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or("local summary model has no provisioned snapshot")?;
+        let mut snapshot = match crate::non_empty_env("CHATOS_DEVICE_SUMMARY_REVISION") {
+            Some(revision) => {
+                storage
+                    .get_model_config_snapshot(owner, id, &revision)
+                    .await
+            }
+            None => storage.get_latest_model_config_snapshot(owner, id).await,
+        }
+        .map_err(|e| e.to_string())?
+        .ok_or("local summary model has no provisioned snapshot")?;
         if !snapshot
             .credential_ref
             .starts_with("env:CHATOS_LOCAL_AGENT_MODEL_")
         {
             return Err("local summary model needs a native model credential".into());
+        }
+        if let Some(thinking) = crate::non_empty_env("CHATOS_DEVICE_SUMMARY_THINKING") {
+            snapshot.thinking_level = Some(thinking);
         }
         Some(snapshot)
     } else {

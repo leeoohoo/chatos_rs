@@ -66,8 +66,14 @@ struct NativeLocalAgentModelCredentialStore: Sendable {
         try keychain.delete(account: url.lastPathComponent)
     }
 
+    // A provider has one Keychain item and one child variable even for a large catalog.
+    static func credentialID(_ ref: String) -> String {
+        guard ref.hasPrefix("device-"), ref.count == 136, ref.dropFirst(71).first == "." else { return ref }
+        return String(ref.prefix(71))
+    }
+
     func environmentVariable(modelConfigRef: String) -> String {
-        let normalized = modelConfigRef.uppercased().unicodeScalars.map { scalar in
+        let normalized = Self.credentialID(modelConfigRef).uppercased().unicodeScalars.map { scalar in
             CharacterSet.uppercaseLetters.contains(scalar)
                 || CharacterSet.decimalDigits.contains(scalar) ? String(scalar) : "_"
         }.joined()
@@ -75,7 +81,7 @@ struct NativeLocalAgentModelCredentialStore: Sendable {
     }
 
     func credentialURL(ownerUserID: String, modelConfigRef: String) -> URL {
-        let identity = Data("\(ownerUserID)\u{0}\(modelConfigRef)".utf8)
+        let identity = Data("\(ownerUserID)\u{0}\(Self.credentialID(modelConfigRef))".utf8)
         let digest = SHA256.hash(data: identity)
             .map { String(format: "%02x", $0) }
             .joined()

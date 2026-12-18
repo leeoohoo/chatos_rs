@@ -181,6 +181,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
     public let requestTimeoutMilliseconds: Int
     public let readOnlyToolNames: [String]
     public let approvalExemptToolNames: [String]
+    public let deviceMemory: Bool
     public let memoryBaseURL: URL?
     public let memorySourceID: String?
     public let memoryTimeoutMilliseconds: Int
@@ -199,6 +200,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         readOnlyToolNames: [String] = NativeLocalAgentPlatformToolCatalog.readOnlyToolNames,
         approvalExemptToolNames: [String] =
             NativeLocalAgentPlatformToolCatalog.approvalExemptToolNames,
+        deviceMemory: Bool = false,
         memoryBaseURL: URL? = nil,
         memorySourceID: String? = nil,
         memoryTimeoutMilliseconds: Int = 30_000,
@@ -212,6 +214,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         self.requestTimeoutMilliseconds = requestTimeoutMilliseconds
         self.readOnlyToolNames = readOnlyToolNames
         self.approvalExemptToolNames = approvalExemptToolNames
+        self.deviceMemory = deviceMemory
         self.memoryBaseURL = memoryBaseURL
         self.memorySourceID = memorySourceID
         self.memoryTimeoutMilliseconds = memoryTimeoutMilliseconds

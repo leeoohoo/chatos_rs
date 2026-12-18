@@ -199,7 +199,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
         credentialEnvironment: [String: String]
     ) async throws {
         try Self.validate(ownerUserID: ownerUserID)
-        try Self.validate(credentialEnvironment: credentialEnvironment)
+        try validate(credentialEnvironment: credentialEnvironment)
         try await launch(
             ownerUserID: ownerUserID,
             credentialEnvironment: credentialEnvironment,
@@ -217,7 +217,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
         credentialEnvironment: [String: String]
     ) async throws {
         try Self.validate(ownerUserID: ownerUserID)
-        try Self.validate(credentialEnvironment: credentialEnvironment)
+        try validate(credentialEnvironment: credentialEnvironment)
         let requestedFingerprint = Self.fingerprint(credentialEnvironment)
         if let credentialRefreshTask {
             guard credentialRefreshOwnerUserID == ownerUserID else {
@@ -706,12 +706,16 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
         }
     }
 
-    private static func validate(credentialEnvironment: [String: String]) throws {
+    private func validate(credentialEnvironment: [String: String]) throws {
         guard credentialEnvironment.count <= 64 else {
             throw NativeLocalAgentHostError.invalidCredentialEnvironment
         }
         for (name, value) in credentialEnvironment {
-            guard (name == "CHATOS_MEMORY_ACCESS_TOKEN"
+            let summarySetting = configuration.deviceMemory && [
+                "CHATOS_DEVICE_SUMMARY_MODEL", "CHATOS_DEVICE_SUMMARY_REVISION",
+                "CHATOS_DEVICE_SUMMARY_THINKING",
+            ].contains(name)
+            guard (summarySetting || name == "CHATOS_MEMORY_ACCESS_TOKEN"
                     || name.hasPrefix("CHATOS_LOCAL_AGENT_MODEL_")),
                   name.count <= 128,
                   name.unicodeScalars.allSatisfy({ scalar in

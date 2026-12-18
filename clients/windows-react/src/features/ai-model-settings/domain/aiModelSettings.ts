@@ -46,6 +46,9 @@ export const aiModelDefaultsSchema = z.object({
 });
 
 export const aiModelSettingsSnapshotSchema = z.object({
+  deviceMemory: z.boolean().optional(),
+  deviceMemoryForced: z.boolean().optional(),
+  deviceMemoryNext: z.boolean().optional(),
   models: z.array(aiModelConfigSchema),
   providers: z.array(aiModelProviderSchema),
   settings: aiModelDefaultsSchema,

@@ -13,6 +13,10 @@ enum NativeLocalAgentCredentialEnvironment {
         var environment: [String: String] = [:]
         for snapshot in snapshots where snapshot.ownerUserID == ownerUserID {
             let variable = store.environmentVariable(modelConfigRef: snapshot.modelConfigRef)
+            if environment[variable] != nil,
+               NativeLocalAgentModelCredentialStore.credentialID(snapshot.modelConfigRef) != snapshot.modelConfigRef {
+                continue
+            }
             guard snapshot.credentialRef == "env:\(variable)",
                   let credential = try store.loadWithoutUserInteraction(
                     ownerUserID: ownerUserID, modelConfigRef: snapshot.modelConfigRef

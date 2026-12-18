@@ -63,6 +63,7 @@ impl HostLifecycleSnapshot {
 }
 
 pub struct HostManager {
+    device_refresh: Mutex<()>,
     process: Mutex<Option<ManagedHost>>,
     model_catalog: Mutex<Option<(String, Vec<control_plane::ControlPlaneModelOption>)>>,
     scheduler_pressure: Mutex<LocalAgentResourcePressureLevel>,
@@ -73,6 +74,7 @@ pub struct HostManager {
 impl Default for HostManager {
     fn default() -> Self {
         Self {
+            device_refresh: Mutex::new(()),
             process: Mutex::new(None),
             model_catalog: Mutex::new(None),
             scheduler_pressure: Mutex::new(LocalAgentResourcePressureLevel::Normal),
@@ -452,7 +454,14 @@ pub async fn start_local_agent_host(
     })
     .await
     .map_err(|_| "本地工作区状态准备任务异常退出。".to_owned())??;
-    let database = data_dir.join("local-agent").join("agent.sqlite3");
+    let device = crate::authentication::device::enabled();
+    let database = data_dir
+        .join(if device {
+            "device-agent"
+        } else {
+            "local-agent"
+        })
+        .join("agent.sqlite3");
     if let Some(parent) = database.parent() {
         ensure_owned_directory(parent).map_err(|error| error.to_string())?;
     }
@@ -525,14 +534,34 @@ pub async fn start_local_agent_host(
 
     let model_options = prepared.model_options;
     let mut credential_environment = prepared.credential_environment;
-    let memory_base_url = match memory_base_url() {
-        Ok(url) => url,
-        Err(error) => {
-            manager
-                .diagnostics
-                .record("host_memory_configuration", "invalid")
-                .await;
-            return Err(error);
+    let url;
+    let settings;
+    let memory = if device {
+        settings = authentication
+            .model_settings_for_owner(&owner_user_id)
+            .await
+            .map_err(|err| err.message)?;
+        let summary = settings
+            .memory_summary_model_config_id
+            .as_ref()
+            .and_then(|id| {
+                let option = model_options.iter().find(|m| m.id == *id)?;
+                Some((
+                    option.id.as_str(),
+                    option.model_config_revision.as_str(),
+                    settings.memory_summary_thinking_level.as_deref(),
+                ))
+            });
+        MemoryLaunchConfig::Device {
+            source_id: MEMORY_SOURCE_ID,
+            summary,
+        }
+    } else {
+        url = memory_base_url()?;
+        MemoryLaunchConfig::Remote {
+            base_url: &url,
+            source_id: MEMORY_SOURCE_ID,
+            access_token: &access_token,
         }
     };
     let spawn_result = spawn_with_memory(
@@ -542,11 +571,7 @@ pub async fn start_local_agent_host(
         &credential_environment,
         true,
         host_concurrency,
-        Some(MemoryLaunchConfig {
-            base_url: &memory_base_url,
-            source_id: MEMORY_SOURCE_ID,
-            access_token: &access_token,
-        }),
+        Some(memory),
     )
     .await;
     for credential in credential_environment.values_mut() {
@@ -692,6 +717,81 @@ async fn apply_scheduler_pressure(
 async fn host_owner_for_recovery(manager: &HostManager) -> Option<String> {
     let process = manager.process.lock().await;
     process.as_ref().map(|host| host.owner_user_id.clone())
+}
+
+/// Switch a device catalog only after the old Host has stopped accepting work.
+/// Release the process mutex between checks so active tools can post their results.
+#[tauri::command]
+pub async fn reload_device_model_host(app: AppHandle, owner_user_id: String) -> Result<(), String> {
+    if !crate::authentication::device::enabled() {
+        return Err("未启用本机记忆。".into());
+    }
+    let auth = app.state::<AuthenticationManager>();
+    let generation = auth.session_generation_for_owner(&owner_user_id).await?;
+    let manager = app.state::<HostManager>();
+    let _refresh = manager.device_refresh.lock().await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        auth.require_session_generation(&owner_user_id, generation)
+            .await?;
+        let mut process = manager.process.lock().await;
+        let Some(host) = process.as_mut() else { break };
+        if host.owner_user_id != owner_user_id {
+            return Err("账号已切换。".into());
+        }
+        let admission = |accepting_new_work| {
+            HostCommand::SetSchedulerAdmission(
+                chatos_local_agent_protocol::SetSchedulerAdmissionCommand { accepting_new_work },
+            )
+        };
+        request(host, admission(false))
+            .await
+            .map_err(|e| e.message)?;
+        if let Err(err) = health_check(host).await {
+            let _ = request(host, admission(true)).await;
+            return Err(err);
+        }
+        if host.scheduler.as_ref().is_some_and(|s| {
+            !s.accepting_new_work
+                && s.active_work_items == 0
+                && s.active_memory_sync_items == 0
+                && s.admission_in_flight_work_items == 0
+        }) {
+            terminate(host).await;
+            *process = None;
+            *manager.model_catalog.lock().await = None;
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = request(host, admission(true)).await;
+            return Err("正在运行的任务尚未结束，请在任务结束后刷新。".into());
+        }
+        drop(process);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    if !auth
+        .model_catalog_for_owner(&owner_user_id)
+        .await
+        .map_err(|e| e.message)?
+        .iter()
+        .any(|m| m.enabled && m.has_api_key)
+    {
+        return Ok(());
+    }
+    start_local_agent_host(
+        app.clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        owner_user_id,
+    )
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]

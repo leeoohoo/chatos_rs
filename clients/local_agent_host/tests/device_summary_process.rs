@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2025 AI Chat Team
+
+use chatos_ai_runtime::device_models::DeviceModel;
+use chatos_local_agent_host::{
+    infrastructure::SqliteClientStorage, LocalModelConfigSnapshot, LocalModelConfigSnapshotStore,
+};
+use chatos_local_agent_ports::IdempotentCommand;
+use chatos_memory_core::Scope;
+use memory_engine_sdk::ComposeContextPolicy;
+use serde_json::json;
+use std::{process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    process::Command,
+    time::{sleep, timeout},
+};
+
+const KEY: &str = "synthetic-device-key";
+const HOST: &str = env!("CARGO_BIN_EXE_chatos_local_agent_host");
+
+async fn provider(server: TcpListener) {
+    for (path, response) in [
+        ("GET /v1/models ", json!({"data":[{"id":"chat-test"}]})),
+        (
+            "POST /v1/chat/completions ",
+            json!({"id":"completed","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"device summary"}}]}),
+        ),
+    ] {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(socket.read_u8().await.unwrap());
+            assert!(bytes.len() < 16384)
+        }
+        let headers = String::from_utf8(bytes).unwrap().to_lowercase();
+        assert!(headers.starts_with(&path.to_lowercase()));
+        assert!(headers.contains(&format!("authorization: bearer {KEY}")));
+        if path.starts_with("POST") {
+            let size: usize = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; size];
+            socket.read_exact(&mut body).await.unwrap();
+            let data = String::from_utf8(body).unwrap();
+            assert!(data.contains("test-turn") && data.contains("chat-test"));
+            assert!(!data.contains(KEY));
+        }
+        let body = response.to_string();
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(provider(listener));
+    let mut discovery = Command::new(HOST)
+        .arg("--device-models-stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    discovery
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            json!({"provider":"auto","base_url":base,"api_key":KEY})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let output = timeout(Duration::from_secs(10), discovery.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(KEY));
+    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let model: DeviceModel = serde_json::from_value(catalog["models"][0].clone()).unwrap();
+    assert_eq!(catalog["provider"], "chat_compatible");
+    let base = catalog["baseURL"].as_str().unwrap();
+    assert!(base.ends_with("/v1"));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent.sqlite");
+    let scope = Scope {
+        thread: "thread".into(),
+        agent: "a".into(),
+        project: "__none__".into(),
+    };
+    let model_id = format!("device-{}.{}", "a".repeat(64), "b".repeat(64));
+    let variable = format!("CHATOS_LOCAL_AGENT_MODEL_DEVICE_{}", "A".repeat(64));
+    {
+        let store = SqliteClientStorage::connect_file(&file).await.unwrap();
+        let mut snapshot:LocalModelConfigSnapshot=serde_json::from_value(json!({
+            "owner_user_id":"account","model_config_ref":model_id,"model_config_revision":"pinned",
+            "model_capability_revision":"device-v1","credential_ref":format!("env:{variable}"),
+            "base_url":base,"model":model.model,"provider":catalog["provider"],"supports_responses":false,
+            "context_window_tokens":model.context_window_tokens,"output_reserve_tokens":model.output_reserve_tokens,
+            "protocol_overhead_estimator_id":"responses-json-v1","include_prompt_cache_retention":false
+        })).unwrap();
+        for i in 1..=2 {
+            if i == 2 {
+                snapshot.model_config_revision = "other".into();
+                snapshot.base_url = "http://127.0.0.1:1".into();
+            }
+            store
+                .put_model_config_snapshot(
+                    &IdempotentCommand {
+                        command_id: format!("seed-{i}"),
+                        request_fingerprint: format!("test-{i}"),
+                        persist_receipt: true,
+                    },
+                    &snapshot,
+                    i,
+                )
+                .await
+                .unwrap();
+        }
+        let db = store.device_memory("account", "chatos").await.unwrap();
+        let records = ["user", "assistant"].map(|role| {
+            serde_json::from_value(json!({
+                "id":role,"thread_id":"thread","source_id":"chatos","tenant_id":"account",
+                "role":role,"record_type":"message","content":format!("test-turn {role}"),
+                "metadata":{"agent_id":"a","conversation_id":"chat","conversation_turn_id":"turn"},
+                "created_at":"2026-12-18T00:00:00Z"
+            }))
+            .unwrap()
+        });
+        db.import(&scope, &records).await.unwrap();
+        db.request_summary(&scope).await.unwrap();
+    }
+    let mut host = Command::new(HOST)
+        .arg("--database")
+        .arg(&file)
+        .args([
+            "--owner-user-id",
+            "account",
+            "--stdio",
+            "--memory-local",
+            "--memory-source-id",
+            "chatos",
+            "--memory-summary-model",
+            &model_id,
+        ])
+        .env_remove("CHATOS_MEMORY_ACCESS_TOKEN")
+        .env(&variable, KEY)
+        .env("CHATOS_DEVICE_SUMMARY_REVISION", "pinned")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(12), server)
+        .await
+        .unwrap()
+        .unwrap();
+    sleep(Duration::from_millis(500)).await;
+    drop(host.stdin.take());
+    let status = timeout(Duration::from_secs(10), host.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    let store = SqliteClientStorage::connect_file(&file).await.unwrap();
+    let db = store.device_memory("account", "chatos").await.unwrap();
+    let result = db
+        .compose(
+            &scope,
+            None,
+            "device-v1",
+            &ComposeContextPolicy {
+                max_memory_tokens: 1000,
+                max_thread_summary_tokens: 800,
+                max_recent_record_tokens: 800,
+                max_project_memory_tokens: 0,
+                max_agent_memory_tokens: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.blocks[0].text, "device summary");
+    assert!(!std::fs::read(file)
+        .unwrap()
+        .windows(KEY.len())
+        .any(|w| w == KEY.as_bytes()));
+}

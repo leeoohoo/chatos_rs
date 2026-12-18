@@ -106,9 +106,12 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             configuration: configuration,
             database: database,
             ownerUserID: ownerUserID,
-            workersEnabled: workersEnabled
+            workersEnabled: workersEnabled,
+            summaryModel: credentialEnvironment["CHATOS_DEVICE_SUMMARY_MODEL"]
         )
-        process.environment = safeEnvironment(credentialEnvironment: credentialEnvironment)
+        process.environment = safeEnvironment(
+            credentialEnvironment: credentialEnvironment, deviceMemory: configuration.deviceMemory
+        )
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = errorPipe
@@ -622,7 +625,8 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
         configuration: NativeLocalAgentHostConfiguration,
         database: URL,
         ownerUserID: String,
-        workersEnabled: Bool = true
+        workersEnabled: Bool = true,
+        summaryModel: String? = nil
     ) -> [String] {
         var arguments = [
             "--database", database.path,
@@ -630,7 +634,12 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             "--max-concurrent-work-items", String(configuration.maximumConcurrentWorkItems),
             "--initial-concurrent-work-items", String(configuration.initialConcurrentWorkItems),
         ]
-        if let baseURL = configuration.memoryBaseURL,
+        if configuration.deviceMemory, let sourceID = configuration.memorySourceID {
+            arguments += ["--memory-local", "--memory-source-id", sourceID]
+            if workersEnabled, let summaryModel {
+                arguments += ["--memory-summary-model", summaryModel]
+            }
+        } else if let baseURL = configuration.memoryBaseURL,
            let sourceID = configuration.memorySourceID {
             arguments += [
                 "--memory-base-url", baseURL.absoluteString,
@@ -657,6 +666,16 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
     private static func validateMemoryConfiguration(
         _ configuration: NativeLocalAgentHostConfiguration
     ) throws {
+        if configuration.deviceMemory {
+            guard configuration.memoryBaseURL == nil, let source = configuration.memorySourceID,
+                  !source.isEmpty, source.count <= 128,
+                  source == source.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !source.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else {
+                throw NativeLocalAgentHostError.invalidConfiguration("Invalid device memory source.")
+            }
+            return
+        }
         guard configuration.memoryBaseURL != nil || configuration.memorySourceID == nil else {
             throw NativeLocalAgentHostError.invalidConfiguration(
                 "Local Agent Host Memory base URL and source ID must be configured together."
@@ -686,7 +705,7 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
     }
 
     static func safeEnvironment(
-        credentialEnvironment: [String: String]
+        credentialEnvironment: [String: String], deviceMemory: Bool = false
     ) -> [String: String] {
         let allowed = ["HOME", "LANG", "LC_ALL", "PATH", "SHELL", "TMPDIR", "USER"]
         let source = ProcessInfo.processInfo.environment
@@ -694,6 +713,8 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             source[key].map { (key, $0) }
         })
         environment.merge(credentialEnvironment) { _, credential in credential }
+        environment.removeValue(forKey: "CHATOS_DEVICE_SUMMARY_MODEL")
+        if deviceMemory { environment.removeValue(forKey: "CHATOS_MEMORY_ACCESS_TOKEN") }
         return environment
     }
 }
