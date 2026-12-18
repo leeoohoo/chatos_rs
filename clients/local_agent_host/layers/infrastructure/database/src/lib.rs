@@ -154,19 +154,56 @@ pub struct SqliteClientStorage {
 }
 
 impl SqliteClientStorage {
+    /// Prevent an interrupted device-only outbox from being drained by a cloud worker.
+    pub async fn uses_device_memory(&self, owner: &str) -> Result<bool, ClientStorageError> {
+        let installed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mem_device_owners')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .db()?;
+        if !installed {
+            return Ok(false);
+        }
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_device_owners WHERE owner=?)")
+            .bind(owner)
+            .fetch_one(&self.pool)
+            .await
+            .db()
+    }
+
     /// The device engine uses the same WAL and writer queue as the conversation store.
     pub async fn device_memory(
         &self,
         owner: &str,
         source: &str,
     ) -> chatos_memory_core::Result<chatos_memory_core::LocalMemory> {
-        chatos_memory_core::LocalMemory::open(
+        let engine = chatos_memory_core::LocalMemory::open(
             self.pool.clone(),
             self.write_pool.clone(),
             owner,
             source,
         )
-        .await
+        .await?;
+        // The Host outbox is partitioned by owner only. Pin it to one source so a
+        // later launch cannot drain pending records into a different destination.
+        let mut tx = self.write_pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS mem_device_owners(owner TEXT PRIMARY KEY, source TEXT NOT NULL);").execute(&mut *tx).await?;
+        sqlx::query("INSERT OR IGNORE INTO mem_device_owners(owner,source) VALUES(?,?)")
+            .bind(owner)
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+        let bound: String =
+            sqlx::query_scalar("SELECT source FROM mem_device_owners WHERE owner=?")
+                .bind(owner)
+                .fetch_one(&mut *tx)
+                .await?;
+        if bound != source {
+            return Err(chatos_memory_core::Error::Conflict);
+        }
+        tx.commit().await?;
+        Ok(engine)
     }
 
     pub fn with_isolated_project_terminals(mut self, enabled: bool) -> Self {

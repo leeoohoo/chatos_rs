@@ -339,3 +339,22 @@ async fn concurrently_generated_overlapping_ranges_converge() {
         assert_eq!(ctx.recent_records.len(), 6);
     }
 }
+
+#[tokio::test]
+async fn independent_sources_can_share_one_account_database() {
+    let p = pool().await;
+    let first = LocalMemory::open(p.clone(), p.clone(), "account", "chatos")
+        .await
+        .unwrap();
+    let other = LocalMemory::open(p.clone(), p, "account", "other")
+        .await
+        .unwrap();
+    first.import(&scope(), &turn(1)).await.unwrap();
+    assert!(other
+        .transcript("t", "chat", None, 5)
+        .await
+        .unwrap()
+        .records
+        .is_empty());
+    assert!(other.import(&scope(), &turn(1)).await.is_err());
+}

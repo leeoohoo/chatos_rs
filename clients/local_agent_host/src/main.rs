@@ -11,6 +11,7 @@ use std::{env, error::Error, future::Future, io, path::PathBuf, sync::Arc, time:
 use tokio::sync::watch;
 
 mod database_owner;
+mod device_memory;
 mod model_stdio;
 
 // A process-lifetime owner, rather than a stack guard in the async main future.
@@ -43,7 +44,8 @@ struct Options {
 }
 
 struct MemoryOptions {
-    base_url: String,
+    base_url: Option<String>,
+    summary_model: Option<String>,
     source_id: String,
     timeout_ms: u64,
 }
@@ -84,22 +86,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "database has no parent"))?
         .join("HookData");
-    // The bootstrap process exists only to read persisted control-plane state before the
-    // Keychain-backed Memory credential has been restored. It cannot execute durable work, so
-    // construct the Memory runtime only for the credentialled worker process.
+    // Bootstrap is read-only with respect to Memory. Only a worker owns projection.
+    let mut summary_worker = None;
     let active_memory = options
         .workers_enabled
         .then_some(options.memory.as_ref())
         .flatten();
     let (runner, memory_services) = match active_memory {
         Some(memory) => {
-            let config = LocalMemoryRuntimeConfig::new(
-                memory.base_url.clone(),
-                memory.source_id.clone(),
-                Duration::from_millis(memory.timeout_ms),
-            )
-            .with_access_token(non_empty_env("CHATOS_MEMORY_ACCESS_TOKEN"));
-            let services = config.build_services(storage.clone(), options.owner_user_id.clone())?;
+            let services = if let Some(url) = &memory.base_url {
+                if storage.uses_device_memory(&options.owner_user_id).await? {
+                    return Err("Device memory data cannot be uploaded through the legacy Memory worker. Start with --memory-local.".into());
+                }
+                LocalMemoryRuntimeConfig::new(
+                    url.clone(),
+                    memory.source_id.clone(),
+                    Duration::from_millis(memory.timeout_ms),
+                )
+                .with_access_token(non_empty_env("CHATOS_MEMORY_ACCESS_TOKEN"))
+                .build_services(storage.clone(), options.owner_user_id.clone())?
+            } else {
+                let (services, worker) = device_memory::assemble(
+                    storage.clone(),
+                    &options.owner_user_id,
+                    &memory.source_id,
+                    memory.summary_model.as_deref(),
+                )
+                .await?;
+                summary_worker = worker;
+                services
+            };
             (
                 Arc::new(services.runner),
                 Some((
@@ -188,6 +204,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 serve_stdio_until_parent_exit(assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -197,6 +214,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 chatos_local_agent_host::unix::serve(&path, assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -206,6 +224,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 chatos_local_agent_host::windows::serve(&name, assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -256,6 +275,8 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     let mut read_only_tools = Vec::new();
     let mut approval_exempt_tools = Vec::new();
     let mut memory_base_url = None;
+    let mut local = false;
+    let mut summary_model = None;
     let mut memory_source_id = None;
     let mut memory_timeout_ms = 30_000;
     let mut maximum_concurrent_work_items = default_maximum_concurrent_work_items();
@@ -280,6 +301,12 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                 index += 1;
                 approval_exempt_tools
                     .push(required_value(&arguments, index, "--approval-exempt-tool")?.into());
+            }
+            "--memory-local" => local = true,
+            "--memory-summary-model" => {
+                index += 1;
+                summary_model =
+                    Some(required_value(&arguments, index, "--memory-summary-model")?.to_owned());
             }
             "--memory-base-url" => {
                 index += 1;
@@ -339,25 +366,29 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
         }
         index += 1;
     }
-    let memory = match (memory_base_url, memory_source_id) {
-        (Some(base_url), Some(source_id)) => Some(MemoryOptions {
-            base_url,
-            source_id,
-            timeout_ms: memory_timeout_ms,
-        }),
-        (None, None) => None,
-        _ => {
-            return Err(
-                "--memory-base-url and --memory-source-id must be provided together".to_string(),
-            )
-        }
-    };
-    if workers_enabled && memory.is_none() {
-        return Err(
-            "--memory-base-url and --memory-source-id are required when workers are enabled"
-                .to_string(),
-        );
+    if !local && summary_model.is_some() {
+        return Err("--memory-summary-model requires --memory-local".into());
     }
+    let memory =
+        match (local, memory_base_url, memory_source_id) {
+            (false, None, None) if !workers_enabled => None,
+            (true, None, Some(source_id)) => Some(MemoryOptions {
+                base_url: None,
+                summary_model,
+                source_id,
+                timeout_ms: memory_timeout_ms,
+            }),
+            (false, Some(url), Some(source_id)) => Some(MemoryOptions {
+                base_url: Some(url),
+                summary_model: None,
+                source_id,
+                timeout_ms: memory_timeout_ms,
+            }),
+            _ => return Err(
+                "specify --memory-source-id and exactly one of --memory-local or --memory-base-url"
+                    .into(),
+            ),
+        };
     let initial_concurrent_work_items =
         initial_concurrent_work_items.unwrap_or(maximum_concurrent_work_items);
     if !(1..=maximum_concurrent_work_items).contains(&initial_concurrent_work_items) {
@@ -420,7 +451,9 @@ fn print_help() {
     eprintln!("  --read-only-tool <name>  Mark a native tool as replay-safe; repeat as needed");
     eprintln!("  --approval-exempt-tool <name>  Keep a side-effecting tool claimable without first-execution approval; repeat as needed");
     eprintln!("  --memory-base-url <url>  Enable retained Memory compose and record sync");
-    eprintln!("  --memory-source-id <id>  Memory source paired with --memory-base-url");
+    eprintln!("  --memory-local  Keep Host memory on device. Use a separate database for a trial.");
+    eprintln!("  --memory-summary-model <id>  Locally provisioned model for background summaries");
+    eprintln!("  --memory-source-id <id>  Memory source for local or remote mode");
     eprintln!("  --memory-timeout-ms <ms>  Memory request timeout (default: 30000)");
     eprintln!("  --max-concurrent-work-items <count>  Shared model/tool concurrency (1..16; adaptive default)");
     eprintln!("  --initial-concurrent-work-items <count>  Initial scheduler target (1..maximum)");
@@ -440,6 +473,7 @@ async fn serve_with_coordinator<F>(
     coordinator: Arc<LocalAgentHostCoordinator>,
     serve: F,
     workers_enabled: bool,
+    summary_worker: Option<chatos_local_agent_host::infrastructure::DeviceSummaryWorker>,
 ) -> Result<(), Box<dyn Error>>
 where
     F: Future<Output = Result<(), chatos_local_agent_host::HostTransportError>>,
@@ -449,11 +483,15 @@ where
         return Ok(());
     }
     let (shutdown, receiver) = watch::channel(false);
+    let summary = summary_worker.map(|worker| {
+        let stopped = receiver.clone();
+        tokio::spawn(async move { worker.run_until_shutdown(stopped).await })
+    });
     let mut coordinator_task = tokio::spawn({
         let coordinator = Arc::clone(&coordinator);
         async move { coordinator.run_until_shutdown(receiver).await }
     });
-    tokio::select! {
+    let result = tokio::select! {
         serve_result = serve => {
             let _ = shutdown.send(true);
             await_coordinator_shutdown(coordinator_task, COORDINATOR_SHUTDOWN_GRACE).await?;
@@ -465,7 +503,11 @@ where
             coordinator_result??;
             Err(io::Error::other("Local Agent coordinator stopped unexpectedly").into())
         }
+    };
+    if let Some(task) = summary {
+        task.await?;
     }
+    result
 }
 
 async fn await_coordinator_shutdown(
