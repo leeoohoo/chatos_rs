@@ -37,6 +37,8 @@ public enum MemoryReviewAction: Sendable {
     case restorePriority
     case forget
 
+    public func encodedAction() throws -> Data { try JSONEncoder().encode(payload) }
+
     fileprivate var payload: JSONValue {
         switch self {
         case let .correct(replacement): .object(["kind": .string("correct"), "replacement": .string(replacement)])
@@ -72,7 +74,7 @@ public struct ChatOSMemoryEngineService: AgentMemoryServicing {
 
     public init(client: ChatOSAPIClient, scope: AgentMemoryScope) async throws {
         guard !DeviceMemoryMode.enabled else {
-            throw ChatOSAPIError.server(statusCode: 409, message: "本机模式不连接云端记忆服务。暂不支持事实管理。")
+            throw ChatOSAPIError.server(statusCode: 409, message: "本机模式不连接云端记忆服务。")
         }
         self.client = client; self.scope = scope
         self.sessionID = try await client.currentAuthenticationSessionID()

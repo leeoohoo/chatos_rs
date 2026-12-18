@@ -38,6 +38,7 @@ enum Action {
     Message(Message),
     Forget(String),
     Summary(Summary),
+    Edit(dream::Edit),
 }
 
 pub struct Upload {
@@ -109,8 +110,9 @@ impl LocalMemory {
             .await?;
         let rows=sqlx::query_as::<_,(i64,String,String,String,String,String,Option<String>)>(
             "SELECT l.seq,l.op,s.thread,s.agent,s.project,l.kind,
-                CASE l.kind WHEN 'message' THEN r.payload WHEN 'summary' THEN m.payload ELSE l.target END
+                CASE l.kind WHEN 'message' THEN r.payload WHEN 'summary' THEN m.payload WHEN 'edit' THEN e.payload ELSE l.target END
              FROM mem_changes l JOIN mem_scopes s USING(ns,scope)
+             LEFT JOIN mem_edits e ON l.kind='edit' AND (e.ns,e.op)=(l.ns,l.target)
              LEFT JOIN mem_records r ON l.kind='message' AND (r.ns,r.scope,r.id)=(l.ns,l.scope,l.target)
              LEFT JOIN mem_summaries m ON l.kind='summary' AND (m.ns,m.scope,m.id)=(l.ns,l.scope,l.target)
              WHERE l.ns=? AND l.seq>? ORDER BY l.seq LIMIT ?")
@@ -129,6 +131,7 @@ impl LocalMemory {
             }; // removed before delivery
             let action = match kind.as_str() {
                 "message" => Action::Message(serde_json::from_str(&payload)?),
+                "edit" => Action::Edit(serde_json::from_str(&payload)?),
                 "summary" => Action::Summary(serde_json::from_str(&payload)?),
                 "forget" => Action::Forget(payload),
                 _ => return Err(Error::Invalid("sync operation")),
@@ -236,6 +239,7 @@ impl LocalMemory {
                 Action::Message(m) => {
                     self.put(&mut tx, &event.scope, &scope, &m, false).await?;
                 }
+                Action::Edit(edit) => self.apply_edit(&mut tx, &scope, &edit, false).await?,
                 Action::Summary(summary) => {
                     self.add_summary(&mut tx, &scope, &summary, false).await?
                 }

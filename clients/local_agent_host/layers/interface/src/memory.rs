@@ -67,6 +67,16 @@ pub enum DeviceAgentMemoryOperation {
         budget: usize,
     },
     RequestSummary,
+    Review {
+        scope: String,
+    },
+    Change {
+        scope: String,
+        fact_id: String,
+        expected_revision: i64,
+        operation_id: String,
+        action: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

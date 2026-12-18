@@ -3,6 +3,7 @@
 
 //! Device-local memory. The caller binds one authenticated owner/source, never a model secret.
 //! Host IPC and transport credentials are deliberately outside this crate.
+mod dream;
 mod history;
 mod recall;
 pub mod replica;

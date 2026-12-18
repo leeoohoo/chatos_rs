@@ -387,3 +387,136 @@ async fn enrollment_separates_device_credentials_from_recovery_and_owner() {
         .unwrap();
     assert!(Replica::restore(&wrong, &stored).is_err());
 }
+
+#[tokio::test]
+async fn dream_scopes_edits_and_encrypted_forget_converge_even_before_sources() {
+    use memory_engine_sdk::{MemoryReviewAction as Action, MemoryReviewScope as Layer};
+    let db = device().await;
+    db.import(&scope(), &turn(1)).await.unwrap();
+    db.request_summary(&scope()).await.unwrap();
+    let job = db.claim(4096).await.unwrap().unwrap();
+    db.finish(job,Some(json!({"summary":"old summary","facts":[
+        {"scope":"agent","key":"Language","value":"Chinese"},
+        {"scope":"project","key":"format","value":"old format"},
+        {"scope":"thread","key":"progress","value":"testing"},
+        {"scope":"agent","key":"deadline","value":"expired","expires_at":"2020-01-01T00:00:00Z"},
+        {"scope":"agent","key":"invalid","value":"","extra":"bad"}
+    ]}).to_string())).await.unwrap();
+    let p = ComposeContextPolicy {
+        max_agent_memory_tokens: 160,
+        max_project_memory_tokens: 160,
+        ..policy()
+    };
+    let ctx = db.compose(&scope(), None, "v", &p).await.unwrap();
+    assert_eq!(ctx.blocks.len(), 4);
+    assert!(ctx.meta.budget_used.total <= p.max_memory_tokens);
+    assert!(db
+        .compose(&scope(), Some("1"), "v", &p)
+        .await
+        .unwrap()
+        .blocks
+        .is_empty());
+    let other = Scope {
+        thread: "other".into(),
+        agent: "b".into(),
+        ..scope()
+    };
+    let ctx = db.compose(&other, None, "v", &p).await.unwrap();
+    assert_eq!(ctx.blocks.len(), 1);
+    assert_eq!(ctx.blocks[0].block_type, "project_memory_fact");
+    let peer = Scope {
+        thread: "other".into(),
+        ..scope()
+    };
+    assert_eq!(
+        db.compose(&peer, None, "v", &p).await.unwrap().blocks.len(),
+        2
+    );
+    let foreign = Scope {
+        project: "project:q".into(),
+        ..scope()
+    };
+    assert!(db
+        .compose(&foreign, None, "v", &p)
+        .await
+        .unwrap()
+        .blocks
+        .is_empty());
+    let f = db.review(&other, Layer::Project).await.unwrap().remove(0);
+    let op = || uuid::Uuid::new_v4().to_string();
+    let id = op();
+    for _ in 0..2 {
+        let receipt = db
+            .change(
+                &other,
+                Layer::Project,
+                &f.fact_id,
+                &id,
+                1,
+                Action::Correct {
+                    replacement: "new format".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.revision, 2);
+    }
+    assert!(db
+        .change(&scope(), Layer::Project, &f.fact_id, &op(), 1, Action::Pin)
+        .await
+        .is_err());
+    let ctx = db.compose(&scope(), None, "v", &p).await.unwrap();
+    assert!(ctx.blocks.iter().any(|v| v.text.contains("new format")));
+    assert!(!ctx.blocks.iter().any(|v| v.text.contains("old")));
+    for (i, action) in [
+        Action::Pin,
+        Action::Unpin,
+        Action::Deprioritize,
+        Action::RestorePriority,
+        Action::ClearCorrection,
+        Action::Forget,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.change(
+            &scope(),
+            Layer::Project,
+            &f.fact_id,
+            &op(),
+            2 + i as i64,
+            action,
+        )
+        .await
+        .unwrap();
+    }
+    let key = SyncKey::new(&[17; 32]).unwrap();
+    let page = db.prepare_upload(&key, 64).await.unwrap().unwrap();
+    let frames = page
+        .envelopes
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(n, e)| (1 + n as i64, e))
+        .collect::<Vec<_>>();
+    let b = device().await;
+    b.apply_page(&key, 0, &frames).await.unwrap();
+    for client in [&db, &b] {
+        assert!(client
+            .review(&scope(), Layer::Project)
+            .await
+            .unwrap()
+            .is_empty());
+        let ctx = client.compose(&scope(), None, "v", &p).await.unwrap();
+        assert!(ctx.blocks.is_empty() && ctx.recent_records.is_empty());
+        assert_eq!(
+            client
+                .transcript("t", "chat", None, 10)
+                .await
+                .unwrap()
+                .records
+                .len(),
+            2
+        );
+    }
+}

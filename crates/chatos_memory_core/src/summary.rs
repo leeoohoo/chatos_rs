@@ -17,6 +17,8 @@ type Evidence = BTreeMap<String, BTreeMap<String, String>>;
 pub(crate) struct Summary {
     pub sources: Evidence,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<dream::Observation>,
 }
 
 #[derive(Serialize)]
@@ -73,6 +75,7 @@ impl LocalMemory {
         let units=sqlx::query_scalar::<_,String>(
             "SELECT unit FROM mem_records r WHERE ns=? AND scope=? AND NOT EXISTS(
                SELECT 1 FROM mem_coverage c WHERE c.ns=r.ns AND c.scope=r.scope AND c.unit=r.unit)
+             AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
              GROUP BY unit HAVING min(local_origin)=1 AND max(json_extract(payload,'$.role')='user')=1
              AND max(json_extract(payload,'$.role')='assistant')=1
              ORDER BY min(at_us),unit LIMIT ?")
@@ -176,7 +179,9 @@ impl LocalMemory {
         }
         self.release(&mut tx, &key).await?;
         if let Some(text) = text {
+            let (text, facts) = dream::extract(text, &g.scope);
             let summary = Summary {
+                facts,
                 sources: g.sources,
                 text,
             };
@@ -244,6 +249,7 @@ impl LocalMemory {
             .rows_affected()
             > 0
         {
+            self.index_facts(c, key, &id, &s.facts).await?;
             let overlaps:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_inputs i JOIN mem_inputs other
                 USING(ns,scope,unit) WHERE i.ns=? AND i.scope=? AND i.summary_id=? AND i.summary_id<>other.summary_id)")
                 .bind(&self.ns).bind(key).bind(&id).fetch_one(&mut *c).await?;

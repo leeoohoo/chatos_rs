@@ -51,7 +51,9 @@ impl LocalMemory {
         };
         let units = sqlx::query_scalar::<_, String>(
             "SELECT r.unit FROM mem_records r LEFT JOIN mem_coverage c USING(ns,scope,unit)
-             WHERE r.ns=? AND r.scope=? AND c.unit IS NULL AND (? IS NULL OR r.turn<>?)
+             WHERE r.ns=? AND r.scope=? AND c.unit IS NULL
+             AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
+             AND (? IS NULL OR r.turn<>?)
              GROUP BY r.unit ORDER BY max(r.at_us) DESC,r.unit DESC LIMIT ?",
         )
         .bind(&self.ns)
@@ -94,27 +96,102 @@ impl LocalMemory {
         }
         recent.reverse();
         meta.oldest_pending_record_at = recent.first().map(|r| r.created_at.clone());
+        used.total = used.recent_records;
+        let mut redundant = std::collections::BTreeSet::new();
+        let mut selected = std::collections::BTreeSet::new();
+        for v in self.dream(&mut tx, scope, current).await? {
+            use memory_engine_sdk::MemoryReviewScope as Layer;
+            let fact = v.fact;
+            redundant.extend(fact.replaces);
+            redundant.extend(fact.equivalent_to);
+            redundant.extend(fact.conflicts_with.iter().cloned());
+            if v.current || (!fact.conflicts_with.is_empty() && !fact.corrected) {
+                redundant.insert(v.summary_id);
+                continue;
+            }
+            let (pool, limit, spent, subject) = match v.layer {
+                Layer::Thread => (
+                    "thread_continuity",
+                    requested.thread_continuity,
+                    &mut used.thread_continuity,
+                    format!("agent:{}", scope.agent),
+                ),
+                Layer::Project => (
+                    "project_state",
+                    requested.project_state,
+                    &mut used.project_state,
+                    scope.project.clone(),
+                ),
+                Layer::Agent => (
+                    "agent_stable_memory",
+                    requested.agent_stable_memory,
+                    &mut used.agent_stable_memory,
+                    format!("agent:{}", scope.agent),
+                ),
+            };
+            *meta.candidate_count_by_pool.entry(pool.into()).or_default() += 1;
+            let text = format!(
+                "{}: {}",
+                fact.fact_key,
+                fact.value.as_str().unwrap_or_default()
+            );
+            let tokens = estimate_text_tokens(&text) + 24;
+            if tokens > limit.saturating_sub(*spent)
+                || tokens > requested.total.saturating_sub(used.total)
+            {
+                *meta
+                    .dropped_count_by_reason
+                    .entry(format!("{pool}_budget"))
+                    .or_default() += 1;
+                continue;
+            }
+            if !selected.insert(text.clone()) {
+                meta.deduplicated_count += 1;
+                continue;
+            }
+            used.total += tokens;
+            *spent += tokens;
+            blocks.push(ComposeContextBlock {
+                block_id: fact.fact_id,
+                block_type: format!("{}_memory_fact", dream::layer(v.layer)),
+                pool: pool.into(),
+                subject_id: Some(subject),
+                project_partition_key: scope.project.clone(),
+                level: Some(1),
+                source_refs: fact.source_refs,
+                estimated_tokens: tokens,
+                selection_reason: if fact.pinned { "pinned" } else { "local_dream" }.into(),
+                text,
+                ..Default::default()
+            });
+        }
+        let fact_count = blocks.len();
         let summaries=sqlx::query_as::<_,(String,String)>(
             "SELECT s.id,s.payload FROM mem_summaries s JOIN mem_coverage c ON
               (c.ns,c.scope,c.summary_id)=(s.ns,s.scope,s.id) JOIN mem_records r USING(ns,scope,unit)
-             WHERE s.ns=? AND s.scope=? GROUP BY s.id HAVING (? IS NULL OR max(r.turn=?)=0)
+             WHERE s.ns=? AND s.scope=?
+             AND NOT EXISTS (SELECT 1 FROM mem_muted m JOIN mem_inputs i USING(ns,scope,unit)
+                WHERE (i.ns,i.scope,i.summary_id)=(s.ns,s.scope,s.id))
+             GROUP BY s.id HAVING (? IS NULL OR max(r.turn=?)=0)
              ORDER BY max(r.at_us) DESC,s.id LIMIT ?")
             .bind(&self.ns).bind(&key).bind(current).bind(current)
             .bind(i64::try_from(requested.thread_continuity.min(requested.total)/12+1).unwrap_or(i64::MAX))
             .fetch_all(&mut *tx).await?;
         meta.candidate_count_by_pool
-            .insert("thread_continuity".into(), summaries.len());
+            .entry("thread_continuity".into())
+            .and_modify(|n| *n += summaries.len())
+            .or_insert(summaries.len());
         for (id, payload) in summaries {
+            if redundant.contains(&id) {
+                continue;
+            }
             let s: Summary = serde_json::from_str(&payload)?;
             let tokens = estimate_text_tokens(&s.text) + 24;
             if tokens
                 > requested
                     .thread_continuity
                     .saturating_sub(used.thread_continuity)
-                || tokens
-                    > requested
-                        .total
-                        .saturating_sub(used.recent_records + used.thread_continuity)
+                || tokens > requested.total.saturating_sub(used.total)
             {
                 *meta
                     .dropped_count_by_reason
@@ -123,6 +200,7 @@ impl LocalMemory {
                 continue;
             }
             used.thread_continuity += tokens;
+            used.total += tokens;
             blocks.push(ComposeContextBlock {
                 block_id: id,
                 block_type: "thread_summary".into(),
@@ -145,14 +223,17 @@ impl LocalMemory {
         if self.epoch().await? != epoch {
             return Err(Error::Stale);
         }
-        blocks.reverse();
-        meta.summary_count = blocks.len();
+        blocks[fact_count..].reverse();
+        meta.summary_count = blocks.len() - fact_count;
         meta.recent_record_count = recent.len();
         meta.selected_count_by_pool
             .insert("raw_tail".into(), recent.len());
-        meta.selected_count_by_pool
-            .insert("thread_continuity".into(), blocks.len());
-        used.total = used.thread_continuity + used.recent_records;
+        for block in &blocks {
+            *meta
+                .selected_count_by_pool
+                .entry(block.pool.clone())
+                .or_default() += 1;
+        }
         meta.budget_used = used;
         Ok(ComposeContextResponse {
             thread_id: scope.thread.clone(),

@@ -231,7 +231,7 @@ impl AuthenticationManager {
     ) -> Result<memory_engine_sdk::MemoryReviewContext, String> {
         self.require_session_generation(owner, generation).await?;
         if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。暂不支持事实管理。".into());
+            return Err("本机模式不连接云端记忆服务。".into());
         }
         let token = self.access_token_for_owner(owner).await?;
         let context = self
@@ -251,7 +251,7 @@ impl AuthenticationManager {
     ) -> Result<Vec<memory_engine_sdk::MemoryReviewFact>, String> {
         self.require_session_generation(owner, generation).await?;
         if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。暂不支持事实管理。".into());
+            return Err("本机模式不连接云端记忆服务。".into());
         }
         let token = self.access_token_for_owner(owner).await?;
         let observations = self
@@ -271,7 +271,7 @@ impl AuthenticationManager {
     ) -> Result<(), String> {
         self.require_session_generation(owner, generation).await?;
         if device::enabled() {
-            return Err("本机模式不连接云端记忆服务。暂不支持事实管理。".into());
+            return Err("本机模式不连接云端记忆服务。".into());
         }
         let token = self.access_token_for_owner(owner).await?;
         let receipt: memory_engine_sdk::MemoryReviewReceipt = self

@@ -72,3 +72,29 @@ CREATE TABLE IF NOT EXISTS mem_seen(ns TEXT NOT NULL, op TEXT NOT NULL, PRIMARY 
 CREATE TABLE IF NOT EXISTS mem_replica(
     ns TEXT PRIMARY KEY, vault TEXT NOT NULL
 );
+
+-- Derived observations are useful only while the summary owns its evidence.
+CREATE TABLE IF NOT EXISTS mem_facts(
+    ns TEXT NOT NULL, scope TEXT NOT NULL, summary_id TEXT NOT NULL, fact_id TEXT NOT NULL,
+    layer TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, expires TEXT,
+    PRIMARY KEY(ns,scope,summary_id,fact_id)
+);
+CREATE INDEX IF NOT EXISTS mem_key_facts ON mem_facts(ns,fact_id);
+CREATE INDEX IF NOT EXISTS mem_project_scopes ON mem_scopes(ns,project,agent);
+CREATE TRIGGER IF NOT EXISTS mem_unlink_facts AFTER DELETE ON mem_summaries BEGIN
+    DELETE FROM mem_facts WHERE ns=OLD.ns AND scope=OLD.scope AND summary_id=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS mem_edits(
+    ns TEXT NOT NULL, op TEXT NOT NULL, fact_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    field TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(ns,op)
+);
+CREATE INDEX IF NOT EXISTS mem_edit_by_field ON mem_edits(ns,fact_id,field,revision DESC,op DESC);
+-- The order is independent of delivery order. Forget is a separate, permanent field.
+CREATE VIEW IF NOT EXISTS mem_overrides AS
+    SELECT e.* FROM mem_edits e WHERE NOT EXISTS(
+        SELECT 1 FROM mem_edits later WHERE (later.ns,later.fact_id,later.field)=(e.ns,e.fact_id,e.field)
+        AND (later.revision,later.op)>(e.revision,e.op));
+CREATE VIEW IF NOT EXISTS mem_muted AS
+    SELECT f.ns,f.scope,i.unit,f.summary_id,f.fact_id
+    FROM mem_facts f JOIN mem_inputs i USING(ns,scope,summary_id) JOIN mem_overrides e USING(ns,fact_id)
+    WHERE e.field='forget' OR (e.field='value' AND json_extract(e.payload,'$.action.kind')='correct');

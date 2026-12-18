@@ -76,6 +76,30 @@ async fn execute(db: &LocalMemory, cmd: &Command) -> Result<HostResult, Error> {
                 .collect::<Vec<_>>();
             db.import(&scope, &rows).await?;
         }
+        Operation::Review { scope: layer } => {
+            let kind = serde_json::from_value(json!(layer))?;
+            context = Some(serde_json::to_value(db.review(&scope, kind).await?)?);
+        }
+        Operation::Change {
+            scope: layer,
+            fact_id,
+            expected_revision,
+            operation_id,
+            action,
+        } => {
+            let kind = serde_json::from_value(json!(layer))?;
+            let receipt = db
+                .change(
+                    &scope,
+                    kind,
+                    fact_id,
+                    operation_id,
+                    *expected_revision,
+                    serde_json::from_value(action.clone())?,
+                )
+                .await?;
+            context = Some(serde_json::to_value(receipt)?);
+        }
         Operation::RequestSummary => db.request_summary(&scope).await?,
         Operation::Compose {
             current_turn_id,
@@ -91,8 +115,8 @@ async fn execute(db: &LocalMemory, cmd: &Command) -> Result<HostResult, Error> {
                         max_memory_tokens: *budget,
                         max_recent_record_tokens: *budget,
                         max_thread_summary_tokens: *budget,
-                        max_project_memory_tokens: 0,
-                        max_agent_memory_tokens: 0,
+                        max_project_memory_tokens: *budget,
+                        max_agent_memory_tokens: *budget,
                     },
                 )
                 .await?;
