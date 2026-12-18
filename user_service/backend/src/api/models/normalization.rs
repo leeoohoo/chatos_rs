@@ -193,7 +193,7 @@ pub(super) fn normalize_prompt_vendor_input(
     if let Some(value) = normalize_optional_string(prompt_vendor) {
         return AgentPromptVendor::from_str(value.as_str())
             .map(|vendor| Some(vendor.as_str().to_string()))
-            .map_err(|_| bad_request("prompt_vendor only supports glm/deepseek/gpt/kimi"));
+            .map_err(|_| bad_request("unsupported prompt_vendor"));
     }
     Ok(normalize_agent_prompt_vendor(None, provider).map(|vendor| vendor.as_str().to_string()))
 }
@@ -313,6 +313,27 @@ mod tests {
             imported_model_count: 0,
             created_at: String::new(),
             updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn native_templates_follow_protocol_unless_overridden() {
+        for (provider, vendor) in [
+            ("anthropic_messages", "claude"),
+            ("gemini_generate_content", "gemini"),
+        ] {
+            assert_eq!(
+                normalize_prompt_vendor_input(None, provider)
+                    .unwrap()
+                    .as_deref(),
+                Some(vendor)
+            );
+            assert_eq!(
+                normalize_prompt_vendor_input(Some(vendor.into()), "chat_compatible")
+                    .unwrap()
+                    .as_deref(),
+                Some(vendor)
+            );
         }
     }
 

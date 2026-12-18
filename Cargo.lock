@@ -406,6 +406,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bytes",
+ "chatos_device_policy",
  "chatos_mcp_runtime",
  "chatos_service_runtime",
  "chrono",
@@ -483,6 +484,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatos_device_policy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chatos_internal_auth"
 version = "0.1.0"
 dependencies = [
@@ -519,6 +528,7 @@ dependencies = [
  "chatos_agent_profiles",
  "chatos_ai_runtime",
  "chatos_client_storage",
+ "chatos_device_policy",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
  "chatos_local_agent_runtime",
@@ -619,6 +629,7 @@ name = "chatos_memory_core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chatos_device_policy",
  "chrono",
  "memory_engine_sdk",
  "ring",

@@ -116,77 +116,31 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertEqual(callCount, 0)
     }
 
-    func testPublishedBudgetCountsCurrentMessagesAndToolsBeforeCallingModel() async throws {
-        let capability = try AgentModelCapabilitySnapshot(
-            revision: "published-test", contextWindowTokens: 9_137, outputReserveTokens: 1_137,
-            protocolOverheadEstimatorID: "responses-json-v1", tokenizerID: nil
-        )
-        for largeTool in [false, true] {
-            let model = CompletionCheckModel(capability: capability)
-            let checkpoint = AgentRunCheckpoint(scope: "budget", messages: [
-                .init(role: .user, content: largeTool ? "current" : String(repeating: "x", count: 40_000))
-            ])
-            let tools: [AgentToolDefinition] = largeTool ? [.init(
-                name: "test", description: String(repeating: "x", count: 40_000), schema: Data("{}".utf8), effect: .readOnly
-            )] : []
-            let result = try await AgentRuntime().run(
-                checkpoint: checkpoint, scope: "budget", policy: .init(), model: model, tools: tools,
-                execute: { _ in .failure("unexpected") }
-            )
-            XCTAssertEqual(result.status, .paused)
-            let callCount = await model.callCount
-            XCTAssertEqual(callCount, 0)
+    func testEstimatedContextNeverStopsTheCurrentTurnOrToolSchema() async throws {
+        for serverCompaction in [false, true] {
+            for (textSize, toolSize) in [(120_000, 6), (240_000, 6), (7, 240_000)] {
+                let model = ContextBoundaryModel(
+                    usesServerSideCompaction: serverCompaction,
+                    contextWindowTokens: 50_000,
+                    outputReserveTokens: 30_000
+                )
+                let result = try await AgentRuntime().run(
+                    checkpoint: .init(scope: "budget", messages: [
+                        .init(role: .user, content: String(repeating: "x", count: textSize))
+                    ]),
+                    scope: "budget", policy: .init(), model: model,
+                    tools: [.init(
+                        name: "finish", description: String(repeating: "t", count: toolSize),
+                        schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8),
+                        effect: .terminal
+                    )],
+                    execute: { _ in .init("done") }
+                )
+                XCTAssertEqual(result.status, .completed)
+                let callCount = await model.callCount
+                XCTAssertEqual(callCount, 1)
+            }
         }
-    }
-
-    func testResponsesCompactionAllowsInputBetweenSoftAndHardLimits() async throws {
-        let message = AgentMessage(role: .user, content: String(repeating: "x", count: 120_000))
-        for usesServerCompaction in [false, true] {
-            let model = ContextBoundaryModel(
-                usesServerSideCompaction: usesServerCompaction,
-                contextWindowTokens: 50_000,
-                outputReserveTokens: 30_000
-            )
-            let result = try await AgentRuntime().run(
-                checkpoint: .init(scope: "soft-hard", messages: [message]),
-                scope: "soft-hard",
-                policy: .init(),
-                model: model,
-                tools: [.init(
-                    name: "finish",
-                    description: "Finish",
-                    schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8),
-                    effect: .terminal
-                )],
-                execute: { _ in .init("done") }
-            )
-
-            XCTAssertEqual(result.status, usesServerCompaction ? .completed : .paused)
-            let callCount = await model.callCount
-            XCTAssertEqual(callCount, usesServerCompaction ? 1 : 0)
-        }
-    }
-
-    func testResponsesCompactionStillRejectsInputBeyondHardLimit() async throws {
-        let model = ContextBoundaryModel(
-            usesServerSideCompaction: true,
-            contextWindowTokens: 50_000,
-            outputReserveTokens: 30_000
-        )
-        let result = try await AgentRuntime().run(
-            checkpoint: .init(scope: "hard-limit", messages: [
-                .init(role: .user, content: String(repeating: "x", count: 240_000)),
-            ]),
-            scope: "hard-limit",
-            policy: .init(),
-            model: model,
-            tools: [],
-            execute: { _ in .failure("unexpected") }
-        )
-
-        XCTAssertEqual(result.status, .paused)
-        let callCount = await model.callCount
-        XCTAssertEqual(callCount, 0)
     }
 
     func testToollessSummaryReceivesSpecificIncompletionReminder() async throws {

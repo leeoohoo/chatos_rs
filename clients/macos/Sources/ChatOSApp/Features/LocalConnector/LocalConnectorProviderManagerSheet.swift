@@ -24,7 +24,7 @@ struct LocalConnectorProviderManagerSheet: View {
                 providerList
             }
         }
-        .frame(minWidth: 720, minHeight: 560)
+        .frame(width: 660, height: isCreating || editingProvider != nil ? 370 : 520)
         .confirmationDialog(
             appModel.localized("删除供应商？", english: "Delete provider?"),
             isPresented: Binding(
@@ -129,12 +129,6 @@ struct LocalConnectorProviderManagerSheet: View {
                             color: provider.hasAPIKey ? .green : .orange
                         )
                     }
-                    Text(appModel.localized(
-                        "\(provider.provider) · Prompt 模板：\(provider.promptVendor)",
-                        english: "\(provider.provider) · Prompt: \(provider.promptVendor)"
-                    ))
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
                     Text(provider.baseURL)
                         .appFont(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -155,8 +149,6 @@ struct LocalConnectorProviderManagerSheet: View {
                     .textSelection(.enabled)
             }
             HStack {
-                capabilityBadge(appModel.localized("图片", english: "Images"), enabled: provider.supportsImages)
-                capabilityBadge(appModel.localized("推理", english: "Reasoning"), enabled: provider.supportsReasoning)
                 Spacer()
                 Button(appModel.localized("刷新模型", english: "Refresh Models"), systemImage: "arrow.triangle.2.circlepath") {
                     viewModel.refreshModelProvider(id: provider.id)
@@ -196,11 +188,6 @@ struct LocalConnectorProviderManagerSheet: View {
             .background(color.opacity(0.1), in: Capsule())
     }
 
-    private func capabilityBadge(_ title: String, enabled: Bool) -> some View {
-        Label(title, systemImage: enabled ? "checkmark.circle.fill" : "circle")
-            .appFont(.caption2)
-            .foregroundStyle(enabled ? .secondary : .tertiary)
-    }
 }
 
 private struct LocalConnectorProviderEditor: View {
@@ -211,17 +198,10 @@ private struct LocalConnectorProviderEditor: View {
     var onSave: (LocalConnectorModelProviderDraft) -> Void
 
     @State private var name: String
-    @State private var connection: String
-    @State private var promptVendor: String
     @State private var baseURL: String
     @State private var apiKey = ""
     @State private var clearAPIKey = false
-    @State private var enabled: Bool
-    @State private var supportsImages: Bool
-    @State private var supportsReasoning: Bool
     @State private var validationMessage: String?
-
-    private let promptVendorOptions = ["gpt", "deepseek", "kimi", "glm"]
 
     init(
         provider: LocalConnectorModelProvider?,
@@ -234,12 +214,7 @@ private struct LocalConnectorProviderEditor: View {
         self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: provider?.name ?? "")
-        _connection = State(initialValue: provider?.provider ?? "auto")
-        _promptVendor = State(initialValue: provider?.promptVendor ?? "gpt")
         _baseURL = State(initialValue: provider?.baseURL ?? "")
-        _enabled = State(initialValue: provider?.enabled ?? true)
-        _supportsImages = State(initialValue: provider?.supportsImages ?? false)
-        _supportsReasoning = State(initialValue: provider?.supportsReasoning ?? false)
     }
 
     var body: some View {
@@ -264,6 +239,9 @@ private struct LocalConnectorProviderEditor: View {
                             )
                                 .disabled(clearAPIKey)
                         }
+                        editorRow(appModel.localized("名称（选填）", english: "Name (optional)")) {
+                            TextField(URL(string: baseURL)?.host ?? "", text: $name)
+                        }
                     }
                     .textFieldStyle(.roundedBorder)
                     .padding(.top, 8)
@@ -274,10 +252,6 @@ private struct LocalConnectorProviderEditor: View {
                             .foregroundStyle(clearAPIKey ? .red : .secondary)
                             .padding(.top, 10)
                     }
-                }
-
-                DisclosureGroup(appModel.localized("高级设置", english: "Advanced settings")) {
-                    providerOptions
                 }
 
                 HStack {
@@ -297,59 +271,6 @@ private struct LocalConnectorProviderEditor: View {
         }
     }
 
-    @ViewBuilder private var providerOptions: some View {
-        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
-            editorRow(appModel.localized("名称（选填）", english: "Name (optional)")) {
-                TextField(appModel.localized("例如：OpenAI Production", english: "For example: OpenAI Production"), text: $name)
-            }
-            editorRow(appModel.localized("协议与压缩", english: "Connection")) {
-                let local = appModel.localized("ChatOS 压缩", english: "ChatOS compaction")
-                let remote = appModel.localized("上游压缩", english: "Upstream compaction")
-                Picker("Protocol", selection: $connection) {
-                    Text(appModel.localized("自动", english: "Automatic")).tag("auto")
-                    Text("Responses · \(local)").tag("responses_compatible")
-                    Text("Chat Completions · \(local)").tag("chat_compatible")
-                    Text("Claude Messages · \(local)").tag("anthropic_messages")
-                    Text("Gemini GenerateContent · \(local)").tag("gemini_generate_content")
-                    Text("DeepSeek Responses · \(local)").tag("deepseek_responses")
-                    Text("DeepSeek Chat · \(local)").tag("deepseek_chat")
-                    Text("Kimi Chat · \(local)").tag("kimi_chat")
-                    Text("GLM Chat · \(local)").tag("glm_chat")
-                    Text("OpenAI Responses · \(remote)").tag("openai_responses")
-                    Text("New API · \(remote)").tag("gpt")
-                    if let key = provider?.provider, ["deepseek", "kimi", "glm", "openai_compatible"].contains(key) {
-                        Text(key).tag(key)
-                    }
-                }
-                .labelsHidden()
-            }
-            editorRow(appModel.localized("Prompt 模板", english: "Prompt template")) {
-                Picker(appModel.localized("Prompt 模板", english: "Prompt template"), selection: $promptVendor) {
-                    ForEach(promptVendorOptions, id: \.self, content: Text.init)
-                }
-                .labelsHidden()
-            }
-        }
-        .textFieldStyle(.roundedBorder)
-        .padding(.top, 8)
-        Text(appModel.localized(
-            "仅在端点支持 context_management 时选上游压缩。ChatOS 压缩会调用当前模型总结较早的消息，可能产生额外费用。",
-            english: "Only use upstream compaction if the endpoint supports context_management. ChatOS compaction calls the selected model to summarize older messages and may cost extra."
-        ))
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 8)
-        GroupBox(appModel.localized("能力与状态", english: "Capabilities & Status")) {
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle(appModel.localized("启用这个供应商", english: "Enable this provider"), isOn: $enabled)
-                Toggle(appModel.localized("支持图片输入", english: "Supports image input"), isOn: $supportsImages)
-                Toggle(appModel.localized("支持推理模型", english: "Supports reasoning models"), isOn: $supportsReasoning)
-            }
-            .padding(.top, 8)
-        }
-    }
-
     private func editorRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         GridRow {
             Text(title)
@@ -365,8 +286,14 @@ private struct LocalConnectorProviderEditor: View {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard URL(string: cleanBaseURL)?.scheme != nil else {
+        guard let url = URL(string: cleanBaseURL), url.scheme != nil, let host = url.host, !host.isEmpty else {
             validationMessage = appModel.localized("请填写有效的 Base URL。", english: "Enter a valid Base URL.")
+            return
+        }
+        if let provider, provider.baseURL != cleanBaseURL && cleanAPIKey.isEmpty {
+            validationMessage = appModel.localized(
+                "更换地址时请重新输入 API Key。", english: "Enter the API key again when changing the URL."
+            )
             return
         }
         if provider == nil && cleanAPIKey.isEmpty {
@@ -378,15 +305,10 @@ private struct LocalConnectorProviderEditor: View {
         }
         validationMessage = nil
         onSave(.init(
-            name: cleanName.isEmpty ? (URL(string: cleanBaseURL)?.host ?? cleanBaseURL) : cleanName,
-            promptVendor: promptVendor,
+            name: cleanName.isEmpty ? host : cleanName,
             baseURL: cleanBaseURL,
             apiKey: cleanAPIKey,
-            provider: connection,
-            clearAPIKey: clearAPIKey,
-            enabled: enabled,
-            supportsImages: supportsImages,
-            supportsReasoning: supportsReasoning
+            clearAPIKey: clearAPIKey
         ))
     }
 }

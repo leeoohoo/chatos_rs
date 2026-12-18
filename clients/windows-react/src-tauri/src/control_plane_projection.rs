@@ -66,7 +66,7 @@ pub(super) fn model_option_from_snapshot(
         snapshot.model.clone(),
         snapshot.provider.clone(),
         snapshot.thinking_level.clone(),
-        snapshot.thinking_level.is_some(),
+        true,
         snapshot.model_config_revision.clone(),
     )
 }
@@ -121,11 +121,6 @@ pub(super) fn model_option(
         .map(|level| normalize_provider_level(&provider, level));
     let default_thinking_level = configured
         .filter(|level| thinking_levels.contains(level))
-        .or_else(|| {
-            supports_reasoning
-                .then(|| default_enabled_level(&thinking_levels))
-                .filter(|level| !level.is_empty())
-        })
         .unwrap_or_else(|| "none".into());
     ControlPlaneModelOption {
         id,
@@ -198,17 +193,28 @@ fn normalize_provider_level(provider: &str, level: &str) -> String {
     }
 }
 
-fn default_enabled_level(levels: &[String]) -> String {
-    for preferred in ["auto", "medium"] {
-        if levels.iter().any(|level| level == preferred) {
-            return preferred.into();
-        }
-    }
-    levels
+#[derive(serde::Deserialize)]
+struct PromptTemplate {
+    id: chatos_plugin_management_sdk::AgentPromptVendor,
+    instructions: String,
+}
+
+pub(super) fn prompt_instructions(provider: &str, selection: Option<&str>) -> Option<&'static str> {
+    static TEMPLATES: OnceLock<Vec<PromptTemplate>> = OnceLock::new();
+    let templates = TEMPLATES.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../macos/Sources/ChatOSModelCapabilities/Resources/ModelPromptTemplates.json"
+        ))
+        .expect("shared model prompt templates must be valid")
+    });
+    let vendor = chatos_plugin_management_sdk::normalize_agent_prompt_vendor(selection, provider)
+        .or_else(|| {
+        chatos_plugin_management_sdk::normalize_agent_prompt_vendor(None, provider)
+    })?;
+    templates
         .iter()
-        .find(|level| level.as_str() != "none")
-        .cloned()
-        .unwrap_or_else(|| "none".into())
+        .find(|item| item.id == vendor)
+        .map(|item| item.instructions.as_str())
 }
 
 pub(super) async fn publish_model(
@@ -342,10 +348,12 @@ pub(super) fn model_revision(
     supports_images: bool,
     supports_responses: bool,
     compaction_threshold: Option<i64>,
+    instructions: Option<&str>,
 ) -> String {
     let fields = [
         id.to_owned(),
         provider.to_owned(),
+        instructions.unwrap_or_default().to_owned(),
         model.to_owned(),
         base_url.to_owned(),
         thinking_level.unwrap_or_default().to_owned(),

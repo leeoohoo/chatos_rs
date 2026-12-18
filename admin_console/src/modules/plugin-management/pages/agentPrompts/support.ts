@@ -3,7 +3,7 @@
 
 import type { AgentPromptVendor } from '../../types';
 
-export const AGENT_PROMPT_VENDORS: AgentPromptVendor[] = ['glm', 'deepseek', 'gpt', 'kimi'];
+export const AGENT_PROMPT_VENDORS: AgentPromptVendor[] = ['glm', 'deepseek', 'gpt', 'kimi', 'claude', 'gemini'];
 
 export function agentPromptVendorLabel(vendor: AgentPromptVendor): string {
   return {
@@ -11,5 +11,7 @@ export function agentPromptVendorLabel(vendor: AgentPromptVendor): string {
     deepseek: 'DeepSeek',
     gpt: 'GPT / OpenAI',
     kimi: 'Kimi / Moonshot',
+    claude: 'Claude / Anthropic',
+    gemini: 'Gemini / Google',
   }[vendor];
 }

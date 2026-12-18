@@ -9,11 +9,12 @@ final class AgentChatModelClientTests: XCTestCase {
               let portNumber = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
         let budget = try AgentModelCapabilitySnapshot(revision: "fixture", contextWindowTokens: 8192,
             outputReserveTokens: 1024, protocolOverheadEstimatorID: "json", tokenizerID: nil)
-        for profile in ["anthropic_messages", "gemini_generate_content", "deepseek_chat"] {
+        for (profile, model) in [("anthropic_messages", "demo"), ("anthropic_messages", "claude-sonnet-4-6"),
+                                 ("gemini_generate_content", "demo"), ("deepseek_chat", "demo")] {
             let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(portNumber)/\(profile)"))
             let config = try AgentWorkerModelTransportConfiguration.responses(.init(
-                baseURL: url, model: "demo", apiKey: "mock-secret-\(profile)", thinking: nil,
-                maximumOutputTokens: 1024, temperature: nil, promptCacheKey: "demo", compactionThreshold: 2200,
+                baseURL: url, model: model, apiKey: "mock-secret-\(profile)", thinking: nil,
+                maximumOutputTokens: nil, temperature: nil, promptCacheKey: "demo", compactionThreshold: 2200,
                 provider: profile, capability: budget))
             XCTAssertFalse(config.usesServerSideCompaction)
             let client = try config.makeModelClient()
@@ -27,6 +28,7 @@ final class AgentChatModelClientTests: XCTestCase {
             let text = String(decoding: transcript, as: UTF8.self)
             XCTAssertFalse(text.contains("chatos_native"))
             XCTAssertFalse(text.contains("chatos_compacted_input"))
+            XCTAssertFalse(text.contains("compaction"))
             XCTAssertTrue(text.contains("function_call"))
             let call = try XCTUnwrap(first.toolCalls.first)
             XCTAssertEqual(call.name, "read")

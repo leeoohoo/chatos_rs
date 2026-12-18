@@ -30,6 +30,7 @@ pub(super) fn responses(payload: &mut Value, transport: ModelTransport) -> Resul
         .ok_or("expected a Responses payload object")?;
     fields.remove("cwd");
     if transport.compaction == Compaction::Runtime {
+        fields.remove("context_management");
         if fields
             .get("input")
             .and_then(Value::as_array)
@@ -37,12 +38,9 @@ pub(super) fn responses(payload: &mut Value, transport: ModelTransport) -> Resul
         {
             return Err("this connection cannot resume opaque upstream compaction".into());
         }
-        for key in [
-            "prompt_cache_key",
-            "prompt_cache_retention",
-            "include",
-            "context_management",
-        ] {
+    }
+    if transport.compaction == Compaction::Runtime || transport.vendor == "openai_compatible" {
+        for key in ["prompt_cache_key", "prompt_cache_retention", "include"] {
             fields.remove(key);
         }
         if let Some(reasoning) = fields.get_mut("reasoning").and_then(Value::as_object_mut) {

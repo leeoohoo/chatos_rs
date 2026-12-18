@@ -47,6 +47,15 @@ fn snapshot(url: String) -> LocalModelConfigSnapshot {
 }
 #[tokio::test]
 async fn host_outbox_to_device_to_provider_without_memory_or_auth_server() {
+    run_summary(false).await;
+}
+
+#[tokio::test]
+async fn compose_budget_pressure_can_request_a_summary_before_the_threshold() {
+    run_summary(true).await;
+}
+
+async fn run_summary(compact: bool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -136,23 +145,42 @@ async fn host_outbox_to_device_to_provider_without_memory_or_auth_server() {
         .list_conversation_records("other", "thread", "chat", None, 5)
         .await
         .is_err());
-    services
-        .runner
-        .run_active_summary(&scope, None)
-        .await
-        .unwrap();
+    if compact {
+        let mut constrained = scope.clone();
+        constrained
+            .policy
+            .as_mut()
+            .unwrap()
+            .max_recent_record_tokens = 1;
+        assert!(
+            composer
+                .compose(&constrained)
+                .await
+                .unwrap()
+                .meta
+                .needs_compaction
+        );
+    } else {
+        services
+            .runner
+            .run_active_summary(&scope, None)
+            .await
+            .unwrap();
+    }
     let worker = DeviceSummaryWorker::new(
         db.clone(),
         snapshot(format!("http://{addr}")),
         Arc::new(Credentials),
     )
     .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), worker.run_once())
-            .await
-            .unwrap()
-            .unwrap()
-    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // Compose enqueues the request on a separate task.
+        while !worker.run_once().await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     server.await.unwrap();
     let result = composer.compose(&scope).await.unwrap();
     assert_eq!(result.blocks[0].text, "remember this");

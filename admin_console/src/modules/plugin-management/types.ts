@@ -16,7 +16,7 @@ export type BindingScope =
   | 'user_override'
   | 'system_required';
 export type McpBindingMode = 'disabled' | 'optional' | 'required';
-export type AgentPromptVendor = 'glm' | 'deepseek' | 'gpt' | 'kimi';
+export type AgentPromptVendor = 'glm' | 'deepseek' | 'gpt' | 'kimi' | 'claude' | 'gemini';
 
 export interface CurrentUser {
   principal_type: string;

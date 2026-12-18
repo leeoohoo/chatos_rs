@@ -29,3 +29,20 @@ pub(super) fn chat(source: &Value, level: Option<&str>) -> Result<Value, String>
     }
     Ok(body)
 }
+
+/// https://platform.moonshot.cn/docs/api/responses
+/// Older Kimi families are Chat only. New model identifiers can negotiate Responses.
+pub(in crate::request) fn requires_chat(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    ["kimi-k2", "moonshot-v1", "kimi-latest", "kimi-thinking"]
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+}
+
+pub(super) fn responses(body: &mut Value) {
+    if let Some(fields) = body.as_object_mut() {
+        // Kimi's stateless endpoint does not accept these OpenAI options.
+        fields.remove("store");
+        fields.remove("temperature");
+    }
+}

@@ -68,10 +68,7 @@ fn validate_workflow_text_capability(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "文本模型缺少协议开销估算器。".to_owned())?;
     if output_reserve_tokens >= context_window_tokens
-        || model.max_output_tokens.is_some_and(|value| {
-            value <= 0
-                || u128::try_from(value).map_or(true, |value| value > output_reserve_tokens as u128)
-        })
+        || model.max_output_tokens.is_some_and(|value| value <= 0)
     {
         return Err("文本模型能力快照无效。".into());
     }

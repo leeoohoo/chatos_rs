@@ -23,6 +23,7 @@ const HOST: &str = env!("CARGO_BIN_EXE_chatos_local_agent_host");
 async fn provider(server: TcpListener) {
     for (path, response) in [
         ("GET /v1/models ", json!({"data":[{"id":"chat-test"}]})),
+        ("POST /v1/responses ", json!({"error":"Endpoint not found"})),
         (
             "POST /v1/chat/completions ",
             json!({"id":"completed","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({
@@ -50,6 +51,26 @@ async fn provider(server: TcpListener) {
             socket.read_exact(&mut body).await.unwrap();
             let data = String::from_utf8(body).unwrap();
             assert!(data.contains("test-turn") && data.contains("chat-test"));
+            let request: serde_json::Value = serde_json::from_str(&data).unwrap();
+            for key in ["max_tokens", "max_output_tokens", "context_management"] {
+                assert!(request.get(key).is_none(), "unexpected field {key}");
+            }
+            if path == "POST /v1/responses " {
+                assert!(request["input"].is_array() || request["input"].is_string());
+                assert!(request.get("messages").is_none());
+                let body = response.to_string();
+                socket.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                continue;
+            }
+            let system = &request["messages"][0];
+            assert_eq!(system["role"], "system");
+            assert_eq!(
+                system["content"],
+                chatos_device_policy::bundled()
+                    .unwrap()
+                    .summary
+                    .system_prompt
+            );
             assert!(!data.contains(KEY));
         }
         let body = response.to_string();
@@ -113,7 +134,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
     assert!(!String::from_utf8_lossy(&output.stdout).contains(KEY));
     let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let model: DeviceModel = serde_json::from_value(catalog["models"][0].clone()).unwrap();
-    assert_eq!(catalog["provider"], "chat_compatible");
+    assert_eq!(catalog["provider"], "auto_responses");
     let base = catalog["baseURL"].as_str().unwrap();
     assert!(base.ends_with("/v1"));
     let dir = tempfile::tempdir().unwrap();
@@ -130,7 +151,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         let mut snapshot:LocalModelConfigSnapshot=serde_json::from_value(json!({
             "owner_user_id":"account","model_config_ref":model_id,"model_config_revision":"pinned",
             "model_capability_revision":"device-v1","credential_ref":format!("env:{variable}"),
-            "base_url":base,"model":model.model,"provider":catalog["provider"],"supports_responses":false,
+            "base_url":base,"model":model.model,"provider":catalog["provider"],"supports_responses":true,
             "context_window_tokens":model.context_window_tokens,"output_reserve_tokens":model.output_reserve_tokens,
             "protocol_overhead_estimator_id":"responses-json-v1","include_prompt_cache_retention":false
         })).unwrap();

@@ -36,6 +36,21 @@ final class NativeManagedAgentPromptResolverTests: XCTestCase {
         ).content, "main-deepseek")
     }
 
+    func testNativeAndCompatibleProvidersResolveTheSelectedTemplate() throws {
+        let agent = "chatos_conversation_agent"
+        let bundle = promptBundle(["gpt", "claude", "gemini"].map {
+            prompt(agentKey: agent, vendor: $0, content: "prompt-" + $0)
+        })
+        for (provider, choice, expected) in [
+            ("anthropic_messages", nil, "claude"), ("gemini_generate_content", "auto", "gemini"),
+            ("chat_compatible", "anthropic", "claude"), ("anthropic_messages", "gpt", "gpt")
+        ] {
+            XCTAssertEqual(try NativeManagedAgentPromptResolver.resolve(
+                agentKey: agent, model: model(id: "id", provider: provider, promptVendor: choice), bundle: bundle
+            ).content, "prompt-" + expected)
+        }
+    }
+
     func testRejectsMissingOrModifiedPublishedPrompt() throws {
         var modified = prompt(
             agentKey: "chatos_conversation_agent",

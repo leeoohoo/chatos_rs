@@ -79,7 +79,7 @@ struct NativeConnectorGateway: Sendable {
 
     func agentPromptBundle(token: String) async throws -> GatewayAgentPromptBundleDTO {
         try await request(
-            "/api/plugin-management/agent-prompts/bundle",
+            "/api/plugin-management/agent-prompts/bundle?include_native=true",
             token: token
         )
     }

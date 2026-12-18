@@ -59,10 +59,8 @@ extension NativeLocalConnectorService {
             throw DeviceModelCatalog.invalid("本机连接不存在。")
         }
         try await saveDeviceProvider(id, .init(
-            name: item.name, promptVendor: item.promptVendor, baseURL: item.baseURL,
-            apiKey: "", provider: item.provider, enabled: item.enabled,
-            supportsImages: item.supportsImages, supportsReasoning: item.supportsReasoning
-        ))
+            name: item.name, baseURL: item.baseURL, apiKey: ""
+        ), refresh: true)
         localApprovalAgentRuntime = nil
         invalidateModelCatalog()
     }

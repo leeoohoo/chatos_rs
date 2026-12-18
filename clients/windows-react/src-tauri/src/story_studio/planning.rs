@@ -47,8 +47,7 @@ impl Default for StoryAgentContextPolicy {
 
 impl StoryAgentContextPolicy {
     fn validate(&self) -> bool {
-        (2_048..=2_000_000).contains(&self.window_tokens)
-            && (256..self.window_tokens).contains(&self.output_reserve_tokens)
+        (1..self.window_tokens).contains(&self.output_reserve_tokens)
     }
 }
 

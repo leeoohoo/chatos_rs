@@ -49,8 +49,10 @@ pub fn api_base(provider: &str, base: &str) -> Result<String, String> {
     }
     let path = match connection(provider, base)?.as_str() {
         "gemini_generate_content" => "/v1beta",
-        "glm_chat" if checked.host_str() == Some("open.bigmodel.cn") => "/api/paas/v4",
-        "glm_chat" if checked.host_str() == Some("api.z.ai") => "/api/paas/v4",
+        "glm_chat" | "glm_responses" if checked.host_str() == Some("open.bigmodel.cn") => {
+            "/api/paas/v4"
+        }
+        "glm_chat" | "glm_responses" if checked.host_str() == Some("api.z.ai") => "/api/paas/v4",
         "deepseek_chat" | "deepseek_responses"
             if checked.host_str() == Some("api.deepseek.com") =>
         {
@@ -69,11 +71,11 @@ pub fn connection(provider: &str, base: &str) -> Result<String, String> {
         match url.host_str().unwrap_or_default() {
             "api.anthropic.com" => "anthropic_messages",
             "generativelanguage.googleapis.com" => "gemini_generate_content",
-            "api.deepseek.com" => "deepseek_chat",
-            "api.moonshot.cn" | "api.moonshot.ai" => "kimi_chat",
-            "open.bigmodel.cn" | "api.z.ai" => "glm_chat",
-            "api.openai.com" => "responses_compatible",
-            _ => "chat_compatible",
+            "api.deepseek.com" => "deepseek_responses",
+            "api.moonshot.cn" | "api.moonshot.ai" => "kimi_responses",
+            "open.bigmodel.cn" | "api.z.ai" => "glm_responses",
+            "api.openai.com" => "openai_responses",
+            _ => "auto_responses",
         }
     } else {
         provider
@@ -81,25 +83,45 @@ pub fn connection(provider: &str, base: &str) -> Result<String, String> {
     .to_owned())
 }
 
-// This is a local request policy, not a claim about the vendor's maximum.
-// Freeze it at discovery so older turns retain their original budgets.
-fn limits(item: &Value) -> (i64, i64) {
+/// Keep the original provider key in the credential binding. Older automatic
+/// connections used the Chat preset even when the gateway supported Responses.
+pub fn inference_connection<'a>(saved: &'a str, base: &str) -> &'a str {
+    match saved {
+        "chat_compatible" | "responses_compatible" | "openai_compatible" => {
+            match endpoint(base).ok().as_ref().and_then(Url::host_str) {
+                Some("api.openai.com") => "openai_responses",
+                Some("api.deepseek.com") => "deepseek_responses",
+                Some("api.moonshot.cn" | "api.moonshot.ai") => "kimi_responses",
+                Some("open.bigmodel.cn" | "api.z.ai") => "glm_responses",
+                _ => "auto_responses",
+            }
+        }
+        "deepseek_chat" => "deepseek_responses",
+        "kimi_chat" => "kimi_responses",
+        "glm_chat" => "glm_responses",
+        _ => saved,
+    }
+}
+
+// Planning metadata for recall and compaction. A missing catalog limit
+// never imposes the fallback window on a foreground request.
+fn limits(item: &Value, policy: &chatos_device_policy::ModelCatalogPolicy) -> (i64, i64) {
     let positive = |v: &Value| v.as_i64().filter(|n| *n > 0);
     let reported = [
         "context_length",
         "context_window",
         "context_window_tokens",
         "max_context_length",
+        "max_input_tokens",
     ]
     .iter()
     .find_map(|key| positive(&item[*key]));
     let input = positive(&item["inputTokenLimit"]);
-    let window = reported.or(input).unwrap_or(32768).min(2_000_000);
     let output = positive(&item["outputTokenLimit"])
         .or_else(|| positive(&item["max_output_tokens"]))
+        .or_else(|| positive(&item["max_tokens"]))
         .or_else(|| positive(&item["top_provider"]["max_completion_tokens"]));
-    let reserve = (window / 8).clamp(1, 8192).min(output.unwrap_or(8192));
-    (window, reserve)
+    policy.limits(reported.or(input), output)
 }
 
 fn page(
@@ -108,6 +130,7 @@ fn page(
     key: &str,
     out: &mut Vec<DeviceModel>,
 ) -> Result<Option<(&'static str, String)>, String> {
+    let policy = &chatos_device_policy::bundled()?.model_catalog;
     let gemini = protocol == WireProtocol::GeminiGenerateContent;
     let items = if gemini {
         body["models"].as_array()
@@ -160,8 +183,8 @@ fn page(
         {
             continue;
         }
-        let (window, reserve) = limits(item);
-        if window - reserve < 2048 {
+        let (window, reserve) = limits(item, policy);
+        if window <= reserve {
             continue;
         }
         if out.len() >= 1024 {
@@ -196,10 +219,21 @@ pub async fn discover(provider: &str, base: &str, key: &str) -> Result<Vec<Devic
     if key.is_empty() || key.chars().any(char::is_control) {
         return Err("invalid_key".into());
     }
-    let endpoint = endpoint(&api_base(provider, base)?)?;
-    let transport = ModelTransport::resolve(&connection(provider, base)?);
+    let saved = connection(provider, base)?;
+    let provider = inference_connection(&saved, base);
+    let transport = ModelTransport::resolve(provider);
+    let base = api_base(provider, base)?;
+    let endpoint = if transport.vendor == "glm" {
+        endpoint(crate::request::glm_base(&base, false))?
+    } else {
+        endpoint(&base)?
+    };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_millis(
+            chatos_device_policy::bundled()?
+                .model_catalog
+                .request_timeout_ms,
+        ))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "client_unavailable")?;
@@ -259,7 +293,7 @@ mod tests {
     #[test]
     fn declared_limits_and_id_only_catalogs() {
         let mut models = vec![];
-        page(WireProtocol::Responses,&json!({"data":[{"id":"a","context_length":16000,"max_output_tokens":1000},{"id":"b"},{"id":"b"},{"id":"embedding-test"},{"id":"tiny","context_length":1024}]}),"dummy-key",&mut models).unwrap();
+        page(WireProtocol::Responses,&json!({"data":[{"id":"a","context_length":16000,"max_output_tokens":1000},{"id":"b"},{"id":"b"},{"id":"embedding-test"}]}),"dummy-key",&mut models).unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(
             (
@@ -279,6 +313,26 @@ mod tests {
         assert_eq!(next, Some(("pageToken", "next".into())));
         assert_eq!(models[2].model, "c");
         assert_eq!(models[2].context_window_tokens, 65536);
+        page(
+            WireProtocol::Responses,
+            &json!({"data":[
+                {"id":"small","context_length":1024},
+                {"id":"large","context_length":4_000_000}
+            ]}),
+            "dummy-key",
+            &mut models,
+        )
+        .unwrap();
+        assert_eq!(models[3].context_window_tokens, 1024);
+        assert_eq!(models[4].context_window_tokens, 4_000_000);
+        page(WireProtocol::AnthropicMessages, &json!({"data":[{"id":"claude-sonnet-4-6","max_input_tokens":200000,"max_tokens":4096}]}), "dummy-key", &mut models).unwrap();
+        assert_eq!(
+            (
+                models[5].context_window_tokens,
+                models[5].output_reserve_tokens
+            ),
+            (200000, 4096)
+        );
         assert!(endpoint("https://host/api?key=x").is_err());
         assert!(endpoint("http://example.org").is_err());
         assert_eq!(
@@ -299,8 +353,25 @@ mod tests {
         );
         assert_eq!(
             connection("auto", "https://api.anthropic.com.evil.example/v1").unwrap(),
-            "chat_compatible"
+            "auto_responses"
         );
+        for (base, expected) in [
+            ("https://api.openai.com/v1", "openai_responses"),
+            ("https://api.deepseek.com", "deepseek_responses"),
+            ("https://api.moonshot.cn/v1", "kimi_responses"),
+            ("https://api.z.ai/api/paas/v4", "glm_responses"),
+            (
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini_generate_content",
+            ),
+            ("https://gateway.example/v1", "auto_responses"),
+        ] {
+            assert_eq!(connection("auto", base).unwrap(), expected);
+            if expected.ends_with("_responses") {
+                assert_eq!(inference_connection("chat_compatible", base), expected);
+                assert_eq!(inference_connection("responses_compatible", base), expected);
+            }
+        }
     }
     #[tokio::test]
     async fn discovery_uses_direct_authenticated_request_and_rejects_redirects() {

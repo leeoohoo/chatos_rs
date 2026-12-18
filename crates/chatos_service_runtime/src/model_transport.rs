@@ -27,11 +27,12 @@ pub struct ModelTransport {
 }
 
 impl ModelTransport {
-    /// Explicit opt-in is required for upstream compaction on new connections.
+    /// Responses support and provider-side compaction are independent capabilities.
     pub fn preset(key: &str) -> Option<Self> {
         use Compaction::*;
         use WireProtocol::*;
         let (protocol, compaction, vendor, default_url) = match key {
+            "auto_responses" => (Responses, Upstream, "openai_compatible", None),
             "responses_compatible" | "openai_compatible" => {
                 (Responses, Runtime, "openai_compatible", None)
             }
@@ -41,9 +42,14 @@ impl ModelTransport {
                 "gpt",
                 Some("https://api.openai.com/v1"),
             ),
-            "anthropic_messages" => (
+            // The runtime opts in per model and per request, never on discovery.
+            "anthropic_messages" | "anthropic_compact" => (
                 AnthropicMessages,
-                Runtime,
+                if key == "anthropic_compact" {
+                    Upstream
+                } else {
+                    Runtime
+                },
                 "anthropic",
                 Some("https://api.anthropic.com/v1"),
             ),
@@ -65,6 +71,18 @@ impl ModelTransport {
                 Runtime,
                 "deepseek",
                 Some("https://api.deepseek.com"),
+            ),
+            "kimi_responses" => (
+                Responses,
+                Runtime,
+                "kimi",
+                Some("https://api.moonshot.cn/v1"),
+            ),
+            "glm_responses" => (
+                Responses,
+                Runtime,
+                "glm",
+                Some("https://open.bigmodel.cn/api/v1"),
             ),
             "kimi_chat" => (
                 ChatCompletions,
@@ -115,13 +133,26 @@ impl ModelTransport {
         }
     }
 
+    /// Messages requires max_tokens. A planning reserve is never a request
+    /// parameter for protocols that allow the provider to choose its limit.
+    pub fn output_limit(self, explicit: Option<i64>, reserve: usize) -> Option<i64> {
+        explicit.or_else(|| {
+            (self.protocol == WireProtocol::AnthropicMessages)
+                .then(|| i64::try_from(reserve).ok().filter(|v| *v > 0))
+                .flatten()
+        })
+    }
+
     /// Only callers with their own argument validation may omit wire strictness.
     pub fn supports_strict_tools(self) -> bool {
         matches!(
             (self.protocol, self.vendor),
             (WireProtocol::Responses, "gpt")
                 | (WireProtocol::AnthropicMessages, _)
-                | (WireProtocol::ChatCompletions, "kimi")
+                | (
+                    WireProtocol::ChatCompletions | WireProtocol::Responses,
+                    "kimi"
+                )
         )
     }
 
@@ -136,9 +167,16 @@ impl ModelTransport {
         key: &str,
     ) -> reqwest::RequestBuilder {
         match self.protocol {
-            WireProtocol::AnthropicMessages => request
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01"),
+            WireProtocol::AnthropicMessages => {
+                let request = request
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01");
+                if self.compaction == Compaction::Upstream {
+                    request.header("anthropic-beta", "compact-2026-01-12")
+                } else {
+                    request
+                }
+            }
             WireProtocol::GeminiGenerateContent => request.header("x-goog-api-key", key),
             _ => request.bearer_auth(key),
         }

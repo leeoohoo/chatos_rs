@@ -89,6 +89,7 @@ fn story_models() -> Vec<GatewayModelConfig> {
         owner_user_id: "alice".into(),
         name: id.into(),
         provider: "openai".into(),
+        prompt_vendor: None,
         model: model.into(),
         api_key: Some("must-not-cross".into()),
         base_url: Some("https://provider.example/v1".into()),

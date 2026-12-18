@@ -3,11 +3,16 @@
 
 use super::*;
 use chrono::Utc;
-use memory_engine_sdk::estimate_text_tokens;
+use memory_engine_sdk::{estimate_text_tokens, estimate_utf8_bytes_tokens};
 use std::collections::{BTreeMap, BTreeSet};
 
-const IDLE_MS: i64 = 60_000;
-const LEASE_MS: i64 = 300_000;
+fn policy() -> Result<&'static chatos_device_policy::SummaryPolicy> {
+    Ok(&chatos_device_policy::bundled()
+        .map_err(Error::Invalid)?
+        .summary)
+}
+
+// Sync compatibility limit remains fixed even if a device generates smaller batches.
 const MAX_UNITS: usize = 64;
 
 type Evidence = BTreeMap<String, BTreeMap<String, String>>;
@@ -34,6 +39,7 @@ pub struct Generation {
     ns: String,
     sources: Evidence,
     token: String,
+    forced: bool,
 }
 
 impl LocalMemory {
@@ -43,7 +49,7 @@ impl LocalMemory {
         key: &str,
         now: bool,
     ) -> Result<()> {
-        let due = Utc::now().timestamp_millis() + if now { 0 } else { IDLE_MS };
+        let due = Utc::now().timestamp_millis() + if now { 0 } else { policy()?.schedule_delay_ms };
         sqlx::query("INSERT INTO mem_jobs(ns,scope,due_ms,requested) VALUES(?,?,?,?)
             ON CONFLICT(ns,scope) DO UPDATE SET due_ms=min(due_ms,excluded.due_ms),requested=max(requested,excluded.requested)")
             .bind(&self.ns).bind(key).bind(due).bind(now).execute(c).await?;
@@ -60,31 +66,70 @@ impl LocalMemory {
     /// Only the originating device automatically spends its model budget. Inputs are frozen
     /// before leaving SQLite; no transaction is held during generation.
     pub async fn claim(&self, input_tokens: usize) -> Result<Option<Generation>> {
-        if input_tokens == 0 {
+        self.claim_for_model(input_tokens, input_tokens).await
+    }
+
+    /// The trigger uses context minus output reserve. The smaller payload budget
+    /// already excludes the system prompt and protocol margin. Never compare the
+    /// threshold to a single batch: 64 short turns may fill only part of a window.
+    pub async fn claim_for_model(
+        &self,
+        input_capacity: usize,
+        input_tokens: usize,
+    ) -> Result<Option<Generation>> {
+        if input_tokens == 0 || input_tokens > input_capacity {
             return Err(Error::Invalid("input budget"));
         }
+        let policy = policy()?;
+        let threshold = policy.automatic_threshold_tokens.resolve(input_capacity);
         let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
         let now = Utc::now().timestamp_millis();
-        let job=sqlx::query_as::<_,(String,String,String,String)>(
-            "SELECT scope,thread,agent,project FROM mem_jobs JOIN mem_scopes USING(ns,scope)
-             WHERE ns=? AND due_ms<=? AND (until_ms IS NULL OR until_ms<=?) ORDER BY requested DESC,due_ms,scope LIMIT 1")
-            .bind(&self.ns).bind(now).bind(now).fetch_optional(&mut *tx).await?;
-        let Some((key, thread, agent, project)) = job else {
+        let job = sqlx::query_as::<_, (String, String, String, String, bool)>(
+            "SELECT scope,thread,agent,project,requested OR lease IS NOT NULL
+             FROM mem_jobs JOIN mem_scopes USING(ns,scope)
+             WHERE ns=? AND due_ms<=? AND (until_ms IS NULL OR until_ms<=?)
+             ORDER BY requested DESC,due_ms,scope LIMIT 1",
+        )
+        .bind(&self.ns)
+        .bind(now)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((key, thread, agent, project, forced)) = job else {
             return Ok(None);
         };
-        let units=sqlx::query_scalar::<_,String>(
-            "SELECT unit FROM mem_records r WHERE ns=? AND scope=? AND NOT EXISTS(
-               SELECT 1 FROM mem_coverage c WHERE c.ns=r.ns AND c.scope=r.scope AND c.unit=r.unit)
-             AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
-             GROUP BY unit HAVING min(local_origin)=1 AND max(json_extract(payload,'$.role')='user')=1
-             AND max(json_extract(payload,'$.role')='assistant')=1
-             ORDER BY min(at_us),unit LIMIT ?")
-            .bind(&self.ns).bind(&key).bind(MAX_UNITS as i64).fetch_all(&mut *tx).await?;
+        // Match the serialized SummaryInput array, counting one separator per
+        // message and one extra byte for the two brackets less the last separator.
+        // The window aggregate runs before LIMIT and returns no extra text.
+        let units = sqlx::query_as::<_, (String, i64)>(
+            "WITH eligible AS (
+               SELECT unit, min(at_us) AS first_at,
+                      sum(length(CAST(json_object('role',json_extract(payload,'$.role'),'text',body) AS BLOB))+1) AS bytes
+               FROM mem_records r WHERE ns=? AND scope=? AND NOT EXISTS(
+                 SELECT 1 FROM mem_coverage c WHERE c.ns=r.ns AND c.scope=r.scope AND c.unit=r.unit)
+               AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
+               GROUP BY unit HAVING min(local_origin)=1 AND max(json_extract(payload,'$.role')='user')=1
+               AND max(json_extract(payload,'$.role')='assistant')=1
+             )
+             SELECT unit, 1+sum(bytes) OVER () FROM eligible ORDER BY first_at,unit LIMIT ?")
+            .bind(&self.ns).bind(&key).bind(policy.max_turns as i64).fetch_all(&mut *tx).await?;
+        let pending = units.first().map_or(0, |(_, bytes)| {
+            estimate_utf8_bytes_tokens(usize::try_from(*bytes).unwrap_or(usize::MAX))
+        });
+        if units.is_empty() || (!forced && pending < threshold) {
+            // A new local message or explicit compaction will enqueue the scope again.
+            sqlx::query("DELETE FROM mem_jobs WHERE ns=? AND scope=?")
+                .bind(&self.ns)
+                .bind(&key)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
         let mut input = Vec::new();
         let mut used = 1usize;
         let mut sources = Evidence::new();
-        let mut oversized = false;
-        for unit in units {
+        for (unit, _) in units {
             let rows = sqlx::query_as::<_, (String, String, String, String)>(
                 "SELECT id,digest,json_extract(payload,'$.role'),body FROM mem_records
                  WHERE ns=? AND scope=? AND unit=? ORDER BY at_us,id",
@@ -105,7 +150,6 @@ impl LocalMemory {
                 if !input.is_empty() {
                     break;
                 }
-                oversized = true;
                 continue;
             }
             used += cost;
@@ -113,26 +157,15 @@ impl LocalMemory {
             input.extend(turn);
         }
         if input.is_empty() {
-            if oversized {
-                self.release(&mut tx, &key).await?;
-            } else {
-                sqlx::query("DELETE FROM mem_jobs WHERE ns=? AND scope=?")
-                    .bind(&self.ns)
-                    .bind(&key)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+            self.release(&mut tx, &key, policy.retry_delay_ms, forced)
+                .await?;
             tx.commit().await?;
-            return if oversized {
-                Err(Error::Invalid("turn exceeds model budget"))
-            } else {
-                Ok(None)
-            };
+            return Err(Error::Invalid("turn exceeds model budget"));
         }
         let token = uuid::Uuid::new_v4().to_string();
         sqlx::query("UPDATE mem_jobs SET lease=?,until_ms=?,leased_units=?,requested=0 WHERE ns=? AND scope=?")
             .bind(&token)
-            .bind(now + LEASE_MS)
+            .bind(now + policy.lease_ms)
             .bind(serde_json::to_string(&sources.keys().collect::<Vec<_>>())?)
             .bind(&self.ns)
             .bind(&key)
@@ -149,12 +182,19 @@ impl LocalMemory {
             input,
             sources,
             token,
+            forced,
         }))
     }
 
-    async fn release(&self, c: &mut SqliteConnection, key: &str) -> Result<()> {
-        sqlx::query("UPDATE mem_jobs SET lease=NULL,until_ms=NULL,leased_units=NULL,due_ms=CASE WHEN requested THEN 0 ELSE ? END WHERE ns=? AND scope=?")
-            .bind(Utc::now().timestamp_millis()+IDLE_MS).bind(&self.ns).bind(key).execute(c).await?;
+    async fn release(
+        &self,
+        c: &mut SqliteConnection,
+        key: &str,
+        delay_ms: i64,
+        retry_forced: bool,
+    ) -> Result<()> {
+        sqlx::query("UPDATE mem_jobs SET lease=NULL,until_ms=NULL,leased_units=NULL,due_ms=CASE WHEN requested AND lease IS NOT NULL THEN 0 ELSE ? END, requested=max(requested,?) WHERE ns=? AND scope=?")
+            .bind(Utc::now().timestamp_millis()+delay_ms).bind(retry_forced).bind(&self.ns).bind(key).execute(c).await?;
         Ok(())
     }
     pub async fn current(&self, g: &Generation) -> Result<bool> {
@@ -177,7 +217,13 @@ impl LocalMemory {
         if !live {
             return Err(Error::Stale);
         }
-        self.release(&mut tx, &key).await?;
+        let delay_ms = if text.is_some() {
+            policy()?.schedule_delay_ms
+        } else {
+            policy()?.retry_delay_ms
+        };
+        self.release(&mut tx, &key, delay_ms, g.forced && text.is_none())
+            .await?;
         if let Some(text) = text {
             let (text, facts) = dream::extract(text, &g.scope);
             let summary = Summary {

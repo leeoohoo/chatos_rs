@@ -21,10 +21,31 @@ describe("AiModelSettingsView", () => {
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://provider.test/v1" } });
     fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "synthetic-key" } });
     expect(screen.queryByLabelText(/上下文窗口|输出预留|Model ID/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/协议与压缩|Prompt 模板|能力与状态|^高级设置$/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("名称（选填）")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "添加供应商" }));
     await waitFor(() => expect(port.reloadDeviceHost).toHaveBeenCalledWith("owner-1"));
     expect(port.createProvider).toHaveBeenCalledWith("owner-1", expect.objectContaining({
-      name: "provider.test", provider: "auto", apiKey: "synthetic-key",
+      name: "provider.test", apiKey: "synthetic-key",
+    }));
+  });
+
+  it("edits only connection fields and leaves protocol and capabilities to the device", async () => {
+    const snapshot = aiModelSettingsSnapshot();
+    const provider = snapshot.providers[0]!;
+    const port = aiModelSettingsPort({
+      load: async () => snapshot,
+      updateProvider: vi.fn(async () => snapshot),
+      reloadDeviceHost: vi.fn(async () => {}),
+    });
+    render(<AiModelSettingsView ownerUserId="owner-1" port={port} />);
+    fireEvent.click(await screen.findByRole("button", { name: "管理供应商" }));
+    fireEvent.click(screen.getByRole("button", { name: "修改" }));
+    expect(screen.queryByText(/协议与压缩|Prompt 模板|支持图片输入|支持推理模型|启用这个供应商|^高级设置$/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("名称（选填）"), { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(port.updateProvider).toHaveBeenCalledWith("owner-1", {
+      providerId: provider.id, baseUrl: provider.baseUrl, name: "Renamed", apiKey: "", clearApiKey: false,
     }));
   });
 

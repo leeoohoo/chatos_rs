@@ -15,12 +15,14 @@ PROFILES = {
     "openai_responses": ("OPENAI", "https://api.openai.com/v1"),
     "deepseek_responses": ("DEEPSEEK", "https://api.deepseek.com"),
     "deepseek_chat": ("DEEPSEEK", "https://api.deepseek.com"),
+    "kimi_responses": ("KIMI", "https://api.moonshot.cn/v1"),
+    "glm_responses": ("GLM", "https://open.bigmodel.cn/api/v1"),
     "kimi_chat": ("KIMI", "https://api.moonshot.cn/v1"),
     "glm_chat": ("GLM", "https://open.bigmodel.cn/api/paas/v4"),
     "anthropic_messages": ("ANTHROPIC", "https://api.anthropic.com/v1"),
     "gemini_generate_content": ("GEMINI", "https://generativelanguage.googleapis.com/v1beta"),
 }
-LOCAL = [*PROFILES, "responses_compatible", "chat_compatible", "gpt"]
+LOCAL = [*PROFILES, "auto_responses", "responses_compatible", "chat_compatible", "gpt"]
 
 
 def invoke(host, provider, url, key, model, items, tools, live=False):
@@ -28,6 +30,9 @@ def invoke(host, provider, url, key, model, items, tools, live=False):
                   window=8192, reserve=1024 if not live else 256, threshold=2200,
                   estimator="json", timeout_ms=45000)
     body = dict(model=model, input=items, tools=tools, stream=True)
+    if live:
+        # A paid smoke check explicitly asks for a short reply.
+        body["max_output_tokens"] = 256
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
     result = subprocess.run([host, "--model-request-stdio"], timeout=55, check=True,
                             input=json.dumps(header) + "\n" + json.dumps(body),
@@ -64,11 +69,28 @@ class Provider(BaseHTTPRequestHandler):
         key = "mock-secret-" + profile
         wire = json.dumps(body)
         assert "_meta" not in wire and "chatos_native" not in wire
-        assert ("context_management" in body) == (profile in ("gpt", "openai_responses"))
+        claude_beta = profile == "anthropic_messages" and body["model"] == "claude-sonnet-4-6"
+        assert ("context_management" in body) == (claude_beta or profile in ("gpt", "openai_responses", "auto_responses"))
+        # No output limit was configured. Test the final wire body, including
+        # auxiliary summaries and the second turn after a tool result.
+        assert "max_output_tokens" not in body and "max_completion_tokens" not in body
+        assert "maxOutputTokens" not in body.get("generationConfig", {})
+        assert "temperature" not in body
+        if profile == "anthropic_messages":
+            assert body["max_tokens"] > 0
+        else:
+            assert "max_tokens" not in body
         tool = "read" in wire and "file-result" not in wire
         if profile == "anthropic_messages":
             assert endpoint == "/messages" and self.headers["x-api-key"] == key
             assert self.headers["anthropic-version"] and "authorization" not in self.headers
+            if claude_beta:
+                assert self.headers["anthropic-beta"] == "compact-2026-01-12"
+                # The old fixture window is smaller than the vendor minimum.
+                assert body["context_management"] == {"edits": [{"type": "compact_20260112"}]}
+                assert body["stream"]
+            else:
+                assert "anthropic-beta" not in self.headers
             if not body["stream"]:
                 assert "tools" not in body
                 return self.send(dict(type="message", id="summary", stop_reason="end_turn",
@@ -82,7 +104,13 @@ class Provider(BaseHTTPRequestHandler):
                     (dict(type="tool_use", id="r", name="read", input={}), [
                         dict(type="input_json_delta", partial_json='{"file":'),
                         dict(type="input_json_delta", partial_json='"a"}')])]
+                if claude_beta:
+                    blocks.insert(0, (dict(type="compaction", content=None), [
+                        dict(type="compaction_delta", content="Claude summary")]))
             else:
+                if claude_beta:
+                    assert body["messages"][0]["content"][0] == dict(type="compaction", content="Claude summary")
+                    assert "a" * 9000 not in wire
                 assert 'signed-claude' in wire and 'tool_result' in wire
                 blocks = [(dict(type="text", text=""), [dict(type="text_delta", text="ok")])]
             for index, (block, deltas) in enumerate(blocks):
@@ -123,6 +151,10 @@ class Provider(BaseHTTPRequestHandler):
             return self.send([dict(choices=[dict(delta=delta, finish_reason="tool_calls" if tool else "stop")]),
                               dict(choices=[], usage=dict(prompt_tokens=15, completion_tokens=7))])
         assert endpoint == "/responses"
+        if profile in ("kimi_responses", "deepseek_responses"):
+            assert "store" not in body
+        if profile in ("glm_responses", "kimi_responses"):
+            assert "include" not in body and "prompt_cache_retention" not in body
         text = "ok" if body["stream"] else "earlier notes"
         if tool and body["stream"]:
             item = dict(type="function_call", name="read", call_id="r", arguments='{"file":"a"}')
@@ -140,7 +172,7 @@ def offline(host, port, profile):
                       "mock-secret-"+profile, "demo", items, tools)
     response, _ = call()
     output = response["output"]
-    if profile not in ("openai_responses", "gpt"):
+    if profile not in ("openai_responses", "auto_responses", "gpt"):
         assert output[0]["type"] == "chatos_compacted_input"
         items = output.pop(0)["items"]
         assert "earlier notes" in json.dumps(items)

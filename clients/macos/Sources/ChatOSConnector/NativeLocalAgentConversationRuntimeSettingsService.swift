@@ -357,7 +357,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         case "off", "disabled", "none":
             return "none"
         case "max", "xhigh":
-            return provider == "deepseek" ? "max" : "xhigh"
+            return ["deepseek", "deepseek_chat", "deepseek_responses"].contains(provider) ? "max" : "xhigh"
         case "minimal" where provider == "openai_compatible" || provider == "compatible":
             return "low"
         default:

@@ -26,9 +26,16 @@ pub(super) async fn get_agent_prompt_bundle_manifest(
         .map_err(plugin_management_error)
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct PromptBundleQuery {
+    #[serde(default)]
+    include_native: bool,
+}
+
 pub(super) async fn get_agent_prompt_bundle(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
+    axum::extract::Query(query): axum::extract::Query<PromptBundleQuery>,
 ) -> Result<Json<AgentPromptBundle>, ApiError> {
     require_human_user(&user)?;
     let manifest = state
@@ -39,7 +46,7 @@ pub(super) async fn get_agent_prompt_bundle(
     let mut prompts =
         Vec::with_capacity(CLIENT_AGENT_PROMPT_KEYS.len() * AgentPromptVendor::ALL.len());
     for agent_key in CLIENT_AGENT_PROMPT_KEYS {
-        for vendor in AgentPromptVendor::ALL {
+        for &vendor in AgentPromptVendor::bundle_vendors(query.include_native) {
             let prompt = state
                 .plugin_management_client
                 .resolve_agent_prompt_for_service(&ResolveAgentPromptRequest {
@@ -119,8 +126,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            CLIENT_AGENT_PROMPT_KEYS.len() * AgentPromptVendor::ALL.len(),
+            CLIENT_AGENT_PROMPT_KEYS.len() * AgentPromptVendor::bundle_vendors(false).len(),
             12
+        );
+        assert_eq!(
+            CLIENT_AGENT_PROMPT_KEYS.len() * AgentPromptVendor::bundle_vendors(true).len(),
+            18
         );
     }
 }

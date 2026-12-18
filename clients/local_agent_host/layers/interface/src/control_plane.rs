@@ -111,12 +111,6 @@ impl LocalModelConfigSnapshot {
                 "output_reserve_tokens must be smaller than context_window_tokens".to_string(),
             );
         }
-        if self
-            .max_output_tokens
-            .is_some_and(|value| value as u64 > self.output_reserve_tokens)
-        {
-            return Err("max_output_tokens must not exceed output_reserve_tokens".to_string());
-        }
         validate_identifier(
             "protocol_overhead_estimator_id",
             &self.protocol_overhead_estimator_id,

@@ -289,7 +289,7 @@ impl AuthenticationManager {
         self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        device::discover(self, owner_user_id, None, input).await
+        device::discover(self, owner_user_id, None, input, false).await
     }
 
     pub(crate) async fn update_model_provider_for_owner(
@@ -301,7 +301,7 @@ impl AuthenticationManager {
         self.session_generation_for_owner(owner_user_id)
             .await
             .map_err(authentication_api_error)?;
-        device::discover(self, owner_user_id, Some(provider_id), input).await
+        device::discover(self, owner_user_id, Some(provider_id), input, false).await
     }
 
     pub(crate) async fn refresh_model_provider_for_owner(
@@ -321,16 +321,11 @@ impl AuthenticationManager {
             Some(provider_id),
             &GatewayModelProviderMutation {
                 name: &item.name,
-                provider: &item.provider,
-                prompt_vendor: item.prompt_vendor.as_deref().unwrap_or("gpt"),
                 api_key: None,
                 clear_api_key: false,
                 base_url: item.base_url.as_deref().unwrap_or_default(),
-                enabled: item.enabled.unwrap_or(true),
-                supports_images: item.supports_images.unwrap_or(false),
-                supports_reasoning: item.supports_reasoning.unwrap_or(false),
-                supports_responses: item.supports_responses.unwrap_or(false),
             },
+            true,
         )
         .await
     }

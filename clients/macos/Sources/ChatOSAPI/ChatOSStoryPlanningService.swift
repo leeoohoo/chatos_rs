@@ -68,10 +68,10 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             protocolOverheadEstimatorID: config.protocolOverheadEstimatorID ?? "",
             tokenizerID: config.tokenizerID
         )
-        guard config.maxOutputTokens.map({ $0 > 0 && $0 <= capability.outputReserveTokens }) ?? true else {
+        if let limit = config.maxOutputTokens, limit <= 0 {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
-        let maximumOutputTokens = config.maxOutputTokens ?? capability.outputReserveTokens
+        let maximumOutputTokens = config.maxOutputTokens
         let promptCacheKey = "story-agent:\(configID):\(resolvedThinking ?? "default")"
         let model: any AgentModelClient = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
@@ -191,7 +191,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             protocolOverheadEstimatorID: config.protocolOverheadEstimatorID ?? "",
             tokenizerID: config.tokenizerID
         )
-        guard config.maxOutputTokens.map({ $0 > 0 && $0 <= capability.outputReserveTokens }) ?? true else {
+        if let limit = config.maxOutputTokens, limit <= 0 {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
         let model = try AgentResponsesModelClient(
@@ -199,7 +199,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             model: config.model,
             apiKey: key,
             thinking: config.taskThinkingLevel,
-            maximumOutputTokens: config.maxOutputTokens ?? capability.outputReserveTokens,
+            maximumOutputTokens: config.maxOutputTokens,
             promptCacheKey: "media-workflow:\(request.modelConfigID):\(config.taskThinkingLevel ?? "default")",
             capabilitySnapshot: capability, provider: config.provider, transport: send
         )

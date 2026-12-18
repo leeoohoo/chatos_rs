@@ -23,10 +23,13 @@ const AI_CONNECT_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_CONNECT_TIMEOUT_SECS";
 const AI_READ_TIMEOUT_SECS_ENV: &str = "CHATOS_AI_READ_TIMEOUT_SECS";
 
 use chatos_service_runtime::model_transport::{Compaction, ModelTransport, WireProtocol};
+pub(crate) mod automatic;
+use automatic::{RequestFailure, Route};
 mod chat;
 mod chat_stream;
 mod http;
 mod providers;
+pub(crate) use providers::glm_base;
 mod streaming;
 #[cfg(test)]
 mod tests;
@@ -123,12 +126,67 @@ impl AiRequestHandler {
         max_output_tokens: Option<i64>,
         provider: Option<String>,
         thinking_level: Option<String>,
-        mut options: AiRequestOptions,
+        options: AiRequestOptions,
     ) -> Result<AiResponse, String> {
+        // Standalone prompts (including Memory) have no foreground turn to resume.
+        let mut route = Route::new(
+            provider.as_deref().unwrap_or_default(),
+            base_url,
+            &model,
+            api_key,
+            options.responses_compaction_threshold,
+        );
+        loop {
+            let result = self
+                .try_request(
+                    base_url,
+                    api_key,
+                    input.clone(),
+                    model.clone(),
+                    instructions.clone(),
+                    tools.clone(),
+                    temperature,
+                    max_output_tokens,
+                    provider.as_ref().map(|_| route.provider.clone()),
+                    thinking_level.clone(),
+                    options.clone(),
+                )
+                .await;
+            match result {
+                Ok(response) => {
+                    route.remember(&response, options.responses_compaction_threshold);
+                    return Ok(response);
+                }
+                Err(error)
+                    if route.advance(&error, options.responses_compaction_threshold.is_some()) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error.message()),
+            }
+        }
+    }
+
+    pub(crate) async fn try_request(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        input: Value,
+        model: String,
+        instructions: Option<String>,
+        tools: Option<Vec<Value>>,
+        temperature: Option<f64>,
+        max_output_tokens: Option<i64>,
+        provider: Option<String>,
+        thinking_level: Option<String>,
+        mut options: AiRequestOptions,
+    ) -> Result<AiResponse, RequestFailure> {
         let provider = effective_provider_for_request(base_url, provider);
         options.previous_response_id = None;
         if options.json_object && options.output_format.is_some() {
-            return Err("select JSON object or JSON schema, not both".into());
+            return Err("select JSON object or JSON schema, not both"
+                .to_owned()
+                .into());
         }
         let transport = ModelTransport::resolve(provider.as_deref().unwrap_or_default());
         let effort = thinking_level.clone();
@@ -158,7 +216,7 @@ impl AiRequestHandler {
         payload: Value,
         options: AiRequestOptions,
         transport: ModelTransport,
-    ) -> Result<AiResponse, String> {
+    ) -> Result<AiResponse, RequestFailure> {
         let preparation_started_at = Instant::now();
         let callbacks = options.callbacks.clone();
         let payload_body = serialize_request_payload(&payload)?;
@@ -226,7 +284,7 @@ impl AiRequestHandler {
             Ok(response) => response,
             Err(error) => {
                 transport_phase("request_failed", None, None, None);
-                return Err(error);
+                return Err(error.into());
             }
         };
         let provider_request_id = response
@@ -306,7 +364,7 @@ impl AiRequestHandler {
             request_started_at,
             endpoint,
         );
-        parsed
+        parsed.map_err(Into::into)
     }
 }
 
@@ -316,7 +374,11 @@ impl Default for AiRequestHandler {
     }
 }
 
-async fn provider_response_error(response: reqwest::Response, url: &str, endpoint: &str) -> String {
+async fn provider_response_error(
+    response: reqwest::Response,
+    url: &str,
+    endpoint: &str,
+) -> RequestFailure {
     let status = response.status();
     let retry_after_ms = retry_after_delay_ms(response.headers());
     let provider_request_id = response
@@ -340,7 +402,13 @@ async fn provider_response_error(response: reqwest::Response, url: &str, endpoin
     let retry_hint = retry_after_ms
         .map(|value| format!(" [retry_after_ms={value}]"))
         .unwrap_or_default();
-    format!("status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}")
+    RequestFailure::Rejected {
+        status: status.as_u16(),
+        message: format!(
+            "status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}"
+        ),
+        body,
+    }
 }
 
 fn log_parsed_response(

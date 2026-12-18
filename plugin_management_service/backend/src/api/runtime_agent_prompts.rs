@@ -65,9 +65,16 @@ pub(super) async fn agent_prompt_bundle_manifest_internal(
     }))
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct PromptBundleQuery {
+    #[serde(default)]
+    include_native: bool,
+}
+
 pub(super) async fn agent_prompt_bundle_internal(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<PromptBundleQuery>,
 ) -> Result<Json<AgentPromptBundle>, ApiError> {
     authorize(&state, &headers, AGENT_PROMPTS_SYNC_SCOPE)?;
     let version = state
@@ -102,7 +109,7 @@ pub(super) async fn agent_prompt_bundle_internal(
         if !enabled_agents.contains(agent_key.as_str()) {
             continue;
         }
-        for vendor in AgentPromptVendor::ALL {
+        for &vendor in AgentPromptVendor::bundle_vendors(query.include_native) {
             let record = by_key
                 .get(&(agent_key.as_str().to_string(), vendor))
                 .cloned()

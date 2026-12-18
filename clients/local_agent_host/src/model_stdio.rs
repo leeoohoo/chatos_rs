@@ -51,6 +51,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
     let model = body["model"].as_str().ok_or("model")?;
     let mut cfg =
         ModelRuntimeConfig::openai_compatible(conf.base_url, conf.api_key, model, conf.provider);
+    cfg.provider_managed_limits = true;
     cfg.context_window_tokens = conf.window;
     cfg.output_reserve_tokens = conf.reserve;
     cfg.model_capability_revision = conf.revision;
@@ -98,7 +99,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         )) => response,
         Ok(Ok(AiSingleStepOutcome::Retry { .. })) => return Ok(json!({"error":"retryable"})),
         Ok(Ok(AiSingleStepOutcome::Failed { error }))
-            if error.contains("context budget") || error.contains("context_length") =>
+            if chatos_ai_runtime::is_context_length_exceeded_error(&error) =>
         {
             return Ok(json!({"error":"context_overflow"}))
         }
@@ -110,7 +111,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         .usage
         .as_ref()
         .and_then(|u| u.get("compaction_usage"))
-        .is_some()
+        .is_some_and(|usage| usage["skipped"] != true)
     {
         output.insert(
             0,

@@ -66,7 +66,11 @@ where
                 instructions,
                 None,
                 options.temperature.or(config.temperature),
-                options.max_output_tokens.or(config.max_output_tokens),
+                chatos_service_runtime::model_transport::ModelTransport::resolve(&config.provider)
+                    .output_limit(
+                        options.max_output_tokens.or(config.max_output_tokens),
+                        config.output_reserve_tokens,
+                    ),
                 Some(config.provider.clone()),
                 config.thinking_level.clone(),
                 AiRequestOptions {

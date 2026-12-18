@@ -152,11 +152,14 @@ impl LocalControlPlaneSnapshot {
         mut runtime: TransientLocalModelRuntime,
     ) -> Result<TransientLocalModelRuntime, String> {
         let config = &mut runtime.model_config;
-        config.max_output_tokens = None;
+        // Older managed snapshots synthesized an output limit. Only the
+        // desktop catalog stores an explicit user selection in this field.
+        if !config.model_capability_revision.starts_with("device-") {
+            config.max_output_tokens = None;
+        }
         if let Some(store) = &self.model_store {
-            // These fields transport Configuration Center's shared capacity. They are
-            // live policy, not frozen model parameters: an old Run must not keep sending
-            // a retired policy revision after the authenticated control plane refreshes.
+            // Refresh recall and compaction metadata without replacing the
+            // model or its credential on a running conversation.
             let current = store
                 .get_latest_model_config_snapshot(owner_user_id, model_config_ref)
                 .await
@@ -336,6 +339,7 @@ pub(super) fn decode_model_config(
 ) -> Result<ModelRuntimeConfig, String> {
     snapshot.validate()?;
     Ok(ModelRuntimeConfig {
+        provider_managed_limits: true,
         model_capability_revision: snapshot.model_capability_revision,
         context_window_tokens: usize::try_from(snapshot.context_window_tokens)
             .map_err(|_| "context_window_tokens does not fit this platform".to_string())?,

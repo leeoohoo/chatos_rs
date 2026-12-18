@@ -39,6 +39,10 @@ pub struct RuntimeMessage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelRuntimeConfig {
+    /// Enabled by the desktop host, never by a serialized server request.
+    /// Catalog sizes guide recall and compaction, not admission to inference.
+    #[serde(skip)]
+    pub provider_managed_limits: bool,
     pub model_capability_revision: String,
     pub context_window_tokens: usize,
     pub output_reserve_tokens: usize,
@@ -119,10 +123,11 @@ impl ModelRuntimeConfig {
         {
             return Err("published model capability snapshot is required".to_string());
         }
-        if self
-            .max_output_tokens
-            .is_some_and(|value| value <= 0 || value as usize > self.output_reserve_tokens)
-        {
+        if self.max_output_tokens.is_some_and(|value| {
+            value <= 0
+                || (!self.provider_managed_limits
+                    && value as u128 > self.output_reserve_tokens as u128)
+        }) {
             return Err("max_output_tokens must not exceed output_reserve_tokens".to_string());
         }
         Ok(())
@@ -165,6 +170,7 @@ impl ModelRuntimeConfig {
             None
         };
         ModelRequest {
+            provider_managed_limits: self.provider_managed_limits,
             model_capability_revision: self.model_capability_revision.clone(),
             context_window_tokens: self.context_window_tokens,
             output_reserve_tokens: self.output_reserve_tokens,
@@ -179,11 +185,15 @@ impl ModelRuntimeConfig {
             instructions: self.instructions.clone(),
             tools,
             temperature: self.temperature,
-            max_output_tokens: self.max_output_tokens.or_else(|| {
-                i64::try_from(self.output_reserve_tokens)
-                    .ok()
-                    .filter(|output| *output > 0)
-            }),
+            max_output_tokens: if self.provider_managed_limits {
+                self.max_output_tokens
+            } else {
+                self.max_output_tokens.or_else(|| {
+                    i64::try_from(self.output_reserve_tokens)
+                        .ok()
+                        .filter(|output| *output > 0)
+                })
+            },
             thinking_level: self.thinking_level.clone(),
             prompt_cache_key: self.prompt_cache_key.clone(),
             previous_response_id: self.previous_response_id.clone(),
@@ -199,6 +209,7 @@ impl ModelRuntimeConfig {
 
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
+    pub provider_managed_limits: bool,
     pub model_capability_revision: String,
     pub context_window_tokens: usize,
     pub output_reserve_tokens: usize,
@@ -236,6 +247,7 @@ impl ModelRequest {
         input: Value,
     ) -> Self {
         Self {
+            provider_managed_limits: false,
             model_capability_revision: String::new(),
             context_window_tokens: 0,
             output_reserve_tokens: 0,

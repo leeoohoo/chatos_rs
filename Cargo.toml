@@ -13,6 +13,7 @@ members = [
   "crates/chatos_sandbox_contract",
   "crates/memory_engine_sdk",
   "crates/chatos_memory_core",
+  "crates/chatos_device_policy",
   "crates/chatos_mcp_runtime",
   "crates/chatos_service_runtime",
   "crates/chatos_config_sdk",

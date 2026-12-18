@@ -4,19 +4,32 @@
 
 ## 启用与配置
 
-1. 新安装的客户端默认使用本机记忆。有旧会话库的客户端保留原模式。升级用户可在 **AI 模型配置** 打开 **下次启动使用本机记忆和本机密钥（独立会话库）**。macOS 的开关在 **管理供应商** 里。切换模式后完整退出客户端，再重新启动。开发时也可在启动应用前设置 `CHATOS_MEMORY_LOCAL=1`。
-2. 确认页面显示已启用本机记忆，再添加供应商。只填写 **Base URL** 和 **API Key**。例如使用支持 OpenAI 接口的 New API 时，根地址 `https://api.example.com` 和 `https://api.example.com/v1` 均可。反向代理带有自定义路径时，填写完整的 API 前缀。仅允许 HTTPS 或本机回环 HTTP。
-3. 保存后客户端自动读取模型列表，首次连接将第一个可用的对话模型设为总结模型。可在 **默认模型** 更换或清空总结模型。供应商的返回顺序和可用额度可能变化，自动选择不保证最低价格。
+1. 在桌面客户端的 **AI 模型配置** 中添加供应商，填写 **Base URL** 和 **API Key**。例如支持 OpenAI 接口的 New API 可以填写 `https://api.example.com` 或 `https://api.example.com/v1`。反向代理带有自定义路径时，填写完整的 API 前缀。仅允许 HTTPS 或本机回环 HTTP。
+2. 保存后确认 **默认模型** 中的总结模型。首次连接可能自动选中第一个可用的对话模型，供应商返回顺序不代表价格。未指定总结模型时 Host 不启动后台总结任务。
 
-供应商需要提供兼容的模型目录。自动模式识别常用官方域名，其他地址默认按 Chat Completions 处理。支持其他协议的代理可在高级设置选择协议。列表读取失败时保留原配置，不会把 Key 交给 ChatOS 服务端重试。更换地址或协议需要重新输入 Key。
+供应商需要提供兼容的模型目录。客户端自动识别协议和提示词，默认允许图片和推理。支持 Responses 的连接优先使用 Responses，兼容网关明确不支持时才改用 Chat Completions。列表读取失败时保留原配置，不会把 Key 交给 ChatOS 服务端重试。更换地址需要重新输入 Key。
 
-上下文窗口、输出预留以及压缩阈值都由客户端计算。优先使用目录声明的限制。只返回模型 ID 时，默认按 32,768 token 的窗口、4,096 token 的输出预留计算。这是请求预算，实际限制由供应商决定。
+### 直连请求和上下文
+
+模型目录里的上下文窗口和输出预留用于安排记忆召回、总结和历史压缩。目录只返回模型 ID 时，客户端沿用 32,768 和 4,096 token 作为估算依据。估算会计算工具定义、JSON 和消息结构的开销，可能与供应商计费的 token 数相差很大。即使估算超过窗口，客户端也会保留当前输入与最新工具调用及结果，交由供应商判断能否执行。没有可压缩的旧记录时直接发送。供应商明确返回超限时保留错误，避免重复执行工具。
+
+普通直连请求默认省略可选的输出上限。手动指定的正数按供应商协议发送，不按本地预留截短。Anthropic Messages 必须传 `max_tokens`，未指定时使用预留量。OpenAI 和兼容网关优先使用上游压缩。已知不支持或明确拒绝 `context_management` 时由 ChatOS 压缩，仍可继续用 Responses。支持[阈值压缩](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold)的 Claude 模型通过 Messages 使用官方压缩，拒绝该功能时保留 Messages 并交给 ChatOS 总结。详见[协议与压缩](../../docs/integrations/multi-provider-responses-plan.zh-CN.md#协议与压缩)。附件、请求体和本机通信仍有独立的大小保护。
+
+## 什么条件会触发总结
+
+macOS 与 Windows 共用 [device-policy.json](../../crates/chatos_device_policy/device-policy.json)。Rust 在编译时嵌入这份文件，改动后需重新构建客户端。模型选择、凭据和服务端密钥都不写入这份文件。
+
+- **常规触发**。默认 `summary.automatic_threshold_tokens` 为 `"model_input_capacity"`。阈值等于本机总结模型快照的上下文窗口减去输出预留。仅返回 ID 且使用上述缺省预算的模型按 32,768 − 4,096 = 28,672 token 触发。可把该字段改为正整数以提前触发，超过模型输入容量时按容量取值。
+- **累计范围**。在同一账号、来源、线程和项目分区内，仅统计本机产生、未被摘要覆盖、未被屏蔽且同时含用户和助手消息的完整轮次。按将要发送的角色与文本 JSON 的 UTF-8 字节数除以 3 向上取整，属于本机估算。达到阈值才执行常规总结。不会按固定对话轮数触发或固定保留最后几轮。
+- **提前触发**。调用方显式请求总结，或对话组装时原文装不下、标记 `needs_compaction`，可以提前请求总结。仍检查本地来源、完整轮次和实际输入预算。该机制与上游 Responses 协议的自动压缩独立。
+- **单批限制**。先统计全部符合条件的轮次，再按时间从早到晚选取最多 64 轮。实际输入还要扣掉系统提示词和 512 token 余量，不能截断一个轮次。摘要和至多 16 条有证据的事实在一次请求中生成。
+- **调度**。新消息通常在 60 秒后进入检查，Host 每 15 秒轮询，生成请求超时 90 秒，任务租约 300 秒，失败后通常延迟 60 秒重试。未达阈值时保留原文，等待新增消息或主动请求。一次只处理一个任务。
+
+旧云端 [调度判断](../../memory_engine/backend/src/summary_queue.rs) 和 [预算计算](../../memory_engine/backend/src/services/control_plane.rs) 依赖配置中心发布的共用模型容量。本机沿用输入容量公式，改用本机选定的总结模型快照。提示词和调度参数可追溯到提交 `08dc8a881`，模型目录预算来自 `a3c878b9a`，常规触发门槛在这次迁移中补回。线上配置中心的模型预算只影响依赖它的服务端兼容接口。
 
 ## 运行与存储
 
 - macOS 使用钥匙串，Windows 使用凭据管理器。每个账号、连接、协议和地址有独立的凭据引用。同一连接下的多个模型共用 Key。不要把凭据放入 URL、启动参数或日志。
-- 本机模式使用独立的会话数据库，旧记录与旧服务端密钥保留原状。切换模式后不能跨模式恢复已绑定的 Agent 任务。需要查看旧库时可关闭开关并重启。**旧模式下新增供应商仍会把配置提交给旧服务。**
-- 新记录进入持久队列，通常在约 60 秒后到期。Host 每 15 秒检查一次，只有包含用户和助手消息的本机完整轮次才参与总结。总结串行执行，失败后延迟重试。退出期间暂停，重新启动后继续处理。其他客户端或服务端无需保管此 Key。
 - 记忆中保存对话正文和来源标识。工具执行状态、附件授权和模型内部续传数据留在运行记录中。审批、群聊和剧情等原生入口通过 Host 访问记忆。Windows 剧情从本机检查点重建当前运行的工具历史。
 - 升级时优先使用已有的设备会话库。只有原会话库时在原目录继续使用，保留附件和项目。旧模型只在同一账号、同一地址、同一模型有唯一匹配时重新绑定。其他情况在输入框上方重新选择，已有任务仍保留原版本。
 - 在 **AI 模型配置 → 管理供应商** 点击 **刷新模型** 可更新本机目录。对话、审批和总结只用对话模型。工作流与剧情按任务列出文本、图片和视频模型。macOS 当前的视频生成支持 MiniMax-H3。旧工作流和剧情保存的模型编号失效时，在节点或剧情设置中重选并保存。
@@ -29,11 +42,9 @@
 - 在 Agent 的记忆管理界面可更正、撤销更正、固定、取消固定、降权、恢复优先级和遗忘。并发修改后请重新加载。更正优先于模型输出。由于证据按摘要批次绑定，更正或遗忘时，关联的旧摘要和其他共用证据的事实也可能退出召回。原始聊天记录仍可在历史中查看。
 - 本机 SQLite 中的对话与归档是明文。建议启用 FileVault 或 BitLocker。不要把密钥粘贴到聊天正文中，正文可能包含用户主动输入的敏感信息。
 
-## 旧历史迁移
+## 旧历史
 
-升级旧版 Memory 服务，并在切换到纯同步服务之前，在本机模式的 **AI 模型配置 → 本机历史归档** 中点击 **导入旧历史** 并确认。该操作需要在线登录。服务从当前用户的 `chatos` 来源导出符合条件的普通用户和助手消息。跳过已撤回、隐藏、归档线程、受遗忘保护、工具和结构化载荷等内容，单条正文最大 512 KiB。附件、运行授权、旧摘要、供应商及其密钥不迁移。
-
-导入过程校验账号、来源、排序、总数和 SHA-256 清单。中断或校验失败时，原本机归档仍可使用。重新导入会在全部校验通过后替换该账号的归档。旧服务上的记录保持不变。可在本机搜索正文或会话 ID。归档只用于查阅，不恢复任务、自动加入上下文、触发模型计费或进入同步队列。
+当前服务不再提供旧历史导出。已经保存在本机的只读归档不自动进入总结或同步队列。下线管理页面不会删除原来的聊天数据库和模型凭据。
 
 ## 可选的端到端加密同步
 
@@ -45,9 +56,9 @@
 
 ## 服务端切换
 
-1. 先备份数据库。使用 `memory_engine/backend` 下的 `cargo run --locked --bin migrate` 执行迁移，数据库连接从 `MEMORY_ENGINE_MIGRATION_DATABASE_URL` 或 `MEMORY_ENGINE_DATABASE_URL` 读取。0057 新增三张同步表。保留旧模式直到需要迁移的用户完成导入。
-2. 对纯同步实例设置 `MEMORY_ENGINE_SYNC_ONLY=1`，并配置 `MEMORY_ENGINE_DATABASE_URL`、`MEMORY_ENGINE_USER_SERVICE_BASE_URL`、`MEMORY_ENGINE_HOST`、`MEMORY_ENGINE_PORT`。运行 `memory_engine`。该进程只提供健康检查和登录鉴权的设备同步，不启动旧模型、任务队列、管理或历史导出接口。其他业务服务的登录和控制配置仍独立运行。
-3. 网关通过 HTTPS 将 `/api/memory/device-sync` 转发到 `/api/memory-engine/v1/device-sync`。旧模式还提供 `/api/memory/device-history`。确保网关允许 14 MiB 请求，设备时钟与服务端相差不超过五分钟。生产环境不要记录鉴权头、恢复码和导入响应正文。启用纯同步不会移除旧服务器中的历史和已保存的密钥，旧凭据需要由用户另行撤销。
+1. 先备份数据库。使用 `memory_engine/backend` 下的 `cargo run --locked --bin migrate` 执行迁移，数据库连接从 `MEMORY_ENGINE_MIGRATION_DATABASE_URL` 或 `MEMORY_ENGINE_DATABASE_URL` 读取。0057 新增三张同步表。
+2. 为同步实例配置 `MEMORY_ENGINE_DATABASE_URL`、`MEMORY_ENGINE_USER_SERVICE_BASE_URL`、`MEMORY_ENGINE_HOST`、`MEMORY_ENGINE_PORT`。运行 `memory_engine`。该进程只提供健康检查和登录鉴权的设备同步，不启动旧模型、任务队列、管理或历史导出接口。其他业务服务的登录和控制配置仍独立运行。
+3. 网关通过 HTTPS 将 `/api/memory/device-sync` 转发到 `/api/memory-engine/v1/device-sync`。确保网关允许 14 MiB 请求，设备时钟与服务端相差不超过五分钟。生产环境不要记录鉴权头、恢复码和导入响应正文。启用纯同步不会移除旧服务器中的历史和已保存的密钥，旧凭据需要由用户另行撤销。
 
 ## 验证
 
@@ -55,7 +66,7 @@
 
 ```sh
 cargo test --locked -p chatos_ai_runtime device_models
-cargo test --locked -p chatos_memory_core
+cargo test --locked -p chatos_device_policy -p chatos_memory_core
 cargo test --locked -p chatos_local_agent_host --test device_summary_process
 cargo build --locked -p chatos_local_agent_host
 (cd clients/macos && CHATOS_REQUIRE_NATIVE_HOST_TESTS=1 swift test --filter 'DeviceModelTests|NativeLocalAgentHostLifecycleTests')
@@ -63,7 +74,7 @@ cargo build --locked -p chatos_local_agent_host
 (cd clients/windows-react/src-tauri && cargo test --locked --lib)
 ```
 
-真实 New API 的单机验收使用了临时 SQLite 和虚构对话。直接填写根地址和 Key 后发现 17 个对话模型，约 65 秒后写入总结，重启后通过摘要召回测试标记。没有修改用户的供应商配置。
+验证定时路径时，短对话等候 65 秒不会自动触发。可运行 `automatic_summary_uses_the_full_pending_window_before_batch_limits` 和 `below_threshold_never_runs_on_time_alone_and_forced_retry_keeps_its_intent` 两个测试，分别验证跨批累计和主动请求重试。真实 Host 的模拟供应商测试使用主动请求。
 
 双设备与服务端验收使用本机 Docker 的临时 PostgreSQL、模拟登录验证器和两个独立 Host，不需要现有数据库或真实账号。运行前准备好 `postgres:17-alpine` 镜像和 Cargo 依赖。设置下方环境变量会一起串行运行依赖全局队列的 PostgreSQL 契约测试。
 

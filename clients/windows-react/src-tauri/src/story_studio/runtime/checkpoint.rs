@@ -52,12 +52,12 @@ pub(super) fn resolved_model(
         context_window_tokens: model
             .context_window_tokens
             .and_then(|value| u64::try_from(value).ok())
-            .filter(|value| *value >= 2_048)
+            .filter(|value| *value > 0)
             .ok_or_else(|| "文字模型缺少有效上下文窗口。".to_owned())?,
         output_reserve_tokens: model
             .output_reserve_tokens
             .and_then(|value| u64::try_from(value).ok())
-            .filter(|value| *value >= 256)
+            .filter(|value| *value > 0)
             .ok_or_else(|| "文字模型缺少有效输出预留。".to_owned())?,
         protocol_overhead_estimator_id: model
             .protocol_overhead_estimator_id
@@ -66,9 +66,7 @@ pub(super) fn resolved_model(
         tokenizer_id: model.tokenizer_id.filter(|value| !value.trim().is_empty()),
     };
     if capability.output_reserve_tokens >= capability.context_window_tokens
-        || model
-            .max_output_tokens
-            .is_some_and(|value| value <= 0 || value as u64 > capability.output_reserve_tokens)
+        || model.max_output_tokens.is_some_and(|value| value <= 0)
     {
         return Err("文字模型能力快照无效。".into());
     }

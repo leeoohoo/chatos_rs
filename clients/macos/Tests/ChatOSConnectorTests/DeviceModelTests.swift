@@ -1,3 +1,4 @@
+import ChatOSModelCapabilities
 @testable import ChatOSConnector
 import ChatOSCore
 import Foundation
@@ -23,6 +24,52 @@ struct DeviceModelTests {
         #expect(env["CHATOS_LOCAL_AGENT_MODEL_DEVICE_ID"] == "example")
     }
 
+    @Test func minimalDraftAutomaticallyResolvesTemplatesAndCapabilities() throws {
+        #expect(ModelPromptTemplate.all.map(\.id) == ["gpt", "deepseek", "kimi", "glm", "claude", "gemini"])
+        for (key, expected) in [("anthropic_messages", "claude"), ("gemini_generate_content", "gemini"),
+                                ("auto_responses", "gpt"), ("deepseek_responses", "deepseek"),
+                                ("kimi_responses", "kimi"), ("glm_responses", "glm")] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = DeviceModelStore(owner: "prompt-test", file: root.appendingPathComponent("models.json"),
+                                         credentials: .init(rootURL: root))
+            var draft = LocalConnectorModelProviderDraft(
+                name: "Example", baseURL: "https://example.org/v1", apiKey: "synthetic-key"
+            )
+            let discovery = DiscoveredModels(provider: key, baseURL: draft.baseURL, models: [
+                .init(model: "demo", contextWindowTokens: 32768, outputReserveTokens: 4096)
+            ])
+            try store.save(id: nil, draft: draft, discovery: discovery)
+            let item = try #require(store.read().providers.first)
+            defer { try? store.delete(item.id) }
+            #expect(item.promptVendor == expected)
+            #expect(item.enabled && item.supportsImages && item.supportsReasoning)
+            func snapshot(_ vendor: String) throws -> LocalAgentModelConfigSnapshot {
+                let config = try #require(store.read().payload().required.first)
+                #expect(config.promptVendor == vendor)
+                let result = NativeLocalConnectorService.deviceModelSnapshot(
+                    config, ownerUserID: store.owner, variable: "TEST_KEY", retries: 5, baseURL: item.baseURL,
+                    modelCapabilityRevision: "test", contextWindowTokens: 32768, outputReserveTokens: 4096,
+                    protocolOverheadEstimatorID: "responses-json-v1"
+                )
+                #expect(result.instructions?.isEmpty == false)
+                #expect(result.instructions == ModelPromptTemplate.resolve(vendor, provider: key)?.instructions)
+                #expect(result.provider == key)
+                #expect(try store.resolve(id: config.id).apiKey == "synthetic-key")
+                return result
+            }
+            let first = try snapshot(expected)
+            draft.apiKey = ""
+            draft.name = "Renamed"
+            try store.save(id: item.id, draft: draft, discovery: discovery)
+            #expect(try store.read().providers.first?.promptVendor == expected)
+            let updated = try snapshot(expected)
+            #expect(first.modelConfigRef == updated.modelConfigRef)
+            #expect(first.modelConfigRevision == updated.modelConfigRevision)
+            #expect(first.instructions == updated.instructions)
+        }
+    }
+
     @Test func deviceCredentialIsBoundToLocalModelAndEndpoint() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -31,19 +78,24 @@ struct DeviceModelTests {
             credentials: .init(rootURL: root)
         )
         var draft = LocalConnectorModelProviderDraft(
-            name: "Example", promptVendor: "gpt", baseURL: "https://example.org/v1",
-            apiKey: "test-model-secret", provider: "chat_compatible",
-            enabled: true, supportsImages: false, supportsReasoning: false
+            name: "Example", baseURL: "https://example.org/v1", apiKey: "test-model-secret"
         )
         let discovery = DiscoveredModels(provider: "chat_compatible", baseURL: draft.baseURL, models: [
             .init(model: "gpt-image-2", contextWindowTokens: 32768, outputReserveTokens: 4096),
             .init(model: "MiniMax-H3", contextWindowTokens: 32768, outputReserveTokens: 4096),
             .init(model: "my-model", contextWindowTokens: 16000, outputReserveTokens: 2000),
-            .init(model: "second", contextWindowTokens: 32768, outputReserveTokens: 4096),
+            .init(model: "second", contextWindowTokens: 4_000_000, outputReserveTokens: 4096),
         ])
         try store.save(id: nil, draft: draft, discovery: discovery)
+        var legacy = try store.read()
+        legacy.providers[0].supportsImages = false
+        legacy.providers[0].supportsReasoning = false
+        legacy.providers[0].promptVendor = "kimi"
+        try store.write(legacy)
         let catalog = try store.read()
         let item = try #require(catalog.providers.first)
+        #expect(item.supportsImages && item.supportsReasoning)
+        #expect(item.promptVendor == "kimi")
         defer { try? store.delete(item.id) }
         let all = try catalog.payload().required
         let chatModels = all.filter(\.isSelectableForChat)
@@ -58,8 +110,21 @@ struct DeviceModelTests {
         #expect(catalog.settings.memorySummaryModelConfigID == model.id)
         #expect(try store.credentials.loadWithoutUserInteraction(ownerUserID: store.owner, modelConfigRef: model.id) == draft.apiKey)
         #expect(model.apiKey == nil)
+        #expect(model.supportsImages == true && model.supportsReasoning == true)
+        #expect(model.taskThinkingLevel == nil)
+        #expect(model.provider == "auto_responses" && model.supportsResponses == true)
+        #expect(item.provider == "chat_compatible")
+        for (host, expected) in [("api.openai.com", "openai_responses"), ("api.deepseek.com", "deepseek_responses"),
+                                 ("api.moonshot.cn", "kimi_responses"), ("open.bigmodel.cn", "glm_responses"),
+                                 ("api.moonshot.cn.example.org", "auto_responses")] {
+            var old = item
+            old.baseURL = "https://\(host)/v1"
+            #expect(DeviceModelCatalog.inferenceProvider(old) == expected)
+        }
         #expect(model.hasAPIKey == true)
-        #expect(model.responsesCompactionThreshold == 14000)
+        #expect(model.contextWindowTokens == 16000)
+        #expect(model.outputReserveTokens == 2000)
+        #expect(model.responsesCompactionThreshold == nil)
         #expect(try !String(contentsOf: store.file, encoding: .utf8).contains(draft.apiKey))
         draft.apiKey = ""
         draft.baseURL = "https://another.example/v1"

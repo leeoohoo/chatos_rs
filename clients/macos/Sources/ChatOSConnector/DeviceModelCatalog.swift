@@ -40,7 +40,7 @@ struct DiscoveredModels: Decodable, Sendable {
             }.value
             try Task.checkCancellation()
             guard let list = try? JSONDecoder().decode(Self.self, from: data), !list.models.isEmpty else {
-                throw DeviceModelCatalog.invalid("无法直接读取模型列表，请检查地址、密钥和协议。原配置已保留。")
+                throw DeviceModelCatalog.invalid("无法直接读取模型列表，请检查地址和密钥。原配置已保留。")
             }
             return list
         } onCancel: {
@@ -66,6 +66,24 @@ struct DeviceModelCatalog: Codable {
         SHA256.hash(data: Data(string.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    // The original key remains bound to the credential, including after upgrading a legacy catalog.
+    static func inferenceProvider(_ item: LocalConnectorModelProvider) -> String {
+        switch item.provider {
+        case "chat_compatible", "responses_compatible", "openai_compatible":
+            switch URL(string: item.baseURL)?.host?.lowercased() {
+            case "api.openai.com": return "openai_responses"
+            case "api.deepseek.com": return "deepseek_responses"
+            case "api.moonshot.cn", "api.moonshot.ai": return "kimi_responses"
+            case "open.bigmodel.cn", "api.z.ai": return "glm_responses"
+            default: return "auto_responses"
+            }
+        case "deepseek_chat": return "deepseek_responses"
+        case "kimi_chat": return "kimi_responses"
+        case "glm_chat": return "glm_responses"
+        default: return item.provider
+        }
+    }
+
     static func reference(_ item: LocalConnectorModelProvider) -> String {
         let identity = [item.id, item.provider, item.baseURL]
         return "device-" + digest(identity.joined(separator: "\u{0}"))
@@ -88,23 +106,26 @@ struct DeviceModelCatalog: Codable {
         var configs: [GatewayModelConfigDTO] = []
         for item in providers {
             try Self.validate(item)
+            let protocolKey = Self.inferenceProvider(item)
+            let template = ModelPromptTemplate.resolve(item.promptVendor, provider: protocolKey)?.id
+                ?? item.promptVendor
             for params in models[item.id] ?? [] {
-                guard params.contextWindowTokens <= 2_000_000, params.outputReserveTokens > 0,
-                      params.contextWindowTokens > params.outputReserveTokens,
-                      params.contextWindowTokens - params.outputReserveTokens >= 2048 else {
+                guard params.outputReserveTokens > 0,
+                      params.contextWindowTokens > params.outputReserveTokens else {
                     throw Self.invalid("本机模型目录损坏，请刷新。")
                 }
                 configs.append(GatewayModelConfigDTO(
                     id: Self.modelID(item, params.model), sourceProviderID: item.id,
-                    name: item.name + " · " + params.model, provider: item.provider, promptVendor: item.promptVendor,
+                    name: item.name + " · " + params.model, provider: protocolKey, promptVendor: template,
                     model: params.model, baseURL: item.baseURL,
                     modelCapabilityRevision: "device-v1-\(params.contextWindowTokens)-\(params.outputReserveTokens)",
                     contextWindowTokens: params.contextWindowTokens, outputReserveTokens: params.outputReserveTokens,
                     protocolOverheadEstimatorID: "responses-json-v1",
-                    responsesCompactionThreshold: params.contextWindowTokens - params.outputReserveTokens,
+                    // The Host derives its own trigger. No explicit override from the catalog.
+                    responsesCompactionThreshold: nil,
                     enabled: item.enabled, taskEnabled: item.enabled, hasAPIKey: item.hasAPIKey,
-                    supportsImages: item.supportsImages, supportsReasoning: item.supportsReasoning,
-                    supportsResponses: item.supportsResponses
+                    supportsImages: true, supportsReasoning: true,
+                    supportsResponses: item.supportsResponses || ["auto_responses", "deepseek_responses", "kimi_responses", "glm_responses", "openai_responses"].contains(protocolKey)
                 ))
             }
         }
@@ -120,7 +141,7 @@ struct DeviceModelCatalog: Codable {
     func permits(_ snapshot: LocalAgentModelConfigSnapshot) -> Bool {
         providers.contains {
             $0.enabled && $0.hasAPIKey && Self.modelID($0, snapshot.model) == snapshot.modelConfigRef
-                && $0.provider == snapshot.provider && $0.baseURL == snapshot.baseURL
+                && Self.inferenceProvider($0) == snapshot.provider && $0.baseURL == snapshot.baseURL
                 && ModelWorkload.forModel(snapshot.model) == .chat
                 && models[$0.id]?.contains(where: { $0.model == snapshot.model }) == true
         }
@@ -167,6 +188,9 @@ struct DeviceModelStore {
         for i in catalog.providers.indices {
             let item = catalog.providers[i]
             try DeviceModelCatalog.validate(item)
+            // Older catalogs persisted the now-retired capability checkboxes.
+            catalog.providers[i].supportsImages = true
+            catalog.providers[i].supportsReasoning = true
             if item.hasAPIKey {
                 catalog.providers[i].hasAPIKey = try credentials.loadWithoutUserInteraction(
                     ownerUserID: owner, modelConfigRef: DeviceModelCatalog.reference(item)
@@ -187,21 +211,24 @@ struct DeviceModelStore {
         guard id == nil || previous != nil, previous != nil || catalog.providers.count < 60 else {
             throw DeviceModelCatalog.invalid("本机模型不存在或数量已达上限。")
         }
-        let provider = discovery?.provider ?? draft.provider ?? "auto"
+        let sameEndpoint = previous?.baseURL == draft.baseURL
+        let provider = discovery?.provider ?? (sameEndpoint ? previous?.provider : nil) ?? "auto"
+        let template = ModelPromptTemplate.resolve(sameEndpoint ? previous?.promptVendor : nil, provider: provider)
+            ?? ModelPromptTemplate.resolve(nil, provider: provider)
         let key = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let item = LocalConnectorModelProvider(
             id: id ?? UUID().uuidString, name: draft.name,
-            provider: provider, promptVendor: draft.promptVendor, baseURL: discovery?.baseURL ?? draft.baseURL,
+            provider: provider, promptVendor: template?.id ?? "auto", baseURL: discovery?.baseURL ?? draft.baseURL,
             hasAPIKey: !draft.clearAPIKey && (!key.isEmpty || previous?.hasAPIKey == true),
-            enabled: draft.enabled, supportsImages: draft.supportsImages, supportsReasoning: draft.supportsReasoning,
-            supportsResponses: ["responses_compatible", "deepseek_responses", "openai_responses", "gpt"].contains(provider),
+            enabled: previous?.enabled ?? true, supportsImages: true, supportsReasoning: true,
+            supportsResponses: ["auto_responses", "responses_compatible", "deepseek_responses", "kimi_responses", "glm_responses", "openai_responses", "gpt"].contains(provider),
             lastSyncStatus: nil, lastSyncError: nil, importedModelCount: discovery?.models.count ?? previous?.importedModelCount ?? 0
         )
         try DeviceModelCatalog.validate(item)
         let ref = DeviceModelCatalog.reference(item)
         let old = previous.map(DeviceModelCatalog.reference)
         guard (old == ref || !key.isEmpty), !(draft.clearAPIKey && !key.isEmpty) else {
-            throw DeviceModelCatalog.invalid("新增连接或更换协议、地址时请重新输入 API Key。")
+            throw DeviceModelCatalog.invalid("新增连接或更换地址时请重新输入 API Key。")
         }
         let firstChat = !catalog.models.values.joined().contains { ModelWorkload.forModel($0.model) == .chat }
         if let discovery {
@@ -249,22 +276,28 @@ struct DeviceModelStore {
 }
 
 extension NativeLocalConnectorService {
-    func saveDeviceProvider(_ id: String?, _ draft: LocalConnectorModelProviderDraft) async throws {
+    func saveDeviceProvider(_ id: String?, _ draft: LocalConnectorModelProviderDraft, refresh: Bool = false) async throws {
         let store = try deviceModels()
         let catalog = try store.read()
         let previous = catalog.providers.first { $0.id == id }
         let generation = modelCatalogGeneration
         var key = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         var discovery: DiscoveredModels?
-        if !draft.clearAPIKey {
+        let sameEndpoint = previous?.baseURL == draft.baseURL
+        if let previous, !refresh, !draft.clearAPIKey, key.isEmpty, sameEndpoint,
+           let models = catalog.models[previous.id], !models.isEmpty {
+            // A name edit is local. Explicit refresh still rediscovers models.
+            discovery = DiscoveredModels(provider: previous.provider, baseURL: previous.baseURL, models: models)
+        } else if !draft.clearAPIKey {
             if key.isEmpty {
-                guard let previous, draft.provider == previous.provider, draft.baseURL == previous.baseURL,
+                guard let previous, sameEndpoint,
                       let existing = try store.credentials.loadWithoutUserInteraction(
                         ownerUserID: store.owner, modelConfigRef: DeviceModelCatalog.reference(previous)
-                      ) else { throw DeviceModelCatalog.invalid("新增连接或更换协议、地址时请重新输入 API Key。") }
+                      ) else { throw DeviceModelCatalog.invalid("新增连接或更换地址时请重新输入 API Key。") }
                 key = existing
             }
-            discovery = try await DiscoveredModels.fetch(provider: draft.provider ?? "auto", baseURL: draft.baseURL, key: key)
+            let protocolKey = sameEndpoint ? previous?.provider : nil
+            discovery = try await DiscoveredModels.fetch(provider: protocolKey ?? "auto", baseURL: draft.baseURL, key: key)
         }
         guard state.user?.id == store.owner, generation == modelCatalogGeneration else { throw CancellationError() }
         try store.save(id: id, draft: draft, discovery: discovery)

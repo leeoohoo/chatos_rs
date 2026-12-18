@@ -140,7 +140,7 @@ function ModelRow({ english, model, value, disabled, onChange }: {
         <span aria-hidden="true">{model.supportsReasoning ? "✦" : "◌"}</span>
         <div>
           <strong>{model.name}</strong>
-          <code>{model.promptVendor} · {model.modelName}</code>
+          <code>{model.modelName}</code>
         </div>
         <div className="ai-model-badges">
           {!model.enabled && <em>{english ? "Disabled" : "已停用"}</em>}
@@ -176,68 +176,35 @@ function ProviderManager({ english, port, providers, disabled, onClose }: { engl
   const deleteProvider = useAiModelSettingsStore((state) => state.deleteProvider);
   const [editor, setEditor] = useState<AiModelProviderDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AiModelProvider | null>(null);
-  return <div className="ai-model-modal-backdrop"><section aria-label={english ? "Model Providers" : "模型供应商"} aria-modal="true" className="ai-model-modal" role="dialog"><header><div><h2>{editor ? (editor.providerId ? (english ? "Edit Provider" : "修改供应商") : (english ? "Add Provider" : "添加供应商")) : (english ? "Model Providers" : "模型供应商")}</h2><p>{editor ? (english ? "Your API key stays on this device." : "API Key 保存在本机。") : (english ? "Credentials, Base URLs, and model catalogs are managed here." : "供应商负责凭据、Base URL 和模型目录同步。")}</p></div><div>{!editor && <button className="is-primary" disabled={disabled} onClick={() => setEditor({ ...blankProviderDraft(), provider: "auto" })} type="button">＋ {english ? "Add Provider" : "添加供应商"}</button>}<button aria-label={english ? "Close" : "关闭"} onClick={onClose} type="button">×</button></div></header>{editor ? <ProviderEditor english={english} draft={editor} disabled={disabled} onBack={() => setEditor(null)} onSave={async (draft) => { const success = draft.providerId ? await updateProvider(port, draft) : await createProvider(port, draft); if (success) setEditor(null); }} /> : <div className="ai-model-provider-list">{providers.length === 0 ? <div className="ai-model-empty">{english ? "No providers yet. Add one to import models." : "还没有模型供应商，添加后即可导入模型。"}</div> : providers.map((provider) => <article key={provider.id}><div className="ai-model-provider-main"><span aria-hidden="true">▤</span><div><div><strong>{provider.name}</strong><i className={provider.enabled ? "is-good" : ""}>{provider.enabled ? (english ? "Enabled" : "已启用") : (english ? "Disabled" : "已停用")}</i><i className={provider.hasApiKey ? "is-good" : "is-warning"}>{provider.hasApiKey ? (english ? "Credential saved" : "凭据已保存") : (english ? "Missing credential" : "缺少凭据")}</i></div><small>{provider.provider} · Prompt: {provider.promptVendor}</small><code>{provider.baseUrl}</code></div><em>{provider.importedModelCount} {english ? "models" : "个模型"}</em></div>{provider.lastSyncError && <p className="ai-model-provider-error">! {provider.lastSyncError}</p>}<footer><div><span>{provider.supportsImages ? "✓" : "○"} {english ? "Images" : "图片"}</span><span>{provider.supportsReasoning ? "✓" : "○"} {english ? "Reasoning" : "推理"}</span></div><div><button disabled={disabled} onClick={() => void refreshProvider(port, provider.id)} type="button">↻ {english ? "Refresh Models" : "刷新模型"}</button><button disabled={disabled} onClick={() => setEditor(providerDraft(provider))} type="button">{english ? "Edit" : "修改"}</button><button className="is-danger" disabled={disabled} onClick={() => setDeleteTarget(provider)} type="button">{english ? "Delete" : "删除"}</button></div></footer></article>)}</div>}{deleteTarget && <div className="ai-model-confirm"><section aria-label={english ? "Delete provider" : "删除供应商"} role="alertdialog" aria-modal="true"><span aria-hidden="true">!</span><h3>{english ? "Delete provider?" : "删除供应商？"}</h3><p>{english ? `This also deletes model configurations imported from ${deleteTarget.name}.` : `这会同时删除由 ${deleteTarget.name} 导入的模型配置。`}</p><footer><button onClick={() => setDeleteTarget(null)} type="button">{english ? "Cancel" : "取消"}</button><button className="is-danger" disabled={disabled} onClick={async () => { if (await deleteProvider(port, deleteTarget.id)) setDeleteTarget(null); }} type="button">{english ? "Delete" : "删除"}</button></footer></section></div>}</section></div>;
+  return <div className="ai-model-modal-backdrop"><section aria-label={english ? "Model Providers" : "模型供应商"} aria-modal="true" className={editor ? "ai-model-modal is-editing" : "ai-model-modal"} role="dialog"><header><div><h2>{editor ? (editor.providerId ? (english ? "Edit Provider" : "修改供应商") : (english ? "Add Provider" : "添加供应商")) : (english ? "Model Providers" : "模型供应商")}</h2><p>{editor ? (english ? "Your API key stays on this device." : "API Key 保存在本机。") : (english ? "Credentials, Base URLs, and model catalogs are managed here." : "供应商负责凭据、Base URL 和模型目录同步。")}</p></div><div>{!editor && <button className="is-primary" disabled={disabled} onClick={() => setEditor(blankProviderDraft())} type="button">＋ {english ? "Add Provider" : "添加供应商"}</button>}<button aria-label={english ? "Close" : "关闭"} onClick={onClose} type="button">×</button></div></header>{editor ? <ProviderEditor english={english} draft={editor} disabled={disabled} onBack={() => setEditor(null)} onSave={async (draft) => { const success = draft.providerId ? await updateProvider(port, draft) : await createProvider(port, draft); if (success) setEditor(null); }} /> : <div className="ai-model-provider-list">{providers.length === 0 ? <div className="ai-model-empty">{english ? "No providers yet. Add one to import models." : "还没有模型供应商，添加后即可导入模型。"}</div> : providers.map((provider) => <article key={provider.id}><div className="ai-model-provider-main"><span aria-hidden="true">▤</span><div><div><strong>{provider.name}</strong><i className={provider.enabled ? "is-good" : ""}>{provider.enabled ? (english ? "Enabled" : "已启用") : (english ? "Disabled" : "已停用")}</i><i className={provider.hasApiKey ? "is-good" : "is-warning"}>{provider.hasApiKey ? (english ? "Credential saved" : "凭据已保存") : (english ? "Missing credential" : "缺少凭据")}</i></div><code>{provider.baseUrl}</code></div><em>{provider.importedModelCount} {english ? "models" : "个模型"}</em></div>{provider.lastSyncError && <p className="ai-model-provider-error">! {provider.lastSyncError}</p>}<footer><div><button disabled={disabled} onClick={() => void refreshProvider(port, provider.id)} type="button">↻ {english ? "Refresh Models" : "刷新模型"}</button><button disabled={disabled} onClick={() => setEditor(providerDraft(provider))} type="button">{english ? "Edit" : "修改"}</button><button className="is-danger" disabled={disabled} onClick={() => setDeleteTarget(provider)} type="button">{english ? "Delete" : "删除"}</button></div></footer></article>)}</div>}{deleteTarget && <div className="ai-model-confirm"><section aria-label={english ? "Delete provider" : "删除供应商"} role="alertdialog" aria-modal="true"><span aria-hidden="true">!</span><h3>{english ? "Delete provider?" : "删除供应商？"}</h3><p>{english ? `This also deletes model configurations imported from ${deleteTarget.name}.` : `这会同时删除由 ${deleteTarget.name} 导入的模型配置。`}</p><footer><button onClick={() => setDeleteTarget(null)} type="button">{english ? "Cancel" : "取消"}</button><button className="is-danger" disabled={disabled} onClick={async () => { if (await deleteProvider(port, deleteTarget.id)) setDeleteTarget(null); }} type="button">{english ? "Delete" : "删除"}</button></footer></section></div>}</section></div>;
 }
 
 function ProviderEditor({ english, draft, disabled, onBack, onSave }: { english: boolean; draft: AiModelProviderDraft; disabled: boolean; onBack(): void; onSave(draft: AiModelProviderDraft): Promise<void> }) {
   const failure = useAiModelSettingsStore((state) => state.error);
-  const local = english ? "ChatOS compaction" : "ChatOS 压缩";
-  const upstream = english ? "Upstream compaction" : "上游压缩";
-  const connections = [
-    ["responses_compatible", "Responses", local],
-    ["chat_compatible", "Chat Completions", local],
-    ["anthropic_messages", "Claude Messages", local],
-    ["gemini_generate_content", "Gemini GenerateContent", local],
-    ["deepseek_responses", "DeepSeek Responses", local],
-    ["deepseek_chat", "DeepSeek Chat", local],
-    ["kimi_chat", "Kimi Chat", local],
-    ["glm_chat", "GLM Chat", local],
-    ["openai_responses", "OpenAI Responses", upstream],
-    ["gpt", "New API", upstream],
-  ] as const;
   const [value, setValue] = useState(draft);
   const [error, setError] = useState<string | null>(null);
   const patch = (next: Partial<AiModelProviderDraft>) => setValue((current) => ({ ...current, ...next }));
   const submit = () => {
     if (!URL.canParse(value.baseUrl.trim()) || !/^https?:\/\/[^\s]+$/i.test(value.baseUrl.trim())) return setError(english ? "Enter a valid Base URL." : "请填写有效的 Base URL。");
     if (!value.providerId && !value.apiKey.trim()) return setError(english ? "An API key is required when adding a provider." : "新增供应商时必须填写 API Key。");
+    if (value.providerId && value.baseUrl.trim() !== draft.baseUrl && !value.apiKey.trim()) {
+      return setError(english ? "Enter the API key again when changing the URL." : "更换地址时请重新输入 API Key。");
+    }
     setError(null);
     void onSave(!value.name.trim() ? { ...value, name: new URL(value.baseUrl.trim()).hostname } : value);
   };
-  const options = <>
-    <fieldset>
-    <label><span>{english ? "Name (optional)" : "名称（选填）"}</span><input onChange={(event) => patch({ name: event.target.value })} placeholder={english ? "OpenAI Production" : "例如：OpenAI Production"} value={value.name} /></label>
-    <label>
-      <span>{english ? "Protocol and compaction" : "协议与压缩"}</span>
-      <select value={value.provider} onChange={(event) => patch({ provider: event.target.value })}>
-        <option value="auto">{english ? "Automatic" : "自动"}</option>
-        {connections.map(([key, label, mode]) => <option key={key} value={key}>{label} · {mode}</option>)}
-        {value.provider !== "auto" && !connections.some(([key]) => key === value.provider) && <option value={value.provider}>{value.provider}</option>}
-      </select>
-    </label>
-    <small>{english
-      ? "Only use upstream compaction if the endpoint supports context_management. ChatOS compaction calls the selected model to summarize older messages and may cost extra."
-      : "仅在端点支持 context_management 时选上游压缩。ChatOS 压缩会调用当前模型总结较早的消息，可能产生额外费用。"}</small>
-    <label><span>{english ? "Prompt template" : "Prompt 模板"}</span><select onChange={(event) => patch({ promptVendor: event.target.value as AiModelProviderDraft["promptVendor"] })} value={value.promptVendor}><option value="gpt">gpt</option><option value="deepseek">deepseek</option><option value="kimi">kimi</option><option value="glm">glm</option></select></label>
-    </fieldset>
-    <fieldset><legend>{english ? "Capabilities & Status" : "能力与状态"}</legend><Toggle label={english ? "Enable this provider" : "启用这个供应商"} checked={value.enabled} onChange={(enabled) => patch({ enabled })} /><Toggle label={english ? "Supports image input" : "支持图片输入"} checked={value.supportsImages} onChange={(supportsImages) => patch({ supportsImages })} /><Toggle label={english ? "Supports reasoning models" : "支持推理模型"} checked={value.supportsReasoning} onChange={(supportsReasoning) => patch({ supportsReasoning })} /></fieldset>
-  </>;
   return <div className="ai-model-editor">
     {(error || failure) && <div className="ai-model-editor-error" role="alert">{error ?? failure}</div>}
     <fieldset>
       <legend>{english ? "Connection" : "连接信息"}</legend>
       <label><span>Base URL</span><input autoFocus placeholder="https://api.example.com/v1" onChange={(event) => patch({ baseUrl: event.target.value })} value={value.baseUrl} /></label>
       <label><span>API Key</span><input disabled={value.clearApiKey} onChange={(event) => patch({ apiKey: event.target.value })} placeholder={value.providerId ? (english ? "Leave blank to keep existing" : "留空则保留现有密钥") : (english ? "Required" : "必填")} type="password" value={value.apiKey} /></label>
+      <label><span>{english ? "Name (optional)" : "名称（选填）"}</span><input onChange={(event) => patch({ name: event.target.value })} value={value.name} /></label>
       {value.providerId && <label className="ai-model-check"><input checked={value.clearApiKey} onChange={(event) => patch({ clearApiKey: event.target.checked, apiKey: "" })} type="checkbox" /><span>{english ? "Delete the local key" : "删除本机密钥"}</span></label>}
     </fieldset>
-    <details>
-      <summary>{english ? "Advanced settings" : "高级设置"}</summary>
-      {options}
-    </details>
     <footer><button onClick={onBack} type="button">{english ? "Back" : "返回"}</button><button className="is-primary" disabled={disabled} onClick={submit} type="button">{value.providerId ? (english ? "Save Changes" : "保存修改") : (english ? "Add Provider" : "添加供应商")}</button></footer></div>;
 }
 
-function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange(value: boolean): void }) { return <label className="ai-model-toggle"><span>{label}</span><input checked={checked} onChange={(event) => onChange(event.target.checked)} type="checkbox" /><i /></label>; }
 function ModelCard({ icon, title, subtitle, children }: { icon: string; title: string; subtitle: string; children: ReactNode }) { return <section className="ai-model-card"><header><span aria-hidden="true">{icon}</span><h3>{title}</h3></header><div className="ai-model-card__body">{children}</div><p className="ai-model-card__footnote">{subtitle}</p></section>; }
 function ModelStatus({ title, detail, loading, action, onAction }: { title: string; detail: string; loading?: boolean; action?: string; onAction?(): void }) { return <div className="ai-model-status"><span aria-hidden="true">{loading ? <i className="mini-spinner" /> : "!"}</span><h2>{title}</h2><p>{detail}</p>{action && <button onClick={onAction} type="button">{action}</button>}</div>; }
 function thinkingLabel(value: string, english: boolean) { return value === "none" ? (english ? "Off" : "关闭") : value; }

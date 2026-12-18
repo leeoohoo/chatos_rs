@@ -1,3 +1,4 @@
+import ChatOSModelCapabilities
 import CryptoKit
 import Foundation
 
@@ -44,22 +45,10 @@ enum NativeManagedAgentPromptResolver {
         explicitVendor: String?,
         provider: String
     ) throws -> String {
-        let explicitVendor = explicitVendor?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidate: String
-        if let explicitVendor, !explicitVendor.isEmpty {
-            candidate = explicitVendor.lowercased()
-        } else {
-            candidate = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-                .replacingOccurrences(of: "-", with: "_")
+        guard let template = ModelPromptTemplate.resolve(explicitVendor, provider: provider) else {
+            throw NativeManagedAgentPromptError.unsupportedVendor(explicitVendor ?? provider)
         }
-        switch candidate {
-        case "gpt", "openai": return "gpt"
-        case "deepseek": return "deepseek"
-        case "kimi", "moonshot": return "kimi"
-        case "glm", "zhipu", "zai": return "glm"
-        default: throw NativeManagedAgentPromptError.unsupportedVendor(candidate)
-        }
+        return template.id
     }
 }
 

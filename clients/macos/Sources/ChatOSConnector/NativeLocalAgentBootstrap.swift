@@ -82,18 +82,14 @@ extension NativeLocalConnectorService {
                 continue
             }
             snapshots.append(snapshot)
-            let supportsReasoning = ModelReasoningCapabilities.forModel(snapshot.model) != nil
-                || snapshot.thinkingLevel?.trimmedNonEmpty != nil
             modelOptions.append(.init(
                 id: snapshot.modelConfigRef,
                 displayName: snapshot.model,
                 modelName: snapshot.model,
                 provider: snapshot.provider,
                 thinkingLevel: Self.modelThinkingLevel(snapshot.thinkingLevel, model: snapshot.model),
-                supportsReasoning: supportsReasoning,
-                thinkingLevels: supportsReasoning
-                    ? Self.thinkingLevels(provider: snapshot.provider, model: snapshot.model)
-                    : []
+                supportsReasoning: true,
+                thinkingLevels: Self.thinkingLevels(provider: snapshot.provider, model: snapshot.model)
             ))
         }
         guard !snapshots.isEmpty else { return nil }
@@ -230,43 +226,21 @@ extension NativeLocalConnectorService {
                 throw NativeLocalAgentBootstrapError.credentialVariableCollision
             }
             environment[variable] = credential
-            let snapshot = LocalAgentModelConfigSnapshot(
-                ownerUserID: ownerUserID,
-                modelConfigRef: resolved.id,
-                modelConfigRevision: modelRevision(resolved) + "-retry-\(settings?.modelRequestMaxRetries ?? 5)",
-                modelCapabilityRevision: modelCapabilityRevision,
-                contextWindowTokens: contextWindowTokens,
-                outputReserveTokens: outputReserveTokens,
-                protocolOverheadEstimatorID: protocolOverheadEstimatorID,
-                tokenizerID: resolved.tokenizerID?.trimmedNonEmpty,
-                credentialRef: "env:\(variable)",
-                baseURL: baseURL,
-                model: resolved.model,
-                provider: resolved.provider,
-                supportsResponses: resolved.supportsResponses ?? false,
-                supportsImages: resolved.supportsImages,
-                temperature: resolved.temperature,
-                maxOutputTokens: resolved.maxOutputTokens.map(Int64.init),
-                thinkingLevel: resolved.taskThinkingLevel,
-                maxTransientRetries: settings?.modelRequestMaxRetries.flatMap {
-                    UInt32(exactly: min(20, max(0, $0)))
-                },
-                responsesCompactionThreshold: resolved.responsesCompactionThreshold
-                    .flatMap(UInt64.init(exactly:))
+            let snapshot = Self.deviceModelSnapshot(
+                resolved, ownerUserID: ownerUserID, variable: variable, retries: settings?.modelRequestMaxRetries,
+                baseURL: baseURL, modelCapabilityRevision: modelCapabilityRevision,
+                contextWindowTokens: contextWindowTokens, outputReserveTokens: outputReserveTokens,
+                protocolOverheadEstimatorID: protocolOverheadEstimatorID
             )
             snapshots.append(snapshot)
-            let supportsReasoning = ModelReasoningCapabilities.forModel(resolved.model) != nil
-                || (resolved.supportsReasoning ?? (resolved.taskThinkingLevel?.trimmedNonEmpty != nil))
             modelOptions.append(.init(
                 id: resolved.id,
                 displayName: resolved.name.trimmedNonEmpty ?? resolved.model,
                 modelName: resolved.model,
                 provider: resolved.provider,
                 thinkingLevel: Self.modelThinkingLevel(resolved.taskThinkingLevel, model: resolved.model),
-                supportsReasoning: supportsReasoning,
-                thinkingLevels: supportsReasoning
-                    ? Self.thinkingLevels(provider: resolved.provider, model: resolved.model)
-                    : []
+                supportsReasoning: true,
+                thinkingLevels: Self.thinkingLevels(provider: resolved.provider, model: resolved.model)
             ))
         }
         guard let defaultConversationModelConfigRef = snapshots.first?.modelConfigRef else {

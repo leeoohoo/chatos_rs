@@ -107,7 +107,8 @@ pub(super) fn restrict_memory_scope(
         // Omit optional Memory at the soft limit. Local compaction may split
         // the prefix into bounded chunks. Upstream compaction still has to
         // receive the entire history within its hard window.
-        if runtime_compaction(baseline)
+        if baseline.provider_managed_limits
+            || runtime_compaction(baseline)
             || baseline.supports_responses
                 && baseline.responses_compaction_threshold.is_some()
                 && fixed_input <= baseline.context_window_tokens
@@ -135,14 +136,28 @@ pub(super) fn restrict_memory_scope(
     Ok(true)
 }
 
-pub(crate) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
-    let estimated_input_tokens = estimated_input_tokens(request)?;
-    if request
-        .max_output_tokens
-        .is_some_and(|output| output <= 0 || output as u128 > request.output_reserve_tokens as u128)
-    {
-        return Err("max_output_tokens must not exceed the published output reserve".into());
+pub(crate) fn validate_output_limit(request: &ModelRequest) -> Result<(), String> {
+    if let Some(output) = request.max_output_tokens {
+        if output <= 0 {
+            return Err("max_output_tokens must be positive".into());
+        }
+        if !request.provider_managed_limits
+            && output as u128 > request.output_reserve_tokens as u128
+        {
+            return Err("max_output_tokens must not exceed the published output reserve".into());
+        }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
+    validate_output_limit(request)?;
+    if request.provider_managed_limits {
+        // This estimate includes JSON escaping and per-tool overhead. In
+        // particular, a catalog listing only model IDs cannot define a limit.
+        return Ok(());
+    }
+    let estimated_input_tokens = estimated_input_tokens(request)?;
     // Responses compaction runs at the published soft input limit and makes
     // room for the reserved output before inference. The client must still
     // reject a raw request that already exceeds the real model window, but it
@@ -295,6 +310,12 @@ mod tests {
 
         baseline.input = json!("x".repeat(400_000));
         assert!(restrict_memory_scope(&mut scope, &baseline).is_err());
+        baseline.provider_managed_limits = true;
+        assert!(!restrict_memory_scope(&mut scope, &baseline).unwrap());
+        validate_complete_request_budget(&baseline).unwrap();
+        baseline.responses_compaction_threshold = None;
+        assert!(!restrict_memory_scope(&mut scope, &baseline).unwrap());
+        validate_complete_request_budget(&baseline).unwrap();
     }
 
     #[test]

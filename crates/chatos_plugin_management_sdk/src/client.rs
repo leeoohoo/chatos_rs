@@ -157,7 +157,7 @@ impl PluginManagementClient {
         &self,
     ) -> Result<AgentPromptBundle, PluginManagementClientError> {
         let url = format!(
-            "{}/api/internal/runtime/agent-prompts/bundle",
+            "{}/api/internal/runtime/agent-prompts/bundle?include_native=true",
             self.config.internal_base_url
         );
         let response = self

@@ -81,6 +81,7 @@ struct ResolvedReviewerModel {
     supports_responses: bool,
     temperature: Option<f64>,
     max_output_tokens: Option<i64>,
+    output_reserve_tokens: usize,
 }
 
 async fn resolve_model(
@@ -138,6 +139,10 @@ fn resolved_model(
         supports_responses: model.supports_responses,
         temperature: model.temperature,
         max_output_tokens: model.max_output_tokens,
+        output_reserve_tokens: model
+            .output_reserve_tokens
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -165,16 +170,17 @@ async fn evaluate_model(
         model.base_url,
         model.api_key,
         model.model,
-        model.provider,
+        model.provider.clone(),
         input,
     )
     .with_responses_support(model.supports_responses)
     .with_instructions(Some(SYSTEM_PROMPT.into()))
     .with_tools(vec![tool])
-    .with_temperature(Some(model.temperature.unwrap_or(0.0)))
-    .with_max_output_tokens(Some(
-        model.max_output_tokens.unwrap_or(1_200).clamp(1, 1_200),
-    ))
+    .with_temperature(model.temperature)
+    .with_max_output_tokens(
+        chatos_service_runtime::model_transport::ModelTransport::resolve(&model.provider)
+            .output_limit(model.max_output_tokens, model.output_reserve_tokens),
+    )
     .with_thinking_level(selection.thinking_level.clone())
     .with_request_body_limit_bytes(Some(256 * 1_024))
     .with_max_transient_retries(Some(0));

@@ -313,6 +313,7 @@ fn gateway_model(
         owner_user_id: owner_user_id.into(),
         name: id.into(),
         provider: "openai".into(),
+        prompt_vendor: None,
         model: model.into(),
         api_key: None,
         base_url: None,

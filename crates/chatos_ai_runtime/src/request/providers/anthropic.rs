@@ -8,6 +8,36 @@ use super::{
 };
 use serde_json::{json, Value};
 
+/// https://platform.claude.com/docs/en/build-with-claude/compaction-threshold
+/// The Messages beta is model-specific. Accept dated versions of the listed aliases.
+pub(in crate::request) fn supports_compaction(model: &str) -> bool {
+    let model = model.trim();
+    let alias = model
+        .rsplit_once('-')
+        .filter(|(_, date)| date.len() == 8 && date.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(model, |(alias, _)| alias);
+    matches!(
+        alias,
+        "claude-opus-4-6"
+            | "claude-opus-4-7"
+            | "claude-opus-4-8"
+            | "claude-sonnet-4-6"
+            | "claude-haiku-4-5"
+            | "claude-haiku-5-5"
+            | "claude-sonnet-5"
+            | "claude-sonnet-5-5"
+            | "claude-opus-5"
+            | "claude-opus-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-preview"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
+    )
+}
+
 struct Claude;
 impl native::Codec for Claude {
     const ASSISTANT: &'static str = "assistant";
@@ -48,6 +78,13 @@ impl native::Codec for Claude {
         };
         Ok(json!({"type":"tool_result","tool_use_id":id,"content":content}))
     }
+    fn compaction(state: &Value) -> Result<Value, String> {
+        let block = &state["block"];
+        if state["vendor"] != "anthropic" || block["type"] != "compaction" {
+            return Err("invalid Claude compaction".into());
+        }
+        Ok(json!({"type":"compaction", "content":field(block,"content")?}))
+    }
     fn reasoning(state: &Value) -> Result<Value, String> {
         if !matches!(
             state["block"]["type"].as_str(),
@@ -65,6 +102,18 @@ pub(super) fn encode(source: &Value, level: Option<&str>) -> Result<Value, Strin
         .filter(|v| *v > 0)
         .ok_or("Claude requires a published max_tokens")?;
     let mut body = json!({"model":source["model"],"messages":messages,"stream":source["stream"],"max_tokens":max});
+    if let Some(threshold) = source
+        .pointer("/context_management/0/compact_threshold")
+        .and_then(Value::as_u64)
+    {
+        let mut edit = json!({"type":"compact_20260112"});
+        // Older device catalogs may only contain a small planning estimate.
+        // Below the API minimum omit the trigger and let Claude use its default.
+        if threshold >= 50_000 {
+            edit["trigger"] = json!({"type":"input_tokens","value":threshold});
+        }
+        body["context_management"] = json!({"edits":[edit]});
+    }
     if !system.is_empty() {
         body["system"] = json!(system);
     }
@@ -151,6 +200,18 @@ impl Decoder {
                 block["text"].as_str().ok_or("missing Claude text")?,
                 Value::Null,
             ),
+            "compaction" => {
+                // A null summary means no compaction. Do not prune any history.
+                match block.get("content") {
+                    Some(Value::Null) => {}
+                    Some(Value::String(text)) if !text.trim().is_empty() => {
+                        out.response.response_output_items.push(json!({
+                            "type":"compaction","chatos_native":{"vendor":"anthropic","block":block}
+                        }));
+                    }
+                    _ => return Err("invalid Claude compaction content".into()),
+                }
+            }
             "thinking" | "redacted_thinking" => {
                 field(
                     &block,
@@ -182,7 +243,18 @@ impl Decoder {
             matches!(reason, "end_turn" | "tool_use" | "stop_sequence"),
         );
         if let Some(u) = self.usage.as_object() {
-            let n = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or_default();
+            // Top-level usage excludes the summary. The iterations array
+            // includes both compaction and message generation. Count each once.
+            let iterations = u.get("iterations").and_then(Value::as_array);
+            let n = |key: &str| {
+                iterations
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry[key].as_u64())
+                    .reduce(u64::saturating_add)
+                    .or_else(|| u.get(key).and_then(Value::as_u64))
+                    .unwrap_or_default()
+            };
             let cached = n("cache_read_input_tokens");
             let input = n("input_tokens")
                 .saturating_add(cached)
@@ -249,6 +321,12 @@ impl Decoder {
                         append(block, "thinking", d)?;
                     }
                     ("thinking", "signature_delta") => append(block, "signature", d)?,
+                    ("compaction", "compaction_delta") if block["content"].is_null() => {
+                        block["content"] = d
+                            .get("content")
+                            .ok_or("missing Claude compaction delta")?
+                            .clone();
+                    }
                     ("tool_use", "input_json_delta") => self
                         .args
                         .push_str(d["partial_json"].as_str().ok_or("missing partial_json")?),

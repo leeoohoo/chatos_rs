@@ -37,7 +37,7 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
                   !model.isEmpty,
                   !apiKey.isEmpty,
                   !promptCacheKey.isEmpty,
-                  compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
+                  compactionThreshold.map({ $0 > 0 }) ?? true else {
                 throw AgentRuntimeError.invalidResponse
             }
             self.provider = provider
@@ -57,7 +57,7 @@ public enum AgentWorkerModelTransportConfiguration: Codable, Equatable, Sendable
         switch self {
         case let .responses(config):
             return config.compactionThreshold != nil &&
-                (!AgentRustModelPipe.enabled(config.provider) || config.provider == "openai_responses")
+                (!AgentRustModelPipe.enabled(config.provider) || config.provider == "openai_responses" || config.provider == "auto_responses")
         }
     }
 

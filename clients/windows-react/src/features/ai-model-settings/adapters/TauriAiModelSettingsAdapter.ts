@@ -63,15 +63,10 @@ function providerInput(ownerUserId: string, draft: AiModelProviderDraft) {
   return {
     ownerUserId,
     providerId: draft.providerId,
-    provider: draft.provider,
     name: draft.name.trim(),
-    promptVendor: draft.promptVendor,
     baseUrl: draft.baseUrl.trim(),
     apiKey: draft.apiKey.trim() || null,
     clearApiKey: draft.clearApiKey,
-    enabled: draft.enabled,
-    supportsImages: draft.supportsImages,
-    supportsReasoning: draft.supportsReasoning,
   };
 }
 

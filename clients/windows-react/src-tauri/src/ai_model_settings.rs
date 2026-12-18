@@ -75,18 +75,13 @@ struct AiModelDefaults {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AiModelProviderInput {
-    provider: String,
     owner_user_id: String,
     provider_id: Option<String>,
     name: String,
-    prompt_vendor: String,
     base_url: String,
     api_key: Option<String>,
     #[serde(default)]
     clear_api_key: bool,
-    enabled: bool,
-    supports_images: bool,
-    supports_reasoning: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,7 +132,7 @@ pub async fn create_ai_model_provider(
     let generation = authentication
         .session_generation_for_owner(&input.owner_user_id)
         .await?;
-    let request = provider_request(&input, true);
+    let request = provider_request(&input);
     authentication
         .create_model_provider_for_owner(&input.owner_user_id, &request)
         .await
@@ -162,7 +157,7 @@ pub async fn update_ai_model_provider(
     let generation = authentication
         .session_generation_for_owner(&input.owner_user_id)
         .await?;
-    let request = provider_request(&input, false);
+    let request = provider_request(&input);
     authentication
         .update_model_provider_for_owner(&input.owner_user_id, provider_id, &request)
         .await
@@ -332,7 +327,7 @@ fn project_model(model: GatewayManagedModelConfig) -> AiModelConfig {
         .prompt_vendor
         .clone()
         .unwrap_or_else(|| model.provider.clone());
-    let thinking_levels = thinking_levels(&prompt_vendor, model.supports_reasoning);
+    let thinking_levels = thinking_levels(&model.provider, model.supports_reasoning);
     AiModelConfig {
         id: model.id,
         source_provider_id: model.source_provider_id,
@@ -389,28 +384,12 @@ fn project_settings(
     }
 }
 
-fn provider_request<'a>(
-    input: &'a AiModelProviderInput,
-    creating: bool,
-) -> GatewayModelProviderMutation<'a> {
+fn provider_request(input: &AiModelProviderInput) -> GatewayModelProviderMutation<'_> {
     GatewayModelProviderMutation {
         name: &input.name,
-        provider: &input.provider,
-        prompt_vendor: &input.prompt_vendor,
-        api_key: input
-            .api_key
-            .as_deref()
-            .filter(|value| creating || !value.is_empty()),
+        api_key: input.api_key.as_deref(),
         clear_api_key: input.clear_api_key,
         base_url: &input.base_url,
-        enabled: input.enabled,
-        supports_images: input.supports_images,
-        supports_reasoning: input.supports_reasoning,
-        supports_responses: chatos_service_runtime::model_transport::ModelTransport::resolve(
-            &input.provider,
-        )
-        .protocol
-            == chatos_service_runtime::model_transport::WireProtocol::Responses,
     }
 }
 
@@ -430,7 +409,6 @@ fn validate_provider_input(
             "新增供应商时不能指定 provider_id。".into()
         });
     }
-    input.provider = required_identifier("provider", input.provider)?;
     if input.name.trim().is_empty() {
         input.name = reqwest::Url::parse(&input.base_url)
             .ok()
@@ -438,15 +416,8 @@ fn validate_provider_input(
             .unwrap_or_default();
     }
     input.name = required_text("name", input.name)?;
-    input.prompt_vendor = input.prompt_vendor.trim().to_ascii_lowercase();
-    if !matches!(
-        input.prompt_vendor.as_str(),
-        "gpt" | "deepseek" | "kimi" | "glm"
-    ) {
-        return Err("Prompt 模板必须是 gpt、deepseek、kimi 或 glm。".into());
-    }
     input.base_url = required_text("base_url", input.base_url)?;
-    input.base_url = chatos_ai_runtime::device_models::api_base(&input.provider, &input.base_url)
+    input.base_url = chatos_ai_runtime::device_models::api_base("auto", &input.base_url)
         .map_err(|_| "请输入有效的 HTTPS 或本机回环地址。".to_owned())?;
     let url = reqwest::Url::parse(&input.base_url).map_err(|_| "Base URL 无效。".to_owned())?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
@@ -504,7 +475,7 @@ fn validate_configuration_models(
             .ok_or_else(|| "要更新的模型已不存在，请刷新后重试。".to_owned())?;
         validate_thinking_level(
             update.task_thinking_level.as_deref(),
-            model.prompt_vendor.as_deref().unwrap_or(&model.provider),
+            &model.provider,
             model.supports_reasoning,
         )?;
     }
@@ -545,11 +516,7 @@ fn validate_default_model(
             model.id == model_id && model.enabled && model.has_api_key && is_chat_model(model)
         })
         .ok_or_else(|| format!("{label}必须使用已启用且配置了密钥的模型。"))?;
-    validate_thinking_level(
-        thinking_level,
-        model.prompt_vendor.as_deref().unwrap_or(&model.provider),
-        model.supports_reasoning,
-    )
+    validate_thinking_level(thinking_level, &model.provider, model.supports_reasoning)
 }
 
 fn validate_thinking_level(
@@ -573,20 +540,13 @@ fn model_options(models: &[GatewayManagedModelConfig]) -> Vec<ControlPlaneModelO
         .iter()
         .filter(|model| model.enabled && model.has_api_key && is_chat_model(model))
         .map(|model| {
-            let provider = model.prompt_vendor.as_deref().unwrap_or(&model.provider);
+            let provider = &model.provider;
             let levels = thinking_levels(provider, model.supports_reasoning);
             let default = model
                 .task_thinking_level
                 .as_ref()
                 .filter(|value| levels.contains(value))
                 .cloned()
-                .or_else(|| {
-                    levels
-                        .iter()
-                        .find(|value| value.as_str() == "medium")
-                        .cloned()
-                })
-                .or_else(|| levels.first().cloned())
                 .unwrap_or_else(|| "none".into());
             ControlPlaneModelOption {
                 id: model.id.clone(),
@@ -606,14 +566,10 @@ fn thinking_levels(provider: &str, supports_reasoning: bool) -> Vec<String> {
     if !supports_reasoning {
         return Vec::new();
     }
-    let normalized = provider.trim().to_ascii_lowercase().replace('-', "_");
-    let values: &[&str] = match normalized.as_str() {
-        "deepseek" => &["none", "high", "max"],
-        "kimi" | "kimik2" | "moonshot" => &["auto", "none"],
-        "glm" | "zhipu" | "zai" => &["none", "low", "medium", "high", "xhigh"],
-        _ => &["none", "minimal", "low", "medium", "high", "xhigh"],
-    };
-    values.iter().map(|value| (*value).to_owned()).collect()
+    chatos_ai_runtime::model_config::supported_thinking_levels(provider)
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect()
 }
 
 fn ensure_owner_scope(
@@ -687,35 +643,18 @@ mod tests {
 
     #[test]
     fn provider_validation_requires_secret_only_for_creation() {
-        let mut input = AiModelProviderInput {
-            provider: "deepseek_chat".into(),
-            owner_user_id: "owner-1".into(),
-            provider_id: None,
-            name: "OpenAI".into(),
-            prompt_vendor: "gpt".into(),
-            base_url: "https://api.example.com/v1".into(),
-            api_key: None,
-            clear_api_key: false,
-            enabled: true,
-            supports_images: true,
-            supports_reasoning: true,
+        let input = |id: Option<&str>, key: Option<&str>| {
+            serde_json::from_value::<AiModelProviderInput>(
+                serde_json::json!({"ownerUserId":"owner-1","providerId":id,"apiKey":key,
+                "name":"","baseUrl":"https://api.anthropic.com"}),
+            )
+            .unwrap()
         };
-        assert!(validate_provider_input(input, false).is_err());
-
-        input = AiModelProviderInput {
-            provider: "deepseek_chat".into(),
-            owner_user_id: "owner-1".into(),
-            provider_id: Some("provider-1".into()),
-            name: "OpenAI".into(),
-            prompt_vendor: "gpt".into(),
-            base_url: "https://api.example.com/v1".into(),
-            api_key: None,
-            clear_api_key: false,
-            enabled: true,
-            supports_images: true,
-            supports_reasoning: true,
-        };
-        assert!(validate_provider_input(input, true).is_ok());
+        assert!(validate_provider_input(input(None, None), false).is_err());
+        let created = validate_provider_input(input(None, Some("synthetic-key")), false).unwrap();
+        assert_eq!(created.base_url, "https://api.anthropic.com/v1");
+        assert_eq!(created.name, "api.anthropic.com");
+        assert!(validate_provider_input(input(Some("provider-1"), None), true).is_ok());
     }
 
     #[test]

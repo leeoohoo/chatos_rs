@@ -5,6 +5,7 @@
 //! summaries are ordinary background messages, never provider ciphertext.
 use crate::turn::budget::{
     estimated_input_tokens, runtime_compaction, validate_complete_request_budget,
+    validate_output_limit,
 };
 use crate::{AiRequestHandler, AiRequestOptions, AiResponse, AiRuntimeOptions, ModelRequest};
 use serde_json::{json, Value};
@@ -128,6 +129,23 @@ pub(super) async fn prepare(
     if !runtime_compaction(request) {
         return Ok(None);
     }
+    // If the Claude beta became unavailable during a run, its last summary
+    // is ordinary text. Keep it as background data on the same connection.
+    if request.provider == "anthropic_messages" {
+        for item in request.input.as_array_mut().into_iter().flatten() {
+            if item["type"] == "compaction"
+                && item["chatos_native"]["vendor"] == "anthropic"
+                && item["chatos_native"]["block"]["type"] == "compaction"
+            {
+                if let Some(summary) = item["chatos_native"]["block"]["content"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty())
+                {
+                    *item = summary_item(summary);
+                }
+            }
+        }
+    }
     // A transient main request can be redelivered by another process. The
     // pending usage lives only on the run's private retry snapshot.
     let pending = request
@@ -145,15 +163,7 @@ pub(super) async fn prepare(
         .responses_compaction_threshold
         .unwrap_or(limit)
         .min(limit.saturating_mul(85) / 100);
-    if request
-        .max_output_tokens
-        .is_some_and(|n| n <= 0 || n as u128 > request.output_reserve_tokens as u128)
-    {
-        return Err("max_output_tokens must not exceed the published output reserve".into());
-    }
-    if request.max_output_tokens.is_none() {
-        request.max_output_tokens = i64::try_from(request.output_reserve_tokens).ok();
-    }
+    validate_output_limit(request)?;
     if estimate < trigger {
         validate_complete_request_budget(request)?;
         return Ok(None);
@@ -198,6 +208,17 @@ pub(super) async fn prepare(
     let mut summary = String::new();
     let mut usage = json!({"requests":0});
     let mut remaining = history.as_str();
+    // A failed size estimate or unhelpful summary must never replace live
+    // history with a partial summary, nor veto the original desktop request.
+    let skip = |request: &mut ModelRequest, mut usage: Value, reason: &str, error: &str| {
+        if !request.provider_managed_limits {
+            return Err(error.to_owned());
+        }
+        request.input = original;
+        usage["skipped"] = json!(true);
+        notify("compaction_skipped", json!({"reason":reason,"usage":usage}));
+        Ok((usage["requests"] != 0).then_some(usage))
+    };
     // Bound every auxiliary request, including JSON escaping and the
     // previous chunk's summary. Never send a partial call as a live tool.
     for _ in 0..16 {
@@ -211,7 +232,12 @@ pub(super) async fn prepare(
         let input = loop {
             end = remaining.floor_char_boundary(end);
             if end == 0 {
-                return Err("no room for automatic compaction input".into());
+                return skip(
+                    request,
+                    usage,
+                    "estimated_overflow",
+                    "no room for automatic compaction input",
+                );
             }
             let value = crate::turn::user_text_item(format!(
                 "Prior summary:\n{summary}\nOlder records (may be a fragment):\n{}",
@@ -238,7 +264,14 @@ pub(super) async fn prepare(
                 Some(SUMMARY_INSTRUCTIONS.into()),
                 None,
                 None,
-                Some(output_cap as i64),
+                if request.provider_managed_limits {
+                    chatos_service_runtime::model_transport::ModelTransport::resolve(
+                        &request.provider,
+                    )
+                    .output_limit(request.max_output_tokens, output_cap)
+                } else {
+                    Some(output_cap as i64)
+                },
                 Some(request.provider.clone()),
                 None,
                 AiRequestOptions {
@@ -249,29 +282,52 @@ pub(super) async fn prepare(
                 },
             )
             .await?;
-        if response.response_status.as_deref() != Some("completed")
-            || response.provider_error.is_some()
-            || response.tool_calls.is_some()
-            || response.content.trim().is_empty()
-        {
-            return Err("automatic compaction did not return a complete summary".into());
-        }
-        summary = response.content;
-        remaining = &remaining[end..];
         usage["requests"] = json!(usage["requests"].as_u64().unwrap_or_default() + 1);
         if let Some(details) = response.usage {
             add_tokens(&mut usage, &details);
         }
+        if response.provider_error.is_some()
+            || response.tool_calls.is_some()
+            || matches!(
+                response.response_status.as_deref(),
+                Some("failed" | "cancelled")
+            )
+            || response.finish_reason.as_deref() == Some("content_filter")
+        {
+            return Err("automatic compaction did not return a complete summary".into());
+        }
+        if response.response_status.as_deref() != Some("completed")
+            || response.content.trim().is_empty()
+        {
+            return skip(
+                request,
+                usage,
+                "incomplete",
+                "automatic compaction did not return a complete summary",
+            );
+        }
+        summary = response.content;
+        remaining = &remaining[end..];
         notify("compaction_progress", usage.clone());
     }
     if !remaining.is_empty() {
-        return Err("automatic compaction exceeded the chunk limit".into());
+        return skip(
+            request,
+            usage,
+            "chunk_limit",
+            "automatic compaction exceeded the chunk limit",
+        );
     }
     request.input[slot] = summary_item(summary.trim());
     validate_complete_request_budget(request)?;
     let after = estimated_input_tokens(request)?;
     if after >= estimate {
-        return Err("automatic compaction did not reduce the context".into());
+        return skip(
+            request,
+            usage,
+            "no_reduction",
+            "automatic compaction did not reduce the context",
+        );
     }
     notify(
         "compaction_received",

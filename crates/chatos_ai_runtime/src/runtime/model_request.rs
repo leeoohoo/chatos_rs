@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::compat::extract_usage_snapshot;
+use crate::request::automatic::RequestFailure;
 use crate::request::{AiRequestHandler, AiRequestOptions, AiResponse, StreamCallbacks};
 use crate::traits::ModelRequest;
 
@@ -27,7 +28,7 @@ pub(super) async fn dispatch_model_request(
     stream_output: bool,
     provider_stream: bool,
     force_identity_encoding: bool,
-) -> Result<AiResponse, String> {
+) -> Result<AiResponse, RequestFailure> {
     log_model_request_dispatch(
         request_handler,
         request,
@@ -55,7 +56,7 @@ pub(super) async fn dispatch_model_request(
 
     let started_at = Instant::now();
     let raw_result = request_handler
-        .handle_request_with_options(
+        .try_request(
             request.base_url.as_str(),
             request.api_key.as_str(),
             request.input.clone(),
@@ -63,7 +64,8 @@ pub(super) async fn dispatch_model_request(
             request.instructions.clone(),
             Some(request.tools.clone()),
             request.temperature,
-            request.max_output_tokens,
+            chatos_service_runtime::model_transport::ModelTransport::resolve(&request.provider)
+                .output_limit(request.max_output_tokens, request.output_reserve_tokens),
             Some(request.provider.clone()),
             request.thinking_level.clone(),
             build_ai_request_options(
@@ -88,7 +90,7 @@ pub(super) async fn dispatch_model_request(
     }
     let result = raw_result.and_then(|response| {
         if let Some(error) = failed_ai_response_error(&response) {
-            Err(error)
+            Err(error.into())
         } else {
             Ok(response)
         }
@@ -214,7 +216,7 @@ fn build_ai_request_options(
 }
 
 fn log_model_request_result(
-    result: &Result<AiResponse, String>,
+    result: &Result<AiResponse, RequestFailure>,
     request: &ModelRequest,
     options: &AiRuntimeOptions,
     iteration: usize,
@@ -270,7 +272,7 @@ fn log_model_request_result(
 }
 
 fn build_model_response_event_payload(
-    result: &Result<AiResponse, String>,
+    result: &Result<AiResponse, RequestFailure>,
     request: &ModelRequest,
     iteration: usize,
     reason: &str,
@@ -332,7 +334,7 @@ fn build_model_response_event_payload(
             "request_attempt": request_attempt,
             "elapsed_ms": u64::try_from(elapsed_ms).unwrap_or(u64::MAX),
             "response_status": "transport_or_parse_error",
-            "error_kind": model_response_error_kind(error),
+            "error_kind": model_response_error_kind(error.as_str()),
             "raw_response_persisted": false,
         }),
     }

@@ -470,6 +470,7 @@ fn resolved_snapshot(
             .ok_or_else(|| "模型配置缺少协议开销估算器。".to_owned())?;
     let tokenizer_id = model.tokenizer_id.and_then(non_empty);
     let variable = model_credential_environment_variable(&model_config_ref);
+    let instructions = projection::prompt_instructions(&provider, model.prompt_vendor.as_deref());
     let revision = model_revision(
         &model_config_ref,
         &provider,
@@ -486,6 +487,7 @@ fn resolved_snapshot(
         model.supports_images,
         model.supports_responses,
         model.responses_compaction_threshold,
+        instructions,
     );
     Ok((
         LocalModelConfigSnapshot {
@@ -503,7 +505,7 @@ fn resolved_snapshot(
             provider,
             supports_responses: model.supports_responses,
             supports_images: Some(model.supports_images),
-            instructions: None,
+            instructions: instructions.map(str::to_owned),
             temperature: model.temperature,
             max_output_tokens: model.max_output_tokens,
             thinking_level: model.task_thinking_level.and_then(non_empty),
@@ -574,12 +576,40 @@ mod tests {
     }
 
     #[test]
+    fn automatic_connections_share_the_six_templates_without_forcing_effort() {
+        let mut prompts = std::collections::HashSet::new();
+        for key in [
+            "auto_responses",
+            "deepseek_responses",
+            "kimi_chat",
+            "glm_chat",
+            "anthropic_messages",
+            "gemini_generate_content",
+        ] {
+            let prompt = projection::prompt_instructions(key, None).unwrap();
+            assert!(prompts.insert(prompt));
+            let option = model_option(
+                "id".into(),
+                "Example".into(),
+                "demo".into(),
+                key.into(),
+                None,
+                true,
+                "revision".into(),
+            );
+            assert!(option.supports_reasoning);
+            assert_eq!(option.default_thinking_level, "none");
+        }
+    }
+
+    #[test]
     fn incomplete_model_capability_is_rejected_without_guessing_defaults() {
         let model = GatewayModelConfig {
             id: "model-1".into(),
             owner_user_id: "owner-1".into(),
             name: "Incomplete".into(),
             provider: "openai".into(),
+            prompt_vendor: None,
             model: "gpt-6.1-sol".into(),
             api_key: Some("secret".into()),
             base_url: Some("https://example.invalid/v1".into()),

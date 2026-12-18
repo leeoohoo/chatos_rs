@@ -80,19 +80,7 @@ fn validate_thinking_level(
             )))
         };
     }
-    let normalized_provider = provider.trim().to_ascii_lowercase();
-    let provider = match normalized_provider.as_str() {
-        "openai" | "gpt" => "gpt",
-        "kimik2" | "kimi" | "moonshot" => "kimi",
-        "openai-compatible" | "openai_compatible" | "compatible" => "openai_compatible",
-        value => value,
-    };
-    let accepted = match provider {
-        "gpt" => &["none", "minimal", "low", "medium", "high", "xhigh"][..],
-        "deepseek" => &["none", "low", "medium", "high", "max"][..],
-        "kimi" => &["none", "auto", "low", "medium", "high", "xhigh"][..],
-        _ => &["none", "low", "medium", "high", "xhigh"][..],
-    };
+    let accepted = chatos_ai_runtime::model_config::supported_thinking_levels(provider);
     if !accepted.contains(&level) {
         return Err(LocalAgentRuntimeError::InvalidRequest(format!(
             "selected_thinking_level is not supported by provider {provider}"
@@ -111,6 +99,18 @@ mod tests {
         LOCAL_AGENT_PROTOCOL_VERSION,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn direct_protocol_presets_accept_their_vendor_levels() {
+        for (provider, level) in [
+            ("deepseek_responses", "max"),
+            ("kimi_responses", "auto"),
+            ("openai_responses", "minimal"),
+            ("glm_responses", "high"),
+        ] {
+            assert!(validate_thinking_level(provider, "demo", Some(level), true).is_ok());
+        }
+    }
 
     #[test]
     fn model_specific_levels_reject_invalid_efforts_and_allow_max() {

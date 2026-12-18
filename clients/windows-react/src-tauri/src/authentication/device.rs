@@ -57,28 +57,27 @@ pub(super) async fn discover(
     owner: &str,
     id: Option<&str>,
     input: &GatewayModelProviderMutation<'_>,
+    refresh: bool,
 ) -> Result<GatewayModelProvider, ApiError> {
     let generation = auth
         .session_generation_for_owner(owner)
         .await
         .map_err(error)?;
-    let protocol = device_models::connection(input.provider, input.base_url).map_err(error)?;
     let credentials = auth.credentials.as_ref();
-    let (revision, key, existing) = access(credentials, owner, |catalog| {
+    let (revision, protocol, key, existing) = access(credentials, owner, |catalog| {
+        let mut protocol = device_models::connection("auto", input.base_url)?;
         let mut key = input.api_key.map(str::to_owned);
         let mut existing = vec![];
         if let Some(id) = id {
             let previous = catalog.provider(id)?;
-            if key.is_none() {
-                if previous.base_url.as_deref() != Some(input.base_url)
-                    || previous.provider != protocol
-                {
-                    return Err("更换协议或地址时请重新输入 API Key。".into());
-                }
+            if previous.base_url.as_deref() == Some(input.base_url) {
+                protocol = previous.provider;
+            } else if key.is_none() {
+                return Err("更换地址时请重新输入 API Key。".into());
+            }
+            if refresh && key.is_none() && previous.has_api_key {
                 let key_id = provider_key(id, &protocol, input.base_url);
-                if previous.has_api_key {
-                    key = credentials.load_model_credential(owner, &key_id)?
-                }
+                key = credentials.load_model_credential(owner, &key_id)?;
             }
             existing = catalog
                 .data
@@ -88,17 +87,15 @@ pub(super) async fn discover(
                 .map(|e| e.limits.clone())
                 .collect();
         }
-        Ok((catalog.data.revision, key, existing))
+        Ok((catalog.data.revision, protocol, key, existing))
     })?;
-    let models = if input.clear_api_key {
+    let models = if input.clear_api_key || (!refresh && id.is_some() && key.is_none()) {
         existing
     } else {
         let key = key.ok_or_else(|| error("请填写 API Key。".into()))?;
         device_models::discover(&protocol, input.base_url, &key)
             .await
-            .map_err(|_| {
-                error("无法直接读取模型列表，请检查地址、密钥和协议。原配置已保留。".into())
-            })?
+            .map_err(|_| error("无法直接读取模型列表，请检查地址和密钥。原配置已保留。".into()))?
     };
     auth.require_session_generation(owner, generation)
         .await
@@ -150,11 +147,16 @@ impl Entry {
         let m = &self.model;
         let window = self.limits.context_window_tokens;
         let reserve = self.limits.output_reserve_tokens;
+        let provider = device_models::inference_connection(
+            &m.provider,
+            m.base_url.as_deref().unwrap_or_default(),
+        );
         GatewayModelConfig {
             id: m.id.clone(),
             owner_user_id: m.owner_user_id.clone(),
             name: format!("{} · {}", m.name, m.model),
-            provider: m.provider.clone(),
+            provider: provider.into(),
+            prompt_vendor: m.prompt_vendor.clone(),
             model: m.model.clone(),
             api_key,
             base_url: m.base_url.clone(),
@@ -166,13 +168,15 @@ impl Entry {
             output_reserve_tokens: Some(reserve),
             protocol_overhead_estimator_id: Some("responses-json-v1".into()),
             tokenizer_id: None,
-            responses_compaction_threshold: Some(window - reserve),
+            // The Host derives the trigger from the current model metadata.
+            responses_compaction_threshold: None,
             enabled: m.enabled,
             task_enabled: Some(m.enabled),
             has_api_key: m.has_api_key,
             supports_images: m.supports_images,
             supports_reasoning: m.supports_reasoning,
-            supports_responses: m.supports_responses,
+            supports_responses: ModelTransport::resolve(provider).protocol
+                == WireProtocol::Responses,
         }
     }
 }
@@ -226,13 +230,14 @@ impl<'a> Catalog<'a> {
         let mut available = std::collections::HashMap::new();
         for item in &mut data.entries {
             let m = &mut item.model;
+            // Legacy provider-level flags must not strip image parts or hide reasoning.
+            m.supports_images = true;
+            m.supports_reasoning = true;
             let base = m.base_url.as_deref().ok_or("缺少本机模型地址。")?;
             device_models::endpoint(base)?;
             let limits = &item.limits;
-            if limits.context_window_tokens > 2_000_000
-                || limits.output_reserve_tokens <= 0
+            if limits.output_reserve_tokens <= 0
                 || limits.context_window_tokens <= limits.output_reserve_tokens
-                || limits.context_window_tokens - limits.output_reserve_tokens < 2048
             {
                 return Err("模型目录损坏，请刷新。".into());
             }
@@ -359,11 +364,17 @@ impl<'a> Catalog<'a> {
         if old_id.as_ref() != Some(&key_id) && input.api_key.is_none()
             || input.clear_api_key && input.api_key.is_some()
         {
-            return Err("更换协议或地址时请重新输入 API Key。".into());
+            return Err("更换地址时请重新输入 API Key。".into());
         }
         let original = self
             .credentials
             .load_model_credential(self.owner, &key_id)?;
+        let previous = old.as_ref().filter(|_| old_id.as_ref() == Some(&key_id));
+        let prompt_vendor = chatos_plugin_management_sdk::normalize_agent_prompt_vendor(
+            previous.and_then(|item| item.prompt_vendor.as_deref()),
+            protocol,
+        )
+        .map(|vendor| vendor.to_string());
         let mut refreshed = Vec::new();
         for limits in models {
             let model_id = reference(&provider_id, protocol, input.base_url, &limits.model);
@@ -379,19 +390,17 @@ impl<'a> Catalog<'a> {
                 source_provider_id: Some(provider_id.clone()),
                 name: input.name.into(),
                 provider: protocol.into(),
-                prompt_vendor: Some(input.prompt_vendor.into()),
+                prompt_vendor: prompt_vendor.clone(),
                 model: limits.model.clone(),
                 base_url: Some(input.base_url.into()),
                 task_thinking_level: retained.and_then(|m| m.task_thinking_level.clone()),
                 temperature: retained.and_then(|m| m.temperature),
-                max_output_tokens: retained
-                    .and_then(|m| m.max_output_tokens)
-                    .filter(|v| *v <= limits.output_reserve_tokens),
-                enabled: input.enabled,
+                max_output_tokens: retained.and_then(|m| m.max_output_tokens),
+                enabled: old.as_ref().and_then(|item| item.enabled).unwrap_or(true),
                 has_api_key: !input.clear_api_key
                     && (original.is_some() || input.api_key.is_some()),
-                supports_images: input.supports_images,
-                supports_reasoning: input.supports_reasoning,
+                supports_images: true,
+                supports_reasoning: true,
                 supports_responses: ModelTransport::resolve(protocol).protocol
                     == WireProtocol::Responses,
             };
@@ -470,11 +479,8 @@ impl<'a> Catalog<'a> {
             .iter_mut()
             .find(|e| e.model.id == id)
             .ok_or("本机模型不存在。")?;
-        if input
-            .max_output_tokens
-            .is_some_and(|v| v > entry.limits.output_reserve_tokens)
-        {
-            return Err("指定的输出上限过大，请留空以使用自动设置。".into());
+        if input.max_output_tokens.is_some_and(|v| v <= 0) {
+            return Err("指定的输出上限必须是正整数。".into());
         }
         let m = &mut entry.model;
         m.temperature = input.temperature;
@@ -538,15 +544,9 @@ mod tests {
         let vault = Vault::default();
         let mut input = GatewayModelProviderMutation {
             name: "provider",
-            provider: "auto",
-            prompt_vendor: "gpt",
             base_url: "https://example.test/v1",
             api_key: Some("synthetic-key"),
             clear_api_key: false,
-            enabled: true,
-            supports_images: false,
-            supports_reasoning: false,
-            supports_responses: false,
         };
         let models = ["gpt-image-2", "MiniMax-H3", "first", "second"]
             .map(|name| Parameters {
@@ -568,6 +568,11 @@ mod tests {
         let options = restored.models(None).unwrap();
         assert!(options.iter().all(|m| m.api_key.is_none()));
         assert_eq!(options.len(), 4);
+        assert!(options
+            .iter()
+            .all(|m| m.supports_images && m.supports_reasoning && m.enabled));
+        assert!(options.iter().all(|m| m.provider == "auto_responses"));
+        assert!(options.iter().all(|m| m.task_thinking_level.is_none()));
         assert_eq!(
             restored.settings().memory_summary_model_config_id.as_ref(),
             Some(&options[2].id)

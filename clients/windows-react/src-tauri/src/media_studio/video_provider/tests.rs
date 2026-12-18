@@ -8,6 +8,7 @@ fn model(name: &str) -> GatewayModelConfig {
         owner_user_id: "alice".into(),
         name: "Video".into(),
         provider: "openai".into(),
+        prompt_vendor: None,
         model: name.into(),
         api_key: Some("must-not-cross".into()),
         base_url: Some("https://relay.example/route/v1/responses".into()),

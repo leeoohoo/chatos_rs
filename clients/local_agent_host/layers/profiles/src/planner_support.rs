@@ -221,6 +221,17 @@ pub(super) fn apply_run_thinking_level(
         .get("reasoning_enabled")
         .and_then(Value::as_bool)
         .ok_or_else(|| "runtime_settings.reasoning_enabled must be a boolean".to_string())?;
+    // A new device conversation has no explicit reasoning preference. Sending
+    // "none" here would disable provider-managed thinking or break a relay.
+    if !enabled
+        && config.thinking_level.is_none()
+        && settings
+            .get("selected_thinking_level")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == "none")
+    {
+        return Ok(());
+    }
     let requested = if enabled {
         settings
             .get("selected_thinking_level")

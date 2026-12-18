@@ -205,8 +205,7 @@ impl StoryMemoryAdapter {
         validate_scope(scope, owner_user_id)?;
         if capability.revision.trim().is_empty()
             || capability.protocol_overhead_estimator_id.trim().is_empty()
-            || capability.context_window_tokens < 2_048
-            || capability.output_reserve_tokens < 256
+            || capability.output_reserve_tokens == 0
             || capability.output_reserve_tokens >= capability.context_window_tokens
             || query_text.trim().is_empty()
             || current_turn_id.trim().is_empty()

@@ -280,6 +280,7 @@ fn models() -> Vec<GatewayModelConfig> {
             owner_user_id: "alice".into(),
             name: id.into(),
             provider: "openai".into(),
+            prompt_vendor: None,
             model: model.into(),
             api_key: Some("native-only".into()),
             base_url: None,

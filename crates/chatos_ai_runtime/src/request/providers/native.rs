@@ -15,6 +15,9 @@ pub(super) trait Codec {
     fn call(id: &str, name: &str, args: Value, state: &Value) -> Result<Value, String>;
     fn result(id: &str, name: &str, output: &Value, has_native_id: bool) -> Result<Value, String>;
     fn reasoning(state: &Value) -> Result<Value, String>;
+    fn compaction(_: &Value) -> Result<Value, String> {
+        Err("cannot resume a foreign compaction block".into())
+    }
 }
 
 pub(super) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -98,6 +101,7 @@ pub(super) fn history<C: Codec>(source: &Value) -> Result<(String, Vec<Value>), 
                 )
             }
             "reasoning" => (C::ASSISTANT, vec![C::reasoning(state)?]),
+            "compaction" => (C::ASSISTANT, vec![C::compaction(state)?]),
             "function_call" => {
                 let id = field(item, "call_id")?;
                 let name = field(item, "name")?;

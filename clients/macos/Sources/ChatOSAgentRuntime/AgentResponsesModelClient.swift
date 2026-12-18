@@ -11,7 +11,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
     public typealias StreamTransport = @Sendable (URLRequest) async throws -> AgentHTTPStreamResponse
     private nonisolated let rust: AgentRustModelPipe?
     public nonisolated var usesServerSideCompaction: Bool {
-        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses")
+        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses" || rust?.provider == "auto_responses")
     }
     public nonisolated var usesRuntimeCompaction: Bool { rust != nil && !usesServerSideCompaction }
     public nonisolated var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { capabilitySnapshot }
@@ -44,7 +44,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""),
               baseURL.host != nil, baseURL.user == nil, baseURL.password == nil,
               !apiKey.isEmpty, !model.isEmpty,
-              compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
+              compactionThreshold.map({ $0 > 0 }) ?? true else {
             throw AgentRuntimeError.invalidResponse
         }
         if AgentRustModelPipe.enabled(provider), let provider {

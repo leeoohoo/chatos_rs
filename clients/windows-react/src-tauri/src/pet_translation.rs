@@ -28,7 +28,6 @@ const MAXIMUM_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAXIMUM_RECORDS: usize = 100;
 const MAXIMUM_SOURCE_CHARACTERS: usize = 20_000;
 const MAXIMUM_RESULT_CHARACTERS: usize = 40_000;
-const MAXIMUM_MODEL_OUTPUT_TOKENS: i64 = 4_000;
 const MAXIMUM_TRANSLATION_ATTACHMENTS: usize = 10;
 const PET_TRANSLATION_ATTACHMENT_SCOPE: &str = "pet-translation";
 const PET_TRANSLATION_WINDOW_LABEL: &str = "pet-translation";
@@ -438,6 +437,7 @@ struct ResolvedTranslationModel {
     supports_responses: bool,
     temperature: Option<f64>,
     max_output_tokens: Option<i64>,
+    output_reserve_tokens: usize,
     thinking_level: Option<String>,
 }
 
@@ -486,6 +486,10 @@ fn resolved_translation_model(
         supports_responses: model.supports_responses,
         temperature: model.temperature,
         max_output_tokens: model.max_output_tokens,
+        output_reserve_tokens: model
+            .output_reserve_tokens
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_default(),
         thinking_level: model.task_thinking_level,
     })
 }
@@ -515,13 +519,11 @@ async fn translate_with_model(
     )
     .with_responses_support(model.supports_responses)
     .with_instructions(Some(system_prompt))
-    .with_temperature(Some(model.temperature.unwrap_or(0.2).clamp(0.0, 1.0)))
-    .with_max_output_tokens(Some(
-        model
-            .max_output_tokens
-            .unwrap_or(MAXIMUM_MODEL_OUTPUT_TOKENS)
-            .clamp(256, MAXIMUM_MODEL_OUTPUT_TOKENS),
-    ))
+    .with_temperature(model.temperature)
+    .with_max_output_tokens(
+        chatos_service_runtime::model_transport::ModelTransport::resolve(&model.provider)
+            .output_limit(model.max_output_tokens, model.output_reserve_tokens),
+    )
     .with_thinking_level(model.thinking_level.clone())
     .with_max_transient_retries(Some(1))
     .with_request_body_limit_bytes(Some(32 * 1024 * 1024));

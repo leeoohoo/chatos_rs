@@ -524,7 +524,9 @@ mod tests {
     #[test]
     fn validates_fixed_vendor_values() {
         assert_eq!(parse_vendor("glm").expect("vendor"), AgentPromptVendor::Glm);
-        assert!(parse_vendor("claude").is_err());
+        assert_eq!(parse_vendor("claude").unwrap(), AgentPromptVendor::Claude);
+        assert_eq!(parse_vendor("gemini").unwrap(), AgentPromptVendor::Gemini);
+        assert!(parse_vendor("unknown").is_err());
     }
 
     #[test]
@@ -576,9 +578,9 @@ mod tests {
         );
 
         assert!(completeness.ready);
-        assert_eq!(completeness.published_prompt_count, 8);
-        assert_eq!(completeness.required_prompt_count, 8);
-        assert_eq!(completeness.published_vendors.len(), 4);
+        assert_eq!(completeness.published_prompt_count, 12);
+        assert_eq!(completeness.required_prompt_count, 12);
+        assert_eq!(completeness.published_vendors.len(), 6);
         assert!(completeness.missing_vendors.is_empty());
     }
 }

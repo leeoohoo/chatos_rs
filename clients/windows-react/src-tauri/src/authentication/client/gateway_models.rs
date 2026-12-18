@@ -6,6 +6,7 @@ pub(crate) struct GatewayModelConfig {
     pub owner_user_id: String,
     pub name: String,
     pub provider: String,
+    pub prompt_vendor: Option<String>,
     pub model: String,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
@@ -84,16 +85,10 @@ pub(crate) struct GatewayModelProvider {
 #[derive(Debug, Serialize)]
 pub(crate) struct GatewayModelProviderMutation<'a> {
     pub name: &'a str,
-    pub provider: &'a str,
-    pub prompt_vendor: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<&'a str>,
     pub clear_api_key: bool,
     pub base_url: &'a str,
-    pub enabled: bool,
-    pub supports_images: bool,
-    pub supports_reasoning: bool,
-    pub supports_responses: bool,
 }
 
 #[derive(Debug, Serialize)]

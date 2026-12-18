@@ -139,8 +139,7 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
             let available = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens - fixedTokens
             // A live turn may itself consume the whole soft recall budget. Memory Engine rejects
             // zero-token budgets, and asking it to summarize into one token is both invalid in
-            // practice and unnecessary. Return the exact fixed projection and let AgentRuntime
-            // decide whether Responses server-side compaction may carry it up to the hard window.
+            // practice and unnecessary. Preserve the active turn for the provider.
             guard available > 0 else {
                 try await emit(
                     state,

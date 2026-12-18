@@ -16,7 +16,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         XCTAssertEqual(calls[0].timeoutInterval, 42)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any])
         XCTAssertEqual(body["tool_choice"] as? String, "auto")
-        XCTAssertEqual(body["max_output_tokens"] as? Int, 30_000)
+        XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["model"] as? String, "chosen-text-model")
     }
 
