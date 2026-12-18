@@ -12,13 +12,12 @@ extension NativeConnectorStateStoreTests {
         let stateURL = directory.appendingPathComponent("state.json")
         var state = NativeConnectorPersistentState.empty
         state.approvalMode = .autoApproval
-        state.commandApprovalModelConfigID = "approval-model"
-        state.commandApprovalThinkingLevel = "medium"
+        state.user = .init(id: "owner-1", username: "owner", displayName: "Owner", role: "user")
         try NativeConnectorStateStore(stateURL: stateURL).save(state)
         let credentialStore = NativeLocalAgentModelCredentialStore(
-            rootURL: directory
-                .appendingPathComponent("Secrets", isDirectory: true)
-                .appendingPathComponent("LocalAgentModels", isDirectory: true)
+            rootURL: NativeLocalAgentModelCredentialStore.rootURL(
+                in: directory.appendingPathComponent("Secrets", isDirectory: true)
+            )
         )
         defer {
             try? credentialStore.delete(
@@ -68,6 +67,10 @@ extension NativeConnectorStateStoreTests {
             ticketProvider: ConnectorStateRejectingTicketProvider()
         )
 
+        var catalog = DeviceModelCatalog()
+        catalog.settings.commandApprovalModelConfigID = "approval-model"
+        catalog.settings.commandApprovalThinkingLevel = "medium"
+        try await service.deviceModels().write(catalog)
         await service.configureLocalApprovalAgent(
             ownerUserID: "owner-1",
             bootstrap: bootstrap

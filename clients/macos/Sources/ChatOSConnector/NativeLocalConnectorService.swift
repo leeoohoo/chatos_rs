@@ -152,12 +152,9 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             historyURL: configuration.stateURL.deletingLastPathComponent()
                 .appendingPathComponent("activity-history.json")
         )
-        self.secretStore = NativeConnectorSecretStore(
-            rootURL: configuration.stateURL.deletingLastPathComponent()
-                .appendingPathComponent("Secrets", isDirectory: true),
-            migrateLegacyKeychain: true
-        )
         let connectorRootURL = configuration.stateURL.deletingLastPathComponent()
+        let secretsURL = connectorRootURL.appendingPathComponent("Secrets", isDirectory: true)
+        self.secretStore = NativeConnectorSecretStore(rootURL: secretsURL, migrateLegacyKeychain: true)
         let pluginInstallationRootURL = connectorRootURL
             .appendingPathComponent("Plugins", isDirectory: true)
         let pluginRuntimeRootURL = connectorRootURL
@@ -166,9 +163,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         self.customPluginStateSaver = customPluginStateSaver
         self.pluginRuntimeRootURL = pluginRuntimeRootURL
         self.localAgentModelCredentialStore = NativeLocalAgentModelCredentialStore(
-            rootURL: connectorRootURL
-                .appendingPathComponent("Secrets", isDirectory: true)
-                .appendingPathComponent("DeviceAgentModels", isDirectory: true)
+            rootURL: NativeLocalAgentModelCredentialStore.rootURL(in: secretsURL)
         )
         self.pluginApplicationRuntime = NativePluginApplicationRuntime(
             processStateURL: pluginRuntimeRootURL

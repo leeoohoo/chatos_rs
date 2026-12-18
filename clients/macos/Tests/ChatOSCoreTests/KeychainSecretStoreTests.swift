@@ -37,8 +37,10 @@ struct KeychainSecretStoreTests {
         ) == errSecReadOnly)
     }
 
-    @Test("new vault items survive application rebuilds without a cdhash partition")
-    func createsStableVaultAccess() throws {
+    @Test("an isolated file keychain accepts the explicit application ACL")
+    func createsVaultInTemporaryKeychain() throws {
+        // Temporary keychains outside ~/Library/Keychains do not exercise the
+        // login keychain's extra per-build partition check.
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("chatos-keychain-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -131,6 +133,80 @@ struct KeychainSecretStoreTests {
         ] as CFDictionary, &result)
         #expect(status == errSecSuccess)
         #expect((result as? [[String: Any]])?.count == 1)
+    }
+
+    @Test("a dedicated model vault joins the login item once for all accounts")
+    func consolidatesDedicatedVault() throws {
+        let id = "com.chatos.tests.\(UUID().uuidString)"
+        let service = "\(id).models"
+        let previous = "\(service).vault"
+        let shared = "\(id).shared"
+        let login = KeychainSecretStore(service: "\(id).login", vaultService: shared)
+        let old = KeychainSecretStore(service: service, vaultService: previous)
+        let models = KeychainSecretStore(
+            service: service, vaultService: shared, legacyItemPolicy: .none, migrateDedicatedVault: true
+        )
+        let current = KeychainSecretStore(service: service, vaultService: shared)
+        defer {
+            SecItemDelete(vaultQuery(previous) as CFDictionary)
+            SecItemDelete(vaultQuery(shared) as CFDictionary)
+        }
+        try login.save(Data("login".utf8), account: "one")
+        try old.save(Data("first".utf8), account: "one")
+        try old.save(Data("second".utf8), account: "two")
+        try old.save(Data("obsolete".utf8), account: "three")
+        try current.save(Data("newer".utf8), account: "three")
+
+        #expect(try models.load(account: "one") == Data("first".utf8))
+        #expect(try current.load(account: "two") == Data("second".utf8))
+        #expect(try models.load(account: "three") == Data("newer".utf8))
+        #expect(try login.load(account: "one") == Data("login".utf8))
+        #expect(SecItemCopyMatching(vaultQuery(previous) as CFDictionary, nil) == errSecItemNotFound)
+        #expect(SecItemCopyMatching(vaultQuery(shared) as CFDictionary, nil) == errSecSuccess)
+
+        // A stale item left behind by interrupted cleanup cannot resurrect a deleted key.
+        try old.save(Data("stale".utf8), account: "two")
+        try models.delete(account: "two")
+        #expect(try models.load(account: "two") == nil)
+        #expect(try current.load(account: "one") == Data("first".utf8))
+    }
+
+    @Test("a failed import leaves the source recoverable and does not overwrite login data")
+    func retriesDedicatedVaultMigration() throws {
+        let service = "com.chatos.tests.\(UUID().uuidString)"
+        let previous = "\(service).vault"
+        let shared = "\(service).shared"
+        let login = KeychainSecretStore(service: "login", vaultService: shared)
+        let models = KeychainSecretStore(
+            service: service, vaultService: shared, legacyItemPolicy: .none, migrateDedicatedVault: true
+        )
+        defer {
+            SecItemDelete(vaultQuery(previous) as CFDictionary)
+            SecItemDelete(vaultQuery(shared) as CFDictionary)
+        }
+        try login.save(Data("login".utf8), account: "one")
+        let invalid = vaultQuery(previous).merging([kSecValueData as String: Data("invalid".utf8)]) { _, v in v }
+        #expect(SecItemAdd(invalid as CFDictionary, nil) == errSecSuccess)
+        #expect(throws: KeychainSecretStoreError.self) { try models.delete(account: "one") }
+        #expect(SecItemCopyMatching(vaultQuery(previous) as CFDictionary, nil) == errSecSuccess)
+        #expect(try login.load(account: "one") == Data("login".utf8))
+
+        #expect(SecItemDelete(vaultQuery(previous) as CFDictionary) == errSecSuccess)
+        let old = KeychainSecretStore(service: service, vaultService: previous)
+        try old.save(Data("keep".utf8), account: "two")
+        try old.save(Data("remove".utf8), account: "one")
+        try models.delete(account: "one")
+        #expect(try models.load(account: "one") == nil)
+        #expect(try models.load(account: "two") == Data("keep".utf8))
+        #expect(SecItemCopyMatching(vaultQuery(previous) as CFDictionary, nil) == errSecItemNotFound)
+    }
+
+    private func vaultQuery(_ service: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "credential-vault-v1",
+        ]
     }
 
     @Test("legacy policy can defer old credential reads")

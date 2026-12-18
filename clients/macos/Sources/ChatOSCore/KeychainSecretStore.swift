@@ -22,11 +22,15 @@ private struct KeychainVault: Codable, Sendable {
 
     var version = currentVersion
     var entries: [String: Data] = [:]
+    // Persist completion with the imported entries. An interrupted cleanup must
+    // never restore a credential that was subsequently changed or deleted.
+    var migratedServices: Set<String>?
 }
 
 private final class KeychainVaultCache: @unchecked Sendable {
     let lock = NSLock()
     var vaults: [String: KeychainVault] = [:]
+    var absentDedicatedVaults: Set<String> = []
 
     func withLock<T>(_ operation: () throws -> T) rethrows -> T {
         lock.lock()
@@ -53,12 +57,14 @@ public struct KeychainSecretStore: Sendable {
     private let service: String
     private let vaultService: String
     private let fallbackVaultService: String?
+    private let dedicatedVaultService: String?
     private let legacyItemPolicy: KeychainLegacyItemPolicy
 
     public init(
         service: String,
         vaultService: String? = nil,
-        legacyItemPolicy: KeychainLegacyItemPolicy = .all
+        legacyItemPolicy: KeychainLegacyItemPolicy = .all,
+        migrateDedicatedVault: Bool = false
     ) {
         self.service = service
         self.vaultService = vaultService ?? service
@@ -66,6 +72,9 @@ public struct KeychainSecretStore: Sendable {
             ? Self.legacyChatOSVaultService
             : nil
         self.legacyItemPolicy = legacyItemPolicy
+        let dedicated = "\(service).vault"
+        self.dedicatedVaultService = migrateDedicatedVault && dedicated != self.vaultService
+            ? dedicated : nil
     }
 
     public func load(account: String, migrateLegacy: Bool = true) throws -> Data? {
@@ -132,6 +141,52 @@ public struct KeychainSecretStore: Sendable {
     }
 
     private func loadVaultLocked() throws -> KeychainVault {
+        var vault = try loadCurrentVaultLocked()
+        guard let source = dedicatedVaultService,
+              vault.migratedServices?.contains(service) != true,
+              !Self.cache.absentDedicatedVaults.contains(source) else { return vault }
+        guard let item = try dedicatedVaultItem(service: source) else {
+            Self.cache.absentDedicatedVaults.insert(source)
+            return vault
+        }
+
+        // The dedicated item holds all providers and owners. Move them together
+        // before the first read, edit or deletion, preserving newer shared values.
+        let previous = try decodeVault(item.data)
+        guard previous.entries.keys.allSatisfy({ $0.hasPrefix("\(service)\u{0}") }) else {
+            throw KeychainSecretStoreError(status: errSecDecode)
+        }
+        vault.entries.merge(previous.entries) { current, _ in current }
+        vault.migratedServices = (vault.migratedServices ?? []).union([service])
+        try saveVaultLocked(vault, verifyWrite: true)
+
+        // Delete only the item we read, never a same-named item in another
+        // keychain. The persisted marker also covers interrupted cleanup.
+        Self.cache.vaults.removeValue(forKey: source)
+        var cleanup = Self.nonInteractiveSelector(service: source, account: Self.vaultAccount)
+        cleanup[kSecMatchItemList as String] = [item.reference]
+        SecItemDelete(cleanup as CFDictionary)
+        return vault
+    }
+
+    private func dedicatedVaultItem(service: String) throws -> (data: Data, reference: Data)? {
+        var query = Self.nonInteractiveSelector(service: service, account: Self.vaultAccount)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnData as String] = true
+        query[kSecReturnPersistentRef as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainSecretStoreError(status: status) }
+        guard let item = result as? [String: Any],
+              let data = item[kSecValueData as String] as? Data,
+              let reference = item[kSecValuePersistentRef as String] as? Data else {
+            throw KeychainSecretStoreError(status: errSecDecode)
+        }
+        return (data, reference)
+    }
+
+    private func loadCurrentVaultLocked() throws -> KeychainVault {
         if let cached = Self.cache.vaults[vaultService] { return cached }
         try Self.ensureDefaultKeychainAvailable(requiresWriteAccess: false)
         if let data = try loadVaultData(service: vaultService) {
@@ -177,7 +232,7 @@ public struct KeychainSecretStore: Sendable {
         return vault
     }
 
-    private func saveVaultLocked(_ vault: KeychainVault) throws {
+    private func saveVaultLocked(_ vault: KeychainVault, verifyWrite: Bool = false) throws {
         try Self.ensureDefaultKeychainAvailable(requiresWriteAccess: true)
         guard vault.entries.count <= Self.maximumVaultEntries,
               vault.entries.values.allSatisfy({ $0.count <= Self.maximumEntryBytes }),
@@ -203,6 +258,12 @@ public struct KeychainSecretStore: Sendable {
         }
         guard status == errSecSuccess else {
             throw KeychainSecretStoreError(status: status)
+        }
+        if verifyWrite {
+            Self.cache.vaults.removeValue(forKey: vaultService)
+            guard try loadVaultData(service: vaultService) == data else {
+                throw KeychainSecretStoreError(status: errSecDecode)
+            }
         }
         Self.cache.vaults[vaultService] = vault
     }
@@ -291,8 +352,8 @@ public struct KeychainSecretStore: Sendable {
         keychain: SecKeychain? = nil,
         createdItem: ((SecKeychainItem) -> Void)? = nil
     ) -> OSStatus {
-        // SecItemAdd gives locally signed builds a changing cdhash ACL; an explicit
-        // trusted-application ACL remains valid when the same application is rebuilt.
+        // Trust only the creating application. Login keychains additionally
+        // enforce their own partition check when the local build changes.
         var trustedApplication: SecTrustedApplication?
         var status = chatos_sec_trusted_application_create_from_path(nil, &trustedApplication)
         guard status == errSecSuccess, let trustedApplication else { return status }

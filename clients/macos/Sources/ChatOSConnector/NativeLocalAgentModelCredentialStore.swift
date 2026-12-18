@@ -11,12 +11,12 @@ struct NativeLocalAgentModelCredentialStore: Sendable {
         let resolvedRootURL = rootURL ?? Self.productionRootURL
         self.rootURL = resolvedRootURL
         let service = Self.keychainService(rootURL: resolvedRootURL)
+        let production = Self.usesProductionVault(rootURL: resolvedRootURL)
         self.keychain = KeychainSecretStore(
             service: service,
-            vaultService: Self.usesProductionVault(rootURL: resolvedRootURL)
-                ? KeychainSecretStore.chatOSVaultService
-                : "\(service).vault",
-            legacyItemPolicy: .none
+            vaultService: production ? KeychainSecretStore.chatOSVaultService : "\(service).vault",
+            legacyItemPolicy: .none,
+            migrateDedicatedVault: production
         )
     }
 
@@ -66,7 +66,7 @@ struct NativeLocalAgentModelCredentialStore: Sendable {
         try keychain.delete(account: url.lastPathComponent)
     }
 
-    // A provider has one Keychain item and one child variable even for a large catalog.
+    // A provider has one vault entry and one child variable even for a large catalog.
     static func credentialID(_ ref: String) -> String {
         guard ref.hasPrefix("device-"), ref.count == 136, ref.dropFirst(71).first == "." else { return ref }
         return String(ref.prefix(71))
@@ -103,8 +103,11 @@ struct NativeLocalAgentModelCredentialStore: Sendable {
     }
 
     static var productionRootURL: URL {
-        NativeConnectorSecretStore.productionRootURL
-            .appendingPathComponent("LocalAgentModels", isDirectory: true)
+        rootURL(in: NativeConnectorSecretStore.productionRootURL)
+    }
+
+    static func rootURL(in secretsDirectory: URL) -> URL {
+        secretsDirectory.appendingPathComponent("DeviceAgentModels", isDirectory: true)
     }
 
     static func usesProductionVault(rootURL: URL) -> Bool {

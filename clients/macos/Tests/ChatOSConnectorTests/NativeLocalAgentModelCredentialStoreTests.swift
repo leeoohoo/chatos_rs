@@ -3,13 +3,14 @@ import Foundation
 import Testing
 
 struct NativeLocalAgentModelCredentialStoreTests {
-    @Test("explicit production path still uses the production vault")
+    @Test("the deployed device-model path uses the login vault; other profiles stay isolated")
     func recognizesExplicitProductionPath() {
-        #expect(NativeLocalAgentModelCredentialStore.usesProductionVault(
-            rootURL: NativeLocalAgentModelCredentialStore.productionRootURL
-        ))
+        let deployed = NativeConnectorSecretStore.productionRootURL
+            .appendingPathComponent("DeviceAgentModels", isDirectory: true)
+        #expect(NativeLocalAgentModelCredentialStore.productionRootURL == deployed)
+        #expect(NativeLocalAgentModelCredentialStore.usesProductionVault(rootURL: deployed))
         #expect(!NativeLocalAgentModelCredentialStore.usesProductionVault(
-            rootURL: FileManager.default.temporaryDirectory
+            rootURL: NativeLocalAgentModelCredentialStore.rootURL(in: FileManager.default.temporaryDirectory)
         ))
     }
 
