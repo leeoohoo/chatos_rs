@@ -403,7 +403,7 @@ impl AgentProfileStore {
                     r#"
                 UPDATE local_agent_profiles
                 SET name = ?1, description = ?2, role_prompt = ?3, model_config_id = ?4,
-                    thinking_level = ?5, profession_key = ?6, default_plugin_ids_json = '[]',
+                    thinking_level = ?5, profession_key = ?6,
                     default_skill_ids_json = ?7, heartbeat_enabled = ?8,
                     heartbeat_interval_seconds = ?9, heartbeat_prompt = ?10,
                     next_heartbeat_at_unix_ms = ?11,

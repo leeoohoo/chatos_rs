@@ -285,3 +285,30 @@ fn mutation() -> AgentProfileMutationInput {
         avatar: AgentAvatarMutationInput::Preserve,
     }
 }
+
+#[test]
+fn review_renaming_existing_agent_preserves_plugin_ids() {
+    let (_directory, store) = store();
+    let created = store
+        .save("alice", mutation(), ResolvedAgentAvatar::Preserve)
+        .unwrap();
+    let connection = Connection::open(store.database()).unwrap();
+    let expected = r#"["document"]"#;
+    connection.execute(
+        "UPDATE local_agent_profiles SET default_plugin_ids_json = ?1 WHERE owner_user_id = 'alice' AND id = ?2",
+        params![expected, created.id],
+    ).unwrap();
+    let mut update = mutation();
+    update.agent_id = Some(created.id.clone());
+    update.expected_updated_at_unix_ms = Some(created.updated_at_unix_ms);
+    update.name = "仅重命名".to_string();
+    store
+        .save("alice", update, ResolvedAgentAvatar::Preserve)
+        .unwrap();
+    let plugins: String = connection.query_row(
+        "SELECT default_plugin_ids_json FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = ?1",
+        params![created.id],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(plugins, expected);
+}
