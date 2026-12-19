@@ -114,6 +114,19 @@ pub(super) fn snapshot_local_tree(
             return Err(install_error("Plugin 文件在检查期间发生变化"));
         }
         if let Some(output) = output.as_mut() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // The frozen Node launcher must still run after the staging copy.
+                // Keep execution private and never inherit special permission bits.
+                if metadata.permissions().mode() & 0o100 != 0
+                    && path.starts_with(source.join("bin"))
+                {
+                    output
+                        .set_permissions(fs::Permissions::from_mode(0o700))
+                        .map_err(|_| install_error("无法保留 Plugin 启动器执行权限"))?;
+                }
+            }
             output
                 .sync_all()
                 .map_err(|_| install_error("无法保存 Plugin 文件"))?;
