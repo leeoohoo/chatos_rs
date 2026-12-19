@@ -224,11 +224,24 @@ final class VoiceAudio {
         { _ in DispatchQueue.main.async { finished() } }
     }
 
-    func speakSystem(_ text: String, finished: @escaping @MainActor @Sendable () -> Void) {
+    static func utterance(_ text: String, choice: VoiceChoice) -> AVSpeechUtterance {
+        let line = AVSpeechUtterance(string: text)
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "zh-CN" }
+        let male = choice == .male
+        // The built-in Eloquence voices report an unspecified gender on macOS.
+        let names = male ? ["Reed", "Eddy", "Rocko"] : ["Tingting", "Flo", "Shelley"]
+        let preferred = voices.filter { $0.gender == (male ? .male : .female) }
+            .max { $0.quality.rawValue < $1.quality.rawValue }
+        let builtIn = names.lazy.compactMap { name in voices.first { $0.name == name } }.first
+        line.voice = preferred ?? builtIn ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        if male && preferred == nil && builtIn == nil { line.pitchMultiplier = 0.78 }
+        return line
+    }
+
+    func speakSystem(_ text: String, choice: VoiceChoice, finished: @escaping @MainActor @Sendable () -> Void) {
         let token = UUID()
         generation = token
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        let utterance = Self.utterance(text, choice: choice)
         let renderer = SystemSpeechRenderer { [weak self] bytes in
             guard let self, self.generation == token else { return }
             if let bytes {

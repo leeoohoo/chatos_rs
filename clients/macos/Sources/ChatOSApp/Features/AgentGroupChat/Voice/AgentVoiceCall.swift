@@ -4,24 +4,21 @@ import Foundation
 
 @MainActor
 final class AgentVoiceCall: ObservableObject {
-    enum Phase { case idle, preparing, listening, recording, preview }
+    enum Phase { case idle, preparing, listening, preview }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var muted = false
     @Published private(set) var speaking = false
     @Published private(set) var alternatesTurns = false
-    @Published var pauseDuringPlayback = false
     @Published private(set) var level: Float = 0
     @Published private(set) var caption = ""
-    @Published private(set) var recordedSeconds = 0
+    @Published private(set) var selection: VoiceChoice = .female
     @Published private(set) var hasVoice = false
     @Published private(set) var hasCandidate = false
     @Published private(set) var submitting = false
     @Published var review = ""
-    @Published var confirmEveryTime = false
-    @Published var useClone = false
+    @Published private(set) var progress: Double?
     @Published var error: String?
 
-    let agent: String
     private let profile: AgentVoiceProfile
     private weak var chat: AgentDirectChatViewModel?
     private var gate: VoiceReplyGate?
@@ -36,27 +33,46 @@ final class AgentVoiceCall: ObservableObject {
     private var queue: [String] = []
     private var projects: Set<String>?
     private var pendingID: UUID?
-    private var recording = Data()
+    private var activeVoice: VoiceChoice = .female
     private var candidate: [Int] = []
     private var processingReference = false
     private var usingClone = false
     private var resumeAfter = ContinuousClock.now
 
-    init(chat: AgentDirectChatViewModel, agent: String) {
+    init(profile: AgentVoiceProfile, chat: AgentDirectChatViewModel? = nil) {
         self.chat = chat
-        self.agent = agent
-        profile = AgentVoiceProfile(owner: chat.ownerUserID, agent: agent)
+        self.profile = profile
+        selection = profile.fallback
     }
 
     func refreshProfile() {
         do {
             hasVoice = try !profile.load().isEmpty
-            useClone = hasVoice
+            selection = profile.selection(hasCustom: hasVoice)
         } catch { self.error = error.localizedDescription }
     }
 
-    func start(record: Bool = false) {
-        guard phase == .idle, let chat, chat.isHumanDirect else { return }
+    func select(_ choice: VoiceChoice) {
+        guard phase == .idle, choice != .custom || hasVoice else { return }
+        profile.select(choice)
+        selection = choice
+        error = nil
+    }
+
+    private func prepareModels(_ pack: String) async throws {
+        let token = session
+        progress = 0
+        try await VoiceModels.prepare(pack) { [weak self] value in
+            guard self?.session == token else { return }
+            self?.progress = value
+        }
+        try Task.checkCancellation()
+        guard session == token else { throw CancellationError() }
+        progress = nil
+    }
+
+    func start() {
+        guard phase == .idle, let chat, chat.isHumanDirect, let agent = profile.agent else { return }
         phase = .preparing
         error = nil
         caption = ""
@@ -66,18 +82,15 @@ final class AgentVoiceCall: ObservableObject {
             guard let self, self.session == token else { return }
             guard allowed else { self.fail(VoiceError.permission); return }
             do {
-                if record {
-                    self.recording = Data()
-                    self.recordedSeconds = 0
-                    self.phase = .recording
-                    try self.startAudio(rate: 48_000)
-                } else {
-                    let codes = self.useClone ? try self.profile.load() : []
-                    guard !self.useClone || !codes.isEmpty else { throw VoiceError.invalidAudio }
-                    self.gate = VoiceReplyGate(owner: chat.ownerUserID, room: chat.conversationID, agent: self.agent)
-                    try self.launch(listen: true, codes: codes)
-                }
-            } catch { self.fail(error) }
+                let voice = try self.profile.resolved()
+                self.activeVoice = voice.choice
+                try await self.prepareModels("asr")
+                if !voice.codes.isEmpty { try await self.prepareModels("tts") }
+                self.gate = VoiceReplyGate(owner: chat.ownerUserID, room: chat.conversationID, agent: agent)
+                try self.launch(listen: true, codes: voice.codes)
+            } catch {
+                if self.session == token { self.fail(error) }
+            }
         }
     }
 
@@ -101,7 +114,7 @@ final class AgentVoiceCall: ObservableObject {
     private func startAudio(rate: Double?) throws {
         let token = session
         let device = try VoiceAudio.open(
-            captureRate: rate, pauseDuringPlayback: pauseDuringPlayback,
+            captureRate: rate, pauseDuringPlayback: false,
             samples: { [weak self] bytes, level in
                 guard let self, self.session == token else { return }
                 self.capture(bytes, level)
@@ -118,11 +131,7 @@ final class AgentVoiceCall: ObservableObject {
         guard !muted, pendingID == nil, !submitting,
               !alternatesTurns || (!speaking && ContinuousClock.now >= resumeAfter) else { return }
         level = min(1, peak * 4)
-        if phase == .recording {
-            recording.append(data)
-            recordedSeconds = recording.count / (48_000 * 4)
-            if recordedSeconds >= 12 { finishRecording() }
-        } else if phase == .listening {
+        if phase == .listening {
             worker?.command("audio", id: listeningID, value: data.base64EncodedString())
         }
     }
@@ -142,7 +151,7 @@ final class AgentVoiceCall: ObservableObject {
                 if listen {
                     resetInput()
                 } else {
-                    queue = [String(localized: "好的，我先检查登录模块，稍后告诉你结果。")]
+                    queue = [Self.previewText]
                     playNext()
                 }
             } catch { fail(error) }
@@ -182,16 +191,15 @@ final class AgentVoiceCall: ObservableObject {
         review = text
         level = 0
         resetInput()
-        if !confirmEveryTime && !VoicePolicy.needsReview(text) { submit() }
+        if !VoicePolicy.needsReview(text) { submit() }
     }
 
     func submit() {
         let text = review.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let id = pendingID, let projects, let chat, !submitting else { return }
+        guard !text.isEmpty, let id = pendingID, let projects, let chat, let agent = profile.agent, !submitting else { return }
         submitting = true
         error = nil
         let token = session
-        let agent = agent
         submission = Task { [weak self] in
             do {
                 let root = try await chat.sendVoice(text, utterance: id, projects: projects, agent: agent)
@@ -238,7 +246,7 @@ final class AgentVoiceCall: ObservableObject {
         if usingClone {
             worker?.command("speak", id: id, value: text)
         } else {
-            audio?.speakSystem(text) { [weak self] in self?.finished(id) }
+            audio?.speakSystem(text, choice: activeVoice) { [weak self] in self?.finished(id) }
         }
     }
 
@@ -278,41 +286,48 @@ final class AgentVoiceCall: ObservableObject {
 
     func finishUtterance() { worker?.command("finish", id: listeningID) }
 
-    func finishRecording() {
-        guard phase == .recording else { return }
-        let data = recording
-        end()
-        guard data.count >= 3 * 48_000 * 4 else { error = VoiceError.invalidAudio.localizedDescription; return }
-        preview(reference: data)
-    }
+    static var previewText: String { String(localized: "你好，很高兴和你通话。今天想聊点什么？") }
 
-    func importVoice(_ url: URL) {
+    func preview(file: URL? = nil) {
+        guard phase == .idle else { return }
+        error = nil
         phase = .preparing
         let token = session
         task = Task { [weak self] in
+            guard let self, self.session == token else { return }
             do {
-                let samples = try await Task.detached { try VoiceAudio.reference(at: url) }.value
-                guard self?.session == token else { return }
-                self?.preview(reference: samples)
+                if let file {
+                    let reference = try await Task.detached { try VoiceAudio.reference(at: file) }.value
+                    guard self.session == token else { return }
+                    try await self.prepareModels("tts")
+                    try self.launch(listen: false, codes: [], reference: reference)
+                } else {
+                    let voice = try self.profile.resolved()
+                    self.activeVoice = voice.choice
+                    if voice.codes.isEmpty {
+                        self.usingClone = false
+                        self.processingReference = false
+                        try self.startAudio(rate: nil)
+                        self.phase = .preview
+                        self.queue = [Self.previewText]
+                        self.playNext()
+                    } else {
+                        try await self.prepareModels("tts")
+                        try self.launch(listen: false, codes: voice.codes)
+                    }
+                }
             } catch {
-                if self?.session == token { self?.fail(VoiceError.invalidAudio) }
+                if self.session == token { self.fail(error) }
             }
         }
-    }
-
-    func preview(reference: Data = Data()) {
-        error = nil
-        phase = .preparing
-        do {
-            try launch(listen: false, codes: reference.isEmpty ? profile.load() : [], reference: reference)
-        } catch { fail(error) }
     }
 
     func saveVoice() {
         do {
             try profile.save(candidate)
             cancelCandidate()
-            refreshProfile()
+            hasVoice = true
+            select(.custom)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -326,7 +341,7 @@ final class AgentVoiceCall: ObservableObject {
             try profile.delete()
             cancelCandidate()
             hasVoice = false
-            useClone = false
+            if selection == .custom { select(profile.fallback) }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -349,7 +364,7 @@ final class AgentVoiceCall: ObservableObject {
         projects = nil
         pendingID = nil
         submitting = false
-        recording = Data()
+        progress = nil
         if !keepCandidate { cancelCandidate() } else { hasCandidate = !candidate.isEmpty }
         caption = ""
         review = ""

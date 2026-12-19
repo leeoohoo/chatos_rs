@@ -43,6 +43,30 @@ final class AgentVoiceTests: XCTestCase {
         XCTAssertEqual(account, AgentVoiceProfile(owner: "ab", agent: "c").account)
     }
 
+    func testVoicePreferencesPreserveExistingClonesAndIsolateAgentOverrides() throws {
+        let suite = "voice-tests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = UUID().uuidString
+        let account = AgentVoiceProfile(owner: owner)
+        let agent = AgentVoiceProfile(owner: owner, agent: "assistant")
+        let other = AgentVoiceProfile(owner: "other")
+        XCTAssertNotEqual(account.account, agent.account)
+        XCTAssertEqual(account.selection(hasCustom: false, defaults: defaults), .female)
+        XCTAssertEqual(agent.selection(hasCustom: true, defaults: defaults), .custom)
+        XCTAssertEqual(agent.selection(hasCustom: false, defaults: defaults), .followDefault)
+        account.select(.male, defaults: defaults)
+        agent.select(.followDefault, defaults: defaults)
+        XCTAssertEqual(try agent.resolved(defaults: defaults).choice, .male)
+        XCTAssertEqual(other.selection(hasCustom: false, defaults: defaults), .female)
+        agent.select(.female, defaults: defaults)
+        XCTAssertEqual(try agent.resolved(defaults: defaults).choice, .female)
+        XCTAssertEqual(try account.resolved(defaults: defaults).choice, .male)
+        agent.select(.custom, defaults: defaults)
+        XCTAssertEqual(agent.selection(hasCustom: false, defaults: defaults), .followDefault)
+        XCTAssertEqual(agent.selection(hasCustom: true, defaults: defaults), .custom)
+    }
+
     func testModelIntegrityRejectsSameSizedChanges() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -103,21 +127,33 @@ final class AgentVoiceTests: XCTestCase {
     }
 
     @MainActor
-    func testSystemVoiceRendersToPCMWithoutPlaying() async throws {
+    func testBothDefaultVoicesRenderToPCMWithoutPlaying() async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_TEST_VOICE_BINARY"] != nil else {
             throw XCTSkip("The system speech synthesizer test is opt-in.")
         }
+        let female = VoiceAudio.utterance(AgentVoiceCall.previewText, choice: .female)
+        let male = VoiceAudio.utterance(AgentVoiceCall.previewText, choice: .male)
+        XCTAssertNotEqual(female.voice?.identifier, male.voice?.identifier)
+        try await checkRendering(female)
+        try await checkRendering(male)
+    }
+
+    @MainActor
+    private func checkRendering(_ line: AVSpeechUtterance) async throws {
         var done = false
         var bytes = 0
+        var hasSignal = false
         let renderer = SystemSpeechRenderer { buffer in
-            if let buffer { bytes += buffer.count } else { done = true }
+            if let buffer {
+                bytes += buffer.count
+                if buffer.contains(where: { $0 != 0 }) { hasSignal = true }
+            } else { done = true }
         }
         let speech = AVSpeechSynthesizer()
-        let line = AVSpeechUtterance(string: "你好，语音通话已连接。")
-        line.voice = AVSpeechSynthesisVoice(language: "zh-CN")
         speech.write(line, toBufferCallback: renderer.receive)
         for _ in 0..<150 where !done { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(done)
+        XCTAssertTrue(hasSignal, line.voice?.identifier ?? "unknown voice")
         XCTAssertGreaterThan(bytes, 48_000)
         withExtendedLifetime(speech) {}
     }
