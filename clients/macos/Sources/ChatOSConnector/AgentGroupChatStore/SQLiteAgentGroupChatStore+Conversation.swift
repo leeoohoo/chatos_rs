@@ -327,6 +327,26 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
+    /// Resolve the selected team from the owner's active rooms before reading its members.
+    public func activeProjectTeams(
+        ownerUserID: String,
+        projectID: String
+    ) throws -> (teams: [ProjectAgentRoom], room: ProjectAgentRoom?, members: [ProjectAgentRoomMember]) {
+        try AgentGroupChatValidation.identifier(projectID, field: "projectID")
+        let teams = try listRooms(ownerUserID: ownerUserID, includeArchived: false)
+        // Match SQLite's binary project_id comparison even for canonically equivalent strings.
+        guard let room = teams.first(where: { $0.projectID.utf8.elementsEqual(projectID.utf8) }) else {
+            return (teams, nil, [])
+        }
+        let members = try AgentConversationRepository.listMembers(
+            database,
+            ownerUserID: ownerUserID,
+            roomID: room.id,
+            preparedStatement: recordPreparedStatement
+        )
+        return (teams, room, members)
+    }
+
     public func archiveRoom(
         ownerUserID: String,
         roomID: String,

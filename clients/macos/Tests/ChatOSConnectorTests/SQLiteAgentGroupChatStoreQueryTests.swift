@@ -131,6 +131,47 @@ extension SQLiteAgentGroupChatStoreTests {
 #endif
     }
 
+    func testActiveProjectTeamsReusesScopedRoomListForMembers() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let agent = try await makeAgent(store, name: "团队成员")
+        let room = try await makeRoom(store, projectID: "caf\u{e9}")
+        let other = try await makeRoom(store, projectID: "cafe\u{301}")
+        _ = try await makeRoom(store, owner: "bob", projectID: room.projectID)
+        _ = try await store.addMember(
+            ownerUserID: "alice", roomID: room.id, agentID: agent.id, draft: .init(role: "成员")
+        )
+
+#if DEBUG
+        let before = await store.preparedStatementCountForTesting()
+#endif
+        let selected = try await store.activeProjectTeams(ownerUserID: "alice", projectID: room.projectID)
+#if DEBUG
+        let queries = await store.preparedStatementCountForTesting() - before
+        XCTAssertEqual(queries, 2)
+#endif
+        XCTAssertEqual(Set(selected.teams.map(\.id)), [room.id, other.id])
+        XCTAssertEqual(selected.room?.id, room.id)
+        XCTAssertEqual(selected.members.map(\.agentID), [agent.id])
+        let alternate = try await store.activeProjectTeams(ownerUserID: "alice", projectID: other.projectID)
+        XCTAssertEqual(alternate.room?.id, other.id)
+        XCTAssertTrue(alternate.members.isEmpty)
+
+        _ = try await store.archiveRoom(ownerUserID: "alice", roomID: room.id, nowUnixMs: room.updatedAtUnixMs)
+#if DEBUG
+        let afterArchive = await store.preparedStatementCountForTesting()
+#endif
+        let missing = try await store.activeProjectTeams(ownerUserID: "alice", projectID: room.projectID)
+#if DEBUG
+        let missingQueries = await store.preparedStatementCountForTesting() - afterArchive
+        XCTAssertEqual(missingQueries, 1)
+#endif
+        XCTAssertEqual(missing.teams.map(\.id), [other.id])
+        XCTAssertNil(missing.room)
+        XCTAssertTrue(missing.members.isEmpty)
+    }
+
     func testActiveAccountMembershipSnapshotUsesOneQuery() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

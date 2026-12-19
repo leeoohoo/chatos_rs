@@ -36,12 +36,15 @@ final class AgentChangeRefreshCoalescer {
             do {
                 try await Task.sleep(for: delay)
             } catch {
-                break
+                return
             }
+            guard !Task.isCancelled else { return }
             receivedChangeDuringRefresh = false
             await refresh()
             guard receivedChangeDuringRefresh else { break }
         }
+        // cancel() already cleared this task. A new signal may now own the slot.
+        guard !Task.isCancelled else { return }
         refreshTask = nil
         receivedChangeDuringRefresh = false
     }

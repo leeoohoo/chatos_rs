@@ -3,6 +3,19 @@ import XCTest
 
 @MainActor
 final class AgentChangeRefreshCoalescerTests: XCTestCase {
+    func testCancelledLoopCannotClearReplacementDuringDebounce() async throws {
+        var count = 0
+        let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(80)) { count += 1 }
+        coalescer.signal()
+        coalescer.cancel()
+        coalescer.signal()
+        try await Task.sleep(for: .milliseconds(20))
+        coalescer.signal()
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(count, 1)
+        coalescer.cancel()
+    }
+
     func testBurstSignalsProduceOneRefresh() async throws {
         var refreshCount = 0
         let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(10)) {

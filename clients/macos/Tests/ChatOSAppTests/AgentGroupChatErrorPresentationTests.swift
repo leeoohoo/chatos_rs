@@ -8,6 +8,47 @@ import XCTest
 
 @MainActor
 final class AgentGroupChatErrorPresentationTests: XCTestCase {
+    func testUnchangedDirectChatDoesNotRepublishTimelineAndProfiles() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(
+            ownerUserID: "alice", draft: .init(name: "Reload", rolePrompt: "Test only", modelConfigID: "model")
+        )
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: room.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        await chat.load()
+        var messageChanges = 0
+        var profileChanges = 0
+        let messages = chat.$messages.dropFirst().sink { _ in messageChanges += 1 }
+        let agents = chat.$agents.dropFirst().sink { _ in profileChanges += 1 }
+        await chat.load()
+        XCTAssertEqual(messageChanges, 0)
+        XCTAssertEqual(profileChanges, 0)
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "new message"
+        ))
+        let refreshes = (0..<20).map { _ in
+            Task { @MainActor in
+                await chat.load()
+                return chat.messages.last?.content
+            }
+        }
+        for refresh in refreshes {
+            let content = await refresh.value
+            XCTAssertEqual(content, "new message")
+        }
+        XCTAssertEqual(messageChanges, 1)
+        XCTAssertEqual(profileChanges, 0)
+        await chat.load()
+        XCTAssertEqual(messageChanges, 1)
+        XCTAssertEqual(chat.messages.last?.content, "new message")
+        withExtendedLifetime((messages, agents)) {}
+    }
+
     func testComposerDraftDoesNotPublishTeamWorkspaceUpdates() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
