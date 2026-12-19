@@ -135,16 +135,60 @@ final class VoiceAudio {
         return samples.withUnsafeBytes { Data($0) }
     }
 
-    func start(captureRate: Double?, samples: @escaping @MainActor @Sendable (Data, Float) -> Void,
-               failed: @escaping @MainActor @Sendable () -> Void) throws {
+    static func open(
+        captureRate: Double?, pauseDuringPlayback: Bool,
+        samples: @escaping @MainActor @Sendable (Data, Float) -> Void,
+        failed: @escaping @MainActor @Sendable () -> Void,
+        startEngine: (AVAudioEngine) throws -> Void = { try $0.start() }
+    ) throws -> VoiceAudio {
+        func attempt(voiceProcessing: Bool) throws -> VoiceAudio {
+            let device = VoiceAudio()
+            do {
+                try device.prepare(captureRate: captureRate, voiceProcessing: voiceProcessing,
+                                   samples: samples, failed: failed)
+                try startEngine(device.engine)
+                device.changeObserver = NotificationCenter.default.addObserver(
+                    forName: .AVAudioEngineConfigurationChange, object: device.engine, queue: .main
+                ) { _ in Task { @MainActor in failed() } }
+                return device
+            } catch {
+                device.close()
+                throw error
+            }
+        }
+
+        // A failed VoiceProcessingIO unit can leave the graph unusable. Retry on a fresh
+        // engine with turn-taking, including failures that surface only at engine.start().
+        if captureRate == 16_000, !pauseDuringPlayback, let device = try? attempt(voiceProcessing: true) {
+            return device
+        }
+        return try attempt(voiceProcessing: false)
+    }
+
+    static func duplexFormat(for input: AVAudioFormat) throws -> AVAudioFormat {
+        guard input.sampleRate.isFinite, input.sampleRate > 0, input.channelCount > 0,
+              let mono = AVAudioFormat(standardFormatWithSampleRate: input.sampleRate, channels: 1)
+        else { throw VoiceError.noInput }
+        return mono
+    }
+
+    private func prepare(captureRate: Double?, voiceProcessing: Bool,
+                         samples: @escaping @MainActor @Sendable (Data, Float) -> Void,
+                         failed: @escaping @MainActor @Sendable () -> Void) throws {
         engine.attach(player)
         if let captureRate {
             let node = engine.inputNode
-            if captureRate == 16_000 {
-                try? node.setVoiceProcessingEnabled(true)
-                echoCancellation = node.isVoiceProcessingEnabled
+            let src: AVAudioFormat
+            if voiceProcessing {
+                try node.setVoiceProcessingEnabled(true)
+                guard node.isVoiceProcessingEnabled else { throw VoiceError.noInput }
+                // VoiceProcessingIO requires identical client formats. The mic can expose
+                // aggregate channels at 48 kHz while the speakers default to 44.1 kHz.
+                src = try Self.duplexFormat(for: node.outputFormat(forBus: 0))
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: src)
+            } else {
+                src = node.outputFormat(forBus: 0)
             }
-            let src = node.outputFormat(forBus: 0)
             guard !src.isInterleaved, src.commonFormat == .pcmFormatFloat32 else { throw VoiceError.noInput }
             let tap = try MicrophoneTap(format: src, rate: captureRate, deliver: samples, failed: failed)
             node.installTap(onBus: 0, bufferSize: 1024, format: src, block: Self.callback(tap))
@@ -152,10 +196,11 @@ final class VoiceAudio {
         }
         engine.connect(player, to: engine.mainMixerNode, format: format)
         engine.prepare()
-        try engine.start()
-        changeObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { _ in Task { @MainActor in failed() } }
+        if voiceProcessing {
+            guard engine.inputNode.outputFormat(forBus: 0) == engine.outputNode.inputFormat(forBus: 0)
+            else { throw VoiceError.noInput }
+            echoCancellation = true
+        }
     }
 
     nonisolated private static func callback(_ tap: MicrophoneTap) -> AVAudioNodeTapBlock {

@@ -53,7 +53,55 @@ final class AgentVoiceTests: XCTestCase {
         XCTAssertFalse(try asset.verified(at: url))
     }
 
+    @MainActor
+    func testDuplexFormatUsesOneVoiceChannelAtTheInputRate() throws {
+        let layout = try XCTUnwrap(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 9))
+        for rate in [48_000.0, 44_100.0, 16_000.0] {
+            let input = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
+            let format = try VoiceAudio.duplexFormat(for: input)
+            XCTAssertEqual(format.sampleRate, rate)
+            XCTAssertEqual(format.channelCount, 1)
+            XCTAssertEqual(format.commonFormat, .pcmFormatFloat32)
+            XCTAssertFalse(format.isInterleaved)
+        }
+    }
+
     #if DEBUG
+    @MainActor
+    func testVoiceProcessingMatchesDeviceFormatsAndRetriesOnAFreshEngine() throws {
+        guard ProcessInfo.processInfo.environment["CHATOS_TEST_PREPARE_AUDIO_GRAPH"] == "1" else {
+            throw XCTSkip("Requires a Mac with voice processing. Prepares the graph without starting capture.")
+        }
+        let cases = [
+            (pause: false, failStart: false, expected: [true]),
+            (pause: false, failStart: true, expected: [true, false]),
+            (pause: true, failStart: false, expected: [false])
+        ]
+        for scenario in cases {
+            var attempts: [Bool] = []
+            let device = try VoiceAudio.open(
+                captureRate: 16_000, pauseDuringPlayback: scenario.pause,
+                samples: { _, _ in XCTFail("Capture should not start") }, failed: {},
+                startEngine: { engine in
+                    XCTAssertFalse(engine.isRunning)
+                    let processing = engine.inputNode.isVoiceProcessingEnabled
+                    attempts.append(processing)
+                    if processing {
+                        let input = engine.inputNode.outputFormat(forBus: 0)
+                        XCTAssertEqual(input, engine.outputNode.inputFormat(forBus: 0))
+                        XCTAssertEqual(input.channelCount, 1)
+                        if scenario.failStart {
+                            throw NSError(domain: "com.apple.coreaudio.avfaudio", code: -10875)
+                        }
+                    }
+                }
+            )
+            defer { device.close() }
+            XCTAssertEqual(attempts, scenario.expected)
+            XCTAssertEqual(device.echoCancellation, scenario.expected.last)
+        }
+    }
+
     @MainActor
     func testSystemVoiceRendersToPCMWithoutPlaying() async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_TEST_VOICE_BINARY"] != nil else {

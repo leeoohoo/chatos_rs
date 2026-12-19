@@ -100,16 +100,18 @@ final class AgentVoiceCall: ObservableObject {
 
     private func startAudio(rate: Double?) throws {
         let token = session
-        let device = VoiceAudio()
+        let device = try VoiceAudio.open(
+            captureRate: rate, pauseDuringPlayback: pauseDuringPlayback,
+            samples: { [weak self] bytes, level in
+                guard let self, self.session == token else { return }
+                self.capture(bytes, level)
+            }, failed: { [weak self] in
+                guard self?.session == token else { return }
+                self?.fail(VoiceError.noInput)
+            }
+        )
         audio = device
-        try device.start(captureRate: rate, samples: { [weak self] bytes, level in
-            guard let self, self.session == token else { return }
-            self.capture(bytes, level)
-        }, failed: { [weak self] in
-            guard self?.session == token else { return }
-            self?.fail(VoiceError.noInput)
-        })
-        alternatesTurns = rate == 16_000 && (pauseDuringPlayback || !device.echoCancellation)
+        alternatesTurns = rate == 16_000 && !device.echoCancellation
     }
 
     private func capture(_ data: Data, _ peak: Float) {
