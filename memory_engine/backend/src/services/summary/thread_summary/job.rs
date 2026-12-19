@@ -12,6 +12,9 @@ pub(crate) const THREAD_DIRECT_TRIGGER: &str = "thread_direct";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct FrozenThreadSummarySelection {
+    // Jobs started before this field existed cannot safely acknowledge any version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dispatch_version: Option<i64>,
     pub(super) selected_record_ids: Vec<String>,
     pub(super) oversized_record_ids: Vec<String>,
     pub(super) selected_token_count: i64,
@@ -25,8 +28,12 @@ pub(super) struct FrozenThreadSummarySelection {
 }
 
 impl FrozenThreadSummarySelection {
-    pub(super) fn from_selection(selection: &PendingRecordSelection) -> Self {
+    pub(super) fn from_selection(
+        selection: &PendingRecordSelection,
+        dispatch_version: Option<i64>,
+    ) -> Self {
         Self {
+            dispatch_version,
             selected_record_ids: selection
                 .selected
                 .iter()
@@ -56,27 +63,29 @@ impl FrozenThreadSummarySelection {
 }
 
 pub(super) async fn create_thread_summary_job_run(
-    db: &Db,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: &str,
     source_id: &str,
     thread_id: &str,
-    subject_id: &str,
-    pending_before_count: i64,
-    settings: &SummaryJobSettings,
+    ctx: &super::ThreadSummaryExecutionContext,
     trigger_type: &str,
-    selection: &PendingRecordSelection,
 ) -> Result<EngineJobRun, String> {
-    cp_repo::create_job_run(
-        db,
+    cp_repo::create_job_run_in_tx(
+        tx,
         CreateEngineJobRunRequest {
             job_type: "summary".to_string(),
             trigger_type: trigger_type.to_string(),
             tenant_id: Some(tenant_id.to_string()),
             source_id: Some(source_id.to_string()),
             thread_id: Some(thread_id.to_string()),
-            subject_id: Some(subject_id.to_string()),
+            subject_id: Some(ctx.thread.subject_id.clone()),
             thread_label: None,
-            metadata: Some(start_metadata(pending_before_count, settings, selection)),
+            metadata: Some(start_metadata(
+                ctx.pending_before_count,
+                &ctx.settings,
+                &ctx.selection,
+                ctx.dispatch_version,
+            )),
         },
     )
     .await
@@ -94,13 +103,14 @@ pub(super) fn start_metadata(
     pending_before_count: i64,
     settings: &SummaryJobSettings,
     selection: &PendingRecordSelection,
+    dispatch_version: Option<i64>,
 ) -> serde_json::Value {
     serde_json::json!({
         "pending_before_count": pending_before_count,
         "source_batch_capacity_tokens": settings.source_batch_token_limit,
         "model_input_limit_tokens": settings.token_limit,
         "project_partition_key": super::execution::project_partition_key(selection),
-        "frozen_selection": FrozenThreadSummarySelection::from_selection(selection),
+        "frozen_selection": FrozenThreadSummarySelection::from_selection(selection, dispatch_version),
     })
 }
 
@@ -209,10 +219,19 @@ mod tests {
             cloud_owner_entity_id: None,
             cloud_resume_kind: None,
         };
-        let metadata = start_metadata(3, &settings, &selection);
+        let legacy = start_metadata(3, &settings, &selection, None);
+        assert!(legacy["frozen_selection"].get("dispatch_version").is_none());
+        assert_eq!(
+            FrozenThreadSummarySelection::from_metadata(Some(&legacy))
+                .unwrap()
+                .dispatch_version,
+            None
+        );
+        let metadata = start_metadata(3, &settings, &selection, Some(7));
 
         let frozen = FrozenThreadSummarySelection::from_metadata(Some(&metadata))
             .expect("frozen selection should decode");
+        assert_eq!(frozen.dispatch_version, Some(7));
         assert_eq!(frozen.selected_record_ids, ["selected-1", "selected-2"]);
         assert_eq!(frozen.oversized_record_ids, ["oversized-1"]);
         assert_eq!(frozen.selected_token_count, 321);

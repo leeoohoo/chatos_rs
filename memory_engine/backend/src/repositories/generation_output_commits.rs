@@ -75,6 +75,7 @@ pub struct ThreadSummaryGenerationOutput<'a> {
 }
 
 pub struct ThreadL0GenerationFinalization<'a> {
+    pub dispatch_version: Option<i64>,
     pub record_ids: &'a [String],
     pub job_result: FinishEngineJobRunRequest,
 }

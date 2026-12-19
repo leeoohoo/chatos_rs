@@ -143,6 +143,7 @@ async fn partition_claims_use_one_writer_and_isolate_projects() {
             &thread_id,
             "project:alpha",
             "job-alpha",
+            Some(1),
             "stale_cloud_terminal_callback",
         )
         .await

@@ -37,6 +37,7 @@ pub(crate) struct ThreadSummaryExecutionContext {
     pub(crate) thread: EngineThread,
     pub(crate) settings: SummaryJobSettings,
     pub(crate) pending_before_count: i64,
+    pub(crate) dispatch_version: Option<i64>,
     pub(crate) selection: PendingRecordSelection,
 }
 
@@ -133,6 +134,7 @@ async fn build_thread_summary_execution_context(
         thread,
         settings,
         pending_before_count,
+        dispatch_version: None,
         selection,
     })
 }
@@ -143,7 +145,7 @@ pub(crate) async fn run_thread_summary_partition_with_thread(
     thread: EngineThread,
     requested_partition: &str,
     trigger_type: &str,
-    forced: bool,
+    dispatch: Option<&thread_partitions::PartitionSummaryDispatch>,
 ) -> Result<RunThreadSummaryResponse, String> {
     let settings = load_summary_job_settings(config)?;
     let mut ctx = build_thread_summary_execution_context(
@@ -151,9 +153,12 @@ pub(crate) async fn run_thread_summary_partition_with_thread(
         thread,
         settings,
         Some(requested_partition),
-        forced,
+        dispatch.is_some_and(|event| event.forced()),
     )
     .await?;
+    // Only queue jobs own a dispatch. Freeze the event supplied by the worker
+    // before starting a job that may outlive another publication.
+    ctx.dispatch_version = dispatch.map(|event| event.summary_dispatch_published_version);
     ctx.settings.cloud_resume_kind =
         Some(crate::services::memory_cloud_agent::THREAD_SUMMARY_JOB_RESUME_KIND.to_string());
     if !ctx.should_run() {
@@ -203,7 +208,7 @@ pub async fn run_thread_summary(
         thread,
         project_partition_key,
         THREAD_DIRECT_TRIGGER,
-        false,
+        None,
     )
     .await
 }
@@ -232,164 +237,53 @@ pub(crate) async fn start_thread_summary_job(
     ctx: &ThreadSummaryExecutionContext,
     trigger_type: &str,
 ) -> Result<EngineJobRun, String> {
-    let job_run = create_thread_summary_job_run(
-        db,
+    // Commit the job, partition and complete input together. No lock
+    // survives into model execution.
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let job_run =
+        create_thread_summary_job_run(&mut tx, tenant_id, source_id, thread_id, ctx, trigger_type)
+            .await?;
+    let partition = project_partition_key(&ctx.selection);
+    let claim = thread_partitions::try_claim_summary_version(
+        &mut *tx,
         tenant_id,
         source_id,
         thread_id,
-        ctx.thread.subject_id.as_str(),
-        ctx.pending_before_count,
-        &ctx.settings,
-        trigger_type,
-        &ctx.selection,
+        partition,
+        &job_run.id,
+        PARTITION_CLAIM_LEASE_SECONDS,
+        ctx.dispatch_version,
     )
     .await?;
-
-    let project_partition_key = project_partition_key(&ctx.selection);
-    let Some(_claim) = thread_partitions::try_claim_summary(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        project_partition_key,
-        job_run.id.as_str(),
-        PARTITION_CLAIM_LEASE_SECONDS,
-    )
-    .await?
-    else {
-        let _ = finish_thread_summary_job_run(
-            db,
-            job_run.id.as_str(),
-            FinishEngineJobRunRequest {
-                status: "failed".to_string(),
-                input_count: 0,
-                output_count: 0,
-                processed_count: 0,
-                success_count: 0,
-                error_count: 1,
-                metadata: Some(failed_metadata(
-                    ctx.pending_before_count,
-                    None,
-                    None,
-                    0,
-                    None,
-                    0,
-                    0,
-                )),
-                error_message: Some("thread summary slot already occupied".to_string()),
-            },
-        )
-        .await;
-        return Err("thread summary slot already occupied".to_string());
-    };
-
-    let claimed_record_ids = ctx
+    if claim.is_none() {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        return Err(super::super::SUMMARY_SLOT_OCCUPIED.to_string());
+    }
+    let record_ids: Vec<_> = ctx
         .selection
         .selected
         .iter()
-        .chain(ctx.selection.oversized.iter())
+        .chain(&ctx.selection.oversized)
         .map(|record| record.id.clone())
-        .collect::<Vec<_>>();
-    let claimed_count = match records::claim_records_for_summary(
-        db,
+        .collect();
+    let claimed = records::claim_records_for_summary_in_partition(
+        &mut *tx,
         tenant_id,
         source_id,
         thread_id,
-        claimed_record_ids.as_slice(),
-        job_run.id.as_str(),
+        Some(partition),
+        &record_ids,
+        &job_run.id,
     )
-    .await
-    {
-        Ok(count) => count,
-        Err(error) => {
-            let _ = thread_partitions::release_summary_claim(
-                db,
-                tenant_id,
-                source_id,
-                thread_id,
-                project_partition_key,
-                job_run.id.as_str(),
-                0,
-                0,
-            )
-            .await;
-            let _ = finish_thread_summary_job_run(
-                db,
-                job_run.id.as_str(),
-                FinishEngineJobRunRequest {
-                    status: "failed".to_string(),
-                    input_count: claimed_record_ids.len() as i64,
-                    output_count: 0,
-                    processed_count: 0,
-                    success_count: 0,
-                    error_count: claimed_record_ids.len() as i64,
-                    metadata: Some(failed_metadata(
-                        ctx.pending_before_count,
-                        Some(ctx.selection.selected.len()),
-                        Some(ctx.selection.selected_token_count),
-                        ctx.selection.oversized.len(),
-                        None,
-                        0,
-                        0,
-                    )),
-                    error_message: Some(format!("claim summary records failed: {error}")),
-                },
-            )
-            .await;
-            return Err(error);
-        }
-    };
-    if claimed_count != claimed_record_ids.len() {
-        let _ = records::release_records_from_summary(
-            db,
-            tenant_id,
-            source_id,
-            thread_id,
-            job_run.id.as_str(),
-        )
-        .await;
-        let _ = thread_partitions::release_summary_claim(
-            db,
-            tenant_id,
-            source_id,
-            thread_id,
-            project_partition_key,
-            job_run.id.as_str(),
-            0,
-            0,
-        )
-        .await;
-        let error = format!(
-            "summary record claim mismatch: expected {}, claimed {}",
-            claimed_record_ids.len(),
-            claimed_count
-        );
-        let _ = finish_thread_summary_job_run(
-            db,
-            job_run.id.as_str(),
-            FinishEngineJobRunRequest {
-                status: "failed".to_string(),
-                input_count: claimed_record_ids.len() as i64,
-                output_count: 0,
-                processed_count: claimed_count as i64,
-                success_count: 0,
-                error_count: claimed_record_ids.len().saturating_sub(claimed_count) as i64,
-                metadata: Some(failed_metadata(
-                    ctx.pending_before_count,
-                    Some(ctx.selection.selected.len()),
-                    Some(ctx.selection.selected_token_count),
-                    ctx.selection.oversized.len(),
-                    None,
-                    claimed_count as i64,
-                    0,
-                )),
-                error_message: Some(error.clone()),
-            },
-        )
-        .await;
-        return Err(error);
+    .await?;
+    if claimed != record_ids.len() {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        return Err(format!(
+            "summary record claim mismatch: expected {}, claimed {claimed}",
+            record_ids.len()
+        ));
     }
-
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(job_run)
 }
 
@@ -497,6 +391,7 @@ pub(crate) async fn resume_cloud_summary_job(
                 crate::services::memory_cloud_agent::THREAD_SUMMARY_JOB_RESUME_KIND.to_string(),
             ),
         },
+        dispatch_version: frozen.dispatch_version,
         pending_before_count: metadata_i64(job_run.metadata.as_ref(), "pending_before_count")
             .unwrap_or_else(|| (selected.len() + oversized.len()) as i64),
         selection: PendingRecordSelection {
@@ -660,6 +555,7 @@ pub(crate) async fn fail_cloud_summary_job(
         thread_id,
         project_partition_key_from_subject(frozen.project_subject_id.as_deref()),
         job_run_id,
+        frozen.dispatch_version,
         "cloud_summary_terminal_failure",
     )
     .await

@@ -3,6 +3,7 @@
 
 use crate::models::{EngineRecord, EngineSummary};
 
+pub(crate) const SUMMARY_SLOT_OCCUPIED: &str = "thread summary slot already occupied";
 pub(crate) const DEFAULT_PENDING_RECORD_SCAN_LIMIT: i64 = 5000;
 
 #[cfg(test)]

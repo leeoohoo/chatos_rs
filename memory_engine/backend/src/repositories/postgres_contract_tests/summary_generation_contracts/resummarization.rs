@@ -125,6 +125,7 @@ async fn covered_range_resummarization_atomically_swaps_active_coverage_without_
             &first_generation,
             first_output,
             crate::repositories::generation_output_commits::ThreadL0GenerationFinalization {
+                dispatch_version: None,
                 record_ids: std::slice::from_ref(&record_id),
                 job_result: crate::models::FinishEngineJobRunRequest {
                     status: "done".to_string(),

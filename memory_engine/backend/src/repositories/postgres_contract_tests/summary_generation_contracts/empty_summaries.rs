@@ -54,6 +54,25 @@ async fn thread_l0_noop_final_commit_covers_records_without_false_facts_or_downs
     .await
     .expect("load pending L0 partition");
     assert_eq!(pending.0, 1);
+    let events = crate::repositories::derived_events::claim_publish_batch_for_scope(
+        &pool,
+        "l0-publisher",
+        300,
+        10,
+        Some(&tenant),
+        Some(&source),
+    )
+    .await
+    .expect("claim summary dispatch");
+    let event = events
+        .iter()
+        .find(|event| event.event_kind == "thread_summary_requested")
+        .expect("ingest publishes a summary request");
+    assert!(
+        crate::repositories::derived_events::mark_published(&pool, event)
+            .await
+            .unwrap()
+    );
     let job = crate::repositories::control_plane::create_job_run(
         &pool,
         crate::models::CreateEngineJobRunRequest {
@@ -174,6 +193,7 @@ async fn thread_l0_noop_final_commit_covers_records_without_false_facts_or_downs
             &generation,
             summary_output,
             crate::repositories::generation_output_commits::ThreadL0GenerationFinalization {
+                dispatch_version: Some(event.dispatch_version),
                 record_ids: std::slice::from_ref(&record_id),
                 job_result: crate::models::FinishEngineJobRunRequest {
                     status: "done".to_string(),
@@ -216,6 +236,18 @@ async fn thread_l0_noop_final_commit_covers_records_without_false_facts_or_downs
     .await
     .expect("load finalized L0 partition");
     assert_eq!(partition_state, (0, 0, "idle".to_string(), None));
+    let consumed: i64 = sqlx::query_scalar(
+        "SELECT summary_dispatch_consumed_version FROM engine_thread_summary_partitions \
+         WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4",
+    )
+    .bind(&tenant)
+    .bind(&source)
+    .bind(&thread_id)
+    .bind(PARTITION)
+    .fetch_one(&pool)
+    .await
+    .expect("load dispatch immediately after commit");
+    assert_eq!(consumed, event.dispatch_version);
     let job_state = sqlx::query_as::<_, (String, i64, i64)>(
         "SELECT status,(data->>'success_count')::bigint,(data->>'output_count')::bigint \
          FROM engine_job_runs WHERE id=$1",

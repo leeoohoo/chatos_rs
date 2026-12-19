@@ -329,6 +329,7 @@ async fn published_summary_dispatch_dead_letter_can_be_replayed() {
             &thread_id,
             "project:alpha",
             "summary-job-1",
+            Some(event.dispatch_version),
             "summary_worker_error",
         )
         .await
@@ -388,4 +389,249 @@ async fn published_summary_dispatch_dead_letter_can_be_replayed() {
         .expect("repeat replay")
         .is_none()
     );
+}
+
+#[tokio::test]
+async fn review_newer_dispatch_must_remain_ready_after_earlier_job_settles() {
+    use crate::repositories::{derived_events as de, thread_partitions as tp};
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (tenant, source, thread, mut req) = setup(&pool).await;
+    let key = "project:alpha";
+    let first = claim(&pool, &tenant, &source, "p1", 300).await;
+    assert!(de::mark_published(&pool, &first).await.unwrap());
+    let held = tp::try_claim_summary(&pool, &tenant, &source, &thread, key, "original-job", 300)
+        .await
+        .unwrap()
+        .unwrap();
+    // The original job commits. Another terminal record arrives before the
+    // async completion callback gets a chance to settle the original dispatch.
+    assert!(tp::release_summary_claim(
+        &pool,
+        &tenant,
+        &source,
+        &thread,
+        key,
+        "original-job",
+        1,
+        held.pending_summary_tokens
+    )
+    .await
+    .unwrap());
+    req.records[0] = terminal_record(&format!("record-2-{}", Uuid::new_v4()));
+    crate::repositories::records::batch_sync_records(
+        &test_config("unused".to_string()),
+        &pool,
+        &thread,
+        &req,
+    )
+    .await
+    .unwrap();
+    let next = claim(&pool, &tenant, &source, "p2", 300).await;
+    assert!(de::mark_published(&pool, &next).await.unwrap());
+    assert!(
+        tp::list_ready_summary_dispatches(&pool, 1000, std::time::Duration::ZERO)
+            .await
+            .unwrap()
+            .iter()
+            .any(|d| d.thread_id == thread)
+    );
+    for expected in [true, false] {
+        let advanced = tp::consume_thread_summary_request(
+            &pool,
+            &tenant,
+            &source,
+            &thread,
+            key,
+            first.dispatch_version,
+        )
+        .await
+        .unwrap();
+        assert_eq!(advanced, expected);
+    }
+    let state: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT pending_record_count,summary_dispatch_published_version, \
+                summary_dispatch_consumed_version,summary_dispatch_force_version \
+         FROM engine_thread_summary_partitions WHERE tenant_id=$1 AND thread_id=$2",
+    )
+    .bind(&tenant)
+    .bind(&thread)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ready = tp::list_ready_summary_dispatches(&pool, 1000, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.thread_id == thread);
+    assert_eq!(state, (1, 2, 1, 2));
+    assert!(ready, "newer terminal record disappeared from ready queue");
+}
+
+#[tokio::test]
+async fn review_newer_dispatch_must_not_be_dead_lettered_by_prior_job() {
+    use crate::repositories::{derived_events as de, thread_partitions as tp};
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (tenant, source, thread, mut req) = setup(&pool).await;
+    let key = "project:alpha";
+    let first = claim(&pool, &tenant, &source, "p1", 300).await;
+    assert!(de::mark_published(&pool, &first).await.unwrap());
+    tp::try_claim_summary(&pool, &tenant, &source, &thread, key, "original-job", 300)
+        .await
+        .unwrap()
+        .unwrap();
+    req.records[0] = terminal_record(&format!("record-2-{}", Uuid::new_v4()));
+    crate::repositories::records::batch_sync_records(
+        &test_config("unused".to_string()),
+        &pool,
+        &thread,
+        &req,
+    )
+    .await
+    .unwrap();
+    let next = claim(&pool, &tenant, &source, "p2", 300).await;
+    assert!(de::mark_published(&pool, &next).await.unwrap());
+    let dead_lettered = tp::fail_owned_summary_claim_and_dead_letter_dispatch(
+        &pool,
+        &tenant,
+        &source,
+        &thread,
+        key,
+        "original-job",
+        Some(first.dispatch_version),
+        "original_failure",
+    )
+    .await
+    .unwrap();
+    assert!(!dead_lettered);
+    let state: (i64, i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT pending_record_count,summary_dispatch_published_version, \
+                summary_dispatch_consumed_version,summary_dispatch_dead_letter_version \
+         FROM engine_thread_summary_partitions WHERE tenant_id=$1 AND thread_id=$2",
+    )
+    .bind(&tenant)
+    .bind(&thread)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ready = tp::list_ready_summary_dispatches(&pool, 1000, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.thread_id == thread);
+    assert_eq!(state, (2, 2, 0, None));
+    assert!(ready, "newer terminal record incorrectly dead-lettered");
+}
+
+#[tokio::test]
+async fn legacy_failure_releases_claim_without_dead_lettering_unidentified_dispatch() {
+    use crate::repositories::{derived_events, thread_partitions};
+    let Some(pool) = pool().await else { return };
+    let (tenant, source, thread, _) = setup(&pool).await;
+    let event = claim(&pool, &tenant, &source, "publisher", 300).await;
+    assert!(derived_events::mark_published(&pool, &event).await.unwrap());
+    thread_partitions::try_claim_summary(
+        &pool,
+        &tenant,
+        &source,
+        &thread,
+        "project:alpha",
+        "legacy",
+        300,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        !thread_partitions::fail_owned_summary_claim_and_dead_letter_dispatch(
+            &pool,
+            &tenant,
+            &source,
+            &thread,
+            "project:alpha",
+            "legacy",
+            None,
+            "failed",
+        )
+        .await
+        .unwrap()
+    );
+    assert!(thread_partitions::list_ready_summary_dispatches(
+        &pool,
+        1000,
+        std::time::Duration::ZERO
+    )
+    .await
+    .unwrap()
+    .iter()
+    .any(|dispatch| dispatch.thread_id == thread));
+}
+
+#[tokio::test]
+async fn summary_retry_delay_only_defers_the_failed_version() {
+    use crate::repositories::{derived_events as de, thread_partitions as tp};
+    use std::time::Duration;
+    let Some(pool) = pool().await else { return };
+    let (tenant, source, thread, mut req) = setup(&pool).await;
+    let first = claim(&pool, &tenant, &source, "publish-v1", 300).await;
+    de::mark_published(&pool, &first).await.unwrap();
+    let delay = Duration::from_secs(60);
+    let ready = |delay| tp::list_ready_summary_dispatches(&pool, 1000, delay);
+    let event = ready(delay)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.thread_id == thread)
+        .unwrap();
+    tp::mark_summary_dispatch_failed(&pool, &event, "summary_worker_error")
+        .await
+        .unwrap();
+    assert!(!ready(delay)
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.thread_id == thread));
+    sqlx::query("UPDATE engine_thread_summary_partitions SET summary_dispatch_last_failed_at=now()-interval '61 seconds' WHERE tenant_id=$1 AND thread_id=$2")
+        .bind(&tenant).bind(&thread).execute(&pool).await.unwrap();
+    assert!(ready(delay)
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.thread_id == thread));
+    tp::mark_summary_dispatch_failed(&pool, &event, "summary_worker_error")
+        .await
+        .unwrap();
+    req.records[0] = terminal_record(&format!("record-2-{}", Uuid::new_v4()));
+    crate::repositories::records::batch_sync_records(
+        &test_config("unused".to_string()),
+        &pool,
+        &thread,
+        &req,
+    )
+    .await
+    .unwrap();
+    let next = claim(&pool, &tenant, &source, "publish-v2", 300).await;
+    de::mark_published(&pool, &next).await.unwrap();
+    assert!(tp::try_claim_summary_version(
+        &pool,
+        &tenant,
+        &source,
+        &thread,
+        "project:alpha",
+        "stale",
+        300,
+        Some(first.dispatch_version)
+    )
+    .await
+    .unwrap()
+    .is_none());
+    assert!(ready(delay)
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.thread_id == thread
+            && d.summary_dispatch_published_version == next.dispatch_version));
 }

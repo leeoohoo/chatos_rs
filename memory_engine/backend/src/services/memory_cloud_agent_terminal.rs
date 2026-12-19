@@ -134,22 +134,9 @@ pub(crate) async fn finalize_terminal(
             )
             .await;
             match result {
-                Ok(Some(_)) => {
-                    settle_summary_dispatch(
-                        state,
-                        tenant_id,
-                        source_id,
-                        thread_id,
-                        terminal_context
-                            .get("project_partition_key")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                "Memory summary terminal context has no partition".to_string()
-                            })?,
-                    )
-                    .await
-                }
-                Ok(None) => Ok(()),
+                // The L0 output transaction has already acknowledged this job.
+                // Replayed callbacks must never advance the partition cursor.
+                Ok(_) => Ok(()),
                 Err(error) if error == MEMORY_CLOUD_AGENT_DEFERRED => Ok(()),
                 Err(error) => Err(error),
             }
@@ -271,24 +258,6 @@ pub(crate) async fn finalize_terminal(
 
 pub(super) fn is_thread_summary_resume_kind(resume_kind: &str) -> bool {
     resume_kind == THREAD_SUMMARY_JOB_RESUME_KIND
-}
-
-async fn settle_summary_dispatch(
-    state: &Arc<AppState>,
-    tenant_id: &str,
-    source_id: &str,
-    thread_id: &str,
-    project_partition_key: &str,
-) -> Result<(), String> {
-    crate::repositories::thread_partitions::consume_current_summary_dispatch(
-        &state.pool,
-        tenant_id,
-        source_id,
-        thread_id,
-        project_partition_key,
-    )
-    .await
-    .map(|_| ())
 }
 
 async fn finalize_failed_domain_job(
