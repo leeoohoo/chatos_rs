@@ -78,11 +78,9 @@ enum Request {
 }
 fn floats(encoded: &str) -> Result<Vec<f32>> {
     let raw = BASE64.decode(encoded)?;
-    ensure!(raw.len() % 4 == 0);
-    Ok(raw
-        .chunks_exact(4)
-        .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
-        .collect())
+    let (samples, remainder) = raw.as_chunks::<4>();
+    ensure!(remainder.is_empty());
+    Ok(samples.iter().copied().map(f32::from_le_bytes).collect())
 }
 fn read<T: serde::de::DeserializeOwned>(input: &mut impl BufRead, max: u64) -> Result<T> {
     let mut line = Vec::new();
