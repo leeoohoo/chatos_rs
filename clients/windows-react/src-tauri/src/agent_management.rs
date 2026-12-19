@@ -209,9 +209,11 @@ impl AgentProfileStore {
         let connector = confined_connector_directory(&app_data_directory)?;
         let database = connector.join(DATABASE_FILENAME);
         reject_link_or_non_file(&database)?;
-        let connection = open_database(&database, false)?;
+        let mut connection = open_database(&database, false)?;
         connection
             .execute_batch(SCHEMA)
+            .map_err(|_| store_error())?;
+        connector_storage::agent_migrations::profiles(&mut connection)
             .map_err(|_| store_error())?;
         Ok(Self {
             database,
