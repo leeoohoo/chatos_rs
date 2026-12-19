@@ -132,9 +132,11 @@ pub(super) fn history<C: Codec>(source: &Value) -> Result<(String, Vec<Value>), 
         if messages.last().is_none_or(|m| m["role"] != role) {
             messages.push(json!({"role":role,(C::PARTS):[]}));
         }
-        messages.last_mut().unwrap()[C::PARTS]
-            .as_array_mut()
-            .unwrap()
+        messages
+            .last_mut()
+            .and_then(|message| message.get_mut(C::PARTS))
+            .and_then(Value::as_array_mut)
+            .ok_or("invalid native message parts")?
             .extend(parts);
     }
     if !pending.is_empty() {

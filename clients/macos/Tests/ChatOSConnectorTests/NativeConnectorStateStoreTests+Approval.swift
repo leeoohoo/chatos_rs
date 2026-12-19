@@ -94,7 +94,7 @@ extension NativeConnectorStateStoreTests {
         let stateURL = directory.appendingPathComponent("state.json")
         var state = NativeConnectorPersistentState.empty
         state.approvalMode = .autoApproval
-        state.commandApprovalModelConfigID = "approval-model"
+        state.user = .init(id: "owner-1", username: "owner", displayName: "Owner", role: "user")
         try NativeConnectorStateStore(stateURL: stateURL).save(state)
         let service = try NativeLocalConnectorService(
             configuration: .init(
@@ -103,6 +103,9 @@ extension NativeConnectorStateStoreTests {
             ),
             ticketProvider: ConnectorStateRejectingTicketProvider()
         )
+        var catalog = DeviceModelCatalog()
+        catalog.settings.commandApprovalModelConfigID = "approval-model"
+        try await service.deviceModels().write(catalog)
         let root = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let decisionTask = Task {

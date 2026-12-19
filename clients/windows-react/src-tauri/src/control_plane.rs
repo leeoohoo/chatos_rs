@@ -470,7 +470,7 @@ fn resolved_snapshot(
             .ok_or_else(|| "模型配置缺少协议开销估算器。".to_owned())?;
     let tokenizer_id = model.tokenizer_id.and_then(non_empty);
     let variable = model_credential_environment_variable(&model_config_ref);
-    let instructions = projection::prompt_instructions(&provider, model.prompt_vendor.as_deref());
+    let instructions = projection::prompt_instructions(&provider, model.prompt_vendor.as_deref())?;
     let revision = model_revision(
         &model_config_ref,
         &provider,
@@ -596,7 +596,7 @@ mod tests {
             "anthropic_messages",
             "gemini_generate_content",
         ] {
-            let prompt = projection::prompt_instructions(key, None).unwrap();
+            let prompt = projection::prompt_instructions(key, None).unwrap().unwrap();
             assert!(prompts.insert(prompt));
             let option = model_option(
                 "id".into(),

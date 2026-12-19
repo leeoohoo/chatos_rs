@@ -125,13 +125,15 @@ fn append_history(
                 if messages.last().is_none_or(|v| v["role"] != "assistant") {
                     messages.push(json!({"role":"assistant","content":null}));
                 }
-                let message = messages.last_mut().expect("assistant message");
+                let message = messages
+                    .last_mut()
+                    .ok_or("missing Chat assistant message")?;
                 if message["tool_calls"].is_null() {
                     message["tool_calls"] = json!([]);
                 }
                 message["tool_calls"]
                     .as_array_mut()
-                    .expect("tool array")
+                    .ok_or("invalid Chat tool call list")?
                     .push(crate::tool_call::build_function_tool_call(id, name, args));
             }
             "function_call_output" => {

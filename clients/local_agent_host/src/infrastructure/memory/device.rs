@@ -187,6 +187,10 @@ impl MemoryRecordWriter for Device {
 
 #[async_trait]
 impl LocalConversationTranscriptSource for Device {
+    fn local_history_owner(&self) -> Option<&str> {
+        Some(self.0.owner())
+    }
+
     async fn list_conversation_records(
         &self,
         owner: &str,
@@ -216,7 +220,7 @@ impl LocalConversationTranscriptSource for Device {
                     structured_payload: r.structured_payload,
                 })
                 .collect(),
-            // Local memory stores visible text only. Preserve the Host's richer UI/attachment overlay.
+            // Memory records contain visible text only, never complete UI turns.
             complete_turn_ids: Vec::new(),
             unavailable_turn_ids: Vec::new(),
             next_before_cursor: page.before,

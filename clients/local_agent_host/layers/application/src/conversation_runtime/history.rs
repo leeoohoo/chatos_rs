@@ -13,6 +13,7 @@ use chatos_local_agent_protocol::{
     GetConversationHistoryCommand, LocalConversationHistoryPage, LocalConversationRecord,
     LocalConversationResourceBinding, LocalConversationResourceKind,
 };
+use sha2::{Digest, Sha256};
 
 enum HistoryRead<'a> {
     Transcript,
@@ -57,30 +58,9 @@ impl LocalAgentRuntime {
         let mut page = match HistoryRead::from(&command) {
             HistoryRead::Transcript => self.authoritative_conversation_history(command).await?,
             HistoryRead::RecentLocal => {
-                let mut page = self
-                    .store
-                    .get_conversation_history(
-                        &command.owner_user_id,
-                        &command.conversation_id,
-                        None,
-                        command.limit,
-                    )
-                    .await?;
-                // Local ordinals cannot be sent to Memory, even on legacy clients.
+                let mut page = self.local_history_page(&command, None).await?;
+                // A preview must never advance the authoritative cursor.
                 page.next_before_cursor = None;
-                if let Ok(thread) = thread_id(&page.conversation) {
-                    // Availability of the outbox must not gate offline reading.
-                    page.pending_turn_ids = self
-                        .store
-                        .pending_conversation_turn_ids(
-                            &command.owner_user_id,
-                            &thread,
-                            &command.conversation_id,
-                        )
-                        .await
-                        .ok()
-                        .map(|ids| visible_pending(&page.turns, ids));
-                }
                 page
             }
             HistoryRead::LocalTurns(ids) => {
@@ -109,6 +89,70 @@ impl LocalAgentRuntime {
         Ok(page)
     }
 
+    async fn local_history_page(
+        &self,
+        command: &GetConversationHistoryCommand,
+        before: Option<u64>,
+    ) -> Result<LocalConversationHistoryPage, LocalAgentRuntimeError> {
+        let mut page = self
+            .store
+            .get_conversation_history(
+                &command.owner_user_id,
+                &command.conversation_id,
+                before,
+                command.limit,
+            )
+            .await?;
+        if before.is_none() {
+            if let Ok(thread) = thread_id(&page.conversation) {
+                // Availability of the outbox must not gate offline reading.
+                page.pending_turn_ids = self
+                    .store
+                    .pending_conversation_turn_ids(
+                        &command.owner_user_id,
+                        &thread,
+                        &command.conversation_id,
+                    )
+                    .await
+                    .ok()
+                    .map(|ids| visible_pending(&page.turns, ids));
+            }
+        }
+        Ok(page)
+    }
+
+    async fn device_history(
+        &self,
+        command: &GetConversationHistoryCommand,
+    ) -> Result<LocalConversationHistoryPage, LocalAgentRuntimeError> {
+        // Keep ordinals scoped to the device conversation. A Memory cursor or
+        // a cursor from a different chat must not silently skip local turns.
+        let scope = Sha256::new()
+            .chain_update(command.owner_user_id.as_bytes())
+            .chain_update([0])
+            .chain_update(command.conversation_id.as_bytes())
+            .finalize();
+        let prefix = format!("local:{scope:x}:");
+        let before = command
+            .before_cursor
+            .as_deref()
+            .map(|raw| {
+                raw.strip_prefix(&prefix)
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        LocalAgentRuntimeError::InvalidRunState(
+                            "invalid local conversation cursor".into(),
+                        )
+                    })
+            })
+            .transpose()?;
+        let mut page = self.local_history_page(command, before).await?;
+        page.next_before_cursor = page
+            .next_before_cursor
+            .map(|ordinal| format!("{prefix}{ordinal}"));
+        Ok(page)
+    }
+
     pub(super) async fn authoritative_conversation_history(
         &self,
         command: GetConversationHistoryCommand,
@@ -121,6 +165,14 @@ impl LocalAgentRuntime {
                     "Memory transcript source is required for conversation history".to_string(),
                 )
             })?;
+        if let Some(owner) = source.local_history_owner() {
+            if command.owner_user_id != owner {
+                return Err(LocalAgentRuntimeError::InvalidRunState(
+                    "device memory owner mismatch".into(),
+                ));
+            }
+            return self.device_history(&command).await;
+        }
         let local = self
             .store
             .get_conversation_record(&command.owner_user_id, &command.conversation_id)

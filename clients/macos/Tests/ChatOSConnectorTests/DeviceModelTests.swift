@@ -86,6 +86,35 @@ struct DeviceModelTests {
         }
     }
 
+    @Test func failedCatalogWritePreservesProviderAndCredential() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("catalog")
+        let store = DeviceModelStore(
+            owner: "delete-test", file: directory.appendingPathComponent("models.json"),
+            credentials: .init(rootURL: root)
+        )
+        let draft = LocalConnectorModelProviderDraft(
+            name: "Example", baseURL: "https://example.org/v1", apiKey: "synthetic-key"
+        )
+        try store.save(id: nil, draft: draft, discovery: .init(
+            provider: "chat_compatible", baseURL: draft.baseURL, models: [.init(model: "demo")]
+        ))
+        let item = try #require(store.read().providers.first)
+        defer { try? store.delete(item.id) }
+        let ref = DeviceModelCatalog.reference(item)
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+            #expect(throws: (any Error).self) { try store.delete(item.id) }
+        }
+        #expect(try store.read().providers.first?.id == item.id)
+        #expect(try store.credentials.loadWithoutUserInteraction(ownerUserID: store.owner, modelConfigRef: ref) == draft.apiKey)
+        try store.delete(item.id)
+        #expect(try store.read().providers.isEmpty)
+        #expect(try store.credentials.loadWithoutUserInteraction(ownerUserID: store.owner, modelConfigRef: ref) == nil)
+    }
+
     @Test func deviceCredentialIsBoundToLocalModelAndEndpoint() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

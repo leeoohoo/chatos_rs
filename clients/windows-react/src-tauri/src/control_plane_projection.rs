@@ -200,22 +200,27 @@ struct PromptTemplate {
     instructions: String,
 }
 
-pub(super) fn prompt_instructions(provider: &str, selection: Option<&str>) -> Option<&'static str> {
-    static TEMPLATES: OnceLock<Vec<PromptTemplate>> = OnceLock::new();
-    let templates = TEMPLATES.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../macos/Sources/ChatOSModelCapabilities/Resources/ModelPromptTemplates.json"
-        ))
-        .expect("shared model prompt templates must be valid")
-    });
+pub(super) fn prompt_instructions(
+    provider: &str,
+    selection: Option<&str>,
+) -> Result<Option<&'static str>, String> {
+    const MODEL_PROMPT_TEMPLATES: &str = include_str!(
+        "../../../macos/Sources/ChatOSModelCapabilities/Resources/ModelPromptTemplates.json"
+    );
+    static TEMPLATES: OnceLock<serde_json::Result<Vec<PromptTemplate>>> = OnceLock::new();
+    let templates = TEMPLATES
+        .get_or_init(|| serde_json::from_str(MODEL_PROMPT_TEMPLATES))
+        .as_ref()
+        .map_err(|_| "内置模型提示词模板格式无效。")?;
     let vendor = chatos_plugin_management_sdk::normalize_agent_prompt_vendor(selection, provider)
-        .or_else(|| {
-        chatos_plugin_management_sdk::normalize_agent_prompt_vendor(None, provider)
-    })?;
-    templates
+        .or_else(|| chatos_plugin_management_sdk::normalize_agent_prompt_vendor(None, provider));
+    let Some(vendor) = vendor else {
+        return Ok(None);
+    };
+    Ok(templates
         .iter()
         .find(|item| item.id == vendor)
-        .map(|item| item.instructions.as_str())
+        .map(|item| item.instructions.as_str()))
 }
 
 pub(super) async fn publish_model(

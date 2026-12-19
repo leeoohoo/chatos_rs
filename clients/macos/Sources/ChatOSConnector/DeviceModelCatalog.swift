@@ -270,13 +270,20 @@ struct DeviceModelStore {
     }
 
     func delete(_ id: String) throws {
-        var catalog = try read()
-        guard let item = catalog.providers.first(where: { $0.id == id }) else { return }
+        let original = try read()
+        guard let item = original.providers.first(where: { $0.id == id }) else { return }
+        var catalog = original
         catalog.models[id] = nil
         catalog.providers.removeAll { $0.id == id }
         catalog.dropInvalidDefaults()
-        try credentials.delete(ownerUserID: owner, modelConfigRef: DeviceModelCatalog.reference(item))
         try write(catalog)
+        do {
+            try credentials.delete(ownerUserID: owner, modelConfigRef: DeviceModelCatalog.reference(item))
+        } catch {
+            // Keep the provider available for retry if the vault is locked.
+            try write(original)
+            throw error
+        }
     }
 }
 
