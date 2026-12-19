@@ -283,6 +283,57 @@ async fn remote_delivery_drops_expired_requests_before_enqueue() {
 }
 
 #[tokio::test]
+async fn replacing_a_full_socket_cancels_queued_send_and_allows_id_reuse() {
+    let relay = ConnectorRelay::default();
+    let (old, mut old_queue) = mpsc::channel(1);
+    old.try_send("occupied".into()).unwrap();
+    relay
+        .register_session("device-1".into(), "owner-1".into(), "old".into(), old)
+        .await;
+    // A deadline identifies a timeout, not a particular registration of an ID.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let class = PendingRelayClass::Companion {
+        client_session_id: "client".into(),
+    };
+    let mut waiting = Box::pin(relay.dispatch_until(request("reuse"), class.clone(), deadline));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    let (new, mut new_queue) = mpsc::channel(1);
+    relay
+        .register_session("device-1".into(), "owner-1".into(), "new".into(), new)
+        .await;
+    let mut current = Box::pin(relay.dispatch_until(request("reuse"), class, deadline));
+    assert!(futures::poll!(&mut current).is_pending());
+    let offline = waiting.await.unwrap();
+    assert_eq!(
+        (offline.status, offline.request_id.as_str()),
+        (503, "reuse")
+    );
+    relay.unregister_session("device-1", "old").await;
+    assert_eq!(relay.stats().await.pending_relay_requests, 1);
+    assert_eq!(old_queue.try_recv().unwrap(), "occupied");
+    assert!(old_queue.try_recv().is_err());
+    let sent: RelayRequest = serde_json::from_str(&new_queue.try_recv().unwrap()).unwrap();
+    assert_eq!(sent.request_id, "reuse");
+    let source = RelaySessionIdentity {
+        owner_user_id: "owner-1".into(),
+        device_id: "device-1".into(),
+        session_id: "new".into(),
+    };
+    relay
+        .handle_inbound_text_from(
+            source,
+            &json!({
+                "type":"companion_resources_response","request_id":"reuse","status":200
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(current.await.unwrap().status, 200);
+    assert_eq!(relay.stats().await.pending_relay_requests, 0);
+}
+
+#[tokio::test]
 async fn cancelled_waiter_releases_pending_slot_and_does_not_send() {
     let relay = ConnectorRelay::default();
     let (outbound, mut queue) = mpsc::channel(1);

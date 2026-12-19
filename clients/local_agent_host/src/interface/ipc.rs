@@ -3,6 +3,9 @@
 
 //! Framed IPC adapters for the client-owned Local Agent Host.
 
+mod budget;
+
+use budget::{retain_bytes, MessageBudget, QueuedResponse};
 use chatos_local_agent_protocol::{
     HostError, HostRequestEnvelope, HostResponseEnvelope, LOCAL_AGENT_MAX_FRAME_BYTES,
     LOCAL_AGENT_MAX_MESSAGE_BYTES,
@@ -87,34 +90,47 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     H: HostRequestHandler + ?Sized + 'static,
 {
+    let incoming = MessageBudget::new(LOCAL_AGENT_MAX_MESSAGE_BYTES)?;
+    let outgoing = MessageBudget::new(maximum_response_bytes)?;
     handler.client_connected();
     let _connection = ClientConnectionGuard {
         handler: Arc::clone(&handler),
     };
     let (response_tx, mut response_rx) =
-        mpsc::channel::<Result<Vec<u8>, HostTransportError>>(MAX_IN_FLIGHT_REQUESTS);
+        mpsc::channel::<Result<QueuedResponse, HostTransportError>>(MAX_IN_FLIGHT_REQUESTS);
     let mut writer_task = tokio::spawn(async move {
         while let Some(response) = response_rx.recv().await {
             let response = response?;
-            write_frame(&mut writer, &response).await?;
+            write_frame(&mut writer, &response.body).await?;
         }
         Ok::<(), HostTransportError>(())
     });
     let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS));
     let reader_response_tx = response_tx.clone();
     let reader_loop = async move {
-        while let Some(frame) = read_frame(&mut reader).await? {
-            let request: HostRequestEnvelope = serde_json::from_slice(&frame)?;
+        loop {
+            let reservation = incoming.reserve().await?;
+            let Some(frame) = read_frame(&mut reader).await? else {
+                break;
+            };
+            let request_bytes = retain_bytes(reservation, frame.len())?;
+            // A slow reader should stall admission, not active handlers.
+            // Do not hold a response slot while running a tool.
+            outgoing.wait_for_capacity().await?;
             let permit = Arc::clone(&permits)
                 .acquire_owned()
                 .await
                 .map_err(|_| io::Error::other("IPC request limiter closed"))?;
+            let request: HostRequestEnvelope = serde_json::from_slice(&frame)?;
+            drop(frame);
             let handler = Arc::clone(&handler);
+            let outgoing = outgoing.clone();
             let response_tx = reader_response_tx.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let response = handler.handle_request(request).await;
-                let encoded = encode_bounded_response(response, maximum_response_bytes);
+                drop(request_bytes);
+                let encoded = outgoing.encode(response).await;
                 let _ = response_tx.send(encoded).await;
             });
         }
@@ -185,7 +201,7 @@ fn encode_json_with_limit<T: serde::Serialize>(
     }
 
     let mut writer = LimitedWriter {
-        bytes: Vec::with_capacity(maximum_bytes.min(64 * 1024)),
+        bytes: Vec::with_capacity(maximum_bytes.min(1024)),
         maximum_bytes,
         exceeded: false,
     };
@@ -755,3 +771,6 @@ mod tests {
         server_task.await.expect("join").expect("server");
     }
 }
+
+#[cfg(test)]
+mod backpressure_tests;

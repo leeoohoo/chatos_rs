@@ -18,6 +18,7 @@ use crate::valkey_coordination::{
 
 #[path = "relay_distributed.rs"]
 mod distributed;
+mod pending;
 #[cfg(test)]
 mod tests;
 
@@ -124,7 +125,17 @@ impl Default for ConnectorRelay {
 #[derive(Default)]
 struct RelayState {
     sessions: HashMap<String, ActiveConnectorSession>,
-    pending: HashMap<String, PendingRelayRequest>,
+    pending: pending::PendingRequests,
+}
+
+impl RelayState {
+    fn matches_session(&self, device: &str, expected: &ActiveConnectorSession) -> bool {
+        self.sessions.get(device).is_some_and(|current| {
+            current.session_id == expected.session_id
+                && current.owner_user_id == expected.owner_user_id
+                && current.outbound.same_channel(&expected.outbound)
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -135,6 +146,7 @@ struct ActiveConnectorSession {
 }
 
 struct PendingRelayRequest {
+    registration: u64,
     source: RelaySessionIdentity,
     class: PendingRelayClass,
     expires_at: Instant,
@@ -149,6 +161,7 @@ enum PendingRelayClass {
 struct PendingRequestCleanupGuard {
     relay: ConnectorRelay,
     request_id: String,
+    registration: u64,
     deadline: Instant,
     registered: bool,
 }
@@ -156,13 +169,13 @@ struct PendingRequestCleanupGuard {
 impl Drop for PendingRequestCleanupGuard {
     fn drop(&mut self) {
         let request_id = self.request_id.clone();
-        let deadline = self.deadline;
+        let registration = self.registration;
         let remove = move |state: &mut RelayState| {
             // A cancelled or reaped request must not remove a later reuse of its ID.
             if state
                 .pending
                 .get(&request_id)
-                .is_some_and(|p| p.expires_at == deadline)
+                .is_some_and(|p| p.registration == registration)
             {
                 state.pending.remove(&request_id);
             }
@@ -254,51 +267,37 @@ impl ConnectorRelay {
         outbound: mpsc::Sender<String>,
     ) {
         let mut inner = self.inner.lock().await;
-        inner.sessions.insert(
-            device_id,
-            ActiveConnectorSession {
-                owner_user_id,
-                session_id,
-                outbound,
-            },
-        );
+        let replacement = ActiveConnectorSession {
+            owner_user_id,
+            session_id,
+            outbound,
+        };
+        if inner.matches_session(&device_id, &replacement) {
+            return;
+        }
+        if let Some(previous) = inner.sessions.insert(device_id.clone(), replacement) {
+            let failed = inner
+                .pending
+                .take_session(&previous.relay_identity(&device_id));
+            drop(inner);
+            pending::fail_offline(failed);
+        }
     }
 
     pub async fn unregister_session(&self, device_id: &str, session_id: &str) {
-        let mut failed = Vec::new();
-        {
-            let mut inner = self.inner.lock().await;
-            let should_remove = inner
-                .sessions
-                .get(device_id)
-                .map(|session| session.session_id == session_id)
-                .unwrap_or(false);
-            if should_remove {
-                inner.sessions.remove(device_id);
-                let request_ids = inner
-                    .pending
-                    .iter()
-                    .filter(|&(_request_id, pending)| pending.source.device_id == device_id)
-                    .map(|(request_id, _pending)| request_id.clone())
-                    .collect::<Vec<_>>();
-                for request_id in request_ids {
-                    if let Some(pending) = inner.pending.remove(request_id.as_str()) {
-                        failed.push(pending.sender);
-                    }
-                }
-            }
-        }
-
-        for sender in failed {
-            let _ = sender.send(RelayResponse {
-                request_id: String::new(),
-                status: 503,
-                headers: BTreeMap::new(),
-                body: serde_json::json!({
-                    "error": "Local Connector went offline before responding"
-                }),
-            });
-        }
+        let mut inner = self.inner.lock().await;
+        let Some(session) = inner
+            .sessions
+            .get(device_id)
+            .filter(|s| s.session_id == session_id)
+        else {
+            return;
+        };
+        let source = session.relay_identity(device_id);
+        inner.sessions.remove(device_id);
+        let failed = inner.pending.take_session(&source);
+        drop(inner);
+        pending::fail_offline(failed);
     }
 
     pub async fn has_active_session(
@@ -367,25 +366,41 @@ impl ConnectorRelay {
         deadline: Instant,
     ) -> Result<RelayResponse, RelayError> {
         let request = self.sign_request(request)?;
-        let session = self
-            .local_session(&request.device_id, &request.owner_user_id)
-            .await;
-        let remote = if session.is_none() {
-            Some(self.remote_presence_for_request(&request).await?)
+        // Select the local session and reserve its quota in one critical
+        // section, so a concurrent reconnect cannot orphan a new waiter.
+        let limit = self.runtime_config().limits.max_pending_requests_per_device;
+        let mut inner = self.inner.lock().await;
+        let (pending, session, remote) = if let Some(local) = inner
+            .sessions
+            .get(&request.device_id)
+            .filter(|session| session.owner_user_id == request.owner_user_id)
+            .cloned()
+        {
+            let source = local.relay_identity(&request.device_id);
+            let pending =
+                inner
+                    .pending
+                    .insert(&request.request_id, source, class, deadline, limit)?;
+            drop(inner);
+            (pending, Some(local), None)
         } else {
-            None
+            drop(inner);
+            let remote = self.remote_presence_for_request(&request).await?;
+            let pending = self
+                .insert_pending_request(
+                    &request.request_id,
+                    remote.relay_identity(),
+                    class,
+                    deadline,
+                )
+                .await?;
+            (pending, None, Some(remote))
         };
-        let source = session
-            .as_ref()
-            .map(|session| session.relay_identity(&request.device_id))
-            .or_else(|| remote.as_ref().map(DevicePresence::relay_identity))
-            .ok_or(RelayError::Offline)?;
-        let mut receiver = self
-            .insert_pending_request(&request.request_id, source, class, deadline)
-            .await?;
+        let (mut receiver, registration) = pending;
         let mut cleanup = PendingRequestCleanupGuard {
             relay: self.clone(),
             request_id: request.request_id.clone(),
+            registration,
             deadline,
             registered: false,
         };
@@ -399,8 +414,12 @@ impl ConnectorRelay {
                 response = &mut receiver => return response.map_err(|_| RelayError::ResponseChannelClosed),
                 permit = session.outbound.reserve() => permit.map_err(|_| RelayError::Offline)?,
             };
+            let inner = self.inner.lock().await;
             if Instant::now() >= deadline {
                 return Err(RelayError::Timeout);
+            }
+            if !inner.matches_session(&request.device_id, &session) {
+                return Err(RelayError::Offline);
             }
             permit.send(text);
         } else {
@@ -464,3 +483,6 @@ impl RelayError {
 fn default_body() -> Value {
     Value::Null
 }
+
+#[cfg(test)]
+mod pending_tests;

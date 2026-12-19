@@ -349,69 +349,13 @@ impl ConnectorRelay {
         source: RelaySessionIdentity,
         class: PendingRelayClass,
         expires_at: Instant,
-    ) -> Result<oneshot::Receiver<RelayResponse>, RelayError> {
-        let runtime = self.runtime_config();
-        let mut inner = self.inner.lock().await;
-        if inner.pending.contains_key(request_id) {
-            return Err(RelayError::DuplicateRequestId(request_id.to_string()));
-        }
-        let pending_count = inner
+    ) -> Result<(oneshot::Receiver<RelayResponse>, u64), RelayError> {
+        let limit = self.runtime_config().limits.max_pending_requests_per_device;
+        self.inner
+            .lock()
+            .await
             .pending
-            .values()
-            .filter(|pending| pending.source.device_id == source.device_id)
-            .count();
-        if pending_count >= runtime.limits.max_pending_requests_per_device {
-            return Err(RelayError::TooManyPendingRequests {
-                device_id: source.device_id.clone(),
-                limit: runtime.limits.max_pending_requests_per_device,
-            });
-        }
-        let PendingRelayClass::Companion { client_session_id } = &class;
-        {
-            let companion_device_count = inner
-                .pending
-                .values()
-                .filter(|pending| {
-                    pending.source.device_id == source.device_id
-                        && matches!(&pending.class, PendingRelayClass::Companion { .. })
-                })
-                .count();
-            if companion_device_count >= MAX_PENDING_COMPANION_REQUESTS_PER_DEVICE {
-                return Err(RelayError::TooManyPendingRequests {
-                    device_id: source.device_id.clone(),
-                    limit: MAX_PENDING_COMPANION_REQUESTS_PER_DEVICE,
-                });
-            }
-            let companion_client_count = inner
-                .pending
-                .values()
-                .filter(|pending| {
-                    matches!(
-                        &pending.class,
-                        PendingRelayClass::Companion {
-                            client_session_id: pending_client_session_id
-                        } if pending_client_session_id == client_session_id
-                    )
-                })
-                .count();
-            if companion_client_count >= MAX_PENDING_COMPANION_REQUESTS_PER_CLIENT_SESSION {
-                return Err(RelayError::TooManyPendingRequests {
-                    device_id: source.device_id.clone(),
-                    limit: MAX_PENDING_COMPANION_REQUESTS_PER_CLIENT_SESSION,
-                });
-            }
-        }
-        let (sender, receiver) = oneshot::channel();
-        inner.pending.insert(
-            request_id.to_string(),
-            PendingRelayRequest {
-                source,
-                class,
-                expires_at,
-                sender,
-            },
-        );
-        Ok(receiver)
+            .insert(request_id, source, class, expires_at, limit)
     }
 
     pub(crate) fn start_pending_reaper(&self, interval: Duration) {
@@ -433,12 +377,9 @@ impl ConnectorRelay {
     }
 
     pub(super) async fn reap_expired_pending(&self) -> usize {
-        let now = Instant::now();
-        let mut inner = self.inner.lock().await;
-        let before = inner.pending.len();
-        // Dropping the sender wakes the dispatch and its cleanup guard.
-        inner.pending.retain(|_, pending| pending.expires_at > now);
-        before - inner.pending.len()
+        // Drop senders after releasing the lock so cleanup guards can run.
+        let expired = self.inner.lock().await.pending.take_expired(Instant::now());
+        expired.len()
     }
 
     pub(super) fn runtime_config(&self) -> RelayRuntimeConfig {
