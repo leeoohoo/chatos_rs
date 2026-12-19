@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: AgentDirectChatViewModel
+    @State private var showingVoice = false
     @State private var reviewingMemory = false
     @State private var choosingProjects = false
     private let ownerUserID: String
@@ -33,6 +34,11 @@ struct AgentDirectChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if showingVoice, viewModel.isHumanDirect, let agent = viewModel.conversation?.defaultAgentID {
+                Divider()
+                AgentVoicePanel(chat: viewModel, agent: agent) { showingVoice = false }
+                    .id(viewModel.conversationID + ":" + agent)
+            }
             Divider()
             if !viewModel.hasCompletedInitialLoad {
                 ProgressView("正在读取聊天记录…")
@@ -126,6 +132,11 @@ struct AgentDirectChatView: View {
             }
             Spacer()
             if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
+                Button("语音通话", systemImage: showingVoice ? "phone.down.fill" : "phone.fill") {
+                    showingVoice.toggle()
+                }
+                .tint(showingVoice ? .red : .accentColor)
+                .help("打开或关闭语音通话面板")
                 Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
                     .accessibilityLabel("查看和管理 Agent 记忆")
             }

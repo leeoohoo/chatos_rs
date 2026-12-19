@@ -68,6 +68,38 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         withExtendedLifetime((timelineCancellable, composerCancellable)) {}
     }
 
+    func testVoiceSubmissionIsScopedAndRetryDoesNotConsumeTypedDraft() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(
+            ownerUserID: "alice", draft: .init(name: "Voice", rolePrompt: "Test only", modelConfigID: "model")
+        )
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: room.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        await chat.load()
+        chat.draftMessage = "unsent draft"
+        let id = UUID()
+        do {
+            _ = try await chat.sendVoice("wrong agent", utterance: id, projects: [], agent: "other")
+            XCTFail("Stale call reached the wrong agent")
+        } catch VoiceError.changedProject {}
+        let first = try await chat.sendVoice("你好", utterance: id, projects: [], agent: agent.id)
+        let retry = try await chat.sendVoice("你好", utterance: id, projects: [], agent: agent.id)
+        XCTAssertEqual(first, retry)
+        XCTAssertEqual(chat.draftMessage, "unsent draft")
+        let page = try await store.pageRecentMessages(
+            ownerUserID: "alice", roomID: room.id, beforeMessageID: nil, limit: 10
+        )
+        let human = page.messages.filter { $0.senderKind == .human }
+        XCTAssertEqual(human.map(\.content), ["你好"])
+        XCTAssertEqual(human.first?.rootMessageID, first)
+        XCTAssertEqual(human.first?.causationID, "voice-" + id.uuidString)
+    }
+
     func testComposerDraftPublishesMentionAndSendPresentationChanges() {
         let state = AgentChatComposerState()
         var updateCount = 0

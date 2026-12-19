@@ -95,6 +95,9 @@ class RepositoryTests(unittest.TestCase):
         for binary in ("MacOS/ChatOSSwift", "MacOS/chatos_local_agent_host", "MacOS/ChatOSMediaWorker",
                        "MacOS/ChatOSCodeReadWorker",
                        "MacOS/ChatOSAgentWorker",
+                       "MacOS/chatos_voice_worker",
+                       "Frameworks/libonnxruntime.1.24.4.dylib",
+                       "Frameworks/libsherpa-onnx-c-api.dylib",
                        "Resources/Tools/darwin-arm64/ps", "Resources/Tools/darwin-arm64/rg"):
             path = app / "Contents" / binary
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +123,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("Contents/MacOS/ChatOSMediaWorker", result["app"]["binaries"])
         self.assertIn("Contents/MacOS/ChatOSCodeReadWorker", result["app"]["binaries"])
         self.assertIn("Contents/MacOS/ChatOSAgentWorker", result["app"]["binaries"])
+        self.assertIn("Contents/MacOS/chatos_voice_worker", result["app"]["binaries"])
+        self.assertIn("Contents/Frameworks/libonnxruntime.1.24.4.dylib", result["app"]["binaries"])
+        self.assertIn("Contents/Frameworks/libsherpa-onnx-c-api.dylib", result["app"]["binaries"])
         self.assertEqual(result["performance_acceptance"], "not-run")
         self.assertEqual(result["distribution_acceptance"], "not-run")
         self.assertEqual(result["symbolication_status"], "not-collected")
