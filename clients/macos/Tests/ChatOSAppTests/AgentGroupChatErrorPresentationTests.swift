@@ -68,7 +68,7 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         withExtendedLifetime((timelineCancellable, composerCancellable)) {}
     }
 
-    func testVoiceSubmissionIsScopedAndRetryDoesNotConsumeTypedDraft() async throws {
+    func testVoiceSessionIsScopedAndUnavailableModelDoesNotConsumeTypedDraft() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let store = try await fixture.groupChatService.store()
@@ -82,22 +82,17 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         )
         await chat.load()
         chat.draftMessage = "unsent draft"
-        let id = UUID()
         do {
-            _ = try await chat.sendVoice("wrong agent", utterance: id, projects: [], agent: "other")
+            _ = try await chat.openVoiceSession(agent: "other", projects: [])
             XCTFail("Stale call reached the wrong agent")
         } catch VoiceError.changedProject {}
-        let first = try await chat.sendVoice("你好", utterance: id, projects: [], agent: agent.id)
-        let retry = try await chat.sendVoice("你好", utterance: id, projects: [], agent: agent.id)
-        XCTAssertEqual(first, retry)
+        do {
+            _ = try await chat.openVoiceSession(agent: agent.id, projects: [])
+            XCTFail("Missing model should not open a call")
+        } catch ErrorPresentationDependencyError.unexpectedRequest {}
         XCTAssertEqual(chat.draftMessage, "unsent draft")
-        let page = try await store.pageRecentMessages(
-            ownerUserID: "alice", roomID: room.id, beforeMessageID: nil, limit: 10
-        )
-        let human = page.messages.filter { $0.senderKind == .human }
-        XCTAssertEqual(human.map(\.content), ["你好"])
-        XCTAssertEqual(human.first?.rootMessageID, first)
-        XCTAssertEqual(human.first?.causationID, "voice-" + id.uuidString)
+        let page = try await store.pageRecentMessages(ownerUserID: "alice", roomID: room.id)
+        XCTAssertTrue(page.messages.isEmpty)
     }
 
     func testComposerDraftPublishesMentionAndSendPresentationChanges() {

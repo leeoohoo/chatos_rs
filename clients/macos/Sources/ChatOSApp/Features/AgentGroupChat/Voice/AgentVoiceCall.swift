@@ -14,18 +14,21 @@ final class AgentVoiceCall: ObservableObject {
     @Published private(set) var selection: VoiceChoice = .female
     @Published private(set) var hasVoice = false
     @Published private(set) var hasCandidate = false
-    @Published private(set) var submitting = false
+    @Published private(set) var thinking = false
+    @Published private(set) var summarizing = false
+    @Published private(set) var canRetrySummary = false
     @Published var review = ""
     @Published private(set) var progress: Double?
     @Published var error: String?
 
     private let profile: AgentVoiceProfile
     private weak var chat: AgentDirectChatViewModel?
-    private var gate: VoiceReplyGate?
+    private var conversation: VoiceConversation?
+    private var pendingSummary: VoiceConversation?
+    private var callProjects: Set<String> = []
     private var worker: VoiceWorker?
     private var audio: VoiceAudio?
     private var task: Task<Void, Never>?
-    private var submission: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var session = UUID()
     private var listeningID: UInt64 = 0
@@ -72,7 +75,8 @@ final class AgentVoiceCall: ObservableObject {
     }
 
     func start() {
-        guard phase == .idle, let chat, chat.isHumanDirect, let agent = profile.agent else { return }
+        guard phase == .idle, pendingSummary == nil, let chat, chat.isHumanDirect, let agent = profile.agent else { return }
+        callProjects = chat.selectedProjectIDs
         phase = .preparing
         error = nil
         caption = ""
@@ -86,7 +90,18 @@ final class AgentVoiceCall: ObservableObject {
                 self.activeVoice = voice.choice
                 try await self.prepareModels("asr")
                 if !voice.codes.isEmpty { try await self.prepareModels("tts") }
-                self.gate = VoiceReplyGate(owner: chat.ownerUserID, room: chat.conversationID, agent: agent)
+                let voiceSession = try await chat.openVoiceSession(agent: agent, projects: self.callProjects)
+                guard self.session == token, self.callProjects == chat.selectedProjectIDs else {
+                    await voiceSession.close()
+                    throw VoiceError.changedProject
+                }
+                self.conversation = VoiceConversation(
+                    session: voiceSession, owner: chat.ownerUserID, room: chat.conversationID, agent: agent,
+                    schedule: { chat.scheduleVoiceTask() }
+                ) { [weak self] event in
+                    guard let self, self.session == token else { return }
+                    self.receiveReply(event)
+                }
                 try self.launch(listen: true, codes: voice.codes)
             } catch {
                 if self.session == token { self.fail(error) }
@@ -128,7 +143,7 @@ final class AgentVoiceCall: ObservableObject {
     }
 
     private func capture(_ data: Data, _ peak: Float) {
-        guard !muted, pendingID == nil, !submitting,
+        guard !muted, pendingID == nil,
               !alternatesTurns || (!speaking && ContinuousClock.now >= resumeAfter) else { return }
         level = min(1, peak * 4)
         if phase == .listening {
@@ -156,7 +171,7 @@ final class AgentVoiceCall: ObservableObject {
                 }
             } catch { fail(error) }
         case "onset", "partial", "final":
-            guard phase == .listening, !muted, pendingID == nil, !submitting, listeningID == event.id else { return }
+            guard phase == .listening, !muted, pendingID == nil, listeningID == event.id else { return }
             if event.kind == "onset" {
                 interrupt()
                 projects = chat?.selectedProjectIDs
@@ -181,7 +196,7 @@ final class AgentVoiceCall: ObservableObject {
     private func accept(_ input: String) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let projects else { self.projects = nil; playNext(); return }
-        guard chat?.selectedProjectIDs == projects else {
+        guard projects == callProjects, chat?.selectedProjectIDs == projects else {
             error = VoiceError.changedProject.localizedDescription
             self.projects = nil
             return
@@ -196,27 +211,18 @@ final class AgentVoiceCall: ObservableObject {
 
     func submit() {
         let text = review.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let id = pendingID, let projects, let chat, let agent = profile.agent, !submitting else { return }
-        submitting = true
-        error = nil
-        let token = session
-        submission = Task { [weak self] in
-            do {
-                let root = try await chat.sendVoice(text, utterance: id, projects: projects, agent: agent)
-                guard let self, self.session == token else { return }
-                self.gate?.admit(root)
-                self.submitting = false
-                self.discard()
-                self.observe(chat.messages)
-            } catch {
-                guard self?.session == token else { return }
-                self?.submitting = false
-                self?.error = error.localizedDescription
-            }
+        guard !text.isEmpty, let id = pendingID, let conversation else { return }
+        guard projects == callProjects, chat?.selectedProjectIDs == callProjects else {
+            error = VoiceError.changedProject.localizedDescription
+            return
         }
+        error = nil
+        caption = text
+        discard()
+        conversation.submit(text, id: id)
     }
 
-    var awaitingConfirmation: Bool { pendingID != nil && !submitting }
+    var awaitingConfirmation: Bool { pendingID != nil }
 
     func discard() {
         pendingID = nil
@@ -226,11 +232,16 @@ final class AgentVoiceCall: ObservableObject {
         playNext()
     }
 
-    func observe(_ messages: [ProjectAgentMessage]) {
-        guard phase == .listening, let replies = gate?.replies(messages) else { return }
-        queue.append(contentsOf: replies)
-        queue = Array(queue.suffix(4))
-        playNext()
+    private func receiveReply(_ event: VoiceConversation.Event) {
+        switch event {
+        case let .speech(text):
+            queue.append(text)
+            playNext()
+        case let .caption(text):
+            if projects == nil { caption = text }
+        case let .thinking(value): thinking = value
+        case let .error(message): error = message
+        }
     }
 
     private func playNext() {
@@ -261,6 +272,7 @@ final class AgentVoiceCall: ObservableObject {
     }
 
     func interrupt() {
+        conversation?.interrupt()
         playbackID &+= 1
         queue.removeAll()
         if speaking {
@@ -354,16 +366,17 @@ final class AgentVoiceCall: ObservableObject {
         session = UUID()
         task?.cancel()
         deadline?.cancel()
-        submission?.cancel()
+        let ending = conversation
+        conversation = nil
+        ending?.interrupt()
         interrupt()
         worker?.close()
         worker = nil
         audio?.close()
         audio = nil
-        gate = nil
         projects = nil
         pendingID = nil
-        submitting = false
+        thinking = false
         progress = nil
         if !keepCandidate { cancelCandidate() } else { hasCandidate = !candidate.isEmpty }
         caption = ""
@@ -372,5 +385,39 @@ final class AgentVoiceCall: ObservableObject {
         alternatesTurns = false
         level = 0
         phase = .idle
+        if let ending {
+            if ending.hasTurns {
+                pendingSummary = ending
+                saveSummary()
+            } else {
+                Task { try? await ending.finish() }
+            }
+        }
+    }
+
+    func discardSummary() {
+        guard canRetrySummary else { return }
+        pendingSummary = nil
+        canRetrySummary = false
+        error = nil
+    }
+
+    func saveSummary() {
+        guard !summarizing, let pendingSummary else { return }
+        summarizing = true
+        if canRetrySummary { error = nil }
+        canRetrySummary = false
+        // Keep the save alive if the panel goes away during hang-up.
+        Task { [weak self, chat] in
+            do {
+                try await pendingSummary.finish()
+                self?.pendingSummary = nil
+                await chat?.load()
+            } catch {
+                self?.canRetrySummary = true
+                self?.error = String(localized: "未能保存通话摘要，请重试。")
+            }
+            self?.summarizing = false
+        }
     }
 }

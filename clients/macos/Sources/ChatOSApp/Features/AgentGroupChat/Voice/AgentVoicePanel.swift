@@ -48,14 +48,22 @@ struct AgentVoicePanel: View {
                             .disabled(call.review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else if !call.caption.isEmpty {
-                    Text(call.caption).font(.callout).lineLimit(3).textSelection(.enabled)
+                    ViewThatFits(in: .vertical) {
+                        Text(call.caption).fixedSize(horizontal: false, vertical: true)
+                        ScrollView {
+                            Text(call.caption).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .font(.callout).textSelection(.enabled).frame(maxHeight: 82, alignment: .topLeading)
                 }
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
         .background(Color.accentColor.opacity(0.045))
-        .onReceive(chat.$messages) { call.observe($0) }
+        .onChange(of: chat.selectedProjectIDs) { _, _ in
+            if call.phase != .idle { call.end() }
+        }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in call.end() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in call.end() }
         .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked"))) { _ in call.end() }
@@ -64,13 +72,13 @@ struct AgentVoicePanel: View {
 
     private var status: LocalizedStringKey {
         switch call.phase {
-        case .idle: "语音通话"
+        case .idle: call.summarizing ? "正在整理通话摘要…" : "语音通话"
         case .preview: "试听音色"
         case .preparing: "正在准备本地语音…"
         case .listening:
-            if call.submitting { "正在发送…" }
-            else if call.awaitingConfirmation { "请核对" }
+            if call.awaitingConfirmation { "请核对" }
             else if call.speaking { "正在播报" }
+            else if call.thinking { "正在思考…" }
             else if call.muted { "麦克风已静音" }
             else { "正在听你说话…" }
         }
@@ -78,14 +86,19 @@ struct AgentVoicePanel: View {
 
     @ViewBuilder private var controls: some View {
         if call.phase == .idle {
-            Button("开始通话", systemImage: "phone.fill", action: call.start)
-                .buttonStyle(.borderedProminent)
+            if call.canRetrySummary {
+                Button("放弃", action: call.discardSummary)
+                Button("重试保存", action: call.saveSummary)
+            } else if !call.summarizing {
+                Button("开始通话", systemImage: "phone.fill", action: call.start)
+                    .buttonStyle(.borderedProminent)
+            }
             Button { dismiss() } label: { Image(systemName: "xmark") }
                 .buttonStyle(.plain).help("关闭语音面板")
         } else if call.phase == .listening {
-            if call.speaking {
+            if call.speaking || call.thinking {
                 Button("停止朗读") { call.interrupt() }
-            } else if !call.muted && !call.awaitingConfirmation && !call.submitting {
+            } else if !call.muted && !call.awaitingConfirmation {
                 Button("说完了") { call.finishUtterance() }
             }
             Button {

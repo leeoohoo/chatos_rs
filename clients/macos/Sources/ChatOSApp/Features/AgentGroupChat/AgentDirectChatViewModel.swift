@@ -467,26 +467,18 @@ final class AgentDirectChatViewModel: ObservableObject {
         return projects.map { .init(id: $0.id, name: $0.draft.name) }
     }
 
-    /// Voice and the composer share room authority, never draft or attachment state.
-    func sendVoice(_ text: String, utterance: UUID, projects: Set<String>, agent: String) async throws -> String {
-        let store = try await resolveStore()
+    func openVoiceSession(agent: String, projects: Set<String>) async throws -> LocalAgentVoiceSession {
         let selection = try await selectedProjectsForSend(projects)
         try Task.checkCancellation()
         guard isHumanDirect, conversation?.defaultAgentID == agent, projects == selectedProjectIDs else {
             throw VoiceError.changedProject
         }
-        let result = try await store.postMessageIdempotently(
-            ownerUserID: ownerUserID, roomID: conversationID,
-            draft: .init(
-                senderKind: .human, senderID: ownerUserID, content: text,
-                causationID: "voice-" + utterance.uuidString, selectedProjects: selection
-            )
+        return try await scheduler.openVoiceSession(
+            owner: ownerUserID, room: conversationID, agent: agent, projects: selection
         )
-        if !result.deliveries.isEmpty { startScheduler() }
-        await load()
-        scrollToLatestRequest &+= 1
-        return result.message.id
     }
+
+    func scheduleVoiceTask() { startScheduler() }
 
     func sendMessage() async {
         guard isHumanDirect, !isSending else { return }

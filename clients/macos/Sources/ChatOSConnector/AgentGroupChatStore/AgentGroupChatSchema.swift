@@ -81,6 +81,7 @@ enum AgentGroupChatSchema {
             hop_count INTEGER NOT NULL CHECK(hop_count >= 0),
             created_at_unix_ms INTEGER NOT NULL,
             project_selection_json TEXT,
+            voice_call_id TEXT,
             PRIMARY KEY(owner_user_id, id),
             FOREIGN KEY(owner_user_id, room_id)
                 REFERENCES project_agent_rooms(owner_user_id, id),

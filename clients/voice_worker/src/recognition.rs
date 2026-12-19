@@ -32,7 +32,7 @@ impl Ear {
             silero_vad: SileroVadModelConfig {
                 model: path("silero_vad.onnx"),
                 threshold: 0.5,
-                min_silence_duration: 0.56,
+                min_silence_duration: 0.35,
                 min_speech_duration: 0.16,
                 window_size: 512,
                 max_speech_duration: 28.0,
