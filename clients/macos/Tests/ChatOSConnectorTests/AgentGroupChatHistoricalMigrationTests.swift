@@ -212,6 +212,7 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
             1
         )
         XCTAssertEqual(try integer(url, sql: "SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)
+        XCTAssertEqual(try integer(url, sql: "SELECT COUNT(voice_task_reference) FROM project_agent_messages"), 0)
 
         let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
         let reopenedMessages = try await reopened.listMessages(

@@ -207,6 +207,19 @@ final class VoiceAudio {
         { input, _ in tap.receive(input) }
     }
 
+    private var pausedForInput = false
+
+    func pauseForInput() {
+        pausedForInput = true
+        if player.isPlaying { player.pause() }
+    }
+
+    func resumeAfterInput() {
+        guard pausedForInput else { return }
+        pausedForInput = false
+        if engine.isRunning && !player.isPlaying { player.play() }
+    }
+
     func play(_ data: Data, finished: (@MainActor @Sendable () -> Void)? = nil) {
         guard engine.isRunning, data.count > 0, data.count.isMultiple(of: 4),
               let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 4)),
@@ -215,7 +228,7 @@ final class VoiceAudio {
         data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples[0], count: data.count))
         player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack,
                               completionHandler: finished.map(Self.completion))
-        if !player.isPlaying { player.play() }
+        if !pausedForInput && !player.isPlaying { player.play() }
     }
 
     nonisolated private static func completion(
@@ -255,6 +268,7 @@ final class VoiceAudio {
     }
 
     func stopPlaying() {
+        pausedForInput = false
         generation = UUID()
         speech.stopSpeaking(at: .immediate)
         player.stop()

@@ -154,11 +154,13 @@ extension LocalAgentChatToolProvider {
         let trigger: MessageResponse
         let recentHistory: [MessageResponse]
         let quotedMessage: MessageResponse?
+        let voiceContext: String?
 
         enum CodingKeys: String, CodingKey {
             case trigger
             case recentHistory = "recent_history"
             case quotedMessage = "quoted_message"
+            case voiceContext = "voice_context"
         }
     }
 

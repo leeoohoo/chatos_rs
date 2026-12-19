@@ -136,8 +136,8 @@ extension SQLiteAgentGroupChatStore {
                 INSERT INTO project_agent_messages (
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
-                    hop_count, created_at_unix_ms, project_selection_json, voice_call_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hop_count, created_at_unix_ms, project_selection_json, voice_call_id, voice_task_reference
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(messageID), .text(roomID),
@@ -146,6 +146,7 @@ extension SQLiteAgentGroupChatStore {
                     .optionalText(draft.causationID), .text(rootMessageID),
                     .integer(Int64(draft.hopCount)), .integer(now), .optionalText(selectionJSON),
                     .optionalText(draft.attachmentItems.isEmpty ? voiceRoute?.id.uuidString : nil),
+                    .optionalText(draft.senderKind == .human ? voiceRoute?.reference : nil),
                 ]
             )
             try AgentMessageRepository.insertMentions(

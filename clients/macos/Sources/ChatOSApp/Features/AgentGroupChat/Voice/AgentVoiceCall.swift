@@ -36,6 +36,11 @@ final class AgentVoiceCall: ObservableObject {
     private var queue: [String] = []
     private var projects: Set<String>?
     private var pendingID: UUID?
+    private var continuation: Task<Void, Never>?
+    private var fragment = ""
+    private var explicitFinish = false
+    private var previousCaption = ""
+    private var interruptedAssistant = false
     private var activeVoice: VoiceChoice = .female
     private var candidate: [Int] = []
     private var processingReference = false
@@ -173,12 +178,19 @@ final class AgentVoiceCall: ObservableObject {
         case "onset", "partial", "final":
             guard phase == .listening, !muted, pendingID == nil, listeningID == event.id else { return }
             if event.kind == "onset" {
-                interrupt()
-                projects = chat?.selectedProjectIDs
-                caption = ""
+                continuation?.cancel()
+                continuation = nil
+                if projects == nil {
+                    previousCaption = caption
+                    interruptedAssistant = speaking || thinking
+                    projects = chat?.selectedProjectIDs
+                    conversation?.beginInput()
+                    if speaking { audio?.pauseForInput() }
+                }
+                caption = fragment
             } else {
-                caption = event.value
-                if event.kind == "final" { accept(event.value) }
+                caption = VoiceTurnPolicy.join(fragment, event.value)
+                if event.kind == "final" { accept(caption) }
             }
         case "pcm":
             guard speaking, event.id == playbackID, let data = Data(base64Encoded: event.value) else { return }
@@ -195,13 +207,30 @@ final class AgentVoiceCall: ObservableObject {
 
     private func accept(_ input: String) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let projects else { self.projects = nil; playNext(); return }
-        guard projects == callProjects, chat?.selectedProjectIDs == projects else {
+        let immediate = explicitFinish
+        explicitFinish = false
+        guard let projects, projects == callProjects, chat?.selectedProjectIDs == projects else {
             error = VoiceError.changedProject.localizedDescription
-            self.projects = nil
+            discard()
             return
         }
-        if ["别说了", "停止朗读", "不要念了"].contains(text) { self.projects = nil; return }
+        if text.isEmpty || (interruptedAssistant && VoiceTurnPolicy.isBackchannel(text)) {
+            caption = previousCaption
+            discard()
+            return
+        }
+        interrupt()
+        if VoiceTurnPolicy.stopPlayback(text) { discard(); return }
+        if !immediate, VoiceTurnPolicy.needsContinuation(text) {
+            fragment = text
+            continuation = Task { [weak self] in
+                try? await Task.sleep(for: VoiceTurnPolicy.continuationDelay)
+                guard !Task.isCancelled, let self else { return }
+                self.commitFragment()
+            }
+            return
+        }
+        fragment = ""
         pendingID = UUID()
         review = text
         level = 0
@@ -218,17 +247,28 @@ final class AgentVoiceCall: ObservableObject {
         }
         error = nil
         caption = text
-        discard()
+        clearInput()
         conversation.submit(text, id: id)
     }
 
     var awaitingConfirmation: Bool { pendingID != nil }
 
-    func discard() {
+    private func clearInput() {
+        continuation?.cancel()
+        continuation = nil
+        fragment = ""
+        explicitFinish = false
+        interruptedAssistant = false
         pendingID = nil
         review = ""
         projects = nil
         resetInput()
+    }
+
+    func discard() {
+        clearInput()
+        audio?.resumeAfterInput()
+        conversation?.endInput()
         playNext()
     }
 
@@ -268,16 +308,20 @@ final class AgentVoiceCall: ObservableObject {
         if phase == .preview {
             let keep = processingReference
             end(keepCandidate: keep)
-        } else { playNext() }
+        } else {
+            conversation?.didPlay()
+            playNext()
+        }
     }
 
     func interrupt() {
         conversation?.interrupt()
         playbackID &+= 1
         queue.removeAll()
-        if speaking {
-            worker?.command("stop")
+        if speaking || interruptedAssistant {
+            if speaking { worker?.command("stop") }
             audio?.stopPlaying()
+            interruptedAssistant = false
             if alternatesTurns { resumeAfter = .now.advanced(by: .milliseconds(260)) }
         }
         speaking = false
@@ -291,12 +335,24 @@ final class AgentVoiceCall: ObservableObject {
     func toggleMute() {
         muted.toggle()
         level = 0
-        if pendingID == nil { projects = nil; caption = "" }
-        resetInput()
-        playNext()
+        if pendingID == nil {
+            caption = ""
+            discard()
+        } else { resetInput() }
     }
 
-    func finishUtterance() { worker?.command("finish", id: listeningID) }
+    private func commitFragment() {
+        continuation?.cancel()
+        continuation = nil
+        explicitFinish = true
+        accept(fragment)
+    }
+
+    func finishUtterance() {
+        if continuation != nil { commitFragment(); return }
+        explicitFinish = projects != nil
+        worker?.command("finish", id: listeningID)
+    }
 
     static var previewText: String { String(localized: "你好，很高兴和你通话。今天想聊点什么？") }
 
@@ -374,8 +430,8 @@ final class AgentVoiceCall: ObservableObject {
         worker = nil
         audio?.close()
         audio = nil
-        projects = nil
-        pendingID = nil
+        clearInput()
+        previousCaption = ""
         thinking = false
         progress = nil
         if !keepCandidate { cancelCandidate() } else { hasCandidate = !candidate.isEmpty }

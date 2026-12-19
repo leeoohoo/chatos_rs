@@ -579,6 +579,9 @@ enum AgentGroupChatMigrations {
         if !hasColumn("voice_call_id", table: "project_agent_messages") {
             try execute("ALTER TABLE project_agent_messages ADD COLUMN voice_call_id TEXT")
         }
+        if !hasColumn("voice_task_reference", table: "project_agent_messages") {
+            try execute("ALTER TABLE project_agent_messages ADD COLUMN voice_task_reference TEXT")
+        }
         if !hasMigration(37) {
             try execute("""
                 CREATE TABLE IF NOT EXISTS local_agent_direct_task_dispatches (

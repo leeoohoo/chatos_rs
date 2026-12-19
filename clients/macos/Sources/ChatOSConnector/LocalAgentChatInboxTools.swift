@@ -422,7 +422,8 @@ extension LocalAgentChatToolProvider {
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent,
-            quotedMessage: quote
+            quotedMessage: quote,
+            voiceContext: try await store.voiceReference(context: context, trigger: trigger)
         )
     }
 

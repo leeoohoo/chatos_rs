@@ -337,6 +337,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
     let runtime: any AgentRuntimeExecuting
     let nativeExecutor: NativeLocalAgentTeamExecutor?
     let directPluginConnector: NativeLocalConnectorService?
+    let directProjectTasks: NativeLocalAgentDirectProjectTasks?
     let progressiveCommunication: Bool
     let limits: AgentGroupChatRoutingLimits
     let relayMCP: LocalAgentRelayMCPServer
@@ -360,6 +361,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         runtime: any AgentRuntimeExecuting = AgentRuntime(),
         nativeExecutor: NativeLocalAgentTeamExecutor? = nil,
         directPluginConnector: NativeLocalConnectorService? = nil,
+        directProjectTasks: NativeLocalAgentDirectProjectTasks? = nil,
         progressiveCommunication: Bool = false,
         limits: AgentGroupChatRoutingLimits = .init(),
         maximumConcurrentExecutions: Int = NativeClientResourceBudgetPolicy.adaptiveDefault.swiftAgentRuns,
@@ -388,6 +390,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         self.runtime = runtime
         self.nativeExecutor = nativeExecutor
         self.directPluginConnector = directPluginConnector
+        self.directProjectTasks = directProjectTasks
         self.progressiveCommunication = progressiveCommunication
         self.limits = limits
         let executorTaskRegistry = LocalAgentExecutorTaskRegistry()

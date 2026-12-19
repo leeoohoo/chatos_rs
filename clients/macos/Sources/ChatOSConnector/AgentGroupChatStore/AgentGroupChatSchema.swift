@@ -82,6 +82,7 @@ enum AgentGroupChatSchema {
             created_at_unix_ms INTEGER NOT NULL,
             project_selection_json TEXT,
             voice_call_id TEXT,
+            voice_task_reference TEXT,
             PRIMARY KEY(owner_user_id, id),
             FOREIGN KEY(owner_user_id, room_id)
                 REFERENCES project_agent_rooms(owner_user_id, id),

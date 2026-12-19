@@ -9,6 +9,7 @@ final class VoiceConversationTests: XCTestCase {
     private final class Log {
         var events = [VoiceConversation.Event]()
         var scheduled = 0
+        weak var playback: VoiceConversation?
     }
 
     private struct Fixture {
@@ -23,7 +24,7 @@ final class VoiceConversationTests: XCTestCase {
         let log: Log
     }
 
-    private func fixture() async throws -> Fixture {
+    private func fixture(autoPlay: Bool = true) async throws -> Fixture {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
         let store = try await service.store()
@@ -36,7 +37,11 @@ final class VoiceConversationTests: XCTestCase {
         let session = try await scheduler.openVoiceSession(owner: "user", room: room.id, agent: agent.id, projects: [])
         let log = Log()
         let call = VoiceConversation(session: session, owner: "user", room: room.id, agent: agent.id,
-                                     schedule: { log.scheduled += 1 }, emit: { log.events.append($0) })
+                                     schedule: { log.scheduled += 1 }, emit: { event in
+            log.events.append(event)
+            if case .speech = event { log.playback?.didPlay() }
+        })
+        if autoPlay { log.playback = call }
         return Fixture(folder: folder, room: room, agent: agent, store: store, service: service, model: model, session: session, call: call, log: log)
     }
 
@@ -204,6 +209,257 @@ final class VoiceConversationTests: XCTestCase {
         XCTAssertEqual(saved.count, 1)
     }
 
+    private func post(_ text: String, to root: String, in f: Fixture) async throws {
+        _ = try await f.store.postMessage(ownerUserID: "user", roomID: f.room.id, draft: .init(
+            senderKind: .agent, senderID: f.agent.id, content: text, replyToMessageID: root,
+            rootMessageID: root, selectedProjects: []
+        ))
+    }
+
+    private func claim(_ f: Fixture) async throws -> ProjectAgentDelivery {
+        let value = try await f.store.claimNextDelivery(ownerUserID: "user", agentID: f.agent.id, nowUnixMs: 100)
+        return try XCTUnwrap(value)
+    }
+
+    func testRecallNeverCallsModelOrQuotesAnUnplayedAnswer() async throws {
+        let f = try await fixture(autoPlay: false)
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("我明天去上海", id: UUID())
+        try await waitFor { f.log.events.last == .thinking(false) }
+        f.call.submit("对去见客户", id: UUID())
+        try await waitFor { f.log.events.last == .thinking(false) }
+        f.call.submit("你上一句说了什么", id: UUID())
+        XCTAssertEqual(f.log.events.last, .speech("这次通话里还没说到那一句。"))
+        f.call.submit("我上上去说了什么", id: UUID())
+        XCTAssertEqual(f.log.events.last, .speech("你说的是，对去见客户"))
+        f.call.didPlay()
+        let requests = await f.model.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertFalse(requests[1].contains { $0.role == .assistant })
+        try await f.call.finish()
+        let summary = await f.model.requests.last?.last?.content ?? ""
+        XCTAssertFalse(summary.contains("光的散射"))
+        XCTAssertTrue(summary.contains("你说的是，对去见客户"))
+        XCTAssertEqual(f.log.scheduled, 0)
+    }
+
+    func testInterruptedVoiceRemembersOnlyFinishedFirstSentence() async throws {
+        let f = try await fixture(autoPlay: false)
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("你好", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("你好。")) }
+        f.call.didPlay()
+        await f.model.resume()
+        try await waitFor { f.log.events.contains(.speech("很高兴见到你。")) }
+        f.call.submit("你刚才说了什么", id: UUID())
+        XCTAssertEqual(f.log.events.last, .speech("我说的是，你好。"))
+        try await f.call.finish()
+        let summary = await f.model.requests.last?.last?.content ?? ""
+        XCTAssertFalse(summary.contains("很高兴"))
+    }
+
+    func testResultWaitsForInputAndForegroundThenUsesToolFreeReadout() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("查一下上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        let task = try await claim(f)
+        f.call.beginInput()
+        try await post("上海有雨。参考 https://example.invalid", to: task.messageID, in: f)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(f.log.events.contains { if case .speech = $0 { true } else { false } })
+        f.call.submit("你好", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("你好。")) }
+        XCTAssertFalse(f.log.events.contains(.speech("上海有雨，记得带伞。")))
+        await f.model.resume()
+        try await waitFor { f.log.events.contains(.speech("上海有雨，记得带伞。")) }
+        let spoken = f.log.events.compactMap { event -> String? in
+            if case let .speech(text) = event { return text }
+            return nil
+        }
+        XCTAssertEqual(spoken, ["你好。", "很高兴见到你。", "上海有雨，记得带伞。"])
+        let requests = await f.model.requests
+        XCTAssertFalse(requests.contains { $0.last?.content.contains("example.invalid") == true })
+        try await f.call.finish()
+    }
+
+    func testCorrectionKeepsOriginalQueryForInboxAndIgnoresStaleResult() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("帮我查明天上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        let first = try await claim(f)
+        f.call.beginInput()
+        try await post("上海阴天。", to: first.messageID, in: f)
+        await Task.yield()
+        f.call.submit("换成杭州", id: UUID())
+        try await waitFor { f.log.scheduled == 2 }
+        // The manager processes one delivery at a time. A delayed reply
+        // from delegated work on the first root can arrive after this cycle.
+        _ = try await f.store.completeManagerCycleDelivery(
+            ownerUserID: "user", deliveryID: first.id, agentID: f.agent.id,
+            readThroughMessageIDsByRoom: [f.room.id: first.messageID], nowUnixMs: 200
+        )
+        let second = try await claim(f)
+        let context = try LocalAgentChatRunContext(
+            ownerUserID: "user", projectID: f.room.projectID, roomID: f.room.id, agentID: f.agent.id,
+            deliveryID: second.id, triggerMessageID: second.messageID, rootMessageID: second.messageID,
+            runID: "voice", hopCount: 0, selectedProjects: []
+        )
+        let relay = try await LocalAgentRelayMCPServer(service: f.service).connect(context: context, progressiveCommunication: true)
+        let inbox = try await relay.execute(.init(id: "read", name: "chat_read_inbox", arguments: "{}"))
+        XCTAssertTrue(inbox.content.contains("换成杭州"))
+        XCTAssertTrue(inbox.content.contains("voice_context"))
+        XCTAssertTrue(inbox.content.contains("帮我查明天上海天气"))
+        try await post("上海有雨。", to: first.messageID, in: f)
+        try await post("杭州晴。", to: second.messageID, in: f)
+        try await waitFor { f.log.events.contains(.speech("杭州晴。")) }
+        XCTAssertFalse(f.log.events.contains(.speech("上海有雨。")))
+        XCTAssertFalse(f.log.events.contains(.speech("上海阴天。")))
+        try await f.call.finish()
+        let summary = await f.model.requests.last?.last?.content ?? ""
+        XCTAssertFalse(summary.contains("上海有雨。"))
+        XCTAssertTrue(summary.contains("杭州晴。"))
+    }
+
+    func testStatusAndCancellationNeverDuplicateOrStopUnrelatedWork() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let other = LocalAgentGroupChatScheduler(service: f.service, services: f.model)
+        let separate = try await other.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id, projects: [])
+        let post = try await separate.submitTask("另一通电话", utterance: UUID())
+        let unrelated = try XCTUnwrap(post.deliveries.first)
+        do {
+            _ = try await f.session.taskStatus(unrelated, cancelPending: true)
+            XCTFail("An unrelated call must not control a delivery")
+        } catch AgentGroupChatError.permissionDenied {}
+        f.call.submit("查一下上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        f.call.submit("好了没", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("还在排队，有结果我就告诉你。")) }
+        f.call.submit("取消刚才的任务", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("已经取消了。")) }
+        XCTAssertEqual(f.log.scheduled, 1)
+        let remaining = try await claim(f)
+        XCTAssertEqual(remaining.id, unrelated.id)
+        let status = try await separate.taskStatus(remaining, cancelPending: true)
+        XCTAssertEqual(status, .running)
+        let pending = try await f.store.hasPendingDeliveries(ownerUserID: "user")
+        XCTAssertFalse(pending)
+        await separate.close()
+        try await f.call.finish()
+    }
+
+    func testStatusPollingRecoversWithoutSubmittingAnotherRequest() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let post = try await f.session.submitTask("查天气", utterance: UUID())
+        let delivery = try await claim(f)
+        XCTAssertEqual(delivery.messageID, post.message.id)
+        let work = VoiceWork(delivery: delivery, question: "查天气", reference: nil, turn: 1)
+        var delays = [Duration]()
+        let result = try await work.pollStatus(read: {
+            if delays.count < 2 { throw AgentGroupChatError.storage("busy") }
+            return try await f.session.taskStatus(delivery)
+        }, wait: { delay in
+            XCTAssertTrue(work.context.contains("暂时无法确认"))
+            delays.append(delay)
+        })
+        XCTAssertEqual(delays, [.milliseconds(500), .seconds(1)])
+        XCTAssertEqual(result, .running)
+        XCTAssertFalse(work.statusUnavailable)
+        let count = try await f.store.scalarInt64("SELECT COUNT(*) FROM project_agent_deliveries", [])
+        XCTAssertEqual(count, 1)
+        await f.session.close()
+    }
+
+    func testStatusPollingStopsAfterBoundedRetriesOrLossOfAccess() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        _ = try await f.session.submitTask("查天气", utterance: UUID())
+        let delivery = try await claim(f)
+        let work = VoiceWork(delivery: delivery, question: "查天气", reference: nil, turn: 1)
+        var delays = [Duration]()
+        do {
+            _ = try await work.pollStatus(read: { throw AgentGroupChatError.storage("busy") },
+                                          wait: { delays.append($0) })
+            XCTFail("Persistent failures must stop polling")
+        } catch AgentGroupChatError.storage {}
+        XCTAssertEqual(delays, [.milliseconds(500), .seconds(1), .seconds(2)])
+        XCTAssertTrue(work.statusUnavailable)
+        do {
+            _ = try await work.pollStatus(read: { throw AgentGroupChatError.permissionDenied },
+                                          wait: { _ in XCTFail("Do not retry a revoked route") })
+            XCTFail("Access loss must stop polling")
+        } catch AgentGroupChatError.permissionDenied {}
+        var reads = 0
+        do {
+            _ = try await work.pollStatus(read: {
+                reads += 1
+                throw AgentGroupChatError.storage("busy")
+            }, wait: { _ in work.stop() })
+            XCTFail("Call ended during retry")
+        } catch is CancellationError {}
+        XCTAssertEqual(reads, 1)
+        await f.session.close()
+    }
+
+    func testSlowTaskHasOneNoticeAndDoesNotPolluteRecall() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("检查一下项目进度", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        let task = try await claim(f)
+        try await waitFor { f.log.events.contains(.speech("我在看进度，咱们可以接着聊。")) }
+        f.call.submit("你上一句说了什么", id: UUID())
+        XCTAssertEqual(f.log.events.last, .speech("这次通话里还没说到那一句。"))
+        _ = try await f.store.failDelivery(ownerUserID: "user", deliveryID: task.id, error: "token xyz", nowUnixMs: 110)
+        f.call.submit("查到了吗", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("刚才的请求没能完成。")) }
+        XCTAssertEqual(f.log.scheduled, 1)
+        try await f.call.finish()
+        let summary = await f.model.requests.last?.last?.content ?? ""
+        XCTAssertFalse(summary.contains("咱们可以接着聊"))
+        XCTAssertFalse(summary.contains("token"))
+    }
+
+    func testFollowUpKeepsContextAndSeveralRequestsNeedClarification() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("查一下上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        f.call.submit("杭州呢", id: UUID())
+        try await waitFor { f.log.scheduled == 2 }
+        f.call.submit("取消", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("有几件事在处理，你指的是哪一个？")) }
+        let count = try await f.store.scalarInt64("SELECT COUNT(*) FROM project_agent_deliveries WHERE status = 'pending'", [])
+        XCTAssertEqual(count, 2)
+        f.call.submit("第一个", id: UUID())
+        try await waitFor { f.log.events.contains(.speech("已经取消了。")) }
+        let second = try await claim(f)
+        let message = try await f.store.message(ownerUserID: "user", roomID: f.room.id, messageID: second.messageID)
+        XCTAssertEqual(message?.content, "杭州呢")
+        XCTAssertEqual(f.log.scheduled, 2)
+        try await f.call.finish()
+    }
+
+    func testLongCallUpdatesEphemeralContextWithoutPostingTurns() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        for index in 0..<20 {
+            f.call.submit("聊聊第\(index)个话题", id: UUID())
+            try await waitFor { f.log.events.last == .thinking(false) }
+        }
+        let requests = await f.model.requests
+        XCTAssertTrue(requests.contains { $0.first?.content.contains("更新短期记忆") == true })
+        XCTAssertTrue(requests.last?.dropFirst().first?.content.contains("call_context") == true)
+        f.call.submit("我第一句说了什么", id: UUID())
+        XCTAssertEqual(f.log.events.last, .speech("你说的是，聊聊第0个话题"))
+        let count = try await f.store.scalarInt64("SELECT COUNT(*) FROM project_agent_messages", [])
+        XCTAssertEqual(count, 0)
+        try await f.call.finish()
+    }
+
     func testRoutingAndSafeReadout() {
         for text in ["你好呀", "你叫什么名字", "十二乘三等于几", "为什么天是蓝色的"] {
             XCTAssertFalse(VoicePolicy.requiresAgent(text), text)
@@ -258,6 +514,9 @@ private actor VoiceModel: AgentServiceProviding, AgentModelClient {
             if failOnce { failOnce = false; throw AgentRuntimeError.timeout }
             return .init(role: .assistant, content: "聊了天空的颜色。")
         }
+        if messages.first?.content.contains("把工具回复转述") == true {
+            return .init(role: .assistant, content: "上海有雨，记得带伞。")
+        }
         if messages.last?.content == "现在怎么样" {
             await onEvent(.textDelta("<AGENT>"))
             return .init(role: .assistant, content: "<AGENT>")
@@ -270,5 +529,87 @@ private actor VoiceModel: AgentServiceProviding, AgentModelClient {
             return .init(role: .assistant, content: "你好。很高兴见到你。")
         }
         return .init(role: .assistant, content: "因为光的散射。")
+    }
+}
+
+extension VoiceConversationTests {
+    func testOnlyOriginalTaskReferenceSurvivesReplayAndHangup() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        _ = try await f.session.submitTask("查一下那里", utterance: UUID(), liveContext: "私人闲聊")
+        let id = UUID()
+        let original = String(repeating: "查", count: 405)
+        _ = try await f.session.submitTask("换成杭州", utterance: id, reference: original)
+        let replay = try await f.session.submitTask("换成杭州", utterance: id, reference: "另一个任务")
+        XCTAssertTrue(replay.deduplicated)
+        await f.session.close()
+        let count = try await f.store.scalarInt64("SELECT COUNT(voice_task_reference) FROM project_agent_messages", [])
+        XCTAssertEqual(count, 1)
+        let preserved = try await f.store.scalarInt64("""
+            SELECT COUNT(*) FROM project_agent_messages WHERE id = ? AND voice_task_reference = ?
+            """, [.text(replay.message.id), .text(String(original.prefix(400)))])
+        XCTAssertEqual(preserved, 1)
+    }
+
+    func testReviewContextAfterHangup() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("帮我查明天上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        let first = try await claim(f)
+        f.call.submit("换成杭州", id: UUID())
+        try await waitFor { f.log.scheduled == 2 }
+        _ = try await f.store.completeManagerCycleDelivery(
+            ownerUserID: "user", deliveryID: first.id, agentID: f.agent.id,
+            readThroughMessageIDsByRoom: [f.room.id: first.messageID], nowUnixMs: 200
+        )
+        try await f.call.finish()
+        let second = try await claim(f)
+        let context = try LocalAgentChatRunContext(
+            ownerUserID: "user", projectID: f.room.projectID, roomID: f.room.id, agentID: f.agent.id,
+            deliveryID: second.id, triggerMessageID: second.messageID, rootMessageID: second.messageID,
+            runID: "voice", hopCount: 0, selectedProjects: []
+        )
+        let reopened = NativeAgentGroupChatService(databaseURL: f.folder.appendingPathComponent("chat.db"))
+        let relay = try await LocalAgentRelayMCPServer(service: reopened).connect(context: context, progressiveCommunication: true)
+        let inbox = try await relay.execute(.init(id: "read", name: "chat_read_inbox", arguments: "{}"))
+        XCTAssertTrue(inbox.content.contains("换成杭州"))
+        XCTAssertTrue(inbox.content.contains("帮我查明天上海天气"), "lost prior query")
+    }
+
+    func testTaskStatusAndNumbersUseTheOriginalWithoutCallingTheModel() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        f.call.submit("查一下上海天气", id: UUID())
+        try await waitFor { f.log.scheduled == 1 }
+        let task = try await claim(f)
+        try await post("**温度是-5度。**", to: task.messageID, in: f)
+        try await waitFor { f.log.events.contains(.speech("温度是-5度。")) }
+        try await post("**检查未通过。**", to: task.messageID, in: f)
+        try await waitFor { f.log.events.contains(.speech("检查未通过。")) }
+        let requests = await f.model.requests
+        XCTAssertTrue(requests.isEmpty)
+        try await f.call.finish()
+    }
+
+    func testReviewParaphrase() throws {
+        let fallback = String(localized: "详细内容请看通话字幕。")
+        for text in ["金额>5元", "数量为3*4", "第一项成功。" + String(repeating: "其他项未通过。", count: 20)] {
+            XCTAssertEqual(VoicePolicy.spoken(text, allowExcerpt: false), fallback)
+        }
+        XCTAssertTrue(VoicePolicy.requiresVerbatimResult("检查Failed，请重试。"))
+        for (raw, candidate) in [
+            ("**检查未通过。**", "检查已经通过。"),
+            ("**Not approved.**", "Approved."),
+            ("**4.5%**", "45%"),
+            ("**−1.25℃**", "1.25℃"),
+            ("**2元**", "2天"),
+            ("**温度是-5度。**", "温度是5度。"),
+            ("**一项成功，另一项未通过。**", "两项都成功了。"),
+        ] {
+            XCTAssertNotEqual(VoicePolicy.spoken(raw), raw)
+            let source = try XCTUnwrap(VoicePolicy.resultForSpeech(raw))
+            XCTAssertFalse(VoicePolicy.validParaphrase(candidate, source: source), candidate)
+        }
     }
 }

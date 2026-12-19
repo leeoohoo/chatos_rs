@@ -179,6 +179,14 @@ private actor DisclosureModel: AgentModelClient {
 
 extension LocalAgentDirectProjectCommunicationTests {
     func testSelectedProjectReadAndTaskCallbackStayBoundThroughReconnect() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false)
+    }
+
+    func testReviewReconcileWhileOrdinaryDrainIsReadingAnOlderVersion() async throws {
+        try await exerciseProjectTask(overlappingReconcile: true)
+    }
+
+    private func exerciseProjectTask(overlappingReconcile: Bool) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
         }
@@ -287,6 +295,22 @@ extension LocalAgentDirectProjectCommunicationTests {
         let recovered = NativeLocalAgentDirectProjectTasks(
             host: host, conversations: conversations, projects: projects, groupChat: service, wakeWorker: {}
         )
+        if overlappingReconcile {
+            // The timer has read v3. The event consumer requests a full reconciliation
+            // while the Host is returning that snapshot and v4 is already available.
+            await host.onNextGraphRead {
+                await host.finish(summary: "Newer result", version: 4)
+                try await recovered.drain(ownerUserID: "alice", reconcileFinished: true)
+            }
+            try await recovered.drain(ownerUserID: "alice")
+            for _ in 0..<3 { try await recovered.drain(ownerUserID: "alice") }
+            let seen = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            try await recovered.drain(ownerUserID: "alice", reconcileFinished: true)
+            let replay = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(replay.filter { $0.content.contains("Newer result") }.count, 1)
+            XCTAssertEqual(seen.filter { $0.content.contains("Newer result") }.count, 1)
+            return
+        }
         try await recovered.drain(ownerUserID: "alice")
         try await recovered.drain(ownerUserID: "alice")
         let afterRestart = try await recovered.activity(ownerUserID: "alice", agentID: profile.id)
@@ -304,8 +328,16 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(result.selectedProjects, [selected[1]])
         let remaining = try await store.pendingDirectTasks(ownerUserID: "alice")
         XCTAssertTrue(remaining.isEmpty)
+        let unrelated = try await store.pendingDirectTasks(ownerUserID: "alice", changedGraphIDs: ["unrelated"])
+        XCTAssertTrue(unrelated.isEmpty)
         await host.finish(summary: "Verified in Beta on the next attempt", version: 4)
-        try await recovered.drain(ownerUserID: "alice", reconcileFinished: true)
+        await host.onNextGraphRead { throw URLError(.networkConnectionLost) }
+        try await recovered.drain(ownerUserID: "alice", startedRunIDs: ["task-run"])
+        let interrupted = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+        XCTAssertEqual(interrupted.count, transcript.count)
+        try await recovered.drain(ownerUserID: "alice")
+        let refreshed = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+        XCTAssertEqual(refreshed.filter { $0.content.contains("on the next attempt") }.count, 1)
         try await recovered.drain(ownerUserID: "alice", reconcileFinished: true)
         let afterRetry = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
         let retried = afterRetry.filter { $0.content.contains("Verified in Beta on the next attempt") }
@@ -367,6 +399,8 @@ extension LocalAgentDirectProjectCommunicationTests {
                 XCTAssertEqual(callbacks.first?.replyToMessageID, posted.message.id)
                 XCTAssertEqual(callbacks.first?.selectedProjects, [selected[1]])
 
+                try await verifyVoiceProject(service: service, projects: selected, live: live, call: realCall)
+
                 let alphaCall = AgentToolCall(id: "live-delegate-alpha", name: call.name, arguments:
                     #"{"project_slot":1,"title":"Verify Alpha","objective":"Verify Alpha","capabilities":["project_read"]}"#)
                 let betaCall = AgentToolCall(id: "live-read-beta", name: call.name, arguments: call.arguments)
@@ -395,6 +429,47 @@ extension LocalAgentDirectProjectCommunicationTests {
                 throw error
             }
         }
+    }
+
+    private func verifyVoiceProject(service: NativeAgentGroupChatService, projects: [ProjectAgentMessageProject],
+                                    live: NativeLocalAgentDirectProjectTasks, call: AgentToolCall) async throws {
+        let store = try await service.store()
+        let agent = try await store.createAgent(
+            ownerUserID: "alice", draft: .init(name: "Voice", rolePrompt: "Inspect", modelConfigID: "model")
+        )
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let session = LocalAgentVoiceSession(service: service, store: store, profile: agent, room: room.id,
+                                             projects: projects, model: DisclosureModel(), policy: .init(), directTasks: live)
+        let post = try await session.submitTask("Check Beta", utterance: UUID())
+        let claimed = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 100)
+        let delivery = try XCTUnwrap(claimed)
+        let run = UUID()
+        let context = try LocalAgentChatRunContext(
+            ownerUserID: "alice", projectID: room.projectID, roomID: room.id, agentID: agent.id,
+            deliveryID: delivery.id, triggerMessageID: post.message.id, rootMessageID: post.message.id,
+            runID: run.uuidString.lowercased(), hopCount: 0, selectedProjects: projects
+        )
+        var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
+        checkpoint.id = run
+        try await store.saveRun(.init(id: run, context: context, modelConfigID: "model", policy: .init(),
+                                      checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
+        let receipt = try await live.start(context: context, project: projects[1], call: call)
+        XCTAssertFalse(receipt.isError)
+        _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: delivery.id, agentID: agent.id,
+                                                        readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 200)
+        let status = try await session.taskStatus(delivery, cancelPending: true)
+        XCTAssertEqual(status, .running, "Query corrections cannot stop a project")
+        let stopped = try await session.taskStatus(delivery, cancelPending: true, cancelProject: true)
+        XCTAssertEqual(stopped, .cancelled)
+        try await live.drain(ownerUserID: "alice")
+        await session.close()
+        var results: [ProjectAgentMessage] = []
+        for await message in session.replies { results.append(message) }
+        XCTAssertEqual(results.count, 1)
+        XCTAssertTrue(results.first?.content.contains("已取消") == true)
+        XCTAssertEqual(results.first?.selectedProjects, [projects[1]])
+        let history = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+        XCTAssertTrue(history.isEmpty)
     }
 
     private func verifyPrivateTaskTools(
@@ -442,6 +517,11 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
     private var graph: [String: Any]?
     private(set) var creates = 0
+    private var nextGraphRead: (@Sendable () async throws -> Void)?
+
+    func onNextGraphRead(_ callback: @escaping @Sendable () async throws -> Void) {
+        nextGraphRead = callback
+    }
 
     init(projectID: String) { self.projectID = projectID }
     func start(ownerUserID: String) async throws {}
@@ -487,6 +567,10 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
         case "get_task_graph":
             guard let graph else { throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false) }
             result = ["type": "task_graph", "graph": graph]
+            if let callback = nextGraphRead {
+                nextGraphRead = nil
+                try await callback()
+            }
         case "create_direct_project_task_graph":
             creates += 1
             let specs = try XCTUnwrap(input["tasks"] as? [[String: Any]])
