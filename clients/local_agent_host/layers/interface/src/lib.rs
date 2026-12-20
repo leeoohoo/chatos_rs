@@ -35,7 +35,9 @@ pub use task_evidence::{
 };
 mod task_followup;
 mod task_refresh;
-pub use task_refresh::{LocalMessageTaskGraphSummary, LocalTaskGraphRefreshPolicy};
+pub use task_refresh::{
+    LocalDeliveryTask, LocalMessageTaskGraphSummary, LocalTaskGraphRefreshPolicy,
+};
 mod task_input;
 mod task_write_scope;
 pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};

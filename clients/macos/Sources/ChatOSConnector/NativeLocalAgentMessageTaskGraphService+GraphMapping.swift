@@ -364,15 +364,19 @@ extension NativeLocalAgentMessageTaskGraphService {
 
     static func taskDisplayStatus(_ task: LocalAgentTaskRecord) -> String {
         if let status = task.displayStatus { return status }
+        return taskDisplayStatus(status: task.status, input: task.input, hasRun: task.activeRunID != nil)
+    }
+
+    static func taskDisplayStatus(status: String, input: LocalAgentJSONValue, hasRun: Bool) -> String {
         // Compatibility for v53 hosts predating the shared Task projection.
-        if ["pending", "ready", "running"].contains(task.status) {
-            switch Self.string("followup_review_state", in: task.input) {
+        if ["pending", "ready", "running"].contains(status) {
+            switch Self.string("followup_review_state", in: input) {
             case "pending": return "reviewing_followup"
             case "held": return "waiting_confirmation"
             default: break
             }
         }
-        return task.status == "ready" && task.activeRunID != nil ? "queued" : task.status
+        return status == "ready" && hasRun ? "queued" : status
     }
 
     private static func depths(

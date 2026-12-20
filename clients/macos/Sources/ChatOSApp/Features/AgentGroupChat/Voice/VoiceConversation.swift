@@ -385,6 +385,7 @@ final class VoiceConversation {
     }
 
     var hasTurns: Bool { !memory.turns.isEmpty }
+    var hasSavedSummary: Bool { get async { await session.hasSavedSummary } }
 
     func finish() async throws {
         if !closed {

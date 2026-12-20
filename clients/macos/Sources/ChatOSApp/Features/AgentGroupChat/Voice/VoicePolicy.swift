@@ -72,8 +72,7 @@ enum VoicePolicy {
     }
 
     static func sensitive(_ text: String) -> Bool {
-        ["sk-", "密码", "密钥", "token", "password", "secret", "bearer ", "api_key", "api key", "api-key", "private key", "authorization:", "验证码", "私钥",
-         "-----begin", "/users/", "/home/", "ssh-", "口令", "凭据"].contains(where: text.lowercased().contains)
+        VoicePrivacy.sensitive(text)
     }
 
     static func resultForSpeech(_ text: String) -> String? {

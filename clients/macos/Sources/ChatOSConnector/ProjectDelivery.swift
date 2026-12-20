@@ -1,6 +1,20 @@
 import ChatOSCore
 import Foundation
 
+struct DeliveryTaskRow: Decodable, Equatable, Sendable {
+    let graphID, ownerUserID, taskID, title, status: String
+    let input: LocalAgentJSONValue
+    let resultSummary: String?
+    let updatedAtUnixMs: Int64
+    let version: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case graphID = "graph_id", ownerUserID = "owner_user_id", taskID = "task_id"
+        case title, status, input, version
+        case resultSummary = "result_summary", updatedAtUnixMs = "updated_at_unix_ms"
+    }
+}
+
 /// Execution and human delivery are separate. A successful run is only ready for inspection.
 public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     public static let revisionReceived = Notification.Name("ChatOS.projectDeliveryRevisionReceived")
@@ -55,6 +69,10 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
         return changedAssets.isEmpty ? execution : .review
     }
 
+    public static func evidenceLine(_ check: MessageTaskAcceptanceReport.Check) -> String {
+        "#\(check.criterionIndex + 1) · \(check.status.rawValue) · \(check.evidence)"
+    }
+
     public var canApprove: Bool { execution == .ready && stage != .delivered }
 }
 
@@ -77,22 +95,41 @@ extension NativeLocalAgentMessageTaskGraphService {
             beforeUpdatedAtUnixMs: beforeTimestamp, beforeGraphID: beforeID, limit: 20
         )
         var items: [ProjectDelivery] = []
-        for summary in page.graphs {
-            try Task.checkCancellation()
-            let graph = try await client.graph(ownerUserID: ownerUserID, graphID: summary.graphID)
-            guard graph.ownerUserID == ownerUserID, graph.graphID == summary.graphID else {
-                throw NativeLocalAgentHostError.invalidResponse
+        if let rows = page.deliveryTasks {
+            let ids = Set(page.graphs.map(\.graphID))
+            for row in rows {
+                guard ids.contains(row.graphID), let item = Self.delivery(row, owner: ownerUserID, project: projectID) else {
+                    throw NativeLocalAgentHostError.invalidResponse
+                }
+                items.append(item)
             }
-            items += graph.tasks.compactMap { Self.delivery($0, owner: ownerUserID, project: projectID) }
+        } else {
+            // Older Hosts and exceptionally large pages return only graph IDs.
+            for summary in page.graphs {
+                try Task.checkCancellation()
+                let graph = try await client.graph(ownerUserID: ownerUserID, graphID: summary.graphID)
+                guard graph.ownerUserID == ownerUserID, graph.graphID == summary.graphID else {
+                    throw NativeLocalAgentHostError.invalidResponse
+                }
+                items += graph.tasks.compactMap { Self.delivery($0, owner: ownerUserID, project: projectID) }
+            }
         }
         guard generation == ownerGeneration else { throw AgentGroupChatError.permissionDenied }
         return .init(items: items, beforeTimestamp: page.nextBeforeUpdatedAtUnixMs, beforeID: page.nextBeforeGraphID)
     }
 
     static func delivery(_ task: LocalAgentTaskRecord, owner: String, project: String) -> ProjectDelivery? {
+        delivery(.init(graphID: task.graphID, ownerUserID: task.ownerUserID, taskID: task.taskID,
+                       title: task.title, status: task.status, input: task.input, resultSummary: task.resultSummary,
+                       updatedAtUnixMs: task.updatedAtUnixMs, version: task.version),
+                 owner: owner, project: project, displayStatus: taskDisplayStatus(task))
+    }
+
+    static func delivery(_ task: DeliveryTaskRow, owner: String, project: String,
+                         displayStatus: String? = nil) -> ProjectDelivery? {
         // Older hosts can ignore the optional filter. Never rely on server-side filtering alone.
         guard task.ownerUserID == owner, string("project_id", in: task.input) == project else { return nil }
-        let status = taskDisplayStatus(task)
+        let status = displayStatus ?? taskDisplayStatus(status: task.status, input: task.input, hasRun: false)
         let stage: ProjectDelivery.Stage
         switch status {
         case "cancelled", "superseded": stage = .cancelled

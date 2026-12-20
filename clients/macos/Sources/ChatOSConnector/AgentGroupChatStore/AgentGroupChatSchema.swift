@@ -94,6 +94,13 @@ enum AgentGroupChatSchema {
         );
         CREATE INDEX IF NOT EXISTS project_agent_messages_room_order
             ON project_agent_messages(owner_user_id, room_id, created_at_unix_ms, id);
+        CREATE TABLE IF NOT EXISTS local_agent_direct_memory_queue (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_user_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            UNIQUE(owner_user_id, message_id),
+            FOREIGN KEY(owner_user_id, message_id) REFERENCES project_agent_messages(owner_user_id, id) ON DELETE CASCADE
+        );
 
         CREATE TABLE IF NOT EXISTS project_agent_message_mentions (
             owner_user_id TEXT NOT NULL,
@@ -397,6 +404,16 @@ enum AgentGroupChatSchema {
 
         \(AgentGroupChatMigrations.teamAssetsDefinition)
         \(AgentGroupChatMigrations.teamAssetReviewsDefinition)
+
+        CREATE TABLE IF NOT EXISTS local_agent_todo_attempt_history (
+            owner_user_id TEXT NOT NULL,
+            todo_id TEXT NOT NULL,
+            delivery_id TEXT NOT NULL,
+            todo_json TEXT NOT NULL,
+            snapshots_json TEXT NOT NULL,
+            archived_at_unix_ms INTEGER NOT NULL,
+            PRIMARY KEY(owner_user_id, todo_id, delivery_id)
+        );
 
         CREATE TABLE IF NOT EXISTS local_agent_todo_asset_snapshots (
             owner_user_id TEXT NOT NULL,

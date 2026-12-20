@@ -376,6 +376,11 @@ public protocol AgentGroupChatStore: Sendable {
         draft: LocalAgentTodoDraft,
         nowUnixMs: Int64
     ) async throws -> LocalAgentTodo
+    func applyManagerTodoUpdate(
+        expected: LocalAgentTodo, manager: String, runID: String, update: LocalAgentTodoUpdate,
+        sources: [LocalAgentTodoSourceDraft], dependencies: [LocalAgentTodoDependencyDraft]?, nowUnixMs: Int64
+    ) async throws -> LocalAgentTodo
+
     func updateAgentTodo(
         ownerUserID: String,
         agentID: String,

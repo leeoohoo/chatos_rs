@@ -87,7 +87,7 @@ extension NativeLocalConnectorService {
         _ request: CompanionConversationRequest,
         ownerUserID: String
     ) async throws -> NativeJSONValue {
-        let detail = try await requireCompanionConversationClient().get(
+        let detail = try await requireCompanionConversationClient().context(
             ownerUserID: ownerUserID,
             conversationID: request.conversationID
         )

@@ -108,11 +108,13 @@ public struct LocalAgentTaskGraphSummary: Decodable, Sendable, Equatable {
 
 public struct LocalAgentTaskGraphPage: Decodable, Sendable, Equatable {
     public let graphs: [LocalAgentTaskGraphSummary]
+    let deliveryTasks: [DeliveryTaskRow]?
     public let nextBeforeUpdatedAtUnixMs: Int64?
     public let nextBeforeGraphID: String?
 
     private enum CodingKeys: String, CodingKey {
         case graphs
+        case deliveryTasks = "delivery_tasks"
         case nextBeforeUpdatedAtUnixMs = "next_before_updated_at_unix_ms"
         case nextBeforeGraphID = "next_before_graph_id"
     }

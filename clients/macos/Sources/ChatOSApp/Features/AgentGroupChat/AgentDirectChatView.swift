@@ -81,7 +81,8 @@ struct AgentDirectChatView: View {
         }
         .sheet(isPresented: $reviewingMemory) {
             if let agentID = viewModel.conversation?.defaultAgentID {
-                AgentMemoryReviewSheet(tenantID: ownerUserID, agentID: agentID, projectID: nil)
+                AgentMemoryReviewSheet(tenantID: ownerUserID, agentID: agentID,
+                                       projectID: DirectMemoryPartition.projectID(viewModel.selectedProjectIDs))
             }
         }
     }

@@ -11,6 +11,7 @@ final class AgentVoiceCall: ObservableObject {
     @Published private(set) var alternatesTurns = false
     @Published private(set) var level: Float = 0
     @Published private(set) var caption = ""
+    @Published private(set) var initialMemoryCount = 0
     @Published private(set) var selection: VoiceChoice = .female
     @Published private(set) var hasVoice = false
     @Published private(set) var hasCandidate = false
@@ -100,6 +101,7 @@ final class AgentVoiceCall: ObservableObject {
                     await voiceSession.close()
                     throw VoiceError.changedProject
                 }
+                self.initialMemoryCount = voiceSession.initialMemoryCount
                 self.conversation = VoiceConversation(
                     session: voiceSession, owner: chat.ownerUserID, room: chat.conversationID, agent: agent,
                     schedule: { chat.scheduleVoiceTask() }
@@ -436,6 +438,7 @@ final class AgentVoiceCall: ObservableObject {
         progress = nil
         if !keepCandidate { cancelCandidate() } else { hasCandidate = !candidate.isEmpty }
         caption = ""
+        initialMemoryCount = 0
         review = ""
         muted = false
         alternatesTurns = false
@@ -471,7 +474,12 @@ final class AgentVoiceCall: ObservableObject {
                 await chat?.load()
             } catch {
                 self?.canRetrySummary = true
-                self?.error = String(localized: "未能保存通话摘要，请重试。")
+                if await pendingSummary.hasSavedSummary {
+                    self?.error = String(localized: "通话摘要已保存，记忆同步失败。可重试或在下次对话时自动同步。")
+                    await chat?.load()
+                } else {
+                    self?.error = String(localized: "未能保存通话摘要，请重试。")
+                }
             }
             self?.summarizing = false
         }

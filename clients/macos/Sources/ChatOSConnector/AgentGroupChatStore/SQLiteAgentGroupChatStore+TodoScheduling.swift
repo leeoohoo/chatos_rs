@@ -21,128 +21,147 @@ extension SQLiteAgentGroupChatStore {
                 limit: agentLimit,
                 preparedStatement: recordPreparedStatement
             )
-            let keysByTodoID = Dictionary(uniqueKeysWithValues: todos.map {
-                ($0.id, "todo:\($0.id)")
-            })
-            let existingDeliveries = try AgentDeliveryRepository.deliveries(
-                database,
-                ownerUserID: ownerUserID,
-                deduplicationKeys: Array(keysByTodoID.values),
-                preparedStatement: recordPreparedStatement
-            )
-            let existingByKey = Dictionary(
-                uniqueKeysWithValues: existingDeliveries.map { ($0.deduplicationKey, $0) }
-            )
-            var newMessages: [ProjectAgentMessage] = []
-            var newDeliveries: [ProjectAgentDelivery] = []
-            var retryMessageUpdates: [(messageID: String, content: String)] = []
-            var failedDeliveryIDs: [String] = []
-            var deliveriesByTodoID: [String: ProjectAgentDelivery] = [:]
-            for todo in todos {
-                guard let key = keysByTodoID[todo.id] else {
-                    throw AgentGroupChatError.storage("Todo delivery key is missing")
+            return try startTodos(todos, ownerUserID: ownerUserID, nowUnixMs: nowUnixMs)
+        }
+    }
+
+    /// Both scheduling paths resume a failed run only while its evidence is
+    /// still current. A changed contract or a reopen starts a separate run.
+    private func startTodos(
+        _ todos: [LocalAgentTodo], ownerUserID: String, nowUnixMs: Int64
+    ) throws -> [ProjectAgentDelivery] {
+        guard !todos.isEmpty else { return [] }
+        let attempts = try AgentDeliveryRepository.latestTodoAttempts(
+            database, ownerUserID: ownerUserID, todoIDsJSON: encodeStrings(todos.map(\.id)),
+            preparedStatement: recordPreparedStatement
+        )
+        var newAttemptIDs: [String] = []
+        var newMessages: [ProjectAgentMessage] = []
+        var newDeliveries: [ProjectAgentDelivery] = []
+        var retryMessageUpdates: [(messageID: String, content: String)] = []
+        var failedDeliveryIDs: [String] = []
+        var deliveriesByTodoID: [String: ProjectAgentDelivery] = [:]
+        for todo in todos {
+            let previous = attempts[todo.id]
+            if let existing = previous?.delivery {
+                guard existing.targetAgentID == todo.agentID, existing.roomID == todo.teamRoomID,
+                      [.failed, .completed, .cancelled].contains(existing.status) else {
+                    throw AgentGroupChatError.conflict
                 }
-                let content = todo.detail.isEmpty ? todo.title : "\(todo.title)\n\n\(todo.detail)"
-                let delivery: ProjectAgentDelivery
-                if let existing = existingByKey[key] {
-                    guard existing.triggerKind == .todo,
-                          existing.targetAgentID == todo.agentID,
-                          existing.status == .failed else {
-                        throw AgentGroupChatError.conflict
-                    }
-                    retryMessageUpdates.append((existing.messageID, content))
-                    failedDeliveryIDs.append(existing.id)
-                    delivery = .init(
-                        id: existing.id,
-                        ownerUserID: existing.ownerUserID,
-                        roomID: existing.roomID,
-                        messageID: existing.messageID,
-                        rootMessageID: existing.rootMessageID,
-                        targetAgentID: existing.targetAgentID,
-                        triggerKind: existing.triggerKind,
-                        status: .pending,
-                        attempt: existing.attempt,
-                        hopCount: existing.hopCount,
-                        deduplicationKey: existing.deduplicationKey,
-                        createdAtUnixMs: existing.createdAtUnixMs
-                    )
-                } else {
-                    let messageID = UUID().uuidString.lowercased()
-                    let deliveryID = UUID().uuidString.lowercased()
-                    newMessages.append(.init(
-                        id: messageID,
-                        ownerUserID: ownerUserID,
-                        roomID: todo.teamRoomID,
-                        draft: .init(
-                            senderKind: .system,
-                            senderID: "system",
-                            content: content,
-                            causationID: "todo",
-                            rootMessageID: messageID
-                        ),
-                        rootMessageID: messageID,
-                        createdAtUnixMs: nowUnixMs
-                    ))
-                    delivery = .init(
-                        id: deliveryID,
-                        ownerUserID: ownerUserID,
-                        roomID: todo.teamRoomID,
-                        messageID: messageID,
-                        rootMessageID: messageID,
-                        targetAgentID: todo.agentID,
-                        triggerKind: .todo,
-                        status: .pending,
-                        attempt: 0,
-                        hopCount: 0,
-                        deduplicationKey: key,
-                        createdAtUnixMs: nowUnixMs
-                    )
-                    newDeliveries.append(delivery)
-                }
-                deliveriesByTodoID[todo.id] = delivery
             }
-            try AgentMessageRepository.insert(
-                database,
-                messages: newMessages,
-                preparedStatement: recordPreparedStatement
-            )
-            let updatedMessages = try AgentMessageRepository.updateContents(
-                database,
-                ownerUserID: ownerUserID,
-                updates: retryMessageUpdates,
-                preparedStatement: recordPreparedStatement
-            )
-            guard updatedMessages == retryMessageUpdates.count else {
-                throw AgentGroupChatError.conflict
+            let content = todo.detail.isEmpty ? todo.title : "\(todo.title)\n\n\(todo.detail)"
+            let delivery: ProjectAgentDelivery
+            if let previous, previous.delivery.status == .failed, !previous.archived {
+                let existing = previous.delivery
+                retryMessageUpdates.append((existing.messageID, content))
+                failedDeliveryIDs.append(existing.id)
+                delivery = .init(
+                    id: existing.id,
+                    ownerUserID: existing.ownerUserID,
+                    roomID: existing.roomID,
+                    messageID: existing.messageID,
+                    rootMessageID: existing.rootMessageID,
+                    targetAgentID: existing.targetAgentID,
+                    triggerKind: existing.triggerKind,
+                    status: .pending,
+                    attempt: existing.attempt,
+                    hopCount: existing.hopCount,
+                    deduplicationKey: existing.deduplicationKey,
+                    createdAtUnixMs: existing.createdAtUnixMs
+                )
+            } else {
+                let messageID = UUID().uuidString.lowercased()
+                let deliveryID = UUID().uuidString.lowercased()
+                // Resuming a block keeps the original baseline, including
+                // the absence of assets added after the first start.
+                if previous == nil || previous?.archived == true { newAttemptIDs.append(todo.id) }
+                let key = previous == nil ? "todo:\(todo.id)" : "todo:\(todo.id):attempt:\(nowUnixMs)"
+                newMessages.append(.init(
+                    id: messageID,
+                    ownerUserID: ownerUserID,
+                    roomID: todo.teamRoomID,
+                    draft: .init(
+                        senderKind: .system,
+                        senderID: "system",
+                        content: content,
+                        causationID: "todo",
+                        rootMessageID: messageID
+                    ),
+                    rootMessageID: messageID,
+                    createdAtUnixMs: nowUnixMs
+                ))
+                delivery = .init(
+                    id: deliveryID,
+                    ownerUserID: ownerUserID,
+                    roomID: todo.teamRoomID,
+                    messageID: messageID,
+                    rootMessageID: messageID,
+                    targetAgentID: todo.agentID,
+                    triggerKind: .todo,
+                    status: .pending,
+                    attempt: 0,
+                    hopCount: 0,
+                    deduplicationKey: key,
+                    createdAtUnixMs: nowUnixMs
+                )
+                newDeliveries.append(delivery)
             }
-            try AgentDeliveryRepository.insert(
-                database,
-                deliveries: newDeliveries,
-                preparedStatement: recordPreparedStatement
-            )
-            let reactivated = try AgentDeliveryRepository.reactivateFailed(
-                database,
-                ownerUserID: ownerUserID,
-                deliveryIDs: failedDeliveryIDs,
-                preparedStatement: recordPreparedStatement
-            )
-            guard reactivated == failedDeliveryIDs.count else {
-                throw AgentGroupChatError.conflict
+            deliveriesByTodoID[todo.id] = delivery
+        }
+        try AgentMessageRepository.insert(
+            database,
+            messages: newMessages,
+            preparedStatement: recordPreparedStatement
+        )
+        let updatedMessages = try AgentMessageRepository.updateContents(
+            database,
+            ownerUserID: ownerUserID,
+            updates: retryMessageUpdates,
+            preparedStatement: recordPreparedStatement
+        )
+        guard updatedMessages == retryMessageUpdates.count else {
+            throw AgentGroupChatError.conflict
+        }
+        try AgentDeliveryRepository.insert(
+            database,
+            deliveries: newDeliveries,
+            preparedStatement: recordPreparedStatement
+        )
+        let reactivated = try AgentDeliveryRepository.reactivateFailed(
+            database,
+            ownerUserID: ownerUserID,
+            deliveryIDs: failedDeliveryIDs,
+            preparedStatement: recordPreparedStatement
+        )
+        guard reactivated == failedDeliveryIDs.count else {
+            throw AgentGroupChatError.conflict
+        }
+        if !newAttemptIDs.isEmpty {
+            try execute("""
+                INSERT OR IGNORE INTO local_agent_todo_asset_snapshots (
+                    owner_user_id, todo_id, asset_id, team_room_id, category,
+                    title, markdown, revision, captured_at_unix_ms
+                )
+                SELECT t.owner_user_id, t.id, a.id, a.team_room_id, a.category,
+                       a.title, a.markdown, a.revision, ?
+                FROM local_agent_todos t JOIN local_agent_team_assets a
+                  ON a.owner_user_id = t.owner_user_id AND a.team_room_id = t.team_room_id
+                WHERE t.owner_user_id = ? AND t.id IN (SELECT value FROM json_each(?)) AND a.status = 'active'
+                """, [.integer(nowUnixMs), .text(ownerUserID), .text(try encodeStrings(newAttemptIDs))])
+        }
+        let started = try AgentTodoRepository.markInProgress(
+            database,
+            ownerUserID: ownerUserID,
+            todoIDs: todos.map(\.id),
+            nowUnixMs: nowUnixMs,
+            preparedStatement: recordPreparedStatement
+        )
+        guard started == todos.count else { throw AgentGroupChatError.conflict }
+        return try todos.map { todo in
+            guard let delivery = deliveriesByTodoID[todo.id] else {
+                throw AgentGroupChatError.storage("Todo delivery batch result is missing")
             }
-            let started = try AgentTodoRepository.markInProgress(
-                database,
-                ownerUserID: ownerUserID,
-                todoIDs: todos.map(\.id),
-                nowUnixMs: nowUnixMs,
-                preparedStatement: recordPreparedStatement
-            )
-            guard started == todos.count else { throw AgentGroupChatError.conflict }
-            return try todos.map { todo in
-                guard let delivery = deliveriesByTodoID[todo.id] else {
-                    throw AgentGroupChatError.storage("Todo delivery batch result is missing")
-                }
-                return delivery
-            }
+            return delivery
         }
     }
 
@@ -196,180 +215,9 @@ extension SQLiteAgentGroupChatStore {
             }
             guard let todo = startState.todo else { return nil }
 
-            let delivery = try prepareTodoDelivery(
-                ownerUserID: ownerUserID,
-                agentID: agentID,
-                todo: todo,
-                nowUnixMs: nowUnixMs
-            )
-            try execute(
-                """
-                INSERT OR IGNORE INTO local_agent_todo_asset_snapshots (
-                    owner_user_id, todo_id, asset_id, team_room_id, category,
-                    title, markdown, revision, captured_at_unix_ms
-                )
-                SELECT owner_user_id, ?, id, team_room_id, category,
-                       title, markdown, revision, ?
-                FROM local_agent_team_assets
-                WHERE owner_user_id = ? AND team_room_id = ? AND status = 'active'
-                """,
-                [
-                    .text(todo.id), .integer(nowUnixMs), .text(ownerUserID),
-                    .text(todo.teamRoomID),
-                ]
-            )
-            try execute(
-                """
-                UPDATE local_agent_todos
-                SET status = 'in_progress', updated_at_unix_ms = ?
-                WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = 'pending'
-                """,
-                [.integer(nowUnixMs), .text(ownerUserID), .text(agentID), .text(todo.id)]
-            )
-            guard sqlite3_changes(database) == 1 else {
-                throw AgentGroupChatError.conflict
-            }
-            return delivery
+            return try startTodos([todo], ownerUserID: ownerUserID, nowUnixMs: nowUnixMs).first
         }
     }
-
-    /// A Todo delivery owns one durable executor Run. Retrying a failed Todo must therefore
-    /// reactivate that delivery instead of inserting another row with the same deduplication key
-    /// or silently creating a fresh Run that loses the saved checkpoint.
-    private func prepareTodoDelivery(
-        ownerUserID: String,
-        agentID: String,
-        todo: LocalAgentTodo,
-        nowUnixMs: Int64
-    ) throws -> ProjectAgentDelivery {
-        let baseDeduplicationKey = "todo:\(todo.id)"
-        let existing = try AgentDeliveryRepository.latestTodoDelivery(
-            database,
-            ownerUserID: ownerUserID,
-            todoID: todo.id,
-            preparedStatement: recordPreparedStatement
-        )
-        let deduplicationKey = if existing == nil {
-            baseDeduplicationKey
-        } else if existing?.status == .failed {
-            existing!.deduplicationKey
-        } else {
-            "\(baseDeduplicationKey):attempt:\(nowUnixMs)"
-        }
-        return try prepareTodoDelivery(
-            ownerUserID: ownerUserID,
-            agentID: agentID,
-            todo: todo,
-            deduplicationKey: deduplicationKey,
-            existingDelivery: existing,
-            nowUnixMs: nowUnixMs
-        )
-    }
-
-    private func prepareTodoDelivery(
-        ownerUserID: String,
-        agentID: String,
-        todo: LocalAgentTodo,
-        deduplicationKey: String,
-        existingDelivery: ProjectAgentDelivery?,
-        nowUnixMs: Int64
-    ) throws -> ProjectAgentDelivery {
-        if let existing = existingDelivery {
-            guard existing.triggerKind == .todo,
-                  existing.targetAgentID == agentID else {
-                throw AgentGroupChatError.conflict
-            }
-            if existing.status == .failed {
-                try execute(
-                    """
-                    UPDATE project_agent_messages
-                    SET content = ?
-                    WHERE owner_user_id = ? AND id = ?
-                    """,
-                    [
-                        .text(todo.detail.isEmpty ? todo.title : "\(todo.title)\n\n\(todo.detail)"),
-                        .text(ownerUserID), .text(existing.messageID),
-                    ]
-                )
-                try execute(
-                    """
-                    UPDATE project_agent_deliveries
-                    SET status = 'pending', response_message_id = NULL, last_error = NULL,
-                        claimed_at_unix_ms = NULL, completed_at_unix_ms = NULL
-                    WHERE owner_user_id = ? AND id = ? AND status = 'failed'
-                    """,
-                    [.text(ownerUserID), .text(existing.id)]
-                )
-                guard sqlite3_changes(database) == 1 else {
-                    throw AgentGroupChatError.conflict
-                }
-                return .init(
-                    id: existing.id,
-                    ownerUserID: existing.ownerUserID,
-                    roomID: existing.roomID,
-                    messageID: existing.messageID,
-                    rootMessageID: existing.rootMessageID,
-                    targetAgentID: existing.targetAgentID,
-                    triggerKind: existing.triggerKind,
-                    status: .pending,
-                    attempt: existing.attempt,
-                    hopCount: existing.hopCount,
-                    deduplicationKey: existing.deduplicationKey,
-                    createdAtUnixMs: existing.createdAtUnixMs
-                )
-            }
-            guard existing.status == .completed || existing.status == .cancelled else {
-                throw AgentGroupChatError.conflict
-            }
-        }
-
-        let messageID = UUID().uuidString.lowercased()
-        let deliveryID = UUID().uuidString.lowercased()
-        try execute(
-            """
-            INSERT INTO project_agent_messages (
-                owner_user_id, id, room_id, sender_kind, sender_id, content,
-                reply_to_message_id, source_run_id, causation_id, root_message_id,
-                hop_count, created_at_unix_ms
-            ) VALUES (?, ?, ?, 'system', 'system', ?, NULL, NULL, 'todo', ?, 0, ?)
-            """,
-            [
-                .text(ownerUserID), .text(messageID), .text(todo.teamRoomID),
-                .text(todo.detail.isEmpty ? todo.title : "\(todo.title)\n\n\(todo.detail)"),
-                .text(messageID), .integer(nowUnixMs),
-            ]
-        )
-        try execute(
-            """
-            INSERT INTO project_agent_deliveries (
-                owner_user_id, id, room_id, message_id, root_message_id,
-                target_agent_id, trigger_kind, status, attempt, hop_count,
-                deduplication_key, response_message_id, last_error,
-                claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, 'todo', 'pending', 0, 0, ?, NULL, NULL, NULL, NULL, ?)
-            """,
-            [
-                .text(ownerUserID), .text(deliveryID), .text(todo.teamRoomID),
-                .text(messageID), .text(messageID), .text(agentID),
-                .text(deduplicationKey), .integer(nowUnixMs),
-            ]
-        )
-        return .init(
-            id: deliveryID,
-            ownerUserID: ownerUserID,
-            roomID: todo.teamRoomID,
-            messageID: messageID,
-            rootMessageID: messageID,
-            targetAgentID: agentID,
-            triggerKind: .todo,
-            status: .pending,
-            attempt: 0,
-            hopCount: 0,
-            deduplicationKey: deduplicationKey,
-            createdAtUnixMs: nowUnixMs
-        )
-    }
-
 
     public func agentTodo(
         ownerUserID: String,

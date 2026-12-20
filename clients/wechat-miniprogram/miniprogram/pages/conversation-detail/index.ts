@@ -1,10 +1,10 @@
+import { approvalView, type ApprovalView } from './approval-view'
+import { taskView, type TaskView } from './task-view'
 import { createAgentClientMessageId } from '../../services/agent-team-service'
 import { deviceIdentityStore } from '../../security/device-identity'
 import { matchesReceipt, needsRetarget, prepareHandoff, type PendingHandoff } from '../../utils/handoff'
 import type {
   AskUserPromptRecord,
-  CompanionApproval,
-  CompanionTask,
   Conversation,
   ConversationMessage,
 } from '../../models/api'
@@ -28,36 +28,6 @@ type MessageView = ConversationMessage & {
   isAssistant: boolean
   pending?: boolean
   canInspectTask: boolean
-}
-
-type TaskProcessView = {
-  id: string
-  title: string
-  detail: string
-  detailNodes: MarkdownNode[]
-  occurredAt: string
-  status: string
-  statusLabel: string
-}
-
-type TaskView = CompanionTask & {
-  statusLabel: string
-  resultText: string
-  reportText: string
-  objectiveNodes: MarkdownNode[]
-  descriptionNodes: MarkdownNode[]
-  resultNodes: MarkdownNode[]
-  reportNodes: MarkdownNode[]
-  timeline: TaskProcessView[]
-}
-
-type ApprovalView = CompanionApproval & {
-  riskLabel: string
-  createdLabel: string
-  canAccept: boolean
-  canAcceptForSession: boolean
-  canDecline: boolean
-  resolving: boolean
 }
 
 type InputEvent = WechatMiniprogram.CustomEvent<{ value: string }>
@@ -109,96 +79,6 @@ function sameData(left: unknown, right: unknown): boolean {
   }
 }
 
-function taskStatusLabel(status?: string): string {
-  switch (status?.toLowerCase()) {
-    case 'queued': return '排队中'
-    case 'running': return '执行中'
-    case 'succeeded':
-    case 'completed': return '已完成'
-    case 'failed': return '失败'
-    case 'cancelled':
-    case 'canceled': return '已取消'
-    case 'blocked': return '等待处理'
-    default: return status || '状态未知'
-  }
-}
-
-function reportText(report: unknown): string {
-  if (typeof report === 'string') return report
-  if (!report || typeof report !== 'object' || Array.isArray(report)) return ''
-  const value = report as Record<string, unknown>
-  for (const key of ['content', 'summary', 'output', 'text']) {
-    if (typeof value[key] === 'string') return value[key] as string
-  }
-  return ''
-}
-
-function taskTimeline(task: CompanionTask): TaskProcessView[] {
-  const log = task.process_log?.trim()
-  if (!log) return []
-  const entries: Array<{ title: string; detail: string; occurredAt: string }> = []
-  let current: { title: string; detail: string; occurredAt: string } | undefined
-  const append = () => {
-    if (!current) return
-    current.detail = current.detail.trim() || '暂无过程说明'
-    entries.push(current)
-    current = undefined
-  }
-  log.replace(/\r\n?/g, '\n').split('\n').forEach((line) => {
-    const header = line.match(/^\[([^\]]+)]\s*(.*)$/)
-    if (header) {
-      append()
-      current = { occurredAt: header[1].trim(), title: header[2].trim() || '过程记录', detail: '' }
-    } else if (line.trim() || current) {
-      if (!current) current = { occurredAt: '', title: '过程记录', detail: line }
-      else current.detail += current.detail ? `\n${line}` : line
-    }
-  })
-  append()
-  return entries.map((entry, index) => {
-    const status = index === entries.length - 1 ? (task.status || 'succeeded') : 'succeeded'
-    return {
-      id: `${task.id}-process-${index}`,
-      ...entry,
-      detailNodes: parseMarkdown(entry.detail),
-      status,
-      statusLabel: taskStatusLabel(status),
-    }
-  })
-}
-
-function taskView(task: CompanionTask): TaskView {
-  const result = task.result_summary || task.last_run?.result_summary || task.last_run?.error_message || ''
-  const report = reportText(task.last_run?.report)
-  return {
-    ...task,
-    statusLabel: taskStatusLabel(task.status),
-    resultText: result,
-    reportText: report,
-    objectiveNodes: parseMarkdown(task.objective || ''),
-    descriptionNodes: parseMarkdown(task.description || ''),
-    resultNodes: parseMarkdown(result),
-    reportNodes: parseMarkdown(report),
-    timeline: taskTimeline(task),
-  }
-}
-
-function approvalView(
-  approval: CompanionApproval,
-  resolving: boolean,
-): ApprovalView {
-  const risk = approval.risk.toLowerCase()
-  return {
-    ...approval,
-    riskLabel: risk === 'high' ? '高风险' : risk === 'medium' ? '中风险' : risk === 'low' ? '低风险' : approval.risk,
-    createdLabel: approval.created_at ? new Date(approval.created_at).toLocaleTimeString() : '',
-    canAccept: approval.available_decisions.includes('accept'),
-    canAcceptForSession: approval.available_decisions.includes('acceptForSession'),
-    canDecline: approval.available_decisions.includes('decline'),
-    resolving,
-  }
-}
-
 function dedupeMessages(messages: MessageView[]): MessageView[] {
   const seen = new Set<string>()
   return messages.filter((message) => {
@@ -219,7 +99,9 @@ function mergeReconciledMessages(
   const optimistic = existing.filter(
     (message) => message.pending && !authoritativeIds.has(message.id),
   )
-  return dedupeMessages([...retained, ...authoritative, ...optimistic])
+  const confirmed = dedupeMessages([...retained, ...authoritative])
+  confirmed.sort((a, b) => (a.sequence_no ?? Number.MAX_SAFE_INTEGER) - (b.sequence_no ?? Number.MAX_SAFE_INTEGER))
+  return [...confirmed, ...optimistic]
 }
 
 Page({
@@ -255,7 +137,9 @@ Page({
   conversationId: '',
   deviceId: '',
   nextBefore: undefined as string | undefined,
-  loadedOlder: false,
+  // Keep the oldest-history cursor independent of gaps above it. Multiple
+  // disconnects may create another gap while the previous one is being filled.
+  gaps: [] as Array<{ before: string, anchor: string }>,
   promptRecords: [] as AskUserPromptRecord[],
   promptValues: {} as Record<string, Record<string, string>>,
   promptSelections: {} as Record<string, string[]>,
@@ -332,8 +216,8 @@ Page({
       ])
       if (this.pageDisposed) return
       this.checkReceipt(history.items)
-      this.nextBefore = history.next_before
-      this.loadedOlder = false
+      this.nextBefore = history.has_more ? history.next_before : undefined
+      this.gaps = []
       this.setData({
         conversation,
         messages: messageViews(history.items, this.data.messages),
@@ -358,18 +242,40 @@ Page({
   },
 
   async loadOlder() {
-    if (!this.data.hasMore || this.data.loadingOlder || !this.nextBefore) return
+    if (this.reconciling || !this.data.hasMore) return
+    await this.fetchOlderPage()
+  },
+
+  async fetchOlderPage() {
+    const gap = this.gaps[this.gaps.length - 1]
+    const before = gap?.before ?? this.nextBefore
+    if (!before || this.data.loadingOlder || this.pageDisposed) return
     this.setData({ loadingOlder: true })
     try {
-      const history = await conversationService.history(this.deviceId, this.conversationId, this.nextBefore)
-      this.nextBefore = history.next_before
-      this.loadedOlder = true
+      const history = await conversationService.history(this.deviceId, this.conversationId, before)
+      if (this.pageDisposed) return
+      this.checkReceipt(history.items)
+      const next = history.has_more ? history.next_before : undefined
+      if (history.has_more && (!next || next === before)) throw Error('历史游标未更新，请重试')
+      if (gap) {
+        if (!next) {
+          this.gaps = []
+          this.nextBefore = undefined
+        } else if (history.items.some(message => message.id === gap.anchor)) {
+          this.gaps.pop()
+        } else {
+          gap.before = next
+        }
+      } else {
+        this.nextBefore = next
+      }
       this.setData({
-        messages: dedupeMessages([...messageViews(history.items, this.data.messages), ...this.data.messages]),
-        hasMore: history.has_more,
+        messages: mergeReconciledMessages(this.data.messages, messageViews(history.items, this.data.messages)),
+        hasMore: Boolean(this.nextBefore || this.gaps.length),
         loadingOlder: false,
       })
     } catch (error) {
+      if (this.pageDisposed) return
       this.setData({
         loadingOlder: false,
         actionError: error instanceof Error ? error.message : '加载更早消息失败',
@@ -384,7 +290,7 @@ Page({
     this.clearPending(pending)
     this.setData({
       ...(sameDraft ? { input: '', canSend: false, reviewTaskId: '', reviewTaskTitle: '' } : {}),
-      handoffStatus: '已核对电脑记录，指令已收到，无需重发。',
+      actionError: '', handoffStatus: '已核对电脑记录，指令已收到，无需重发。',
     })
   },
 
@@ -403,7 +309,7 @@ Page({
   },
 
   async reconcile() {
-    if (!this.conversationId || !this.deviceId || this.reconciling || Date.now() < this.nextReconcileAt) return
+    if (!this.conversationId || !this.deviceId || this.reconciling || this.data.loadingOlder || Date.now() < this.nextReconcileAt) return
     this.reconciling = true
     try {
       const [history, recoveredConversation] = await Promise.all([
@@ -415,10 +321,19 @@ Page({
       if (this.pageDisposed) return
       this.checkReceipt(history.items)
       const serverMessages = messageViews(history.items, this.data.messages)
-      if (!this.loadedOlder) this.nextBefore = history.next_before
+      const confirmed = this.data.messages.filter(m => !m.pending && m.sequence_no !== undefined)
+      if (!confirmed.length || !history.has_more) {
+        this.nextBefore = history.has_more ? history.next_before : undefined
+        this.gaps = []
+      } else if (history.next_before && serverMessages.length) {
+        const known = new Set(confirmed.map(m => m.id))
+        if (!serverMessages.some(m => known.has(m.id))) {
+          this.gaps.push({ before: history.next_before, anchor: confirmed[confirmed.length - 1].id })
+        }
+      }
       const messages = mergeReconciledMessages(this.data.messages, serverMessages)
       const messagesChanged = !sameMessageSequence(this.data.messages, messages)
-      const hasMore = this.loadedOlder ? this.data.hasMore : history.has_more
+      const hasMore = Boolean(this.nextBefore || this.gaps.length)
       if (messagesChanged || this.data.hasMore !== hasMore || this.data.actionError || recoveredConversation) {
         this.setData({
           ...(messagesChanged ? { messages } : {}),
@@ -432,6 +347,9 @@ Page({
       }
       this.reconcileFailures = 0
       this.nextReconcileAt = 0
+      // One bridge page per poll keeps the relay responsive even after a long absence.
+      if (this.gaps.length) await this.fetchOlderPage()
+      if (this.pageDisposed) return
       if (messagesChanged) this.scrollToBottom()
       void this.refreshRuntime(true)
       void this.refreshPrompts(true)
@@ -718,8 +636,7 @@ Page({
       this.schedulePostSendReconciliation()
     } catch (error) {
       this.setData({
-        input,
-        canSend: true,
+        ...(this.data.input ? {} : { input, canSend: true }),
         messages: this.data.messages.filter((message) => message.id !== optimistic.id),
         handoffStatus: error instanceof ApiError && error.statusCode === 409
           ? '任务状态已变，未自动创建新任务。请核对记录后再发送。'
@@ -728,7 +645,10 @@ Page({
       })
     } finally {
       this.setData({ submitting: false })
-      if (this.pendingHandoff && !this.pageDisposed) this.retryConnection()
+      if (this.pendingHandoff && !this.pageDisposed) {
+        this.checkReceipt(this.data.messages.filter(m => !m.pending))
+        if (this.pendingHandoff) this.retryConnection()
+      }
     }
   },
 

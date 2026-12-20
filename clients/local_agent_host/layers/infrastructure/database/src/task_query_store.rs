@@ -3,8 +3,8 @@
 
 use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
-    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, LocalTaskRecord,
-    TaskGraphProgress,
+    LocalDeliveryTask, LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary,
+    LocalTaskRecord, TaskGraphProgress,
 };
 use sqlx::Row;
 
@@ -44,7 +44,7 @@ pub(super) async fn list_graphs(
     };
     // Filter before cursor/limit, without parsing Task inputs on unfiltered requests.
     let project_filter = if project_id.is_some() {
-        " AND json_extract(t.input_json, '$.project_id') = ?"
+        " AND json_valid(t.input_json) AND json_extract(t.input_json, '$.project_id') = ?"
     } else {
         ""
     };
@@ -78,7 +78,7 @@ pub(super) async fn list_graphs(
     if let (Some(timestamp), Some(graph_id)) = (before_updated_at_unix_ms, before_graph_id) {
         query = query.bind(timestamp).bind(timestamp).bind(graph_id);
     }
-    let mut connection = storage.pool.acquire().await.db()?;
+    let mut connection = storage.pool.begin().await.db()?;
     let rows = query
         .bind(i64::from(limit) + 1)
         .fetch_all(&mut *connection)
@@ -116,8 +116,14 @@ pub(super) async fn list_graphs(
         super::continuation_row(&graphs, has_more)?
             .map(|last| (last.updated_at_unix_ms, last.graph_id.clone()))
             .unzip();
+    let delivery_tasks = match project_id {
+        Some(project) => delivery_tasks(&mut connection, owner_user_id, project, &graphs).await?,
+        None => None,
+    };
+    connection.commit().await.db()?;
     Ok(LocalTaskGraphPage {
         graphs,
+        delivery_tasks,
         next_before_updated_at_unix_ms,
         next_before_graph_id,
     })
@@ -229,4 +235,75 @@ pub(super) async fn prerequisites(
             ))
         })
         .collect()
+}
+
+async fn delivery_tasks(
+    connection: &mut sqlx::SqliteConnection,
+    owner: &str,
+    project: &str,
+    graphs: &[LocalTaskGraphSummary],
+) -> Result<Option<Vec<LocalDeliveryTask>>, ClientStorageError> {
+    // Keep a bounded fallback to the original per-graph detail API.
+    if graphs.iter().map(|g| u64::from(g.task_count)).sum::<u64>() > 256 {
+        return Ok(None);
+    }
+    let ids = graphs.iter().map(|g| &g.graph_id).collect::<Vec<_>>();
+    // Keep the page outermost. Otherwise SQLite can scan every matching
+    // project task and walk the JSON array once for each of those tasks.
+    let rows = sqlx::query(
+        "SELECT g.owner_user_id, t.graph_id, t.task_id, t.title, t.status, t.version, \
+          t.updated_at_unix_ms, t.input_json, f.state AS followup_review_state, \
+          r.terminal_outcome_json AS latest_terminal_outcome_json \
+         FROM json_each(?) page CROSS JOIN local_task_graphs g ON g.graph_id=page.value \
+         CROSS JOIN local_tasks t ON t.graph_id=g.graph_id \
+         LEFT JOIN local_task_followup_reviews f ON f.task_id=t.task_id \
+         LEFT JOIN local_agent_runs r ON r.run_id=t.terminal_run_id AND r.owner_user_id=g.owner_user_id \
+         WHERE g.owner_user_id=? AND json_valid(t.input_json) AND json_extract(t.input_json,'$.project_id')=? \
+         ORDER BY page.key,t.task_id",
+    )
+    .bind(serde_json::to_string(&ids)?)
+    .bind(owner)
+    .bind(project)
+    .fetch_all(connection)
+    .await
+    .db()?;
+    let mut tasks = Vec::with_capacity(rows.len());
+    let mut bytes = 0;
+    for row in rows {
+        let mut input = super::task_followup_gate::task_input(&row)?;
+        if let Some(fields) = input.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "project_id"
+                        | "agent_name"
+                        | "objective"
+                        | "expected_outputs"
+                        | "acceptance_criteria"
+                        | "followup_review_state"
+                )
+            });
+        }
+        let task = LocalDeliveryTask {
+            owner_user_id: row.try_get("owner_user_id").db()?,
+            graph_id: row.try_get("graph_id").db()?,
+            task_id: row.try_get("task_id").db()?,
+            title: row.try_get("title").db()?,
+            input,
+            status: row.try_get("status").db()?,
+            version: row
+                .try_get::<i64, _>("version")
+                .db()?
+                .try_into()
+                .map_err(|_| ClientStorageError::InvalidState("invalid task version".into()))?,
+            updated_at_unix_ms: row.try_get("updated_at_unix_ms").db()?,
+            result_summary: super::task_result::decode_result_summary(&row)?,
+        };
+        bytes += serde_json::to_vec(&task)?.len();
+        if bytes > 2 * 1024 * 1024 {
+            return Ok(None);
+        }
+        tasks.push(task);
+    }
+    Ok(Some(tasks))
 }

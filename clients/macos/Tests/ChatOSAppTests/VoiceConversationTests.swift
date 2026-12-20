@@ -96,6 +96,188 @@ final class VoiceConversationTests: XCTestCase {
         XCTAssertEqual(profile.draft.thinkingLevel, "high")
     }
 
+    func testNewCallAfterRestartReceivesOlderLessonAndRecentTextButKeepsRecallAndSummaryLocal() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let project = ProjectAgentMessageProject(id: "p", name: "原名")
+        let scheduler = LocalAgentGroupChatScheduler(service: f.service, services: f.model)
+        let first = try await scheduler.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id, projects: [project])
+        await first.close()
+        await f.model.setSummary("已练习 I slept all day。约好用慢速英语，听不懂时用中文解释。")
+        _ = try await first.summarize([.init(role: .user, content: "不应跨通话的逐字字幕")], title: "Voice Call Summary")
+        let second = try await scheduler.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id, projects: [project])
+        await second.close()
+        await f.model.setSummary("本次没有练习，用户希望下次接着上课。")
+        _ = try await second.summarize([.init(role: .user, content: "下次继续")], title: "语音通话摘要")
+        _ = try await f.store.postMessage(ownerUserID: "user", roomID: f.room.id, draft: .init(
+            senderKind: .human, senderID: "user", content: "下次练习点餐", selectedProjects: [project]
+        ))
+        let reopened = NativeAgentGroupChatService(databaseURL: f.folder.appendingPathComponent("chat.db"))
+        let next = LocalAgentGroupChatScheduler(service: reopened, services: f.model)
+        let call = try await next.openVoiceSession(
+            owner: "user", room: f.room.id, agent: f.agent.id, projects: [.init(id: "p", name: "新名")]
+        )
+        XCTAssertEqual(call.initialMemoryCount, 3)
+        let log = Log()
+        let conversation = VoiceConversation(session: call, owner: "user", room: f.room.id, agent: f.agent.id,
+                                             schedule: { log.scheduled += 1 }, emit: { log.events.append($0) })
+        conversation.submit("我们上次说好的英语课呢？", id: UUID())
+        try await waitFor { log.events.last == .thinking(false) }
+        let requests = await f.model.requests
+        XCTAssertEqual(requests.count, 3, "Opening the call should not invoke a model")
+        let input = try XCTUnwrap(requests.last)
+        XCTAssertEqual(input.last?.content, "我们上次说好的英语课呢？")
+        XCTAssertEqual(input.map(\.role), [.system, .user, .user])
+        let context = input.dropFirst().first?.content ?? ""
+        for text in ["call_context", "I slept all day", "慢速英语", "本次没有练习", "下次练习点餐"] {
+            XCTAssertTrue(context.contains(text), text)
+        }
+        XCTAssertFalse(context.contains("不应跨通话的逐字字幕"))
+        XCTAssertEqual(log.scheduled, 0)
+        conversation.submit("你上一句说了什么", id: UUID())
+        XCTAssertEqual(log.events.last, .speech("这次通话里还没说到那一句。"))
+        await f.model.setSummary("今天只是询问课程。")
+        try await conversation.finish()
+        let summaryInput = await f.model.requests.last?.last?.content ?? ""
+        XCTAssertTrue(summaryInput.contains("我们上次说好的英语课呢"))
+        XCTAssertFalse(summaryInput.contains("I slept all day"))
+        XCTAssertFalse(summaryInput.contains("下次练习点餐"))
+        await f.session.close()
+    }
+
+    func testVoiceHistoryStaysSeparateFromLiveNotesAndWorkOnFollowUp() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        XCTAssertEqual(f.session.initialMemoryCount, 0)
+        await f.session.close()
+        _ = try await f.store.postMessage(ownerUserID: "user", roomID: f.room.id, draft: .init(
+            senderKind: .human, senderID: "user", content: "想练英语", selectedProjects: []
+        ))
+        let scheduler = LocalAgentGroupChatScheduler(service: f.service, services: f.model)
+        let call = try await scheduler.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id, projects: [])
+        _ = try await call.answer([.init(role: .user, content: "接着练吧")]) { _ in }
+        _ = try await call.answer([.init(role: .user, content: "然后呢")], digest: "本次练了点餐", work: "正在查询") { _ in }
+        let requests = await f.model.requests
+        XCTAssertEqual(requests.count, 2)
+        for input in requests {
+            let context = try XCTUnwrap(input.dropFirst().first?.content)
+            XCTAssertTrue(context.contains("想练英语"))
+            XCTAssertTrue(context.contains("user_text"))
+        }
+        let followUp = try XCTUnwrap(requests.last?.dropFirst().first?.content)
+        XCTAssertTrue(followUp.contains("本次练了点餐"))
+        XCTAssertTrue(followUp.contains("正在查询"))
+        await call.close()
+    }
+
+    func testVoiceMemoryWithRealDeviceHostRestartAndProjectSwitch() async throws {
+        guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
+            throw XCTSkip("Set CHATOS_LOCAL_AGENT_HOST_PATH to a built Host")
+        }
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        await f.session.close()
+        let host = NativeLocalAgentHostLifecycle(configuration: .init(
+            executableURL: URL(fileURLWithPath: executable), databaseURL: f.folder.appendingPathComponent("host.db")
+        ))
+        await f.model.useHost(host)
+        let scheduler = LocalAgentGroupChatScheduler(service: f.service, services: f.model)
+        func call(_ id: String) async throws -> LocalAgentVoiceSession {
+            try await scheduler.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id,
+                                                 projects: [.init(id: id, name: "Project")])
+        }
+        do {
+            try await host.start(ownerUserID: "user")
+            let first = try await call("a")
+            await first.close()
+            await f.model.setSummary("已学 I slept all day")
+            _ = try await first.summarize([.init(role: .user, content: "临时字幕")], title: "摘要")
+            await host.stop()
+            try await host.start(ownerUserID: "user")
+            let textScope = try AgentMemoryScope(
+                tenantID: "user", agentID: f.agent.id, projectID: "a", runID: UUID(), runtimeScope: "direct-message"
+            )
+            let textMemory = NativeDeviceAgentMemory(host: host, scope: textScope)
+            try await textMemory.ensureThread()
+            let provider = AgentMemoryContextProvider(scope: textScope, service: textMemory)
+            var checkpoint = AgentRunCheckpoint(scope: textScope.runtimeScope, messages: [
+                .init(role: .system, content: "私聊"), .init(role: .user, content: "请处理本次私聊消息。")
+            ])
+            checkpoint.id = textScope.runID
+            let prepared = try await provider.prepare(
+                checkpoint: provider.bind(checkpoint), tools: [],
+                modelCapability: XCTUnwrap(f.model.memoryCapabilitySnapshot),
+                deadline: Date().addingTimeInterval(10), record: { _, _ in }
+            )
+            XCTAssertTrue(prepared.messages.contains { $0.content.contains("I slept all day") })
+            XCTAssertFalse(prepared.messages.contains { $0.content.contains("临时字幕") })
+            _ = try await f.store.postMessage(ownerUserID: "user", roomID: f.room.id, draft: .init(
+                senderKind: .human, senderID: "user", content: "下次点餐", selectedProjects: [.init(id: "a", name: "Project")]
+            ))
+            let other = try await call("b")
+            XCTAssertEqual(other.initialMemoryCount, 0)
+            await other.close()
+            let next = try await call("a")
+            XCTAssertEqual(next.initialMemoryCount, 2)
+            _ = try await next.answer([.init(role: .user, content: "继续")]) { _ in }
+            let request = await f.model.requests.last
+            XCTAssertTrue(request?.contains { $0.content.contains("I slept all day") } == true)
+            XCTAssertTrue(request?.contains { $0.content.contains("下次点餐") } == true)
+            XCTAssertFalse(request?.contains { $0.content.contains("临时字幕") } == true)
+            await next.close()
+            await host.stop()
+        } catch {
+            await host.stop()
+            throw error
+        }
+    }
+
+    func testCorrectionsAndForgettingApplyDuringCallWithoutReloadingChat() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let device = f.model.device
+        await device.replaceMemory("已更正为慢速英语")
+        _ = try await f.session.answer([.init(role: .user, content: "继续练习")]) { _ in }
+        let first = await f.model.requests.last
+        XCTAssertTrue(first?.contains { $0.content.contains("已更正为慢速英语") } == true)
+        await device.replaceMemory(nil)
+        _ = try await f.session.answer([.init(role: .user, content: "还有呢")]) { _ in }
+        let second = await f.model.requests.last
+        XCTAssertEqual(second?.count, 2)
+        let scope = await device.scope
+        XCTAssertEqual(scope?.threadID, "client-agent:agent:\(f.agent.id)")
+        XCTAssertNil(scope?.projectSubjectID)
+        await f.session.close()
+    }
+
+    func testLostImportAcknowledgementRetriesSummaryWithoutReplayingItAfterForget() async throws {
+        let f = try await fixture()
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let device = f.model.device
+        await device.failNextImport()
+        await f.session.close()
+        let turns = [AgentMessage(role: .user, content: "仅在本次通话的字幕")]
+        do {
+            _ = try await f.session.summarize(turns, title: "摘要")
+            XCTFail("Lost acknowledgement must be retryable")
+        } catch AgentRuntimeError.timeout {}
+        let saved = await f.session.hasSavedSummary
+        XCTAssertTrue(saved)
+        _ = try await f.session.summarize(turns, title: "摘要")
+        let records = await device.records
+        XCTAssertEqual(records.count, 2)
+        XCTAssertFalse(records.contains { $0.message.content.contains("仅在本次通话的字幕") })
+        let requests = await f.model.requests
+        XCTAssertEqual(requests.count, 1)
+        await device.replaceMemory(nil)
+        let scheduler = LocalAgentGroupChatScheduler(service: f.service, services: f.model)
+        let call = try await scheduler.openVoiceSession(owner: "user", room: f.room.id, agent: f.agent.id, projects: [])
+        XCTAssertEqual(call.initialMemoryCount, 0)
+        let visible = try await f.store.listMessages(ownerUserID: "user", roomID: f.room.id)
+        XCTAssertEqual(visible.count, 1)
+        await call.close()
+    }
+
     func testInterruptionIgnoresLateDeltasAndCancelledReplyInSummary() async throws {
         let f = try await fixture()
         defer { try? FileManager.default.removeItem(at: f.folder) }
@@ -477,58 +659,6 @@ final class VoiceConversationTests: XCTestCase {
         XCTAssertNil(output.receive("句。"))
         XCTAssertEqual(output.finish("第一句。第二句。"), "第二句。")
         XCTAssertNil(output.finish("第一句。"))
-    }
-}
-
-private actor VoiceModel: AgentServiceProviding, AgentModelClient {
-    private(set) var requests = [[AgentMessage]]()
-    private var failOnce = false
-    private var paused = true
-
-    func resume() { paused = false }
-    func failSummaryOnce() { failOnce = true }
-
-    func makeAgentModel(configID: String, policy: AgentRunPolicy, thinkingLevel: String?) async throws -> any AgentModelClient {
-        XCTAssertEqual(configID, "model")
-        XCTAssertEqual(thinkingLevel, "low")
-        return self
-    }
-
-    func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient {
-        throw AgentRuntimeError.invalidPolicy
-    }
-
-    func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
-        throw AgentRuntimeError.invalidPolicy
-    }
-
-    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
-        throw AgentRuntimeError.invalidResponse
-    }
-
-    func stream(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval,
-                onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void) async throws -> AgentMessage {
-        XCTAssertTrue(tools.isEmpty)
-        requests.append(messages)
-        if messages.first?.content.contains("整理简短摘要") == true {
-            if failOnce { failOnce = false; throw AgentRuntimeError.timeout }
-            return .init(role: .assistant, content: "聊了天空的颜色。")
-        }
-        if messages.first?.content.contains("把工具回复转述") == true {
-            return .init(role: .assistant, content: "上海有雨，记得带伞。")
-        }
-        if messages.last?.content == "现在怎么样" {
-            await onEvent(.textDelta("<AGENT>"))
-            return .init(role: .assistant, content: "<AGENT>")
-        }
-        if messages.last?.content == "你好" {
-            await onEvent(.textDelta("你"))
-            await onEvent(.textDelta("好。"))
-            while paused && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
-            await onEvent(.textDelta("很高兴见到你。"))
-            return .init(role: .assistant, content: "你好。很高兴见到你。")
-        }
-        return .init(role: .assistant, content: "因为光的散射。")
     }
 }
 

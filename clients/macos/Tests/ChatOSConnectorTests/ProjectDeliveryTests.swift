@@ -4,6 +4,23 @@ import Foundation
 import XCTest
 
 final class ProjectDeliveryTests: XCTestCase {
+    func testDeliveryRowsPreserveOwnerProjectAndOneBasedEvidence() throws {
+        let page = try JSONDecoder().decode(LocalAgentTaskGraphPage.self, from: Data("""
+        {"graphs":[],"delivery_tasks":[{"graph_id":"g","task_id":"t","title":"提交结果","owner_user_id":"a",
+         "input":{"project_id":"p","acceptance_criteria":["姓名","电话"],"followup_review_state":"held"},
+         "status":"pending","version":3,"updated_at_unix_ms":2}]}
+        """.utf8))
+        let row = try XCTUnwrap(page.deliveryTasks?.first)
+        let item = try XCTUnwrap(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "a", project: "p"))
+        XCTAssertEqual(item.stage, .decision)
+        XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "b", project: "p"))
+        XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "a", project: "q"))
+        let lines = item.criteria.enumerated().map { index, criterion in
+            ProjectDelivery.evidenceLine(.init(criterionIndex: index, status: .passed, evidence: criterion))
+        }
+        XCTAssertEqual(lines, ["#1 · passed · 姓名", "#2 · passed · 电话"])
+    }
+
     func testTemplateIsAtomicAndDoesNotGrantExtraPermissions() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

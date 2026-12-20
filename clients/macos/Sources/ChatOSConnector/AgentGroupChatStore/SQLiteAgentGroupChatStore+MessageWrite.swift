@@ -149,6 +149,14 @@ extension SQLiteAgentGroupChatStore {
                     .optionalText(draft.senderKind == .human ? voiceRoute?.reference : nil),
                 ]
             )
+            if draft.selectedProjects != nil, voiceRoute == nil, draft.senderKind != .system,
+               !draft.content.isEmpty, !VoicePrivacy.sensitive(draft.content),
+               draft.causationID?.hasPrefix("voice-task-") != true,
+               draft.causationID?.hasPrefix("agent-direct-graph-") != true {
+                try execute("""
+                    INSERT INTO local_agent_direct_memory_queue(owner_user_id, message_id) VALUES (?, ?)
+                    """, [.text(ownerUserID), .text(messageID)])
+            }
             try AgentMessageRepository.insertMentions(
                 database,
                 ownerUserID: ownerUserID,

@@ -32,6 +32,10 @@ struct AgentVoicePanel: View {
             if let error = call.error {
                 Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
+            if call.phase == .idle && !call.summarizing && !call.canRetrySummary {
+                Text("当前模型会收到所选项目范围内的相关记忆。挂断后只保存通话摘要。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if call.phase == .listening {
                 ProgressView(value: call.level, total: 1).progressViewStyle(.linear)
                     .accessibilityLabel("麦克风音量")
@@ -55,6 +59,15 @@ struct AgentVoicePanel: View {
                         }
                     }
                     .font(.callout).textSelection(.enabled).frame(maxHeight: 82, alignment: .topLeading)
+                } else if !call.muted {
+                    Group {
+                        if call.initialMemoryCount == 0 {
+                            Text("当前项目范围内暂无可接续的记录。")
+                        } else {
+                            Text("已载入 \(call.initialMemoryCount) 条记忆")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

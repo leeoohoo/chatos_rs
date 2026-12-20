@@ -202,7 +202,7 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
                 url,
                 sql: "SELECT CAST(version AS TEXT) FROM local_agent_group_chat_schema_migrations ORDER BY version"
             ),
-            (1...38).map(String.init)
+            (1...39).map(String.init)
         )
         XCTAssertEqual(
             try strings(url, sql: """

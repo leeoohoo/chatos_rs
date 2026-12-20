@@ -622,6 +622,20 @@ enum AgentGroupChatMigrations {
                 """)
             try execute("INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (38)")
         }
+        if !hasMigration(39) {
+            // Only calls were never sent to Memory. Do not replay an archive of
+            // past texts which may already have been corrected or forgotten.
+            try execute("""
+                BEGIN IMMEDIATE;
+                INSERT OR IGNORE INTO local_agent_direct_memory_queue(owner_user_id, message_id)
+                SELECT owner_user_id, id FROM project_agent_messages
+                WHERE sender_kind = 'agent' AND causation_id GLOB 'voice-summary-*'
+                  AND project_selection_json IS NOT NULL AND voice_call_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM local_agent_group_chat_schema_migrations WHERE version = 39);
+                INSERT OR IGNORE INTO local_agent_group_chat_schema_migrations(version) VALUES (39);
+                COMMIT;
+                """)
+        }
         if !hasMigration(36) {
             try execute(teamAssetReviewsDefinition)
             try execute(

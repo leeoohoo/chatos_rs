@@ -23,6 +23,7 @@ function pageFixture(post, saved = new Map()) {
     'agent-team-service': { createAgentClientMessageId: () => 'uuid-' + ++serial },
     'companion-list-cache': { companionListCache: { invalidateResources() {} } },
     'index': { parseMarkdown: () => [] },
+    presentation: { messageText: text => text },
   }
   function load(file) {
     const source = fs.readFileSync(path.join(__dirname, '../miniprogram', file + '.ts'), 'utf8')
@@ -40,7 +41,7 @@ function pageFixture(post, saved = new Map()) {
   const page = Object.assign(definition, {
     deviceId: 'mac', conversationId: 'c', pendingKey: 'key',
     setData(update) { Object.assign(this.data, update) },
-    scrollToBottom() {}, async refreshApprovals() {}, schedulePostSendReconciliation() {}, retryConnection() {},
+    scrollToBottom() {}, async refreshRuntime() {}, async refreshPrompts() {}, async refreshApprovals() {}, schedulePostSendReconciliation() {}, retryConnection() {},
   })
   page.setData({ input: '去掉电话', loading: false, error: '', activeTurnId: 'turn-a', canSend: true })
   return { page, ApiError }
@@ -114,4 +115,60 @@ test('decline and stop go to the selected desktop and active turn', async () => 
   assert.match(calls[1].path, /devices\/mac\/conversations\/c\/stop$/)
   assert.equal(calls[1].data.turn_id, 'turn-a')
   assert.equal(page.data.activeTurnId, '')
+})
+
+function history(start, end) {
+  const items = Array.from({ length: end - start + 1 }, (_, i) => {
+    const n = start + i
+    return { id: 'm' + n, role: n % 2 ? 'user' : 'assistant', content: 'v' + n, sequence_no: n }
+  })
+  return { items, has_more: start > 1, next_before: start > 1 ? String(start) : undefined }
+}
+
+test('reconnect fills an uneven gap and preserves the exhausted older cursor', async () => {
+  const pages = [history(21, 30), history(1, 20), history(61, 71), history(43, 60), history(29, 42)]
+  const paths = []
+  const {page} = pageFixture(async request => { paths.push(request.path); return pages.shift() })
+  await page.reconcile()
+  await page.loadOlder()
+  assert.equal(page.data.hasMore, false)
+  await page.reconcile()
+  assert.equal(page.data.hasMore, true)
+  await page.loadOlder()
+  assert.equal(page.data.hasMore, false)
+  assert.match(paths[3], /before=61$/)
+  assert.match(paths[4], /before=43$/)
+  assert.deepEqual(Array.from(page.data.messages, item => item.id), history(1, 71).items.map(item => item.id))
+})
+
+test('older page confirms a lost response and keeps a newer draft', async () => {
+  const saved = new Map()
+  const older = history(1, 19)
+  const pages = [history(20, 30), older]
+  const {page} = pageFixture(async request => {
+    if (request.method === 'POST') throw Error('timeout')
+    return pages.shift()
+  }, saved)
+  await page.submitMessage()
+  older.items[0].id = 'message_companion_' + page.pendingHandoff.clientMessageId
+  page.setData({input: '新草稿'})
+  await page.reconcile()
+  await page.loadOlder()
+  assert.equal(page.pendingHandoff, undefined)
+  assert.equal(saved.size, 0)
+  assert.equal(page.data.input, '新草稿')
+  assert.equal(page.data.actionError, '')
+})
+
+test('a receipt arriving during submission is matched after timeout', async () => {
+  let rejectPost
+  const {page} = pageFixture(() => new Promise((_, reject) => { rejectPost = reject }))
+  const sending = page.submitMessage()
+  const receipt = { role: 'user', id: 'message_companion_' + page.pendingHandoff.clientMessageId }
+  page.setData({messages: [...page.data.messages, receipt], input: '另一条消息'})
+  rejectPost(Error('timeout'))
+  await sending
+  assert.equal(page.pendingHandoff, undefined)
+  assert.equal(page.data.input, '另一条消息')
+  assert.equal(page.data.messages.length, 1)
 })

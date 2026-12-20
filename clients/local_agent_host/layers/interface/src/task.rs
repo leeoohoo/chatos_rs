@@ -725,6 +725,8 @@ pub struct LocalTaskGraphSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalTaskGraphPage {
     pub graphs: Vec<LocalTaskGraphSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_tasks: Option<Vec<crate::LocalDeliveryTask>>,
     pub next_before_updated_at_unix_ms: Option<i64>,
     pub next_before_graph_id: Option<String>,
 }

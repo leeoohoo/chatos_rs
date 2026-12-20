@@ -336,6 +336,8 @@ extension LocalAgentGroupChatScheduler {
             }
         }
 
+        var directMemory: DirectChatMemory?
+        let deviceHistory: Bool
         var memoryProvider: (any AgentContextProviding)?
         do {
             let memoryScope: AgentMemoryScope
@@ -358,7 +360,7 @@ extension LocalAgentGroupChatScheduler {
                         agentID: profile.id,
                         agentName: profile.draft.name,
                         projectID: room.conversationKind == .projectTeam ? projectID
-                            : (context.selectedProjects?.count == 1 ? context.selectedProjects?.first?.id : nil),
+                            : DirectMemoryPartition.projectID(Set(context.selectedProjects?.map(\.id) ?? [])),
                         runID: runID,
                         runtimeScope: scope
                     )
@@ -375,6 +377,16 @@ extension LocalAgentGroupChatScheduler {
             }
             // Establish the bound thread before attaching Memory to the checkpoint.
             try await memory.ensureThread()
+            deviceHistory = baseMemory.usesDeviceMemory && room.conversationKind == .humanAgentDirect
+            if deviceHistory, let projects = context.selectedProjects {
+                let partition = DirectMemoryPartition.projectID(Set(projects.map(\.id)))
+                guard memoryScope.projectSubjectID == partition.map({ "project:" + $0 }) else {
+                    throw AgentRuntimeError.scopeMismatch
+                }
+                directMemory = DirectChatMemory(store: store, service: baseMemory, scope: memoryScope,
+                                                room: room.id, agent: profile.id, projects: projects)
+                try await directMemory?.flush(before: delivery.messageID)
+            }
             let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
             checkpoint = try provider.bind(checkpoint)
             checkpoint.memory?.threadCreated = true
@@ -428,6 +440,9 @@ extension LocalAgentGroupChatScheduler {
                 : [],
             productSkillSession: productSkillSession
         )
+        if deviceHistory {
+            await chatProvider.managerInboxSession.useDeviceHistory()
+        }
         if checkpoint.toolVisibility != nil {
             try await chatProvider.restoreManagerInbox(from: checkpoint)
         }
@@ -583,6 +598,10 @@ extension LocalAgentGroupChatScheduler {
                          detail: recovered.events.last?.detail)
         }
         let finishedRun = try await session.finish(checkpoint: finalCheckpoint)
+        if finalCheckpoint.status == .completed {
+            // Delivery is already committed. A failed export stays queued for the next call or run.
+            try? await directMemory?.flush(rootMessageID: delivery.rootMessageID)
+        }
         if currentDelivery?.status == .running {
             if finalCheckpoint.status == .needsReview, delivery.lane == .executor {
                 try await suspendTodoForReview(

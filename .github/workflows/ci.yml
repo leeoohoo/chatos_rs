@@ -32,6 +32,13 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Check WeChat Mini Program
+        working-directory: clients/wechat-miniprogram
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
       - name: Setup Rust for Clippy policy tests and formatting
         uses: dtolnay/rust-toolchain@1.94.0
         with:

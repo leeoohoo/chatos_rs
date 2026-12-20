@@ -265,5 +265,21 @@ async fn filters_task_graphs_by_source_before_pagination() {
             expected
         );
         assert!(page.next_before_graph_id.is_none());
+        let tasks = page
+            .delivery_tasks
+            .expect("project list should include delivery rows");
+        assert_eq!(
+            tasks.len(),
+            page.graphs
+                .iter()
+                .map(|g| g.task_count as usize)
+                .sum::<usize>()
+        );
+        for task in tasks {
+            assert_eq!(task.owner_user_id, owner);
+            assert!(expected.contains(&task.graph_id.as_str()));
+            assert_eq!(task.input["project_id"], project);
+            assert!(task.input.get("prompt").is_none());
+        }
     }
 }

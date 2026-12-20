@@ -237,7 +237,7 @@ private struct DeliveryTaskEvidence: View {
                         guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
                         let task = try await service.currentDeliveryTask(item)
                         let checks = task.lastRun?.acceptanceReport?.checks ?? task.acceptanceProgress
-                        let lines = checks.map { "#\($0.criterionIndex) · \($0.status.rawValue) · \($0.evidence)" }
+                        let lines = checks.map(ProjectDelivery.evidenceLine)
                         let report = ([task.lastRun?.reportContent, task.lastRun?.errorMessage].compactMap { $0 } + lines).joined(separator: "\n")
                         evidence = report.isEmpty ? "此任务暂无独立运行报告。" : report
                     } catch { evidence = "无法核对当前版本，请刷新。\(error.localizedDescription)" }

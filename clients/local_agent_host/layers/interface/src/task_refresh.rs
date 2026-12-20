@@ -28,3 +28,17 @@ pub struct LocalMessageTaskGraphSummary {
     pub task_turn_ids: Vec<String>,
     pub refresh_policy: LocalTaskGraphRefreshPolicy,
 }
+
+/// Only fields shown by the delivery list. Details remain behind the task lookup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LocalDeliveryTask {
+    pub owner_user_id: String,
+    pub graph_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub input: serde_json::Value,
+    pub status: String,
+    pub version: u64,
+    pub updated_at_unix_ms: i64,
+    pub result_summary: Option<String>,
+}

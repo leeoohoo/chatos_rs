@@ -87,26 +87,41 @@ enum AgentDeliveryRepository {
         ).first
     }
 
-    static func latestTodoDelivery(
-        _ handle: OpaquePointer?,
-        ownerUserID: String,
-        todoID: String,
+    struct TodoAttempt {
+        let delivery: ProjectAgentDelivery
+        let archived: Bool
+    }
+
+    /// The first attempt has the bare key. Later attempts use a suffix. Bound
+    /// each lookup to that Todo's range in the owner/deduplication index.
+    static func latestTodoAttempts(
+        _ handle: OpaquePointer?, ownerUserID: String, todoIDsJSON: String,
         preparedStatement: () -> Void
-    ) throws -> ProjectAgentDelivery? {
-        let baseKey = "todo:\(todoID)"
+    ) throws -> [String: TodoAttempt] {
         preparedStatement()
-        return try AgentGroupChatDatabase.query(
+        let rows = try AgentGroupChatDatabase.query(
             handle,
             """
-            SELECT \(columns) FROM project_agent_deliveries
-            WHERE owner_user_id = ? AND trigger_kind = 'todo'
-              AND (deduplication_key = ? OR deduplication_key LIKE ?)
-            ORDER BY created_at_unix_ms DESC, id DESC
-            LIMIT 1
+            WITH selected(todo) AS (SELECT value FROM json_each(?2))
+            SELECT \(columns), selected.todo, EXISTS (
+                SELECT 1 FROM local_agent_todo_attempt_history h
+                WHERE h.owner_user_id = ?1 AND h.todo_id = selected.todo AND h.delivery_id = d.id
+            )
+            FROM selected CROSS JOIN project_agent_deliveries d ON d.rowid = (
+                SELECT p.rowid FROM project_agent_deliveries p
+                WHERE p.owner_user_id = ?1 AND p.trigger_kind = 'todo'
+                  AND p.deduplication_key BETWEEN 'todo:' || selected.todo AND 'todo:' || selected.todo || ':attempt:~'
+                  AND (p.deduplication_key = 'todo:' || selected.todo
+                       OR p.deduplication_key LIKE 'todo:' || selected.todo || ':attempt:%')
+                ORDER BY p.created_at_unix_ms DESC, p.rowid DESC LIMIT 1
+            )
             """,
-            [.text(ownerUserID), .text(baseKey), .text("\(baseKey):attempt:%")],
-            row: AgentGroupChatRowMapper.delivery
-        ).first
+            [.text(ownerUserID), .text(todoIDsJSON)]
+        ) { row in
+            (string(row, 16), TodoAttempt(delivery: try AgentGroupChatRowMapper.delivery(row),
+                                          archived: sqlite3_column_int(row, 17) != 0))
+        }
+        return Dictionary(uniqueKeysWithValues: rows)
     }
 
     static func delivery(

@@ -287,3 +287,10 @@ pub(crate) const SCHEMA_V60: &[&str] = &[
        owner_user_id, project_resource_id, source_conversation_id, confirmed_at_unix_ms DESC,\
        plan_id, revision DESC) WHERE confirmed_at_unix_ms IS NOT NULL",
 ];
+
+// Leave non-JSON legacy rows out of the index. Mutable execution state is
+// intentionally excluded so progress updates do not churn the project key.
+pub(crate) const SCHEMA_V61: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS local_tasks_project_graph \
+       ON local_tasks(json_extract(input_json, '$.project_id'), graph_id) WHERE json_valid(input_json)",
+];

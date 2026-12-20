@@ -955,6 +955,10 @@
 "收到，我来看看。" = "Got it. I’ll take a look.";
 "详细内容请看通话字幕。" = "See the call captions for details.";
 "语音通话摘要" = "Voice Call Summary";
+"当前模型会收到所选项目范围内的相关记忆。挂断后只保存通话摘要。" = "The current model receives relevant memories for the selected projects. Only a summary is saved after each call.";
+"当前项目范围内暂无可接续的记录。" = "No recent history is available for this project selection.";
+"已载入 %lld 条记忆" = "Memory items loaded (%lld)";
+"通话摘要已保存，记忆同步失败。可重试或在下次对话时自动同步。" = "Call summary saved. Memory sync failed. Retry now or sync automatically in the next conversation.";
 "未能保存通话摘要，请重试。" = "Could not save the call summary. Please try again.";
 "正在整理通话摘要…" = "Summarizing call…";
 "正在思考…" = "Thinking…";
