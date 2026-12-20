@@ -1,239 +1,139 @@
+<img align="right" src="./official_website_service/frontend/public/brand/jiguli-logo.png" width="86" alt="Chatterfox">
+
 # ChatOS
 
-English · [简体中文](./README.zh-CN.md)
+English · [简体中文](./README.zh-CN.md)　|　[Website](https://jgoool.com/) · [macOS screenshots](./clients/macos/docs/screenshots/README.md) · [Run from source](#run-from-source)
 
-> Bring AI into your project—and get things done.
+ChatOS is a desktop app for working with AI agents in a local project folder. Ask one agent to read code, edit documentation, and run tests, or assemble a team to split up development, writing, and review. You can follow each task, inspect Git diffs, and open the files the team delivers without leaving the project.
 
-ChatOS is a native desktop workspace that lets AI keep working inside real projects. It goes beyond answering questions: it can read project context, break down requirements, execute background tasks, use local files, Git, terminals, and plugins, and present the full execution process, permission requests, and results to the user.
+Project files and task history stay on your computer. The desktop app calls your chosen model provider directly. Requests can include file excerpts and command output. See [Data and permissions](#data-and-permissions).
 
-Native clients own conversations, tasks, and execution. The cloud is limited to authentication, model configuration, retained memory, the Plugin Marketplace, release distribution, and Companion relay. Local Agent Host and the Local Connector execute operations only on explicitly authorized devices and workspaces.
+## Your first project
 
-## Product interfaces
+The website offers an invitation-only preview under the name **Chatterfox (叽咕狸)**. [Register](https://jgoool.com/#register) with your invitation code and email verification code, then check the [download page](https://jgoool.com/#download) for a macOS build. If no installer is listed, ask the person who invited you for a test build. You can build the Windows client from source. Public Windows downloads are pending.
 
-The website and other public-facing material show the native client that users actually operate. Internal Memory Engine and administration-console screenshots are not used as product UI.
+These steps follow the current macOS source. Preview builds may differ.
 
-| Client area | Current capabilities |
+1. **Connect a model.** Sign in and open **Settings → AI Models → Manage Providers**. Enter the provider’s Base URL and API key. Save the connection and check that models appear. For the example below, pick a chat model that supports tool calls.
+2. **Choose a project folder.** Select **New Project** and navigate to a folder in an authorized workspace. That folder becomes the project root. If you want a separate directory, create it and enter it first.
+3. **Send a request.** Open **Messages** in the project and select a model. Try this in a repository that already has a README.
+
+> Check the startup commands in the README against the build scripts and CI configuration. List any outdated commands and show the evidence. Wait for my confirmation before editing. Change only the README, then show the Git diff and tell me which commands you actually ran.
+
+Check the scripts the agent cites before you approve edits. While it works, you can add instructions, respond to approval requests, or stop the run. Inspect the Git diff in **Project Files**. For work tracked as tasks, open **Delivery Center** to compare files, results, and evidence against the acceptance criteria. You can accept the work or change the requirements.
+
+## What you can do
+
+| Goal | Workflow |
 | --- | --- |
-| Project workspace | Project files, messages, project settings, Git, terminals, and run configuration |
-| AI Creation | Images, video, Story Mode, and creation history |
-| Agent | Agent management, direct conversations, and project teams |
-| Desktop tools | Applications, remote connections, desktop pet, quick search, clipboard, capture, and recording |
+| Maintain a codebase | Search files and symbols, jump to definitions and references, run terminal commands, and save project run configurations with live logs. |
+| Collect reference material | Use global search, clipboard history, scrolling screenshots, image annotations, and screen recording on macOS. |
+| Organize a team | Create a team for a project in **Agent**. The **Project Delivery Team** template sets up a project manager, developer, technical writer, and reviewer. You can also choose the members yourself. |
+| Follow a long task | Open the dependency graph from a message, find a blocked step, inspect tool calls and run history, and retry failed tasks with new instructions. |
+| Create media | Generate images and videos, then organize characters, scenes, keyframes, and clips in Story Mode. Your provider must offer the relevant models. |
+| Talk to an agent | Start a [voice call](./clients/voice_worker/README.md) on an Apple silicon Mac. Speech recognition and playback run locally. Tasks submitted during the call can continue after you hang up. |
+| Check in from your phone | Pair [WeChat Companion](./clients/wechat-miniprogram/README.md) in **Settings → WeChat Companion**. While the desktop is online, read conversations, answer questions, add instructions, or stop a run. |
 
-## What the project is today
+### Extend the workspace
 
-- **Native desktop clients:** the production macOS client uses SwiftUI; the replacement Windows client is being rebuilt from the macOS product baseline with Tauri, React, and TypeScript. The retired Electron and legacy C# clients are no longer product runtimes.
-- **Cloud control plane:** authentication, model configuration, retained memory, Plugin Marketplace metadata, releases, and Companion relay are provided by server-side services.
-- **Device-side execution:** every project binds an explicitly authorized local workspace. Files, Git, commands, local MCP servers, plugin applications, and device permissions execute through the Local Connector built into the native client.
-- **Observable background work:** complex requests can become resumable tasks with progress, logs, tool calls, approvals, retries, and final results.
-- **Long-term project context:** conversation summaries, project facts, and role-specific memory can be reused across sessions.
-- **Extensible local capabilities:** the plugin platform supports MCP servers, skills, managed artifacts, and local application surfaces inside the client.
+Inspect installed tools and permissions in **Settings → Plugins & Skills**. The [first-party plugins](./plugins/README.md) in this repository can provide MCP tools, instructions for agents, and local application interfaces.
 
-ChatOS does not silently move a device-scoped operation to a server filesystem or another machine. If the bound Local Connector is offline, the operation waits or fails explicitly.
+- [Browser](./plugins/browser/README.md) operates a managed browser or Chrome tabs you explicitly share. [Computer Use](./plugins/computer-use/README.md) interacts with desktop apps using screenshots.
+- [Document](./plugins/document/README.md) works with Word, Excel, PowerPoint, and PDF files. [Diagram Studio](./plugins/diagram-studio/README.md) edits structured diagrams and supports PlantUML.
+- [Solution Studio](./plugins/solution-studio/README.md) turns requirements into designs and tasks with dependencies. [Plan Loop](./plugins/plan-loop/README.md) helps agents execute and review an approved plan.
+- [Web Design Scout](./plugins/web-design-scout/README.md) organizes design references and drafts. [Web Design Studio](./plugins/web-design-studio/README.md) provides editable artboards for responsive sites.
 
-## Architecture
+## Data and permissions
 
 ```mermaid
 flowchart LR
-    U[User] --> C[Native macOS / Windows client]
-    C --> A[Local Agent Host]
-    A --> W[Authorized workspace]
-    A --> X[Git / terminal / local MCP / plugin apps]
-    C --> G[APISIX API gateway]
-    G --> I[Authentication and model configuration]
-    G --> M[Retained Memory]
-    G --> P[Plugin Marketplace]
-    G --> L[Companion relay]
-    L --> C
-    G --> H[Harness repository and integration plane]
+    subgraph device["Your computer"]
+        app["Desktop client"] <--> host["Local Agent Host"]
+        host <--> db[("Local SQLite")]
+        app <--> connector["Local Connector"]
+        connector --> tools["Files, Git, terminals and plugins"]
+    end
+    host --> model["Your model provider"]
+    app -.-> sync["Optional encrypted memory sync"]
+    app <--> relay["Companion Relay"] <--> phone["WeChat Companion"]
 ```
 
-The boundary is intentional:
+- **Local execution.** The Rust [Local Agent Host](./clients/local_agent_host/ARCHITECTURE.md) schedules tasks and records conversations and tool calls. The desktop app uses the Local Connector to access device resources. If the computer goes offline, the cloud cannot take over local commands.
+- **Access control.** Review file access and approval policies in **Settings → Access Control**. For a first run, try **Read only** and **On request** with **User** as the reviewer. Projects can override the defaults. Check the directory before granting write access.
+- **Model requests.** The client stores API keys in macOS Keychain or Windows Credential Manager. Both chat and memory summaries can incur provider charges. Check which project data you can share before using an online model.
+- **Memory and sync.** Local SQLite stores conversations, summaries, and project facts. Conversation text is stored in plaintext. Optional end-to-end encrypted sync covers memory and its source records. Attachments, task progress, permissions, and model keys stay on the original device. Save the recovery code offline before enabling sync. See [Device memory and recovery](./clients/local_agent_host/DEVICE_MEMORY.md).
 
-- Cloud services are authoritative only for accounts, configuration, retained Memory, Plugin Marketplace metadata, and relay state.
-- The native client is authoritative for conversations, tasks, projects, local credentials, workspace authorization, and device capabilities.
-- Local Connector uses outbound connectivity and exposes only the workspace and capabilities the user authorized.
-- Harness manages repositories, synchronization, CI, and integrations; it is not a fallback project filesystem or command executor.
+## Run from source
 
-## Product areas
+Run these commands from the repository root. [rust-toolchain.toml](./rust-toolchain.toml) pins Rust 1.94.0. If you have an official preview build and account, you can skip the local deployment.
 
-### Conversation, planning, and tasks
+### 1. Start the local services
 
-ChatOS supports direct conversation and background tasks. Users can inspect intermediate output, provide additional guidance, approve sensitive actions, stop work, and retry failures.
+**For a fresh development database**, use `make local-dev`. Docker runs PostgreSQL, the gateway, and other infrastructure. The Rust backends and frontend dev servers run on the host. Install Docker Engine, Docker Compose v2 or later, Rust, Node.js with npm, Python 3, Bash, Make, curl, and OpenSSL. Use an isolated development environment because some services listen on all network interfaces.
 
-### Project workspace
+```bash
+test -f docker/bootstrap.conf || cp docker/bootstrap.conf.example docker/bootstrap.conf
+make docker-config
+make local-dev
+make local-dev-status
+curl -fsS http://127.0.0.1:9080/api/user/health
+```
 
-The native clients provide project browsing, full-text search, file viewing and editing, Git state and diffs, terminals, run configurations, logs, and project-scoped resource creation. Workspace operations remain inside the authorized local boundary.
+A response containing `"status":"ok"` confirms that the gateway can reach the user service. On an empty database, the [local development script](./scripts/local-dev-stack/environment.sh) allows initial admin creation by default. Sign in to the [local admin console](http://localhost:39200) with that environment’s admin account and create a regular account for the desktop app. Use `make local-dev-logs SERVICE=user-service-backend` to diagnose sign-in problems and `make local-dev-stop` to stop the host processes.
 
-### Project context and memory
+**For a Docker deployment with existing users**, run `make dev` to build the stack from source or `make docker-up` to pull prebuilt images. Both default to leaving initial admin creation disabled. Check status with `make docker-ps`, follow logs with `make docker-logs`, and stop services while preserving volumes with `make docker-down`. **`make docker-reset` deletes volumes, including databases.**
 
-Each client-owned project keeps its conversations, tasks, run history, and reusable context isolated by project identity. The memory system supports long-running collaboration through conversation summaries and layered project memory instead of relying on one unbounded transcript. Models, skills, and tool capabilities are supplied jointly by platform configuration and the runtime.
+Use the sample credentials only for local development. Keep `docker/bootstrap.conf` out of Git. Production deployments require new credentials and separately provisioned service mTLS certificates. See the [installation guide](./INSTALL_GUIDE.zh-CN.md) and [deployment commands](./DEPLOY_COMMANDS.zh-CN.md) in Chinese.
 
-### Native desktop capabilities
+### 2. Run a desktop client
 
-The macOS client includes project workspaces, task views, plugin applications, a local connector control surface, an optional desktop pet, and local-only global utilities such as quick search, clipboard history, screenshots, long screenshots, and screen recording.
+**macOS** requires macOS 14+, Swift 6.2+, and the Xcode toolchain. The packaging script requires an Apple silicon Mac and a native arm64 shell. The first build downloads and verifies the speech runtime. The script also builds the Rust Host and helper processes.
 
-The replacement Windows client is being built from the current macOS behavior and Apple-style visual language. It uses React for UI, Tauri for the desktop boundary, and the shared Rust Local Agent Host for portable local business logic. The removed C# client, WinUI implementation, and Network Guard are not migration inputs.
+```bash
+./clients/macos/scripts/package-debug-app.sh
+CHATOS_DEPLOYMENT_PROFILE=local ./clients/macos/.build/debug/ChatOS.app/Contents/MacOS/ChatOSSwift
+```
 
-See [clients/README.md](./clients/README.md), [clients/macos/README.md](./clients/macos/README.md), and the [Windows React implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md).
+Double-clicking the packaged app defaults to `production`. The command above selects `local` for both the API and Connector using the [deployment profiles](./clients/macos/Support/ChatOSSwift-Info.plist). The two environments keep their local state and credentials separate.
 
-## First-party plugins
+**Windows** uses Tauri 2, React, and TypeScript. On Windows, install Node.js 24, npm, the Rust MSVC toolchain, Visual Studio C++ Build Tools, and WebView2. Start the development app from PowerShell.
 
-| Plugin | Purpose |
+```powershell
+npm --prefix clients/windows-react ci
+$env:CHATOS_CONNECTOR_BASE_URL = "http://127.0.0.1:9080/api/connector"
+npm --prefix clients/windows-react run tauri -- dev
+```
+
+The [Tauri startup hook](./clients/windows-react/src-tauri/tauri.conf.json) builds and copies the Local Agent Host. Running `npm --prefix clients/windows-react run dev` alone starts only the Vite frontend. To build a Windows installer, use `npm --prefix clients/windows-react run tauri -- build --bundles nsis`.
+
+### 3. Verify your changes
+
+Choose the checks that cover your changes. For the website and admin console, run `npm ci` in both `official_website_service/frontend` and `admin_console` first.
+
+| Command | Coverage |
 | --- | --- |
-| [Browser](./plugins/browser/README.md) | CDP-based browser automation for managed Chromium or explicitly shared Chrome tabs. |
-| [Computer Use](./plugins/computer-use/README.md) | Visual-first native control shipped as independent macOS and Windows plugins with shared tools and Skills. |
-| [Document Tools](./plugins/document/README.md) | Workspace-bounded Word, Excel, PowerPoint, and PDF inspection, rendering, creation, and editing. |
-| [Diagram Studio](./plugins/diagram-studio/README.md) | AI-editable visual diagrams with a local workbench and PlantUML interoperability. |
+| `make smoke` | Repository rules, shell syntax, and Compose configuration. Requires Python 3 and Docker Compose. |
+| `cargo test --locked -p chatos_local_agent_host` | Local tasks and conversation runtime |
+| `make test-macos-client` | Swift client |
+| `npm --prefix clients/windows-react test` | Windows frontend |
+| `cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml` | Tauri desktop layer |
+| `make test` | Smoke checks, user service, connector service, and memory service |
+| `make verify` | Code quality, Rust formatting, Clippy, Rust tests, website, and admin console |
 
-Plugins can combine MCP servers, skills, permission declarations, managed artifacts, and local application surfaces. Runtime data is isolated by user and project where the plugin contract requests it.
+See the [Makefile](./Makefile) and [CI workflow](./.github/workflows/ci.yml) for additional build and plugin checks.
 
 ## Repository map
 
-| Path | Responsibility |
+| Area | Entry points |
 | --- | --- |
-| `clients/macos` | Swift 6.2 / SwiftUI native client and macOS Local Connector. |
-| `clients/windows-react` | Tauri 2 / React / TypeScript replacement Windows client and implementation plan. |
-| `clients/local_agent_host` | Rust task, tool, scheduling, and execution host embedded by native clients. |
-| `memory_engine/backend` | Conversation summaries and layered project/subject memory. |
-| `plugin_management_service/backend` | Plugin catalog, releases, packages, and runtime capability metadata. |
-| `local_connector_service/backend` | Cloud routing and coordination for native Local Connectors. |
-| `user_service/backend` | Accounts, authentication, model providers, and user settings. |
-| `config_center_service/backend` | Dynamic service configuration and release publication. |
-| `plugins` | First-party plugins and their packaging metadata. |
-| `crates` | Shared Rust protocols, SDKs, runtimes, auth, workspace, and observability libraries. |
-| `admin_console` | React administration console. |
-| `official_website_service` | Product website, registration, and client release distribution. |
-| `docker` | Compose topology, deployment scripts, gateway, and observability configuration. |
+| Desktop and mobile | [macOS](./clients/macos/README.md) · [Windows](./clients/windows-react/) · [WeChat Companion](./clients/wechat-miniprogram/README.md) |
+| Tasks and models | [Local Agent Host](./clients/local_agent_host/) · [Shared protocols](./clients/contracts/local-agent/) · [Model runtime](./crates/chatos_ai_runtime/) · [Memory core](./crates/chatos_memory_core/) |
+| Accounts and devices | [Authentication](./user_service/backend/) · [Device connections and Companion Relay](./local_connector_service/backend/) · [Encrypted memory sync](./memory_engine/backend/) |
+| Configuration and distribution | [Configuration Center](./config_center_service/backend/) · [Plugin Marketplace](./plugin_management_service/backend/) · [Website and client releases](./official_website_service/README.md) |
+| Operations | [Admin console](./admin_console/) · [Docker Compose](./docker/compose.yml) · [APISIX routes](./docker/apisix/apisix.yaml) |
 
-Conversation, task, tool, terminal, workspace, and plugin execution live in the native clients through `clients/local_agent_host`; the cloud has no conversation or task execution runtime.
-
-The root Rust workspace is defined in [Cargo.toml](./Cargo.toml). Memory Engine remains a separate Rust workspace and is built explicitly by the Makefile.
-
-## Run the cloud stack
-
-### Prerequisites
-
-- Docker Engine and Docker Compose v2
-- Bash and OpenSSL
-- `make` (recommended)
-
-### Prebuilt images
-
-```bash
-cp docker/bootstrap.conf.example docker/bootstrap.conf
-# Replace development credentials before using a shared or production environment.
-make docker-up
-```
-
-The default deployment pulls prebuilt images. After startup:
-
-- Product website: <http://localhost:39251>
-- Unified API gateway: <http://localhost:9080>
-- Harness: <http://localhost:3000>
-- Grafana: <http://localhost:3001>
-
-Useful operations:
-
-```bash
-make docker-ps
-make docker-logs
-make docker-fast
-make docker-down
-```
-
-`make docker-reset` also removes Compose volumes, including persistent databases. Use it only when a full local reset is intended.
-
-### Build the stack from source
-
-```bash
-make dev
-```
-
-To rebuild only selected Compose services:
-
-```bash
-make docker-rebuild SERVICES="local-connector-service-backend memory-engine-backend"
-```
-
-For faster host-side backend and administration frontend development:
-
-```bash
-make local-dev
-make local-dev-status
-make local-dev-logs SERVICE=local-connector-service-backend
-make local-dev-stop
-```
-
-Detailed deployment guidance is in [INSTALL_GUIDE.zh-CN.md](./INSTALL_GUIDE.zh-CN.md).
-
-## Run native clients
-
-### macOS
-
-Requires macOS 14+ and Swift 6.2+:
-
-```bash
-swift run --package-path clients/macos ChatOSSwift
-make test-macos-client
-clients/macos/scripts/package-debug-app.sh
-```
-
-Source runs default to the local gateway at `http://127.0.0.1:9080`. Use `CHATOS_API_BASE_URL` and `CHATOS_LOCAL_CONNECTOR_CLOUD_BASE_URL` to target another environment.
-
-### Windows
-
-The legacy C# client and its installer have been removed. The Tauri 2 / React replacement is being implemented under `clients/windows-react`; build commands will be published after the bootstrap milestone is complete. See the [implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md).
-
-## Build and verify
-
-The repository pins Rust `1.94.0` with Clippy and rustfmt.
-
-```bash
-make build          # Rust services plus administration/website frontends
-make smoke          # repository policies, scripts, and Compose validation
-make verify-fast    # quality policies and Rust lint
-make test           # smoke checks and core service tests
-make verify         # full Rust and frontend verification
-```
-
-Native clients and plugins have platform-specific targets:
-
-```bash
-make test-macos-client
-make test-browser-plugin
-make test-document-plugin
-npm --prefix plugins/diagram-studio test
-```
-
-`make test-plugins` runs the Browser, Computer Use, and Document plugin suites together. Diagram Studio has its own npm test target. Run only the targets supported by the current host; Windows Computer Use validation must run on Windows. Windows React client validation will be added with its Tauri bootstrap.
-
-## Configuration and security notes
-
-- `docker/bootstrap.conf` contains only infrastructure bootstrap values needed before Configuration Center is available. Do not commit it.
-- Business settings, model configuration, service policies, and releases are published through Configuration Center.
-- The root [.env.example](./.env.example) is for host-side Local Connector settings, not cloud service configuration.
-- Production deployments must replace all sample credentials and provision service-specific mTLS material outside Git.
-- Project file, terminal, Git, plugin, and device operations are constrained by workspace authorization and permission policy.
-- Content required for model inference may be sent to the model provider configured by the user or deployment.
-
-## Current status
-
-ChatOS is under active development. Keep these constraints in mind:
-
-- A project workspace requires its bound native Local Connector to be online for local operations.
-- macOS and Windows share protocols and product intent, but platform-specific features can land at different times.
-- Existing-Chrome Browser Bridge distribution still depends on its published Chrome Web Store identity; managed-browser mode is independently usable.
-- Historical data from the retired Electron client is not automatically treated as the authoritative state of the current cloud-native product.
-
-## More documentation
-
-- [Installation and deployment guide](./INSTALL_GUIDE.zh-CN.md)
-- [Native client architecture and plans](./clients/macos/docs/README.md)
-- [macOS refactor and Windows React implementation plan](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)
-- [Plugin overview](./plugins/README.md)
-- [SDK usage](./SDK_USAGE.md)
-- [Third-party notices](./THIRD_PARTY_NOTICES.md)
+The [root Cargo workspace](./Cargo.toml) includes the Local Agent Host, shared crates, and several backend services. The user service, memory service, and Windows Tauri app each maintain a separate Cargo workspace.
 
 ## License
 
-The main repository is licensed under the [PolyForm Noncommercial License 1.0.0](./LICENSE). Some first-party plugins and third-party components use their own licenses; see their directories and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+The main repository is licensed for noncommercial use under [PolyForm Noncommercial 1.0.0](./LICENSE). Some plugins and third-party components have separate licenses. See their directories and [third-party notices](./THIRD_PARTY_NOTICES.md).
