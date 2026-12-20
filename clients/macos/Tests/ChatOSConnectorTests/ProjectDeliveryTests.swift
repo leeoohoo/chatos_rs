@@ -1,0 +1,147 @@
+@testable import ChatOSConnector
+import ChatOSCore
+import Foundation
+import XCTest
+
+final class ProjectDeliveryTests: XCTestCase {
+    func testTemplateIsAtomicAndDoesNotGrantExtraPermissions() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let room = try await store.createDeliveryTeam(
+            ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
+        )
+        XCTAssertEqual(room.projectManagerAgentID, room.defaultAgentID)
+        let members = try await store.listMembers(ownerUserID: "a", roomID: room.id)
+        XCTAssertEqual(members.count, 4)
+        do {
+            _ = try await store.createDeliveryTeam(
+                ownerUserID: "a", projectID: "p", draft: .init(name: "again"), modelConfigID: "model"
+            )
+            XCTFail("Duplicate room")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+        let agents = try await store.listAgents(ownerUserID: "a")
+        XCTAssertEqual(Set(agents.map(\.id)), Set(members.map(\.agentID)))
+        XCTAssertTrue(agents.allSatisfy {
+            !$0.draft.heartbeatEnabled && $0.draft.defaultSkillIDs.isEmpty &&
+            $0.draft.defaultPluginIDs.isEmpty && $0.draft.modelConfigID == "model"
+        })
+    }
+
+    func testRevisionReviewSurvivesReopenAndRejectsStaleApprovals() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let room = try await store.createDeliveryTeam(
+            ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
+        )
+        let manager = try XCTUnwrap(room.projectManagerAgentID)
+        let members = try await store.listMembers(ownerUserID: "a", roomID: room.id)
+        let worker = try XCTUnwrap(members.first(where: { $0.agentID != manager })?.agentID)
+        let asset = try await store.upsertTeamAsset(
+            ownerUserID: "a", teamRoomID: room.id, assetID: nil, editorAgentID: manager, category: .decision,
+            title: "导出字段", markdown: "姓名和电话", expectedRevision: nil, nowUnixMs: 100
+        )
+        let todo = try await store.createAgentTodo(
+            ownerUserID: "a", agentID: worker, requestKey: "export",
+            draft: .init(title: "导出", teamRoomID: room.id, creatorAgentID: manager), nowUnixMs: 101
+        )
+        _ = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: worker, nowUnixMs: 102)
+        func first(_ db: SQLiteAgentGroupChatStore) async throws -> ProjectDelivery {
+            let values = try await db.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [])
+            return try XCTUnwrap(values.first)
+        }
+        let running = try await first(store)
+        XCTAssertEqual(running.stage, .working)
+        XCTAssertFalse(running.canApprove)
+        _ = try await store.updateAgentTodoAcceptanceCheck(
+            ownerUserID: "a", agentID: worker, todoID: todo.id, position: 1,
+            status: .passed, evidence: "export.csv", blockedReason: "", requiresHuman: false, nowUnixMs: 103
+        )
+        _ = try await store.updateAgentTodo(ownerUserID: "a", agentID: worker, todoID: todo.id,
+                                             update: .init(status: .completed, result: "v1"), nowUnixMs: 104)
+        let ready = try await first(store)
+        XCTAssertEqual(ready.stage, .ready)
+        _ = try await store.upsertTeamAsset(
+            ownerUserID: "a", teamRoomID: room.id, assetID: asset.id, editorAgentID: manager, category: .decision,
+            title: "导出字段", markdown: "只允许姓名", expectedRevision: 1, nowUnixMs: 105
+        )
+        do {
+            try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: ready, approve: true, note: "old")
+            XCTFail("Stale sheet")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+        let changed = try await first(store)
+        XCTAssertEqual(changed.stage, .review)
+        XCTAssertEqual(changed.changedAssets, ["导出字段 · v1 → v2"])
+        try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "checked CSV v2")
+        let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let approved = try await first(reopened)
+        XCTAssertEqual(approved.stage, .delivered)
+        try await reopened.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "禁用发布")
+        let revised = try await first(store)
+        XCTAssertEqual(revised.stage, .review)
+        XCTAssertEqual(revised.reviews.map(\.note), ["checked CSV v2", "禁用发布"])
+        do {
+            try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "dup")
+            XCTFail("Stale review")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+        let other = try await store.projectDeliveries(ownerUserID: "b", projectID: "p", tasks: [])
+        XCTAssertTrue(other.isEmpty)
+        do {
+            try await store.reviewDelivery(ownerUserID: "b", projectID: "p", item: revised, approve: true, note: "x")
+            XCTFail("Wrong account")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .permissionDenied) }
+    }
+}
+
+extension ProjectDeliveryTests {
+    func testCompanionRetryRequiresSameMessageTurnContentAndMode() {
+        var command = ConversationSendCommand(sessionID: "session", turnID: "turn", content: "不要发布")
+        command.companionMessageID = UUID()
+        let message = LocalAgentConversationMessageRecord(
+            messageID: command.localMessageID, conversationID: "session", turnID: "turn", ordinal: 2,
+            role: "user", content: .object(["text": .string(command.content)]), metadata: .object(["source": .string("native_guidance")]),
+            createdAtUnixMs: 100
+        )
+        XCTAssertTrue(NativeLocalConnectorService.matchesCompanionRetry(message, command: command, guidance: true))
+        XCTAssertFalse(NativeLocalConnectorService.matchesCompanionRetry(message, command: command, guidance: false))
+        command.companionReviewTaskID = "other-target"
+        XCTAssertFalse(NativeLocalConnectorService.matchesCompanionRetry(message, command: command, guidance: true))
+        command.companionReviewTaskID = nil
+        command.content = "另一条指令"
+        XCTAssertFalse(NativeLocalConnectorService.matchesCompanionRetry(message, command: command, guidance: true))
+        command.content = "不要发布"
+        command.turnID = "new"
+        XCTAssertFalse(NativeLocalConnectorService.matchesCompanionRetry(message, command: command, guidance: true))
+    }
+
+    func testMessageDeliveryRequiresBothProjectAndOwnerAndDoesNotAutoApprove() async throws {
+        let task = LocalAgentTaskRecord(
+            graphID: "g", ownerUserID: "a", sourceEntityType: "conversation_turn", sourceEntityID: "turn",
+            taskID: "t", title: "提交结果", modelConfigRef: "m", modelConfigRevision: nil,
+            input: .object(["project_id": .string("p"), "expected_outputs": .array([.string("readme.md")])]),
+            status: "succeeded", displayStatus: nil, runEvidenceVersion: nil, activeRunID: nil, terminalRunID: nil,
+            resultSummary: "完成", version: 3, createdAtUnixMs: 1, updatedAtUnixMs: 2
+        )
+        let project = NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "a", project: "p")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let item = try XCTUnwrap(project)
+        try await store.recordCompanionChange(item, messageID: "m1", note: "手机变更")
+        let first = try await store.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [item])
+        let changed = try XCTUnwrap(first.first)
+        XCTAssertEqual(changed.stage, .review)
+        try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "重新检查通过")
+        try await store.recordCompanionChange(item, messageID: "m1", note: "手机变更")
+        let latest = try await store.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [item])
+        XCTAssertEqual(latest.first?.stage, .delivered)
+        XCTAssertEqual(latest.first?.reviews.count, 2)
+        let missing = try await store.missingCompanionChanges(owner: "a", messages: ["m1", "m2"])
+        XCTAssertEqual(missing, ["m2"])
+        XCTAssertEqual(project?.stage, .ready)
+        XCTAssertEqual(project?.outputs, ["readme.md"])
+        XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "a", project: "other"))
+        XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "other", project: "p"))
+    }
+}

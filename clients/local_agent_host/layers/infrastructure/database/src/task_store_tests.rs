@@ -473,6 +473,7 @@ async fn regression_graph_list_matches_detail_after_run_creation() {
             None,
             None,
             None,
+            None,
             10,
         )
         .await
@@ -519,7 +520,7 @@ async fn graph_index_and_detail_agree_for_every_status_pair_and_scope() {
                 (LocalTaskGraphListScope::Terminal, !active),
             ] {
                 let list = storage
-                    .list_task_graphs("user-1", scope, None, None, None, None, 10)
+                    .list_task_graphs("user-1", scope, None, None, None, None, None, 10)
                     .await
                     .unwrap();
                 assert_eq!(

@@ -50,6 +50,25 @@ async fn guidance_interrupts_an_active_claim_and_is_delivered_once() {
         .await
         .expect("replay guidance");
     assert_eq!(replay, guided);
+
+    // A new relay connection has a different command receipt. The durable message
+    // identity must still prevent a second enqueue, even with a fresh version.
+    let mut retry = command.clone();
+    retry.expected_conversation_version = guided.conversation.version;
+    retry.expected_run_version = None;
+    let error = storage
+        .guide_conversation_turn(
+            &idempotency("companion-retry"),
+            &retry,
+            "event-duplicate",
+            5_001,
+        )
+        .await
+        .expect_err("duplicate user message");
+    assert!(
+        matches!(error, ClientStorageError::Conflict(ref message) if message.contains("message id already exists"))
+    );
+
     let late = storage
         .apply_transition(
             &idempotency("late-guidance-commit"),
@@ -91,6 +110,13 @@ async fn guidance_interrupts_an_active_claim_and_is_delivered_once() {
     assert_eq!(
         guided_claim.run.continuation_input.as_ref().expect("input")["type"],
         "guidance"
+    );
+    assert_eq!(
+        guided_claim.run.continuation_input.as_ref().unwrap()["guidance"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
     assert_eq!(
         guided_claim.run.continuation_input.as_ref().expect("input")["guidance"][0]["message"],

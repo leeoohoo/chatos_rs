@@ -30,6 +30,13 @@ public struct PluginDesignSelection: Codable, Sendable, Equatable {
 }
 
 public struct ConversationSendCommand: Sendable, Equatable {
+    /// A companion retry reuses the same message key, even across relay connections.
+    public var companionMessageID: UUID?
+    public var companionReviewTaskID: String?
+    public var localMessageID: String {
+        if let companionMessageID { return "message_companion_" + companionMessageID.uuidString.lowercased() }
+        return "message_" + UUID().uuidString.lowercased()
+    }
     public var sessionID: String
     public var turnID: String
     public var content: String

@@ -283,9 +283,11 @@ struct AgentProfileEditorSheet: View {
 struct CreateAgentTeamSheet: View {
     @Environment(\.dismiss) private var dismiss
     let projects: [ResourceItem]
-    let isCreating: Bool
-    let create: (String, String, String) async -> Bool
+    @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
+    let create: (String, String, String, String?) async -> Bool
 
+    @State private var useTemplate = true
+    @State private var modelID = ""
     @State private var selectedProjectID = ""
     @State private var name = ""
     @State private var goal = ""
@@ -305,6 +307,23 @@ struct CreateAgentTeamSheet: View {
                 }
             }
 
+            Picker("创建方式", selection: $useTemplate) {
+                Text("项目交付团队").tag(true)
+                Text("手动组建").tag(false)
+            }.pickerStyle(.segmented)
+            if useTemplate {
+                Text("新建项目经理、开发、文档、验收四位成员。经理负责分工，成员共用所选模型。默认关闭主动巡检，不授予额外插件或人员管理权限。")
+                    .font(.callout)
+                if viewModel.availableModels.isEmpty {
+                    HStack {
+                        Text("请先在设置中配置可用模型，或选择手动组建。")
+                        Button("刷新模型") { Task { _ = await viewModel.refreshModelCatalog(reportErrors: true) } }
+                    }
+                } else {
+                    AgentModelPicker(selection: $modelID, models: viewModel.availableModels)
+                }
+            }
+
             TextField("团队名称", text: $name)
             TextField("团队目标（可选）", text: $goal, axis: .vertical)
                 .lineLimit(2...5)
@@ -318,17 +337,23 @@ struct CreateAgentTeamSheet: View {
                 Button("取消") { dismiss() }
                 Button("创建团队") {
                     Task {
-                        if await create(selectedProjectID, resolvedName, goal) {
+                        if await create(selectedProjectID, resolvedName, goal,
+                                        useTemplate ? modelID : nil) {
                             dismiss()
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isCreating || selectedProjectID.isEmpty)
+                .disabled(viewModel.isCreating || selectedProjectID.isEmpty ||
+                          (useTemplate && !viewModel.availableModels.contains { $0.id == modelID }))
             }
         }
         .padding(24)
         .frame(width: 520)
+        .task { await viewModel.loadModelCatalogIfNeeded() }
+        .onChange(of: viewModel.availableModels, initial: true) { _, options in
+            if !options.contains(where: { $0.id == modelID }) { modelID = options.first?.id ?? "" }
+        }
         .onAppear {
             guard selectedProjectID.isEmpty else { return }
             selectedProjectID = projects.first?.id ?? ""

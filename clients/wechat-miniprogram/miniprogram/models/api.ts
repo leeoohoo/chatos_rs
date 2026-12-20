@@ -122,6 +122,7 @@ export type CompanionTaskLastRun = {
 }
 
 export type CompanionTask = {
+  can_request_revision?: boolean
   id: string
   title: string
   description?: string

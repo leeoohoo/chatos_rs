@@ -319,6 +319,8 @@ pub enum LocalTaskGraphListScope {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ListTaskGraphsCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub owner_user_id: String,
     #[serde(default)]
     pub scope: LocalTaskGraphListScope,
@@ -334,6 +336,9 @@ pub struct ListTaskGraphsCommand {
 impl ListTaskGraphsCommand {
     pub fn validate(&self) -> Result<(), String> {
         validate_identifier("owner_user_id", &self.owner_user_id)?;
+        if let Some(project) = self.project_id.as_deref() {
+            validate_identifier("project_id", project)?;
+        }
         match (
             self.source_entity_type.as_deref(),
             self.source_entity_id.as_deref(),

@@ -7,6 +7,7 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
     case overview = "总览"
     case chat = "聊天"
     case tasks = "任务"
+    case delivery = "交付中心"
     case assets = "共享资产"
     case runs = "运行"
 
@@ -200,6 +201,15 @@ struct ProjectAgentGroupChatView: View {
             )
         case .chat:
             chatWorkspace
+        case .delivery:
+            ProjectDeliveryCenter(
+                owner: viewModel.ownerUserID, projectID: viewModel.projectID,
+                openTodo: { focusedTodoID = $0; selectedSection = .tasks },
+                draftRequest: { request in
+                    viewModel.draftMessage += (viewModel.draftMessage.isEmpty ? "" : "\n") + request
+                    selectedSection = .chat
+                }
+            )
         case .tasks:
             TeamTodoBoardView(
                 todos: viewModel.teamTodos,
@@ -580,6 +590,7 @@ extension AgentTeamSection {
         case .overview: "rectangle.3.group"
         case .chat: "bubble.left.and.bubble.right"
         case .tasks: "checklist"
+        case .delivery: "checklist.checked"
         case .assets: "folder"
         case .runs: "waveform.path.ecg"
         }

@@ -57,12 +57,16 @@ pub(super) struct CompanionMessageTasksQuery {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct SendCompanionConversationMessageRequest {
+    client_message_id: Option<Uuid>,
+    review_task_id: Option<String>,
     content: Option<String>,
     turn_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GuideCompanionConversationRequest {
+    client_message_id: Option<Uuid>,
+    review_task_id: Option<String>,
     content: Option<String>,
     turn_id: Option<String>,
 }
@@ -360,6 +364,8 @@ pub(super) async fn send_companion_conversation_message(
         json!({
             "conversation_id": conversation_id,
             "content": content,
+            "client_message_id": body.client_message_id,
+            "review_task_id": optional_identifier(body.review_task_id, "review_task_id")?,
             "turn_id": turn_id,
         }),
     )
@@ -387,6 +393,8 @@ pub(super) async fn guide_companion_conversation(
         json!({
             "conversation_id": conversation_id,
             "content": content,
+            "client_message_id": body.client_message_id,
+            "review_task_id": optional_identifier(body.review_task_id, "review_task_id")?,
             "turn_id": turn_id,
         }),
     )

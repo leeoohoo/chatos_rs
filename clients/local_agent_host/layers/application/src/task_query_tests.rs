@@ -47,6 +47,7 @@ fn list(
     limit: u32,
 ) -> HostCommand {
     HostCommand::ListTaskGraphs(ListTaskGraphsCommand {
+        project_id: None,
         owner_user_id: owner_user_id.to_string(),
         scope,
         source_entity_type: None,
@@ -204,6 +205,7 @@ async fn filters_task_graphs_by_source_before_pagination() {
         let mut spec = graph(graph_id, &format!("task-{turn_id}"), "user-1");
         spec.source_entity_type = "conversation_turn".to_string();
         spec.source_entity_id = turn_id.to_string();
+        spec.tasks[0].input["project_id"] = json!(format!("project-{turn_id}"));
         runtime
             .try_handle(request(command_id, HostCommand::CreateTaskGraph(spec)))
             .await
@@ -214,6 +216,7 @@ async fn filters_task_graphs_by_source_before_pagination() {
         .try_handle(request(
             "list-turn-a",
             HostCommand::ListTaskGraphs(ListTaskGraphsCommand {
+                project_id: None,
                 owner_user_id: "user-1".to_string(),
                 scope: LocalTaskGraphListScope::All,
                 source_entity_type: Some("conversation_turn".to_string()),
@@ -232,4 +235,35 @@ async fn filters_task_graphs_by_source_before_pagination() {
                 && page.graphs[0].graph_id == "graph-turn-a"
                 && page.next_before_graph_id.is_none()
     ));
+
+    for (owner, project, expected) in [
+        ("user-1", "project-turn-a", vec!["graph-turn-a"]),
+        ("user-2", "project-turn-a", vec![]),
+        ("user-1", "missing", vec![]),
+    ] {
+        let HostCommand::ListTaskGraphs(mut command) =
+            list(owner, LocalTaskGraphListScope::All, None, None, 1)
+        else {
+            unreachable!()
+        };
+        command.project_id = Some(project.to_owned());
+        let result = runtime
+            .try_handle(request(
+                &format!("list-{owner}-{project}"),
+                HostCommand::ListTaskGraphs(command),
+            ))
+            .await
+            .unwrap();
+        let HostResult::TaskGraphs { page } = result else {
+            panic!("expected graphs")
+        };
+        assert_eq!(
+            page.graphs
+                .iter()
+                .map(|g| g.graph_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(page.next_before_graph_id.is_none());
+    }
 }

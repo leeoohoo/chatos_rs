@@ -78,6 +78,7 @@ pub trait LocalAgentTaskStore: Send + Sync {
         &self,
         owner_user_id: &str,
         scope: LocalTaskGraphListScope,
+        project_id: Option<&str>,
         source_entity_type: Option<&str>,
         source_entity_id: Option<&str>,
         before_updated_at_unix_ms: Option<i64>,

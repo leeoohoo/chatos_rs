@@ -97,9 +97,12 @@ struct AgentGroupChatWorkspaceView: View {
         .sheet(isPresented: $showsCreateTeam) {
             CreateAgentTeamSheet(
                 projects: availableProjects,
-                isCreating: viewModel.isCreating
-            ) { projectID, name, goal in
-                let created = await viewModel.createRoom(projectID: projectID, name: name, goal: goal)
+                viewModel: viewModel
+            ) { projectID, name, goal, deliveryModelID in
+                let created = await viewModel.createRoom(
+                    projectID: projectID, name: name, goal: goal,
+                    deliveryModelID: deliveryModelID
+                )
                 if created, let roomID = viewModel.selectedRoomID {
                     destination = .room(roomID)
                 }

@@ -1,3 +1,6 @@
+import { createAgentClientMessageId } from '../../services/agent-team-service'
+import { deviceIdentityStore } from '../../security/device-identity'
+import { matchesReceipt, needsRetarget, prepareHandoff, type PendingHandoff } from '../../utils/handoff'
 import type {
   AskUserPromptRecord,
   CompanionApproval,
@@ -241,6 +244,10 @@ Page({
     submitting: false,
     stopping: false,
     activeTurnId: '',
+    disconnected: false,
+    handoffStatus: '',
+    reviewTaskId: '',
+    reviewTaskTitle: '',
     scrollTarget: 'timeline-bottom',
     keyboardHeight: 0,
   },
@@ -262,6 +269,9 @@ Page({
   refreshingApprovals: false,
   reconciling: false,
   reconcileFailures: 0,
+  pendingKey: '',
+  pendingHandoff: undefined as PendingHandoff | undefined,
+  runtimeEpoch: 0,
   nextReconcileAt: 0,
   resolvingApprovalIds: [] as string[],
   pageDisposed: false,
@@ -284,6 +294,10 @@ Page({
       this.setData({ loading: false, error: '请先选择一台已配对电脑' })
       return
     }
+    const scope = [sessionStore.user()?.id, sessionStore.clientSessionId(), this.deviceId, this.conversationId]
+    this.pendingKey = 'chatos.handoff.v1.' + deviceIdentityStore.bodyDigest(JSON.stringify(scope))
+    this.pendingHandoff = wx.getStorageSync<PendingHandoff>(this.pendingKey) || undefined
+    if (this.pendingHandoff) this.setData({ handoffStatus: '上次发送尚未确认，正在核对电脑记录。' })
     this.keyboardListener = ({ height }) => this.setData({ keyboardHeight: height })
     wx.onKeyboardHeightChange(this.keyboardListener)
     if (this.conversationId) this.startInterventionPolling()
@@ -317,6 +331,7 @@ Page({
         conversationService.history(this.deviceId, this.conversationId),
       ])
       if (this.pageDisposed) return
+      this.checkReceipt(history.items)
       this.nextBefore = history.next_before
       this.loadedOlder = false
       this.setData({
@@ -362,6 +377,31 @@ Page({
     }
   },
 
+  checkReceipt(messages: ConversationMessage[]) {
+    const pending = this.pendingHandoff
+    if (!pending || this.data.submitting || !matchesReceipt(pending, messages)) return
+    const sameDraft = this.intentDigest(this.data.input.trim()) === pending.digest
+    this.clearPending(pending)
+    this.setData({
+      ...(sameDraft ? { input: '', canSend: false, reviewTaskId: '', reviewTaskTitle: '' } : {}),
+      handoffStatus: '已核对电脑记录，指令已收到，无需重发。',
+    })
+  },
+
+  clearPending(pending: PendingHandoff) {
+    if (this.pendingHandoff?.clientMessageId !== pending.clientMessageId) return
+    this.pendingHandoff = undefined
+    try {
+      if (wx.getStorageSync<PendingHandoff>(this.pendingKey)?.clientMessageId === pending.clientMessageId)
+        wx.removeStorageSync(this.pendingKey)
+    } catch { /* a later history refresh can still reconcile the receipt */ }
+  },
+
+  retryConnection() {
+    this.nextReconcileAt = 0
+    void this.reconcile()
+  },
+
   async reconcile() {
     if (!this.conversationId || !this.deviceId || this.reconciling || Date.now() < this.nextReconcileAt) return
     this.reconciling = true
@@ -372,6 +412,8 @@ Page({
           ? conversationService.get(this.deviceId, this.conversationId)
           : Promise.resolve(undefined),
       ])
+      if (this.pageDisposed) return
+      this.checkReceipt(history.items)
       const serverMessages = messageViews(history.items, this.data.messages)
       if (!this.loadedOlder) this.nextBefore = history.next_before
       const messages = mergeReconciledMessages(this.data.messages, serverMessages)
@@ -398,6 +440,7 @@ Page({
       if (error instanceof ApiError && error.statusCode === 401) {
         wx.reLaunch({ url: '/pages/bind/index' })
       } else {
+        if (!this.pageDisposed) this.setData({ disconnected: true })
         this.reconcileFailures += 1
         const delay = Math.min(30_000, LOCAL_RECONCILE_INTERVAL_MS * (2 ** Math.min(this.reconcileFailures, 3)))
         this.nextReconcileAt = Date.now() + delay
@@ -409,17 +452,21 @@ Page({
 
   async refreshRuntime(quiet = false) {
     if (this.refreshingRuntime) return
+    const epoch = this.runtimeEpoch
     this.refreshingRuntime = true
     try {
       const context = await conversationService.runtimeContext(this.deviceId, this.conversationId)
+      if (epoch !== this.runtimeEpoch || this.pageDisposed) return
+      if (this.data.disconnected) this.setData({ disconnected: false })
       const turnId = context?.turn_id ?? context?.conversation_turn_id ?? ''
       const activeTurnId = context?.active_in_runtime === true ? turnId : ''
       if (activeTurnId !== this.data.activeTurnId) this.setData({ activeTurnId })
     } catch (error) {
       if (error instanceof ApiError && error.statusCode === 401) {
         wx.reLaunch({ url: '/pages/bind/index' })
-      } else if (!quiet) {
-        throw error
+      } else {
+        if (epoch === this.runtimeEpoch && !this.pageDisposed) this.setData({ disconnected: true })
+        if (!quiet) throw error
       }
     } finally {
       this.refreshingRuntime = false
@@ -525,6 +572,21 @@ Page({
     }
   },
 
+  requestRevision(event: DatasetEvent) {
+    if (this.data.submitting) return
+    const task = this.data.taskPanelTasks.find(item => item.id === event.currentTarget.dataset.taskId)
+    if (!task?.can_request_revision) return
+    this.setData({ reviewTaskId: task.id, reviewTaskTitle: task.title, taskPanelVisible: false, handoffStatus: '' })
+  },
+
+  clearRevision() {
+    if (!this.data.submitting) this.setData({ reviewTaskId: '', reviewTaskTitle: '' })
+  },
+
+  intentDigest(input: string) {
+    return deviceIdentityStore.bodyDigest(JSON.stringify([this.data.reviewTaskId, input]))
+  },
+
   closeTaskPanel() {
     this.setData({ taskPanelVisible: false, taskPanelError: '' })
   },
@@ -582,8 +644,10 @@ Page({
   },
 
   async submitMessage() {
-    const content = this.data.input.trim()
-    if (!content || this.data.submitting) return
+    const input = this.data.input.trim()
+    if (!input || this.data.submitting || this.data.disconnected || this.data.loading || this.data.error) return
+    const { reviewTaskId, reviewTaskTitle } = this.data
+    const content = reviewTaskId ? `变更「${reviewTaskTitle}」的要求，请重新核验受影响的成果。\n${input}` : input
     if (content.length > 20_000) {
       this.setData({ actionError: '单条消息最多 20,000 个字符' })
       return
@@ -600,7 +664,30 @@ Page({
       canInspectTask: false,
     }
     const activeTurnId = this.data.activeTurnId
+    const digest = this.intentDigest(input)
+    let intent = prepareHandoff(this.pendingHandoff, digest, activeTurnId, createAgentClientMessageId(), Date.now())
+    this.setData({ submitting: true })
+    if (needsRetarget(intent, activeTurnId) || (this.pendingHandoff && this.pendingHandoff !== intent)) {
+      const decision = await wx.showModal({
+        title: '上次指令尚未确认',
+        content: activeTurnId ? '请先核对电脑记录。确定放弃上次重试，向当前任务追加这条指令？' :
+          '请先核对电脑记录。确定放弃上次重试，把这条指令作为新任务发送？',
+        confirmText: activeTurnId ? '追加指令' : '新建任务',
+      }).catch(() => undefined)
+      if (!decision?.confirm || activeTurnId !== this.data.activeTurnId || this.pageDisposed) {
+        this.setData({ submitting: false })
+        return
+      }
+      intent = prepareHandoff(undefined, digest, activeTurnId, createAgentClientMessageId(), Date.now())
+    }
+    try { wx.setStorageSync(this.pendingKey, intent) } catch {
+      this.setData({ submitting: false, handoffStatus: '无法保存重试凭据，请清理小程序存储后再试。' })
+      return
+    }
+    this.pendingHandoff = intent
+    this.runtimeEpoch++
     this.setData({
+      handoffStatus: '',
       input: '',
       canSend: false,
       submitting: true,
@@ -609,37 +696,39 @@ Page({
     })
     this.scrollToBottom()
     try {
-      if (activeTurnId) {
-        try {
-          const response = await conversationService.guidance(
-            this.deviceId,
-            this.conversationId,
-            activeTurnId,
-            content,
-          )
-          this.adoptOptimisticMessageId(optimistic.id, response.message_id)
-        } catch (error) {
-          if (!(error instanceof ApiError) || error.statusCode !== 409) throw error
-          const response = await conversationService.send(this.deviceId, this.conversationId, content)
-          this.adoptOptimisticMessageId(optimistic.id, response.user_message_id)
-          this.setData({ activeTurnId: response.turn_id ?? '' })
-        }
+      if (intent.guidance) {
+        const response = await conversationService.guidance(
+          this.deviceId, this.conversationId, intent.turnId, content, intent.clientMessageId, reviewTaskId || undefined,
+        )
+        if (!response.accepted) throw new Error('电脑未接受追加指令')
+        this.adoptOptimisticMessageId(optimistic.id, response.message_id)
       } else {
-        const response = await conversationService.send(this.deviceId, this.conversationId, content)
+        const response = await conversationService.send(
+          this.deviceId, this.conversationId, content, intent.turnId, intent.clientMessageId, reviewTaskId || undefined,
+        )
+        if (!response.accepted) throw new Error('电脑未接受消息')
         this.adoptOptimisticMessageId(optimistic.id, response.user_message_id)
         this.setData({ activeTurnId: response.turn_id ?? '' })
       }
+      this.runtimeEpoch++
+      this.clearPending(intent)
+      this.setData({ reviewTaskId: '', reviewTaskTitle: '' })
+      this.setData({ handoffStatus: reviewTaskId ? '变更已送达，请在桌面交付中心核对。' : intent.guidance ? '电脑已收到追加指令' : '电脑已收到消息', disconnected: false })
       if (this.deviceId) companionListCache.invalidateResources(this.deviceId)
       this.schedulePostSendReconciliation()
     } catch (error) {
       this.setData({
-        input: content,
+        input,
         canSend: true,
         messages: this.data.messages.filter((message) => message.id !== optimistic.id),
+        handoffStatus: error instanceof ApiError && error.statusCode === 409
+          ? '任务状态已变，未自动创建新任务。请核对记录后再发送。'
+          : '发送尚未确认。恢复连接后会核对电脑记录，请勿重复提交。',
         actionError: error instanceof Error ? error.message : '消息发送失败',
       })
     } finally {
       this.setData({ submitting: false })
+      if (this.pendingHandoff && !this.pageDisposed) this.retryConnection()
     }
   },
 
@@ -648,6 +737,7 @@ Page({
     this.setData({ stopping: true, actionError: '' })
     try {
       await conversationService.stop(this.deviceId, this.conversationId, this.data.activeTurnId)
+      this.runtimeEpoch++
       this.setData({ activeTurnId: '' })
       this.schedulePostSendReconciliation()
     } catch (error) {

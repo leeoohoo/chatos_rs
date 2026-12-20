@@ -415,6 +415,21 @@ enum AgentGroupChatSchema {
                 REFERENCES local_agent_team_assets(owner_user_id, id)
         );
 
+        CREATE TABLE IF NOT EXISTS local_project_delivery_reviews (
+            owner_user_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence > 0),
+            basis TEXT NOT NULL,
+            approved INTEGER NOT NULL CHECK(approved IN (0, 1)),
+            note TEXT NOT NULL,
+            created_at_unix_ms INTEGER NOT NULL,
+            PRIMARY KEY(owner_user_id, project_id, item_id, sequence)
+        );
+
+        CREATE INDEX IF NOT EXISTS local_delivery_review_basis
+            ON local_project_delivery_reviews(owner_user_id, basis);
+
         CREATE TABLE IF NOT EXISTS local_agent_project_dashboards (
             owner_user_id TEXT NOT NULL,
             team_room_id TEXT NOT NULL,

@@ -12,6 +12,7 @@ pub(super) async fn list_graphs(
     storage: &SqliteClientStorage,
     owner_user_id: &str,
     scope: LocalTaskGraphListScope,
+    project_id: Option<&str>,
     source_entity_type: Option<&str>,
     source_entity_id: Option<&str>,
     before_updated_at_unix_ms: Option<i64>,
@@ -41,6 +42,12 @@ pub(super) async fn list_graphs(
     } else {
         ""
     };
+    // Filter before cursor/limit, without parsing Task inputs on unfiltered requests.
+    let project_filter = if project_id.is_some() {
+        " AND json_extract(t.input_json, '$.project_id') = ?"
+    } else {
+        ""
+    };
     let sql = format!(
         "WITH summaries AS (\
            SELECT g.graph_id, g.owner_user_id, g.source_entity_type, g.source_entity_id, \
@@ -54,7 +61,7 @@ pub(super) async fn list_graphs(
              MAX(t.status = 'cancelled') AS has_cancelled, \
              MAX(t.status = 'blocked') AS has_blocked \
            FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id \
-           WHERE g.owner_user_id = ?{source_filter} GROUP BY g.graph_id\
+           WHERE g.owner_user_id = ?{source_filter}{project_filter} GROUP BY g.graph_id\
          ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, \
            has_waiting, has_running, has_run, has_failed, has_cancelled, has_blocked, \
            task_count, succeeded_task_count, created_at_unix_ms, updated_at_unix_ms \
@@ -64,6 +71,9 @@ pub(super) async fn list_graphs(
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner_user_id);
     if let (Some(entity_type), Some(entity_id)) = (source_entity_type, source_entity_id) {
         query = query.bind(entity_type).bind(entity_id);
+    }
+    if let Some(project) = project_id {
+        query = query.bind(project);
     }
     if let (Some(timestamp), Some(graph_id)) = (before_updated_at_unix_ms, before_graph_id) {
         query = query.bind(timestamp).bind(timestamp).bind(graph_id);

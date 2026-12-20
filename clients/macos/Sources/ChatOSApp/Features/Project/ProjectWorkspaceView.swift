@@ -3,6 +3,7 @@ import SwiftUI
 struct ProjectWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     let projectID: String
+    @State private var showDeliveries = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,6 +20,8 @@ struct ProjectWorkspaceView: View {
                 .labelsHidden()
                 .frame(maxWidth: 460)
                 Spacer()
+                Button("交付中心", systemImage: "checklist.checked") { showDeliveries = true }
+                    .disabled(model.localProjectOwnerUserID == nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -27,6 +30,15 @@ struct ProjectWorkspaceView: View {
             Divider()
             selectedWorkspace
                 .workspaceFill()
+        }
+        .sheet(isPresented: $showDeliveries) {
+            if let owner = model.localProjectOwnerUserID {
+                VStack(alignment: .trailing) {
+                    ProjectDeliveryCenter(owner: owner, projectID: projectID, openTodo: nil, draftRequest: nil)
+                        .id(owner + "/" + projectID)
+                    Button("关闭") { showDeliveries = false }.keyboardShortcut(.cancelAction).padding()
+                }.frame(minWidth: 760, idealWidth: 880, minHeight: 480, idealHeight: 640)
+            }
         }
         .navigationTitle(
             model.projects.first(where: { $0.id == projectID })?.title ?? projectID
