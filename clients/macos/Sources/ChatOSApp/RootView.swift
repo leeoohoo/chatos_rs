@@ -49,9 +49,6 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar(removing: .sidebarToggle)
-        .toolbar {
-            WorkspaceToolbar(model: model)
-        }
         .tint(.accentColor)
         .disabled(model.isNotepadPresented)
         .accessibilityHidden(model.isNotepadPresented)
@@ -159,38 +156,5 @@ struct RootView: View {
         // the sidebar selection changes. Key the complete detail subtree to the authoritative
         // sidebar selection so a pushed survey/project page can never cover another main area.
         .id(model.selection)
-    }
-}
-
-struct WorkspaceToolbar: ToolbarContent {
-    @ObservedObject var model: AppModel
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button { model.isNotepadPresented = true } label: {
-                Image(systemName: "note.text")
-            }
-            .help(model.localized("打开记事本", english: "Open Notepad"))
-            .disabled(model.isNotepadPresented)
-
-            Menu {
-                Button {
-                    model.openGlobalSearchSettings()
-                } label: {
-                    Label(model.localized("设置", english: "Settings"), systemImage: "gear")
-                }
-                Divider()
-                Button(
-                    model.localized("退出登录", english: "Sign Out"),
-                    systemImage: "rectangle.portrait.and.arrow.right"
-                ) {
-                    model.authentication.logout()
-                }
-            } label: {
-                Image(systemName: "person.crop.circle")
-            }
-            .help(model.localized("账号", english: "Account"))
-            .disabled(model.isNotepadPresented)
-        }
     }
 }

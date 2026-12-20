@@ -16,7 +16,7 @@
 
 | 区域 | 当前源码/组件 | 真实职责 | SwiftUI 设计约束 |
 | --- | --- | --- | --- |
-| 顶部栏 | `chatInterface/HeaderBar.tsx` | 当前联系人或项目标题；原项目可打开记事本、应用列表、主题、用户菜单 | 使用原生 toolbar；保留记事本、主题、用户菜单，按产品决定移除应用列表；不能替换成虚构的全局 Dashboard 指标 |
+| 顶部栏 | `chatInterface/HeaderBar.tsx` | 当前联系人或项目标题；原项目可打开记事本、应用列表、主题、用户菜单 | 原生工具栏保留导航与页面操作。账号菜单和记事本固定在侧栏底部，需求调研从侧栏进入 |
 | 左侧资源栏 | `SessionList.tsx`、`sessionList/Sections.tsx` | 四个可折叠资源分区：联系人、项目、终端、远端；各自有刷新、创建、选择、行内菜单 | 原生 `List` + `Section`；资源类型和顺序保持一致 |
 | 主内容路由 | `ChatInterfaceMainContent.tsx` | 根据当前选择显示联系人会话、项目工作区、本地终端、远端终端或 SFTP | 不是固定三栏 IDE；每类资源有自己的工作面 |
 | 全局浮层 | `ChatInterfaceOverlays.tsx` | 原项目包含记事本、应用列表、智能体管理、用户偏好、任务抽屉等 | 新版不实现应用列表；其余可改为 sheet、inspector 或独立 window，但功能边界不能合并丢失 |
