@@ -442,7 +442,6 @@ h1 { margin: 0; font-size: 28px; letter-spacing: -.035em; }
 .project-form-field textarea { min-height: 70px; resize: vertical; line-height: 1.45; }
 .project-form-field select { height: 34px; }
 .project-form-field input:focus, .project-form-field textarea:focus, .project-form-field select:focus { border-color: rgba(10,132,255,.48); }
-.project-type-description { color: var(--secondary); font-size: 9.5px; font-weight: 430; line-height: 1.45; }
 .project-local-note { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--secondary); font-size: 10px; line-height: 1.45; }
 .project-local-note > span { color: var(--accent); font-size: 13px; }
 .project-sheet__error { display: grid; grid-template-columns: 22px minmax(0,1fr); align-items: center; gap: 8px; margin: 0; border-radius: 9px; padding: 8px 9px; color: #a84d00; background: rgba(255,159,10,.1); font-size: 10.5px; line-height: 1.45; }

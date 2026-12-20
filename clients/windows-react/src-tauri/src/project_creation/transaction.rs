@@ -6,7 +6,6 @@ pub(super) fn create_project_transaction(
     selection: &PendingSelection,
     name: &str,
     description: &str,
-    project_type_key: &str,
 ) -> Result<CreatedLocalProject, String> {
     if selection.owner_user_id != owner_user_id {
         return Err(selection_expired());
@@ -34,7 +33,6 @@ pub(super) fn create_project_transaction(
         id: uuid::Uuid::new_v4().to_string().to_lowercase(),
         name: name.to_owned(),
         description: description.to_owned(),
-        project_type_key: project_type_key.to_owned(),
         created_at_unix_ms,
     };
     let journal = CreationJournal {
@@ -63,7 +61,6 @@ pub(super) fn create_project_transaction(
         id: journal.project.id,
         name: journal.project.name,
         revision: 1,
-        project_type_key: journal.project.project_type_key,
     })
 }
 
@@ -211,16 +208,15 @@ pub(super) fn insert_journal_project(
     transaction
         .execute(
             "INSERT INTO local_project_records (owner_user_id, id, name, description, \
-             workspace_id, relative_root, project_type_key, revision, status, \
+             workspace_id, relative_root, revision, status, \
              created_at_unix_ms, updated_at_unix_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, 1, 'active', ?7, ?7)",
+             VALUES (?1, ?2, ?3, ?4, ?5, '', 1, 'active', ?6, ?6)",
             params![
                 journal.owner_user_id,
                 journal.project.id,
                 journal.project.name,
                 journal.project.description,
                 journal.workspace.id,
-                journal.project.project_type_key,
                 journal.project.created_at_unix_ms,
             ],
         )
@@ -234,7 +230,7 @@ pub(super) fn ensure_journal_project(
 ) -> Result<(), String> {
     let existing = connection
         .query_row(
-            "SELECT name, description, workspace_id, relative_root, project_type_key, \
+            "SELECT name, description, workspace_id, relative_root, \
              revision, status, created_at_unix_ms, updated_at_unix_ms \
              FROM local_project_records WHERE owner_user_id = ?1 AND id = ?2",
             params![journal.owner_user_id, journal.project.id],
@@ -244,11 +240,10 @@ pub(super) fn ensure_journal_project(
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
                 ))
             },
         )
@@ -260,7 +255,6 @@ pub(super) fn ensure_journal_project(
             journal.project.description.clone(),
             journal.workspace.id.clone(),
             String::new(),
-            journal.project.project_type_key.clone(),
             1,
             "active".to_owned(),
             journal.project.created_at_unix_ms,

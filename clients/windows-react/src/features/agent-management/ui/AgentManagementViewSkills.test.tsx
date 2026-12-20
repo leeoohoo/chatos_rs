@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
-import { useAgentSkillManagementStore } from "../application/agentSkillManagementStore";
 import { useAgentTeamConversationStore } from "../application/agentTeamConversationStore";
 import { useAgentTeamRunStore } from "../application/agentTeamRunStore";
 import { useAgentTeamStore } from "../application/agentTeamStore";
@@ -13,7 +12,6 @@ import {
   renderView,
   activityItem,
   deferred,
-  skillProjection,
   stubPort,
   profile,
 } from "./AgentManagementViewFixtures";
@@ -25,7 +23,6 @@ vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
 
 describe("AgentManagementView", () => {
   beforeEach(() => useAgentManagementStore.getState().reset());
-  beforeEach(() => useAgentSkillManagementStore.getState().reset());
   beforeEach(() => useAgentTeamStore.getState().reset());
   beforeEach(() => useAgentTeamConversationStore.getState().reset());
   beforeEach(() => useAgentTeamRunStore.getState().reset());
@@ -146,7 +143,6 @@ describe("AgentManagementView", () => {
       responsibility: "负责服务端交付",
       rolePrompt: "严格参考现有架构完成服务端任务",
       thinkingLevel: "high" as const,
-      professionKey: "backend_engineer" as const,
       rationale: "团队存在长期后端职责缺口",
       targetTeamId: null,
       targetAgentId: null,
@@ -200,55 +196,5 @@ describe("AgentManagementView", () => {
       "owner-1", roomId, proposal.id, proposal.kind, true,
     ));
     await waitFor(() => expect(screen.queryByRole("region", { name: "待审批人员提案" })).not.toBeInTheDocument());
-  });
-
-  it("edits the macOS-compatible bilingual Skill catalog", async () => {
-    const item = {
-      kind: "profession" as const,
-      key: "project_manager",
-      label: "项目经理",
-      labelEn: "Project Manager",
-      description: "推进项目",
-      descriptionEn: "Deliver projects",
-      categoryKey: "management",
-      categoryLabel: "管理与领导",
-      categoryLabelEn: "Management & Leadership",
-      markdown: "# 项目经理",
-      markdownEn: "# Project Manager",
-      customized: false,
-      ...skillProjection("profession", "project_manager"),
-    };
-    const port = stubPort({
-      loadSkillCatalog: vi.fn(async () => [item]),
-      saveSkillOverride: vi.fn(async (_owner, input) => ({ ...item, ...input, customized: true })),
-      resetSkillOverride: vi.fn(async () => item),
-    });
-    const onContextLanguageChange = vi.fn();
-    render(
-      <AgentManagementView
-        contextLanguage="zh-CN"
-        onContextLanguageChange={onContextLanguageChange}
-        ownerUserId="owner-1"
-        port={port}
-      />,
-    );
-    await screen.findByText("界面设计师");
-    fireEvent.click(screen.getByRole("button", { name: "Skill 管理" }));
-    expect(await screen.findByRole("dialog", { name: "Skill 管理" })).toBeVisible();
-    expect(screen.getByLabelText("名称")).toHaveValue("项目经理");
-    fireEvent.click(screen.getByRole("button", { name: "参考资料" }));
-    expect(screen.getByRole("listbox", { name: "Skill 参考资料" })).toBeVisible();
-    expect(screen.getByText("4 bytes")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "English" }));
-    expect(onContextLanguageChange).toHaveBeenCalledWith("en-US");
-    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Delivery Lead" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(port.saveSkillOverride).toHaveBeenCalledWith("owner-1", expect.objectContaining({
-      key: "project_manager",
-      label: "项目经理",
-      labelEn: "Delivery Lead",
-      markdown: "# 项目经理",
-      markdownEn: "# Project Manager",
-    })));
   });
 });

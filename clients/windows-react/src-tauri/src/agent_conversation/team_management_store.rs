@@ -353,6 +353,9 @@ impl AgentConversationStore {
                     SELECT 1 FROM project_agent_room_members member
                     JOIN project_agent_rooms room
                       ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
+                    JOIN local_agent_profiles profile
+                      ON profile.owner_user_id = member.owner_user_id AND profile.id = member.agent_id
+                     AND profile.status = 'active'
                     WHERE member.owner_user_id = ?1 AND member.room_id = ?2
                       AND member.agent_id = ?3 AND member.status = 'active'
                       AND room.status = 'active' AND room.conversation_kind = 'project_team'
@@ -364,20 +367,6 @@ impl AgentConversationStore {
             .map_err(|_| team_store_error())?;
         if !member_exists {
             return Err("Agent 不是当前团队的活动成员。".into());
-        }
-        if project_manager {
-            let profession = transaction
-                .query_row(
-                    "SELECT profession_key FROM local_agent_profiles \
-                     WHERE owner_user_id = ?1 AND id = ?2",
-                    params![owner_user_id, agent_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|_| team_store_error())?;
-            if profession.as_deref() != Some("project_manager") {
-                return Err("只有职业为“项目经理”的 Agent 才能担任项目经理。".into());
-            }
         }
         let now = chrono::Utc::now().timestamp_millis().max(0);
         let column = if project_manager {

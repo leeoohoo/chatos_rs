@@ -4,7 +4,6 @@ import {
   normalizedProjectName,
   type CreatedLocalProject,
   type ProjectDirectorySelection,
-  type ProjectTypeDefinition,
 } from "../domain/projectCreation";
 import type { ProjectCreationPort } from "../ports/ProjectCreationPort";
 
@@ -13,25 +12,20 @@ interface ProjectCreationState {
   presentationId: string | null;
   generation: number;
   requestSequence: number;
-  typeRequestId: number | null;
   pickerRequestId: number | null;
   saveRequestId: number | null;
-  projectTypes: ProjectTypeDefinition[];
   selection: ProjectDirectorySelection | null;
   projectName: string;
   projectDescription: string;
-  projectTypeKey: string;
   nameWasEdited: boolean;
-  isLoadingTypes: boolean;
   isPicking: boolean;
   isSaving: boolean;
   errorMessage: string | null;
-  open(port: ProjectCreationPort, ownerUserId: string): Promise<void>;
+  open(ownerUserId: string): void;
   close(port: ProjectCreationPort): void;
   pickDirectory(port: ProjectCreationPort): Promise<void>;
   setProjectName(value: string): void;
   setProjectDescription(value: string): void;
-  setProjectTypeKey(value: string): void;
   save(port: ProjectCreationPort): Promise<CreatedLocalProject | null>;
 }
 
@@ -42,58 +36,35 @@ export const useProjectCreationStore = create<ProjectCreationState>((set, get) =
   presentationId: null,
   generation: 0,
   requestSequence: 0,
-  typeRequestId: null,
   pickerRequestId: null,
   saveRequestId: null,
-  projectTypes: [],
   selection: null,
   projectName: "",
   projectDescription: "",
-  projectTypeKey: "software_development",
   nameWasEdited: false,
-  isLoadingTypes: false,
   isPicking: false,
   isSaving: false,
   errorMessage: null,
 
-  async open(port, ownerInput) {
+  open(ownerInput) {
     const ownerUserId = ownerInput.trim();
     if (!ownerUserId) return;
     const generation = get().generation + 1;
-    const requestId = get().requestSequence + 1;
     const presentationId = `create-project-${Date.now()}-${++presentationSequence}`;
     set({
       ownerUserId,
       presentationId,
       generation,
-      requestSequence: requestId,
-      typeRequestId: requestId,
       pickerRequestId: null,
       saveRequestId: null,
-      projectTypes: [],
       selection: null,
       projectName: "",
       projectDescription: "",
-      projectTypeKey: "software_development",
       nameWasEdited: false,
-      isLoadingTypes: true,
       isPicking: false,
       isSaving: false,
       errorMessage: null,
     });
-    try {
-      const projectTypes = await port.listProjectTypes();
-      if (!accepts(get(), ownerUserId, presentationId, generation)
-        || get().typeRequestId !== requestId) return;
-      const projectTypeKey = projectTypes.some((item) => item.key === "software_development")
-        ? "software_development"
-        : projectTypes[0]?.key ?? "";
-      set({ projectTypes, projectTypeKey, typeRequestId: null, isLoadingTypes: false });
-    } catch (error) {
-      if (!accepts(get(), ownerUserId, presentationId, generation)
-        || get().typeRequestId !== requestId) return;
-      set({ typeRequestId: null, isLoadingTypes: false, errorMessage: errorMessage(error) });
-    }
   },
 
   close(port) {
@@ -102,16 +73,12 @@ export const useProjectCreationStore = create<ProjectCreationState>((set, get) =
       ownerUserId: null,
       presentationId: null,
       generation: state.generation + 1,
-      typeRequestId: null,
       pickerRequestId: null,
       saveRequestId: null,
-      projectTypes: [],
       selection: null,
       projectName: "",
       projectDescription: "",
-      projectTypeKey: "software_development",
       nameWasEdited: false,
-      isLoadingTypes: false,
       isPicking: false,
       isSaving: false,
       errorMessage: null,
@@ -164,11 +131,6 @@ export const useProjectCreationStore = create<ProjectCreationState>((set, get) =
     set({ projectDescription: value, errorMessage: null });
   },
 
-  setProjectTypeKey(value) {
-    if (get().isSaving) return;
-    set({ projectTypeKey: value, errorMessage: null });
-  },
-
   async save(port) {
     const current = get();
     if (!current.ownerUserId || !current.presentationId || !current.selection
@@ -191,7 +153,6 @@ export const useProjectCreationStore = create<ProjectCreationState>((set, get) =
         selectionId,
         name: normalizedProjectName(current.projectName),
         description: current.projectDescription.trim(),
-        projectTypeKey: current.projectTypeKey,
       });
       if (!accepts(get(), ownerUserId, presentationId, generation)
         || get().saveRequestId !== requestId) return null;

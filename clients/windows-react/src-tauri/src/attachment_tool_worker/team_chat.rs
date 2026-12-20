@@ -157,7 +157,6 @@ pub(super) async fn execute_team_chat_write_tool(
                         .unwrap_or_default(),
                     &required_bounded_string(&arguments, "role_prompt", 32_000)?,
                     optional_bounded_string(&arguments, "thinking_level", 16)?.as_deref(),
-                    &required_bounded_string(&arguments, "profession_key", 120)?,
                     optional_bounded_string(&arguments, "rationale", 4_000)?
                         .as_deref()
                         .unwrap_or_default(),
@@ -283,8 +282,6 @@ pub(crate) fn schedule_team_todo_drain(app: AppHandle, owner_user_id: String, te
                 team_id.clone(),
                 app.state::<AuthenticationManager>(),
                 app.state::<AgentConversationStore>(),
-                app.state::<AgentSkillStore>(),
-                app.state::<crate::general_settings::GeneralSettingsStore>(),
                 app.state::<HostManager>(),
                 app.state::<AttachmentManager>(),
                 app.state::<AttachmentToolWorker>(),
@@ -344,8 +341,6 @@ pub(crate) fn schedule_agent_communication_drain(
                 room_id.clone(),
                 app.state::<AuthenticationManager>(),
                 app.state::<AgentConversationStore>(),
-                app.state::<AgentSkillStore>(),
-                app.state::<crate::general_settings::GeneralSettingsStore>(),
                 app.state::<HostManager>(),
                 app.state::<AttachmentToolWorker>(),
                 app.state::<TerminalToolWorker>(),

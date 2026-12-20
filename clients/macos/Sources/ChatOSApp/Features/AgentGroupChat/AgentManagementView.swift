@@ -19,7 +19,6 @@ struct AgentManagementView<Chat: View>: View {
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
     let agent: LocalAgentProfile
     let ownerUserID: String
-    let skillLibrary: LocalAgentSkillLibrary
     @ViewBuilder let chat: ([LocalAgentDirectTaskActivity]) -> Chat
 
     private enum Tab: Hashable {
@@ -29,7 +28,6 @@ struct AgentManagementView<Chat: View>: View {
     @State private var selectedTab = Tab.chat
     @State private var editorTarget: AgentProfileEditorTarget?
     @State private var preparingEditorTargetID: String?
-    @State private var skillRevision = 0
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
     @State private var agentPendingDeletion: LocalAgentProfile?
     @State private var expandedRunIDs: Set<UUID> = []
@@ -66,12 +64,8 @@ struct AgentManagementView<Chat: View>: View {
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
-                target: target,
-                professions: professions
+                target: target
             )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .agentSkillLibraryDidChange)) { _ in
-            skillRevision += 1
         }
         .confirmationDialog(
             "删除这个 Agent？",
@@ -125,8 +119,6 @@ struct AgentManagementView<Chat: View>: View {
                 id: agent.draft.modelConfigID, models: viewModel.availableModels,
                 catalogStatus: viewModel.modelCatalogStatus
             ),
-            professionLabel: professions.first(where: { $0.key == agent.draft.professionKey })?.label
-                ?? agent.draft.professionKey,
             isPreparingEditor: preparingEditorTargetID == agent.id,
             isDeleting: viewModel.deletingAgentIDs.contains(agent.id),
             onEdit: { openEditor(.edit(agent)) },
@@ -630,10 +622,5 @@ struct AgentManagementView<Chat: View>: View {
             guard isReady else { return }
             editorTarget = target
         }
-    }
-
-    private var professions: [LocalAgentProfessionDefinition] {
-        _ = skillRevision
-        return skillLibrary.professions(ownerUserID: ownerUserID)
     }
 }

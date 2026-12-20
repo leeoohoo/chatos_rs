@@ -109,7 +109,6 @@ fn execution_binding_is_loaded_only_from_the_exact_room_member_and_profile() {
     assert_eq!(binding.agent_id, "agent-1");
     assert_eq!(binding.model_config_id, "model-1");
     assert_eq!(binding.thinking_level.as_deref(), Some("high"));
-    assert_eq!(binding.profession_key, "software_engineer");
     assert_eq!(binding.default_skill_ids, vec!["local.project.list"]);
     assert!(store.load_execution_binding("bob", &room.id).is_err());
 }
@@ -161,15 +160,6 @@ fn project_team_member_management_matches_macos_invariants() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "agent-1", "active");
     insert_agent(&store, "alice", "manager", "active");
-    let connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
     let created = store
         .create_project_team("alice", "project-1", "Alpha 团队", "交付 Alpha")
         .unwrap();
@@ -191,8 +181,9 @@ fn project_team_member_management_matches_macos_invariants() {
         .unwrap();
     assert_eq!(updated.members[0].role, "前端工程师");
     assert_eq!(updated.members[0].responsibility, "负责 Windows UI");
+    assert!(updated.team.project_manager_agent_id.is_none());
     assert!(store
-        .set_project_team_manager("alice", &created.id, "agent-1")
+        .set_project_team_manager("alice", &created.id, "absent")
         .is_err());
 
     let managed = store

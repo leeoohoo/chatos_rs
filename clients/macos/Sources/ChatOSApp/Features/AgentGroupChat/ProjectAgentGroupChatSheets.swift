@@ -64,13 +64,11 @@ struct EditLocalAgentSheet: View {
                     }
                 }
                 .disabled(selectedModel?.supportsReasoning != true)
-                if item.profile?.draft.professionKey == "project_manager" {
-                    Toggle("设为当前团队的项目经理", isOn: $shouldBeProjectManager)
-                        .disabled(viewModel.room?.projectManagerAgentID == item.member.agentID)
-                    Text("项目经理独占团队任务板的创建、分配、优先级和依赖管理权限。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Toggle("设为当前团队的项目经理", isOn: $shouldBeProjectManager)
+                    .disabled(viewModel.room?.projectManagerAgentID == item.member.agentID)
+                Text("项目经理独占团队任务板的创建、分配、优先级和依赖管理权限。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()
@@ -212,12 +210,7 @@ struct InviteExistingAgentSheet: View {
                     .font(.title2)
                     .foregroundStyle(agent.id == selectedAgentID ? Color.accentColor : .secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(agent.draft.name).font(.headline)
-                        Text(professionName(agent.draft.professionKey))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(agent.draft.name).font(.headline)
                     Text(agent.draft.description.isEmpty ? modelName(agent.draft.modelConfigID) : agent.draft.description)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -250,11 +243,6 @@ struct InviteExistingAgentSheet: View {
         selectedAgentID = availableAgents.first?.id ?? ""
     }
 
-    private func professionName(_ key: String) -> String {
-        guard let owner = model.localProjectOwnerUserID else { return key }
-        return model.agentSkillLibrary.profession(ownerUserID: owner, key: key)?.label ?? key
-    }
-
     private func modelName(_ id: String) -> String {
         viewModel.availableModels.first(where: { $0.id == id })?.name ?? "已配置模型"
     }
@@ -270,7 +258,7 @@ struct CreateAgentRoomSheet: View {
 
     private var projectManagerCandidates: [LocalAgentProfile] {
         viewModel.agents.filter {
-            $0.status == .active && $0.draft.professionKey == "project_manager"
+            $0.status == .active
         }
     }
 
@@ -280,11 +268,12 @@ struct CreateAgentRoomSheet: View {
             TextField("群聊名称", text: $name)
             TextField("群聊目标（可选）", text: $goal, axis: .vertical).lineLimit(2...5)
             if projectManagerCandidates.isEmpty {
-                Label("请先在 Agent 管理中创建一个职业为“项目经理”的 Agent。", systemImage: "person.crop.circle.badge.exclamationmark")
+                Label("请先创建一个 Agent，再指定项目经理。", systemImage: "person.crop.circle.badge.exclamationmark")
                     .font(.callout)
                     .foregroundStyle(.orange)
             } else {
                 Picker("项目经理", selection: $projectManagerAgentID) {
+                    Text("请选择项目经理").tag("")
                     ForEach(projectManagerCandidates) { agent in
                         Text(agent.draft.name).tag(agent.id)
                     }
@@ -319,11 +308,6 @@ struct CreateAgentRoomSheet: View {
         }
         .padding(24)
         .frame(width: 480)
-        .onAppear {
-            if projectManagerAgentID.isEmpty {
-                projectManagerAgentID = projectManagerCandidates.first?.id ?? ""
-            }
-        }
     }
 }
 
@@ -338,7 +322,6 @@ struct CreateLocalAgentSheet: View {
     @State private var rolePrompt = ""
     @State private var modelConfigID = ""
     @State private var thinkingLevel = ""
-    @State private var professionKey = LocalAgentSkillCatalog.legacyProfessionKey
     @State private var isSaving = false
 
     var body: some View {
@@ -371,15 +354,6 @@ struct CreateLocalAgentSheet: View {
                     }
                     .disabled(selectedModel?.supportsReasoning != true)
                 }
-                Picker("职业", selection: $professionKey) {
-                    ForEach(professions) { profession in
-                        Text("\(profession.categoryLabel) · \(profession.label)")
-                            .tag(profession.key)
-                    }
-                }
-                if let selected = professions.first(where: { $0.key == professionKey }) {
-                    Text(selected.description).font(.caption).foregroundStyle(.secondary)
-                }
             }
             HStack {
                 Spacer()
@@ -394,8 +368,7 @@ struct CreateLocalAgentSheet: View {
                             responsibility: responsibility,
                             rolePrompt: rolePrompt,
                             modelConfigID: modelConfigID,
-                            thinkingLevel: thinkingLevel,
-                            professionKey: professionKey
+                            thinkingLevel: thinkingLevel
                         ) { dismiss() }
                         isSaving = false
                     }
@@ -435,13 +408,6 @@ struct CreateLocalAgentSheet: View {
             thinkingLevel,
             allowedValues: selectedModel?.thinkingLevels ?? []
         ) ?? ""
-    }
-
-    private var professions: [LocalAgentProfessionDefinition] {
-        guard let owner = model.localProjectOwnerUserID else {
-            return LocalAgentSkillCatalog.professions
-        }
-        return model.agentSkillLibrary.professions(ownerUserID: owner)
     }
 }
 
@@ -565,11 +531,6 @@ struct LocalAgentBuilderSheet: View {
                 draftField("名称", draft.name)
                 draftField("群聊角色", draft.role)
                 draftField("职责", draft.responsibility.isEmpty ? "未单独设置" : draft.responsibility)
-                draftField(
-                    "职业",
-                    profession(draft.professionKey)?.label
-                        ?? draft.professionKey
-                )
                 draftField("模型", modelName(draft.modelConfigID))
                 draftField("创建理由", draft.rationale.isEmpty ? "未说明" : draft.rationale)
                 VStack(alignment: .leading, spacing: 5) {
@@ -586,11 +547,6 @@ struct LocalAgentBuilderSheet: View {
             }
         }
         .frame(minHeight: 360, maxHeight: 560)
-    }
-
-    private func profession(_ key: String) -> LocalAgentProfessionDefinition? {
-        guard let owner = model.localProjectOwnerUserID else { return nil }
-        return model.agentSkillLibrary.profession(ownerUserID: owner, key: key)
     }
 
     private func draftField(_ title: String, _ value: String) -> some View {

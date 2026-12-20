@@ -19,12 +19,12 @@ fn input(permission_ids: &[&str]) -> Value {
 }
 
 #[test]
-fn bound_agent_identity_and_skill_become_model_instructions() {
+fn legacy_profession_instructions_are_ignored() {
     let instructions = agent_direct_instructions(&input(&[])).unwrap().unwrap();
     assert!(instructions.contains("工程 Agent"));
     assert!(instructions.contains("负责工程实现"));
-    assert!(instructions.contains("AS-profession-software_engineer"));
-    assert!(instructions.contains("先核实，再实现"));
+    assert!(!instructions.contains("AS-profession-software_engineer"));
+    assert!(!instructions.contains("先核实，再实现"));
 }
 
 #[test]

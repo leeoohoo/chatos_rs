@@ -124,8 +124,7 @@ public actor NativeLocalAgentTeamExecutor {
           room: room,
           member: member,
           delivery: delivery,
-          todo: todo,
-          groupRun: groupRun
+          todo: todo
         )
         let message = attempt == 1
           ? Self.initialPrompt(todo: todo, groupRun: groupRun)
@@ -391,14 +390,8 @@ public actor NativeLocalAgentTeamExecutor {
     room: ProjectAgentRoom,
     member: ProjectAgentRoomMember,
     delivery: ProjectAgentDelivery,
-    todo: LocalAgentTodo,
-    groupRun: LocalAgentGroupChatRun
+    todo: LocalAgentTodo
   ) throws -> LocalAgentJSONValue {
-    guard let snapshot = groupRun.progressiveSkillSnapshot,
-      let profession = snapshot.skills.first(where: { $0.kind == .profession })
-    else {
-      throw NativeLocalAgentPlatformToolError.invalidRunContext
-    }
     let plugins = try todo.executionPlan.plugins.map { plugin -> LocalAgentJSONValue in
       guard !plugin.pluginKey.isEmpty,
         !plugin.releaseID.isEmpty,
@@ -427,11 +420,6 @@ public actor NativeLocalAgentTeamExecutor {
         "agent_id": .string(profile.id),
         "agent_name": .string(profile.draft.name),
         "role_prompt": .string(profile.draft.rolePrompt),
-        "profession_key": .string(profession.key),
-        "profession_label": .string(profession.label),
-        "profession_skill_ref": .string(profession.skillRef),
-        "profession_skill_sha256": .string(profession.instructionsSHA256),
-        "profession_skill_markdown": .string(profession.instructions),
         "default_plugin_ids": .array(profile.draft.defaultPluginIDs.map(LocalAgentJSONValue.string)),
         "default_skill_ids": .array(profile.draft.defaultSkillIDs.map(LocalAgentJSONValue.string)),
         "project_id": .string(room.projectID),

@@ -40,7 +40,6 @@ use crate::{
         AgentProjectMilestone, AgentTeamAssetReview, AgentTeamAssetUpdateSuggestion,
     },
     agent_plugin_runtime::{AgentPluginRunContext, CAPABILITY_BROKER_TOOL_NAMES},
-    agent_skill_management::AgentSkillStore,
     authentication::AuthenticationManager,
     conversation_attachments::AttachmentManager,
     host_lifecycle::HostManager,
@@ -505,10 +504,9 @@ mod tests {
         assert_eq!(schemas[4]["name"], "chat_send_message");
         assert_eq!(schemas[5]["name"], "chat_heartbeat_complete");
         assert_eq!(schemas[6]["name"], "agent_cycle_complete");
-        assert_eq!(
-            schemas[1]["parameters"]["properties"]["profession_key"]["enum"],
-            serde_json::json!(crate::agent_professions::PROFESSION_KEYS)
-        );
+        assert!(schemas[1]["parameters"]["properties"]
+            .get("profession_key")
+            .is_none());
         let encoded = schemas[4].to_string();
         assert!(encoded.contains("document_refs"));
         assert!(encoded.contains("mention_agent_refs"));

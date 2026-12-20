@@ -318,7 +318,6 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
     public let existingProjectID: String?
     public let newProjectName: String?
     public let newProjectDescription: String
-    public let newProjectTypeKey: String?
     public let importedProjectDraft: LocalProjectDraft?
     public let importedProjectAbsolutePath: String?
     public let teamName: String
@@ -332,7 +331,6 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
         self.existingProjectID = existingProjectID
         newProjectName = nil
         newProjectDescription = ""
-        newProjectTypeKey = nil
         importedProjectDraft = nil
         importedProjectAbsolutePath = nil
         self.teamName = teamName
@@ -342,14 +340,12 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
     public init(
         newProjectName: String,
         newProjectDescription: String = "",
-        newProjectTypeKey: String = LocalAgentSkillCatalog.legacyProjectTypeKey,
         teamName: String,
         teamGoal: String = ""
     ) {
         existingProjectID = nil
         self.newProjectName = newProjectName
         self.newProjectDescription = newProjectDescription
-        self.newProjectTypeKey = newProjectTypeKey
         importedProjectDraft = nil
         importedProjectAbsolutePath = nil
         self.teamName = teamName
@@ -365,7 +361,6 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
         existingProjectID = nil
         newProjectName = nil
         newProjectDescription = ""
-        newProjectTypeKey = nil
         self.importedProjectDraft = importedProjectDraft
         self.importedProjectAbsolutePath = importedProjectAbsolutePath
         self.teamName = teamName
@@ -386,9 +381,6 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
             guard newProjectDescription.isEmpty else {
                 throw AgentGroupChatError.invalidField("newProjectDescription")
             }
-            guard newProjectTypeKey == nil else {
-                throw AgentGroupChatError.invalidField("newProjectTypeKey")
-            }
             guard importedProjectAbsolutePath == nil else {
                 throw AgentGroupChatError.invalidField("importedProjectAbsolutePath")
             }
@@ -404,13 +396,6 @@ public struct LocalAgentTeamCreationProposalDraft: Codable, Sendable, Equatable 
                 field: "newProjectDescription",
                 maximumLength: 8_000
             )
-            if let newProjectTypeKey {
-                do {
-                    _ = try LocalAgentSkillCatalog.requireProjectType(key: newProjectTypeKey)
-                } catch {
-                    throw AgentGroupChatError.invalidField("newProjectTypeKey")
-                }
-            }
             guard importedProjectAbsolutePath == nil else {
                 throw AgentGroupChatError.invalidField("importedProjectAbsolutePath")
             }
@@ -515,16 +500,13 @@ public enum LocalProjectCreationProposalStatus: String, Codable, Sendable {
 public struct LocalProjectCreationProposalDraft: Codable, Sendable, Equatable {
     public let name: String
     public let description: String
-    public let projectTypeKey: String
 
     public init(
         name: String,
-        description: String = "",
-        projectTypeKey: String = LocalAgentSkillCatalog.legacyProjectTypeKey
+        description: String = ""
     ) {
         self.name = name
         self.description = description
-        self.projectTypeKey = projectTypeKey
     }
 
     public func validate() throws {
@@ -534,22 +516,15 @@ public struct LocalProjectCreationProposalDraft: Codable, Sendable, Equatable {
               !description.contains("\0") else {
             throw AgentGroupChatError.invalidField("projectProposal")
         }
-        do {
-            _ = try LocalAgentSkillCatalog.requireProjectType(key: projectTypeKey)
-        } catch {
-            throw AgentGroupChatError.invalidField("projectTypeKey")
-        }
     }
 
-    private enum CodingKeys: String, CodingKey { case name, description, projectTypeKey }
+    private enum CodingKeys: String, CodingKey { case name, description }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             name: try values.decode(String.self, forKey: .name),
-            description: try values.decodeIfPresent(String.self, forKey: .description) ?? "",
-            projectTypeKey: try values.decodeIfPresent(String.self, forKey: .projectTypeKey)
-                ?? LocalAgentSkillCatalog.legacyProjectTypeKey
+            description: try values.decodeIfPresent(String.self, forKey: .description) ?? ""
         )
     }
 }

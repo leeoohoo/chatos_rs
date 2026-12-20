@@ -325,7 +325,6 @@ pub(super) fn validate_agent_execution_binding(
     validate_text(&agent.name, 120, false).map_err(|_| team_store_error())?;
     validate_text(&agent.role_prompt, 32_000, false).map_err(|_| team_store_error())?;
     validate_identifier(&agent.model_config_id).map_err(|_| team_store_error())?;
-    validate_identifier(&agent.profession_key).map_err(|_| team_store_error())?;
     if agent.thinking_level.as_deref().is_some_and(|level| {
         !matches!(
             level,

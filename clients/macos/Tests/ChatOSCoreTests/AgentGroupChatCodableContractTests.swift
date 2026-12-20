@@ -71,7 +71,6 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
                 rolePrompt: "Preserve behavior.",
                 modelConfigID: "model-1",
                 thinkingLevel: "high",
-                professionKey: LocalAgentSkillCatalog.legacyProfessionKey,
                 defaultPluginIDs: ["plugin-1"],
                 defaultSkillIDs: ["skill-1"],
                 heartbeatEnabled: true,
@@ -92,7 +91,7 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
         let draftObject = try XCTUnwrap(profileObject["draft"] as? [String: Any])
         XCTAssertEqual(Set(draftObject.keys), [
             "name", "description", "rolePrompt", "modelConfigID", "thinkingLevel",
-            "professionKey", "defaultPluginIDs", "defaultSkillIDs", "heartbeatEnabled",
+            "defaultPluginIDs", "defaultSkillIDs", "heartbeatEnabled",
             "heartbeatIntervalSeconds", "heartbeatPrompt",
         ])
 
@@ -294,12 +293,13 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
     func testLegacyDefaultsRemainDecodable() throws {
         let legacyDraft = try JSONDecoder().decode(
             LocalAgentProfileDraft.self,
-            from: Data(#"{"name":"Legacy","rolePrompt":"Keep working","modelConfigID":"model-1"}"#.utf8)
+            from: Data(#"{"name":"Legacy","rolePrompt":"Keep working","modelConfigID":"model-1","professionKey":"retired"}"#.utf8)
         )
         XCTAssertEqual(legacyDraft.description, "")
         XCTAssertNil(legacyDraft.avatarData)
         XCTAssertNil(legacyDraft.thinkingLevel)
-        XCTAssertEqual(legacyDraft.professionKey, LocalAgentSkillCatalog.legacyProfessionKey)
+        let encoded = try JSONEncoder().encode(legacyDraft)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("professionKey"))
         XCTAssertEqual(legacyDraft.defaultPluginIDs, [])
         XCTAssertEqual(legacyDraft.defaultSkillIDs, [])
         XCTAssertFalse(legacyDraft.heartbeatEnabled)

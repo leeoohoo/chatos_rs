@@ -413,7 +413,7 @@ struct TeamTodoBoardView: View {
             .foregroundStyle(.tertiary)
             .textSelection(.enabled)
 
-            Text("这里展示任务创建时锁定的执行授权；Agent 职业与项目规则不属于本 Todo 单独授权。")
+            Text("这里展示任务创建时锁定的执行授权。")
                 .appFont(.caption2)
                 .foregroundStyle(.secondary)
         }

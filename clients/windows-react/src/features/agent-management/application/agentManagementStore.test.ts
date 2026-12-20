@@ -5,7 +5,6 @@ import type {
   AgentProfileMutationInput,
   AgentProfileSummary,
 } from "../domain/agentManagement";
-import { agentProfessionLabels } from "../domain/agentManagement";
 import type { AgentManagementPort } from "../ports/AgentManagementPort";
 import { useAgentManagementStore } from "./agentManagementStore";
 
@@ -139,7 +138,6 @@ function profile(): AgentProfileSummary {
     description: "负责界面体验",
     modelConfigId: "model-1",
     thinkingLevel: "high",
-    professionKey: "general_member",
     heartbeatEnabled: true,
     heartbeatIntervalSeconds: 900,
     lastHeartbeatAtUnixMs: 100,
@@ -159,9 +157,6 @@ function catalog(defaultRolePrompt = "默认角色 Prompt"): AgentProfileEditorC
       id: "model-1", displayName: "主要模型", modelName: "gpt-test", provider: "openai",
       defaultThinkingLevel: "high", supportsReasoning: true, thinkingLevels: ["auto", "high"],
     }],
-    professions: Object.entries(agentProfessionLabels).map(([key, label]) => ({
-      key, label, description: `${label}职责`, categoryKey: "general", categoryLabel: "通用",
-    })) as AgentProfileEditorCatalog["professions"],
     defaultRolePrompt,
   };
 }
@@ -174,7 +169,7 @@ function mutation(): AgentProfileMutationInput {
   return {
     agentId: null, expectedUpdatedAtUnixMs: null, name: "分析师", description: "分析需求",
     rolePrompt: "完成分析任务", modelConfigId: "model-1", thinkingLevel: "high",
-    professionKey: "business_analyst", canManageStaff: false, canAccessLocalProjects: true,
+    canManageStaff: false, canAccessLocalProjects: true,
     heartbeatEnabled: false, heartbeatIntervalSeconds: 900, heartbeatPrompt: "",
     avatar: { kind: "preserve" },
   };

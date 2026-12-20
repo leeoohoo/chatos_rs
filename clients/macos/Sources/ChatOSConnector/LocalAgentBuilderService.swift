@@ -37,14 +37,12 @@ public struct LocalAgentBuilderService: Sendable {
     private let agentServices: any AgentServiceProviding
     private let settings: AgentSettingsStore
     private let runtime: AgentRuntime
-    private let skillLibrary: LocalAgentSkillLibrary?
 
     public init(
         groupChatService: NativeAgentGroupChatService,
         projectsService: NativeLocalProjectsService,
         connectorService: NativeLocalConnectorService,
         agentServices: any AgentServiceProviding,
-        skillLibrary: LocalAgentSkillLibrary? = nil,
         settings: AgentSettingsStore = .init(),
         runtime: AgentRuntime = .init()
     ) {
@@ -52,7 +50,6 @@ public struct LocalAgentBuilderService: Sendable {
         self.projectsService = projectsService
         self.connectorService = connectorService
         self.agentServices = agentServices
-        self.skillLibrary = skillLibrary
         self.settings = settings
         self.runtime = runtime
     }
@@ -115,7 +112,6 @@ public struct LocalAgentBuilderService: Sendable {
         let snapshot = LocalAgentBuilderProjectSnapshot(
             projectName: project.draft.name,
             projectDescription: project.draft.description,
-            projectTypeKey: project.draft.projectTypeKey,
             roomName: room.draft.name,
             roomGoal: room.draft.goal,
             members: members.map {
@@ -128,9 +124,7 @@ public struct LocalAgentBuilderService: Sendable {
         )
         let provider = try LocalAgentBuilderToolProvider(
             project: snapshot,
-            models: resources.models,
-            professions: skillLibrary?.professions(ownerUserID: ownerUserID)
-                ?? LocalAgentSkillCatalog.professions
+            models: resources.models
         )
         let registry = try await AgentToolProviderRegistry(providers: [provider])
         let runID = UUID()
@@ -294,7 +288,6 @@ public struct LocalAgentBuilderService: Sendable {
             rolePrompt: proposal.draft.rolePrompt,
             modelConfigID: proposer.draft.modelConfigID,
             thinkingLevel: proposal.draft.thinkingLevel ?? proposer.draft.thinkingLevel,
-            professionKey: proposal.draft.professionKey,
             rationale: proposal.draft.rationale
         )
     }
@@ -348,7 +341,6 @@ struct LocalAgentBuilderProjectSnapshot: Codable, Sendable, Equatable {
 
     let projectName: String
     let projectDescription: String
-    let projectTypeKey: String
     let roomName: String
     let roomGoal: String
     let members: [Member]
@@ -357,25 +349,21 @@ struct LocalAgentBuilderProjectSnapshot: Codable, Sendable, Equatable {
 actor LocalAgentBuilderToolProvider: AgentToolProvider {
     static let projectInspectToolName = "project_inspect"
     static let modelListToolName = "model_list"
-    static let professionListToolName = "profession_list"
     static let agentDraftToolName = "agent_draft"
 
     private let project: LocalAgentBuilderProjectSnapshot
     private let models: [LocalAgentBuilderModelOption]
-    private let professions: [LocalAgentProfessionDefinition]
     private var draft: LocalAgentDraft?
 
     init(
         project: LocalAgentBuilderProjectSnapshot,
-        models: [LocalAgentBuilderModelOption],
-        professions: [LocalAgentProfessionDefinition]
+        models: [LocalAgentBuilderModelOption]
     ) throws {
         guard !models.isEmpty, Set(models.map(\.id)).count == models.count else {
             throw LocalAgentBuilderError.noAvailableModel
         }
         self.project = project
         self.models = models
-        self.professions = professions
     }
 
     func currentDraft() -> LocalAgentDraft? { draft }
@@ -397,16 +385,9 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
                 skillBindingID: ProductToolSkillBindingID.agentBuilder
             ),
             .init(
-                name: Self.professionListToolName,
-                description: "列出 ChatOS 内置职业及稳定 key。Agent 必须选择一个职业。",
-                schema: Self.emptyObjectSchema,
-                providerID: ProductToolProviderID.agentBuilder,
-                skillBindingID: ProductToolSkillBindingID.agentBuilder
-            ),
-            .init(
                 name: Self.agentDraftToolName,
                 description: "提交一个等待用户确认的 Agent 草案；这不会创建 Agent 或修改群聊。",
-                schema: try Self.draftSchema(models: models, professions: professions),
+                schema: try Self.draftSchema(models: models),
                 effect: .terminal,
                 providerID: ProductToolProviderID.agentBuilder,
                 skillBindingID: ProductToolSkillBindingID.agentBuilder
@@ -422,16 +403,6 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
         case Self.modelListToolName:
             try Self.requireEmptyArguments(call)
             return try Self.outcome(models)
-        case Self.professionListToolName:
-            try Self.requireEmptyArguments(call)
-            return try Self.outcome(professions.map {
-                ProfessionOption(
-                    key: $0.key,
-                    label: $0.label,
-                    category: $0.categoryLabel,
-                    description: $0.description
-                )
-            })
         case Self.agentDraftToolName:
             let proposed = try JSONDecoder().decode(
                 LocalAgentDraft.self,
@@ -449,9 +420,6 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
                     AgentGroupChatError.invalidField("thinkingLevel").localizedDescription
                 )
             }
-            guard professions.contains(where: { $0.key == proposed.professionKey }) else {
-                return .failure("职业已不可用，请重新读取 profession_list。")
-            }
             let resolved = LocalAgentDraft(
                 name: proposed.name,
                 role: proposed.role,
@@ -459,7 +427,6 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
                 rolePrompt: proposed.rolePrompt,
                 modelConfigID: proposed.modelConfigID,
                 thinkingLevel: resolvedThinkingLevel,
-                professionKey: proposed.professionKey,
                 rationale: proposed.rationale
             )
             draft = resolved
@@ -473,16 +440,8 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
         #"{"type":"object","properties":{},"additionalProperties":false}"#.utf8
     )
 
-    private struct ProfessionOption: Encodable {
-        let key: String
-        let label: String
-        let category: String
-        let description: String
-    }
-
     private static func draftSchema(
-        models: [LocalAgentBuilderModelOption],
-        professions: [LocalAgentProfessionDefinition]
+        models: [LocalAgentBuilderModelOption]
     ) throws -> Data {
         let schema: [String: Any] = [
             "type": "object",
@@ -497,12 +456,11 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
                     "enum": Array(Set(models.flatMap(\.thinkingLevels))).sorted(),
                     "description": "必须是所选模型 model_list.thinkingLevels 中的值；省略时使用该模型配置的默认等级。",
                 ],
-                "professionKey": ["type": "string", "enum": professions.map(\.key)],
                 "rationale": ["type": "string", "maxLength": 4_000],
             ],
             "required": [
                 "name", "role", "responsibility", "rolePrompt",
-                "modelConfigID", "professionKey", "rationale",
+                "modelConfigID", "rationale",
             ],
             "additionalProperties": false,
         ]

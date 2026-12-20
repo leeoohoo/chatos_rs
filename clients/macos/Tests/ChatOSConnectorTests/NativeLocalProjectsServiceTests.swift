@@ -118,9 +118,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "cleanup-failed-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
@@ -144,9 +144,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "cross-account-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertTrue(FileManager.default.fileExists(
@@ -168,9 +168,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "nonempty-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertEqual(
@@ -199,7 +199,7 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "replaced-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
             XCTFail("Replacement symlink was registered")
         } catch {}

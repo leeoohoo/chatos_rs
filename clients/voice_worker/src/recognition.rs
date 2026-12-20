@@ -26,7 +26,16 @@ impl Ear {
         cfg.model_config.transducer.joiner = path("joiner-epoch-99-avg-1.onnx");
         cfg.model_config.tokens = path("tokens.txt");
         cfg.model_config.num_threads = 2;
-        cfg.decoding_method = Some("greedy_search".into());
+        // Bias short turn references without changing the installed Zipformer model.
+        cfg.decoding_method = Some("modified_beam_search".into());
+        cfg.max_active_paths = 4;
+        cfg.model_config.modeling_unit = Some("cjkchar".into());
+        cfg.hotwords_buf = Some(
+            "上上句\n上一句\n上句话\n上上句话\n前一句\n前两句\n刚才\n"
+                .as_bytes()
+                .to_vec(),
+        );
+        cfg.hotwords_score = 1.5;
         let model = OnlineRecognizer::create(&cfg).context("zipformer init")?;
         let cfg = VadModelConfig {
             silero_vad: SileroVadModelConfig {

@@ -21,12 +21,10 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    agent_skill_management::{AgentProfessionRuntimeSnapshot, AgentSkillStore},
     attachment_tool_worker::AttachmentToolWorker,
     authentication::AuthenticationManager,
     connector_storage,
     conversation_attachments::{AttachmentManager, AttachmentScope},
-    general_settings::GeneralSettingsStore,
     host_lifecycle::{validate_owner, HostManager},
     terminal_tool_worker::TerminalToolWorker,
 };
@@ -113,7 +111,6 @@ struct AgentExecutionBinding {
     role_prompt: String,
     model_config_id: String,
     thinking_level: Option<String>,
-    profession_key: String,
     default_plugin_ids: Vec<String>,
     default_skill_ids: Vec<String>,
 }

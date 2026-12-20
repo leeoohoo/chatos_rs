@@ -377,8 +377,6 @@
 "请选择一种代码托管方式后再创建项目。" = "Choose a Git hosting option before creating the project.";
 "不会上传代码或创建托管仓库，也不要求 Git remote 或默认联系人。" = "No code is uploaded or hosted repository created. A Git remote or default contact is not required.";
 "创建项目" = "Create Project";
-"项目类型" = "Project Type";
-"职业" = "Profession";
 "请先授权本机工作区" = "Authorize a local workspace first";
 "选择 JSON 清单…" = "Choose JSON List…";
 "重命名项目" = "Rename Project";
@@ -544,16 +542,7 @@
 "创建后可以直接私聊，也可以加入项目团队。" = "Start a direct message or add the agent to a project team.";
 "私聊与项目团队" = "Direct messages and project teams";
 "管理 Agent、模型和权限。" = "Manage agents, models, and permissions.";
-"Skill 名称" = "Skill Name";
-"Skill 管理" = "Skill Management";
-"已修改" = "Modified";
-"恢复内置版本" = "Restore Built-in Version";
-"搜索 Skill" = "Search Skills";
-"用途说明" = "Description";
-"管理 Agent 职业与项目类型的完整运行规则。" = "Manage complete runtime rules for agent professions and project types.";
 "类型" = "Type";
-"选择一个 Skill" = "Select a Skill";
-"Markdown 显示" = "Markdown Display";
 "附件" = "Attachments";
 "添加图片、文档或其他文件；也可以直接粘贴或拖入" = "Add images, documents, or other files. You can also paste or drag them here.";
 "选择要 @ 的 Agent；不选择时交给默认 Agent" = "Choose an Agent to mention. If none is selected, the default Agent will respond.";
@@ -575,7 +564,7 @@
 "项目经理协调中" = "Project manager coordinating";
 "设为当前团队的项目经理" = "Make project manager for this team";
 "项目经理独占团队任务板的创建、分配、优先级和依赖管理权限。" = "The project manager exclusively manages task creation, assignment, priority, and dependencies for the team board.";
-"请先在 Agent 管理中创建一个职业为“项目经理”的 Agent。" = "First create an Agent with the Project Manager profession in Agent Management.";
+"请先创建一个 Agent，再指定项目经理。" = "Create an Agent first, then select a project manager.";
 "项目经理负责创建、分配和维护团队任务与前置依赖。" = "The project manager creates, assigns, and maintains team tasks and prerequisites.";
 "由私聊、群聊、心跳和 Todo 触发的 Agent 运行记录" = "Agent runs triggered by direct messages, team messages, check-ins, and todos";
 "还没有 Trigger Run" = "No Trigger Runs yet";
@@ -634,9 +623,7 @@
 "当时本地数据升级未完成，运行已中断；现在可以重试。" = "The run was interrupted because the local data upgrade was incomplete; it can be retried now.";
 "已确认重试" = "Retry Confirmed";
 "恢复失败" = "Resume Failed";
-"Skill 语言" = "Skill Language";
 "中文" = "Chinese";
-"新建 Agent Run 会使用当前选择的语言版本。" = "New Agent runs use the currently selected language version.";
 "另存为" = "Save As";
 "另存为…" = "Save As…";
 "搜索文档" = "Search Document";
@@ -674,7 +661,7 @@
 "内置工具" = "Built-in Tools";
 "插件" = "Plugins";
 "插件的具体工具在执行时通过 capability_search → capability_describe 按需加载，并由 capability_invoke 调用。" = "Plugin tools are loaded on demand during execution through capability_search → capability_describe and invoked with capability_invoke.";
-"这里展示任务创建时锁定的执行授权；Agent 职业与项目规则不属于本 Todo 单独授权。" = "This shows the execution authorization locked when the task was created. Agent roles and project rules are not separate authorizations for this Todo.";
+"这里展示任务创建时锁定的执行授权。" = "These permissions were fixed when the task was created.";
 "可多选" = "Multiple selections allowed";
 "备注" = "Notes";
 "如果选项没有覆盖完整情况，可在这里统一补充。" = "Add any details here that are not fully covered by the options.";
@@ -963,6 +950,8 @@
 "正在整理通话摘要…" = "Summarizing call…";
 "正在思考…" = "Thinking…";
 "重试保存" = "Retry Save";
+"暂不指定" = "Leave Unassigned";
+"请选择项目经理" = "Choose a Project Manager";
 "交付中心" = "Delivery Center";
 "任务详情" = "Task Details";
 "创建方式" = "Creation Method";

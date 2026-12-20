@@ -28,7 +28,6 @@ fn direct_staffing_creation_is_permission_bound_idempotent_and_profile_only() {
         "负责服务端交付",
         "完成服务端任务",
         None,
-        "backend_engineer",
         "存在长期职责缺口",
         11,
     );
@@ -58,7 +57,6 @@ fn direct_staffing_creation_is_permission_bound_idempotent_and_profile_only() {
                 "负责服务端交付",
                 "完成服务端任务",
                 None,
-                "backend_engineer",
                 "存在长期职责缺口",
                 12,
             )
@@ -74,7 +72,6 @@ fn direct_staffing_creation_is_permission_bound_idempotent_and_profile_only() {
             "负责服务端交付",
             "完成服务端任务",
             None,
-            "backend_engineer",
             "存在长期职责缺口",
             12,
         )
@@ -122,14 +119,6 @@ fn staffing_tools_all_require_permission_and_manager_removal_requires_handoff() 
     let (_directory, store) = store();
     insert_agent(&store, "alice", "proposer", "active");
     insert_agent(&store, "alice", "manager", "active");
-    Connection::open(store.database())
-        .unwrap()
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
     let team = store
         .create_project_team("alice", "project-1", "项目团队", "完成项目")
         .unwrap();
@@ -169,7 +158,6 @@ fn staffing_tools_all_require_permission_and_manager_removal_requires_handoff() 
                 "负责交付",
                 "完成任务",
                 None,
-                "software_engineer",
                 "补充人力",
                 11,
             )

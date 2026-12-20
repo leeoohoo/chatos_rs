@@ -50,14 +50,12 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     public static let agentSkillReadResourceToolName = "agent_skill_read_resource"
     let store: any AgentGroupChatStore
     let context: LocalAgentChatRunContext
-    let professions: [LocalAgentProfessionDefinition]
     let limits: AgentGroupChatRoutingLimits
     let now: @Sendable () -> Int64
     let references: LocalAgentRunReferenceVault
     let todoPluginOptions: [LocalAgentTodoPluginOption]
     let todoCancellationHandler: @Sendable (String) async -> Void
     let roomChangeHandler: @Sendable (String) async -> Void
-    let progressiveSkills: LocalAgentProgressiveSkillSession
     let productSkills: ProductToolSkillSession
     let managerInboxSession: LocalAgentManagerInboxSession
     let progressiveCommunication: Bool
@@ -66,8 +64,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     public init(
         store: any AgentGroupChatStore,
         context: LocalAgentChatRunContext,
-        professions: [LocalAgentProfessionDefinition] = LocalAgentSkillCatalog.professions,
-        progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
         progressiveCommunication: Bool = false,
         productSkillSession: ProductToolSkillSession = .init(),
         todoPluginOptions: [LocalAgentTodoPluginOption] = [],
@@ -82,10 +78,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         try limits.validate()
         self.store = store
         self.context = context
-        self.professions = professions
-        self.progressiveSkills = LocalAgentProgressiveSkillSession(
-            snapshot: progressiveSkillSnapshot
-        )
         self.productSkills = productSkillSession
         self.progressiveCommunication = progressiveCommunication
         self.managerInboxSession = LocalAgentManagerInboxSession()
@@ -346,19 +338,14 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
                     "enum": LocalAgentThinkingLevelCatalog.allValues.sorted(),
                     "description": "省略时继承当前 Agent 的思考等级；创建时会按实际模型能力重新校验。",
                 ],
-                "profession_key": [
-                    "type": "string",
-                    "enum": professions.map(\.key),
-                    "description": professions.map { "\($0.key)=\($0.label)" }.joined(separator: "；"),
-                ],
                 "rationale": ["type": "string", "maxLength": 4_000],
             ],
-            "required": ["name", "role", "role_prompt", "profession_key"],
+            "required": ["name", "role", "role_prompt"],
             "additionalProperties": false,
         ]
         return .init(
             name: Self.proposeMemberToolName,
-            description: "使用已授予的人员管理权限直接创建新 Agent，同时保留已批准的审计记录，不再等待 Human 逐项确认。必须从客户端目录选择职业；模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。",
+            description: "使用已授予的人员管理权限直接创建新 Agent，同时保留已批准的审计记录，不再等待 Human 逐项确认。模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。",
             schema: try JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]),
             effect: .write
         )

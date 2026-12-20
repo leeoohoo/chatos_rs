@@ -236,7 +236,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         rolePrompt: String,
         modelConfigID: String,
         thinkingLevel: String?,
-        professionKey: String,
         canManageStaff: Bool,
         canAccessLocalProjects: Bool,
         heartbeatEnabled: Bool,
@@ -273,7 +272,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             rolePrompt: rolePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
             modelConfigID: modelConfigID,
             thinkingLevel: normalizedThinkingLevel,
-            professionKey: professionKey,
             defaultPluginIDs: existing?.draft.defaultPluginIDs ?? [],
             defaultSkillIDs: permissions,
             heartbeatEnabled: heartbeatEnabled,
@@ -550,7 +548,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     }
 
     func createRoom(
-        projectID: String, name: String, goal: String, deliveryModelID: String? = nil
+        projectID: String, name: String, goal: String, projectManagerAgentID: String? = nil, deliveryModelID: String? = nil
     ) async -> Bool {
         guard !isCreating else { return false }
         isCreating = true
@@ -572,6 +570,11 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 )
                 await service.publishChange(.init(ownerUserID: ownerUserID, roomID: room.id, kind: .roomUpdated))
                 await load()
+            } else if let projectManagerAgentID {
+                room = try await store.createManagedRoom(
+                    ownerUserID: ownerUserID, projectID: projectID, draft: draft,
+                    projectManagerAgentID: projectManagerAgentID
+                )
             } else {
                 room = try await store.createRoom(ownerUserID: ownerUserID, projectID: projectID, draft: draft)
             }

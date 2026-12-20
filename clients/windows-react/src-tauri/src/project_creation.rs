@@ -29,23 +29,12 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State};
 
-const LEGACY_PROJECT_TYPE: &str = "software_development";
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
 const MAXIMUM_JOURNALS: usize = 64;
 const MAXIMUM_JOURNAL_DIRECTORY_ENTRIES: usize = MAXIMUM_JOURNALS * 2;
 const MAXIMUM_JOURNAL_BYTES: u64 = 1_024 * 1_024;
 const MAXIMUM_PENDING_SELECTIONS: usize = 32;
 const SELECTION_LIFETIME: Duration = Duration::from_secs(15 * 60);
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectTypeDefinition {
-    key: &'static str,
-    label: &'static str,
-    description: &'static str,
-    category_key: &'static str,
-    category_label: &'static str,
-}
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +49,6 @@ pub struct CreatedLocalProject {
     id: String,
     name: String,
     revision: i64,
-    project_type_key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -205,7 +193,6 @@ struct JournalProject {
     id: String,
     name: String,
     description: String,
-    project_type_key: String,
     created_at_unix_ms: i64,
 }
 
@@ -222,11 +209,6 @@ struct CreationJournal {
 struct RegistryBinding {
     workspace_id: String,
     relative_root: String,
-}
-
-#[tauri::command]
-pub fn list_project_types() -> Vec<ProjectTypeDefinition> {
-    PROJECT_TYPES.to_vec()
 }
 
 #[tauri::command]
@@ -290,7 +272,6 @@ pub async fn create_local_project(
     selection_id: String,
     name: String,
     description: String,
-    project_type_key: String,
     authentication: State<'_, AuthenticationManager>,
     manager: State<'_, ProjectCreationManager>,
     resources: State<'_, MachineResourceGovernor>,
@@ -300,7 +281,6 @@ pub async fn create_local_project(
     validate_route_identifier(&selection_id, "selectionId")?;
     let name = validate_project_name(name)?;
     let description = validate_project_description(description)?;
-    validate_project_type(&project_type_key)?;
     authentication
         .access_token_for_owner(&owner_user_id)
         .await?;
@@ -314,17 +294,9 @@ pub async fn create_local_project(
     let transaction_lock = Arc::clone(&manager.transaction);
     let app_data_directory = app.path().app_data_dir().map_err(|_| creation_error())?;
     let owner = owner_user_id.clone();
-    let project_type = project_type_key.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _guard = transaction_lock.lock().map_err(|_| creation_error())?;
-        create_project_transaction(
-            &app_data_directory,
-            &owner,
-            &selection,
-            &name,
-            &description,
-            &project_type,
-        )
+        create_project_transaction(&app_data_directory, &owner, &selection, &name, &description)
     })
     .await
     .map_err(|_| "项目创建任务异常退出。".to_owned())?;
@@ -368,17 +340,6 @@ fn validate_project_description(value: String) -> Result<String, String> {
         Err("项目说明无效。".into())
     } else {
         Ok(value.to_owned())
-    }
-}
-
-fn validate_project_type(value: &str) -> Result<(), String> {
-    if PROJECT_TYPES
-        .iter()
-        .any(|project_type| project_type.key == value)
-    {
-        Ok(())
-    } else {
-        Err("项目类型无效。".into())
     }
 }
 
@@ -445,195 +406,3 @@ fn duplicate_project() -> String {
 fn creation_error() -> String {
     "无法安全创建项目。".into()
 }
-
-const PROJECT_TYPES: &[ProjectTypeDefinition] = &[
-    ProjectTypeDefinition {
-        key: LEGACY_PROJECT_TYPE,
-        label: "通用软件开发",
-        description: "无法进一步归入明确形态的软件产品、服务或工程项目。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "web_application",
-        label: "Web 应用与网站",
-        description: "面向浏览器的业务应用、门户、管理后台、官网和全栈 Web 产品。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "mobile_application",
-        label: "移动端应用",
-        description: "iOS、Android、Flutter、React Native、PDA 和移动设备应用。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "desktop_application",
-        label: "桌面应用",
-        description: "Windows、macOS、Linux 桌面软件、客户端和跨平台桌面产品。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "backend_service",
-        label: "后端服务与 API",
-        description: "微服务、单体后端、开放 API、网关和集成服务。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "library_sdk",
-        label: "库、SDK 与开发工具",
-        description: "公共库、SDK、CLI、编译工具、插件和开发者基础设施。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "game_development",
-        label: "游戏开发",
-        description: "2D/3D 游戏、互动体验、关卡、游戏服务和内容工具链。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "iot_embedded_system",
-        label: "IoT 与嵌入式系统",
-        description: "设备固件、边缘计算、工业协议、硬件控制和设备云。",
-        category_key: "software_product",
-        category_label: "软件与数字产品",
-    },
-    ProjectTypeDefinition {
-        key: "enterprise_erp",
-        label: "ERP 企业资源计划",
-        description: "覆盖财务、采购、销售、库存、制造、人力或项目核算的企业系统。",
-        category_key: "enterprise_system",
-        category_label: "企业业务系统",
-    },
-    ProjectTypeDefinition {
-        key: "warehouse_management_system",
-        label: "WMS 仓储管理系统",
-        description: "覆盖入库、上架、库存、补货、波次、拣选、复核、出库和盘点的仓储系统。",
-        category_key: "enterprise_system",
-        category_label: "企业业务系统",
-    },
-    ProjectTypeDefinition {
-        key: "customer_relationship_management",
-        label: "CRM 客户关系管理",
-        description: "覆盖线索、客户、联系人、商机、报价、活动和客户成功的业务系统。",
-        category_key: "enterprise_system",
-        category_label: "企业业务系统",
-    },
-    ProjectTypeDefinition {
-        key: "manufacturing_execution_system",
-        label: "MES 制造执行系统",
-        description: "覆盖工单、BOM、工艺、在制品、质量、追溯、设备和生产绩效的制造系统。",
-        category_key: "enterprise_system",
-        category_label: "企业业务系统",
-    },
-    ProjectTypeDefinition {
-        key: "ecommerce_platform",
-        label: "电商与交易平台",
-        description: "商城、交易中台、订单、支付、促销、履约、售后和多渠道零售系统。",
-        category_key: "enterprise_system",
-        category_label: "企业业务系统",
-    },
-    ProjectTypeDefinition {
-        key: "data_analysis",
-        label: "数据分析",
-        description: "数据清洗、探索分析、指标体系、报表、可视化和决策结论。",
-        category_key: "data_research",
-        category_label: "数据、AI 与研究",
-    },
-    ProjectTypeDefinition {
-        key: "data_engineering_platform",
-        label: "数据工程与平台",
-        description: "数据仓库、湖仓、ETL/ELT、流处理、调度、数据质量和数据服务。",
-        category_key: "data_research",
-        category_label: "数据、AI 与研究",
-    },
-    ProjectTypeDefinition {
-        key: "machine_learning_system",
-        label: "机器学习与模型系统",
-        description: "训练、评估、推理、推荐、搜索、预测和 MLOps 系统。",
-        category_key: "data_research",
-        category_label: "数据、AI 与研究",
-    },
-    ProjectTypeDefinition {
-        key: "research",
-        label: "研究调研",
-        description: "资料调研、竞品分析、学术研究、行业研究和可行性论证。",
-        category_key: "data_research",
-        category_label: "数据、AI 与研究",
-    },
-    ProjectTypeDefinition {
-        key: "product_design",
-        label: "产品与体验设计",
-        description: "产品方案、用户旅程、信息架构、交互、视觉和服务设计。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "design_system_brand",
-        label: "设计系统与品牌",
-        description: "设计 Token、组件库、品牌识别、视觉规范和多端一致性建设。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "novel_writing",
-        label: "小说创作",
-        description: "长篇、短篇、连载小说和其他叙事作品。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "general_writing",
-        label: "专业写作",
-        description: "文章、报告、白皮书、演讲稿、脚本和非虚构内容。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "documentation",
-        label: "文档与知识库",
-        description: "产品文档、API 文档、操作手册、教程、规范和知识库。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "marketing_content",
-        label: "市场、品牌与增长内容",
-        description: "营销活动、品牌传播、社媒、增长实验和销售内容。",
-        category_key: "design_content",
-        category_label: "设计、内容与知识",
-    },
-    ProjectTypeDefinition {
-        key: "automation",
-        label: "自动化、Agent 与集成",
-        description: "工作流、脚本、Agent、MCP、机器人和重复任务自动化。",
-        category_key: "operations_delivery",
-        category_label: "自动化、运营与交付",
-    },
-    ProjectTypeDefinition {
-        key: "operations",
-        label: "运营与持续服务",
-        description: "产品运营、平台运营、内容运营、客户运营和持续服务。",
-        category_key: "operations_delivery",
-        category_label: "自动化、运营与交付",
-    },
-    ProjectTypeDefinition {
-        key: "implementation_migration",
-        label: "实施、迁移与上线",
-        description: "企业软件实施、数据迁移、系统切换、培训、UAT 和上线交接。",
-        category_key: "operations_delivery",
-        category_label: "自动化、运营与交付",
-    },
-    ProjectTypeDefinition {
-        key: "general",
-        label: "通用项目",
-        description: "尚不属于其他明确类别的协作项目。",
-        category_key: "general",
-        category_label: "通用项目",
-    },
-];

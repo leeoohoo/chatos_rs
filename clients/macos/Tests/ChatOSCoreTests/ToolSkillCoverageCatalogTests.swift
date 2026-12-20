@@ -195,7 +195,8 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 99)
+        XCTAssertEqual(providerTools.count, 98)
+        XCTAssertNil(providersByToolName["profession_list"])
         XCTAssertEqual(Set(providerTools).count, providerTools.count)
         // The two agent_skill_* names are intentionally shared by Main Chat and the
         // Task Execution capability broker; provider identity selects their source.

@@ -17,7 +17,7 @@ export function CreateProjectSheet({
   const state = useProjectCreationStore();
 
   useLayoutEffect(() => {
-    void useProjectCreationStore.getState().open(port, ownerUserId);
+    useProjectCreationStore.getState().open(ownerUserId);
     return () => useProjectCreationStore.getState().close(port);
   }, [ownerUserId, port]);
 
@@ -29,7 +29,6 @@ export function CreateProjectSheet({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onDismiss]);
 
-  const selectedType = state.projectTypes.find((item) => item.key === state.projectTypeKey);
   const canCreate = canSubmitProject(state);
   const create = async () => {
     const project = await useProjectCreationStore.getState().save(port);
@@ -89,22 +88,6 @@ export function CreateProjectSheet({
               rows={3}
               value={state.projectDescription}
             />
-          </label>
-
-          <label className="project-form-field">
-            <span>项目类型</span>
-            <select
-              disabled={state.isLoadingTypes || state.isSaving}
-              onChange={(event) => state.setProjectTypeKey(event.target.value)}
-              value={state.projectTypeKey}
-            >
-              {state.projectTypes.map((projectType) => (
-                <option key={projectType.key} value={projectType.key}>
-                  {projectType.categoryLabel} · {projectType.label}
-                </option>
-              ))}
-            </select>
-            {selectedType && <small className="project-type-description">{selectedType.description}</small>}
           </label>
 
           <p className="project-local-note"><span aria-hidden="true">⌂</span>项目注册表按当前账号隔离，授权只覆盖你明确选择的文件夹。</p>

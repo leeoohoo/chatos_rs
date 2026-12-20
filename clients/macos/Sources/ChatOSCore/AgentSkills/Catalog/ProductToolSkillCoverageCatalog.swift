@@ -47,7 +47,7 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.agentBuilder,
                     providerID: ProductToolProviderID.agentBuilder,
                     toolNames: [
-                        "project_inspect", "model_list", "profession_list", "agent_draft",
+                        "project_inspect", "model_list", "agent_draft",
                     ],
                     routerSkillName: "chatos-agent-builder",
                     specialistSkillName: "chatos-agent-builder",

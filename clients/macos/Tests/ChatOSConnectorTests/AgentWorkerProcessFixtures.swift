@@ -184,7 +184,7 @@ struct AgentWorkerBlockingAuthorizationModel: AgentModelClient {
     let configuration: AgentWorkerModelTransportConfiguration
     let gate: AgentWorkerAuthorizationGate
 
-    var usesServerSideCompaction: Bool { true }
+    var usesServerSideCompaction: Bool { configuration.usesServerSideCompaction }
     var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { configuration }
 
     func validateWorkerTransportAuthorization() async throws {
@@ -257,7 +257,7 @@ struct AgentWorkerDirectModel: AgentModelClient {
     let configuration: AgentWorkerModelTransportConfiguration
     let probe: AgentWorkerDirectModelProbe
 
-    var usesServerSideCompaction: Bool { true }
+    var usesServerSideCompaction: Bool { configuration.usesServerSideCompaction }
     var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { configuration }
 
     func validateWorkerTransportAuthorization() async throws {
@@ -296,7 +296,7 @@ struct AgentWorkerSessionBoundModel: AgentModelClient {
     let configuration: AgentWorkerModelTransportConfiguration
     let session: AgentWorkerAuthenticationSession
 
-    var usesServerSideCompaction: Bool { true }
+    var usesServerSideCompaction: Bool { configuration.usesServerSideCompaction }
     var workerTransportConfiguration: AgentWorkerModelTransportConfiguration? { configuration }
 
     func validateWorkerTransportAuthorization() async throws {

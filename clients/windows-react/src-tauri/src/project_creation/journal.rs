@@ -173,7 +173,6 @@ pub(super) fn validate_journal(journal: &CreationJournal) -> Result<(), String> 
     {
         return Err(creation_error());
     }
-    validate_project_type(&journal.project.project_type_key)?;
     if journal.project.created_at_unix_ms < 0
         || journal.workspace.fingerprint.len() != 64
         || !journal

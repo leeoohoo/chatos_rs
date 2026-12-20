@@ -13,11 +13,11 @@ fn insert(connection: &Connection, owner: &str, id: &str, name: &str, status: &s
             r#"
         INSERT INTO local_agent_profiles (
             owner_user_id, id, name, description, role_prompt, model_config_id,
-            thinking_level, profession_key, default_plugin_ids_json, default_skill_ids_json,
+            thinking_level, default_plugin_ids_json, default_skill_ids_json,
             heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
             last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, avatar_data,
             status, created_at_unix_ms, updated_at_unix_ms
-        ) VALUES (?1, ?2, ?3, '说明', '内部角色提示', 'model-1', 'high', 'general_member',
+        ) VALUES (?1, ?2, ?3, '说明', '内部角色提示', 'model-1', 'high',
                   '[]', '["agent.staff.hire","agent.staff.terminate","local.project.list"]',
                   1, 900, '检查未读消息', 100, 200, X'89504E47', ?4, 10, 20)
         "#,
@@ -145,14 +145,6 @@ fn rejects_stale_profile_updates() {
 }
 
 #[test]
-fn bundled_profession_catalog_matches_the_macos_contract() {
-    let payload: SkillCatalogPayload = serde_json::from_str(SKILL_CATALOG).unwrap();
-    assert_eq!(payload.professions.len(), 33);
-    assert_eq!(payload.professions.first().unwrap().key, "project_manager");
-    assert_eq!(payload.professions.last().unwrap().key, "general_member");
-}
-
-#[test]
 fn avatar_replacement_is_normalized_and_removal_is_explicit() {
     let (_directory, store) = store();
     let source = image::RgbImage::from_pixel(400, 200, image::Rgb([20, 40, 60]));
@@ -276,7 +268,6 @@ fn mutation() -> AgentProfileMutationInput {
         role_prompt: "负责完成分配的工作".into(),
         model_config_id: "model-1".into(),
         thinking_level: Some("high".into()),
-        profession_key: "general_member".into(),
         can_manage_staff: true,
         can_access_local_projects: true,
         heartbeat_enabled: true,

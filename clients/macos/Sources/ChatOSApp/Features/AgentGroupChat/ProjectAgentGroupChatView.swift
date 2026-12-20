@@ -294,9 +294,6 @@ struct ProjectAgentGroupChatView: View {
                         Text("\(proposal.draft.name) · \(proposal.draft.role)")
                             .appFont(.body)
                             .fontWeight(.medium)
-                        Text("职业：\(profession(proposal.draft.professionKey)?.label ?? proposal.draft.professionKey)")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
                         Text("思考等级：\(proposal.draft.thinkingLevel ?? "跟随模型默认")")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
@@ -454,12 +451,6 @@ struct ProjectAgentGroupChatView: View {
                                 .appFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
-                            if let key = proposal.draft.newProjectTypeKey,
-                               let type = projectType(key) {
-                                Text("类型：\(type.label)")
-                                    .appFont(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
                         } else if let importedDraft = proposal.draft.importedProjectDraft,
                                   let absolutePath = proposal.draft.importedProjectAbsolutePath {
                             Text("项目：\(importedDraft.name)")
@@ -533,16 +524,6 @@ struct ProjectAgentGroupChatView: View {
                 compact: true
             )
         }
-    }
-
-    func profession(_ key: String) -> LocalAgentProfessionDefinition? {
-        guard let owner = model.localProjectOwnerUserID else { return nil }
-        return model.agentSkillLibrary.profession(ownerUserID: owner, key: key)
-    }
-
-    private func projectType(_ key: String) -> LocalProjectTypeDefinition? {
-        guard let owner = model.localProjectOwnerUserID else { return nil }
-        return model.agentSkillLibrary.projectType(ownerUserID: owner, key: key)
     }
 
     private var roomHeader: some View {

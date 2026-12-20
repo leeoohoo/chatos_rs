@@ -268,10 +268,7 @@ pub(super) async fn latest_capability_revision(
     Ok(snapshot.capability_policy_revision)
 }
 
-pub(super) fn agent_execution_metadata(
-    binding: &AgentExecutionBinding,
-    profession: &AgentProfessionRuntimeSnapshot,
-) -> serde_json::Value {
+pub(super) fn agent_execution_metadata(binding: &AgentExecutionBinding) -> serde_json::Value {
     json!({
         "source": "native_agent_direct",
         "agent_execution_context": {
@@ -280,11 +277,6 @@ pub(super) fn agent_execution_metadata(
             "agent_id": binding.agent_id,
             "agent_name": binding.name,
             "role_prompt": binding.role_prompt,
-            "profession_key": profession.key,
-            "profession_label": profession.label,
-            "profession_skill_ref": profession.skill_ref,
-            "profession_skill_sha256": profession.instructions_sha256,
-            "profession_skill_markdown": profession.markdown,
             "default_plugin_ids": binding.default_plugin_ids,
             "default_skill_ids": binding.default_skill_ids,
         }
@@ -293,7 +285,6 @@ pub(super) fn agent_execution_metadata(
 
 pub(super) fn team_agent_execution_metadata(
     pending: &PendingTeamDelivery,
-    profession: &AgentProfessionRuntimeSnapshot,
 ) -> Result<serde_json::Value, String> {
     let binding = &pending.binding;
     let mut metadata = json!({
@@ -304,11 +295,6 @@ pub(super) fn team_agent_execution_metadata(
             "agent_id": binding.agent.agent_id,
             "agent_name": binding.agent.name,
             "role_prompt": binding.agent.role_prompt,
-            "profession_key": profession.key,
-            "profession_label": profession.label,
-            "profession_skill_ref": profession.skill_ref,
-            "profession_skill_sha256": profession.instructions_sha256,
-            "profession_skill_markdown": profession.markdown,
             "default_plugin_ids": binding.agent.default_plugin_ids,
             "default_skill_ids": binding.agent.default_skill_ids,
             "project_id": binding.project_id,
@@ -352,7 +338,6 @@ pub(super) fn team_agent_execution_metadata(
 
 pub(super) fn agent_communication_execution_metadata(
     pending: &PendingAgentCommunicationDelivery,
-    profession: &AgentProfessionRuntimeSnapshot,
 ) -> serde_json::Value {
     json!({
         "source": "native_agent_communication",
@@ -363,11 +348,6 @@ pub(super) fn agent_communication_execution_metadata(
             "agent_id": pending.binding.agent_id,
             "agent_name": pending.binding.name,
             "role_prompt": pending.binding.role_prompt,
-            "profession_key": profession.key,
-            "profession_label": profession.label,
-            "profession_skill_ref": profession.skill_ref,
-            "profession_skill_sha256": profession.instructions_sha256,
-            "profession_skill_markdown": profession.markdown,
             "default_plugin_ids": pending.binding.default_plugin_ids,
             "default_skill_ids": pending.binding.default_skill_ids,
             "delivery_id": pending.delivery_id,

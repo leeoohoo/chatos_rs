@@ -217,7 +217,6 @@ export type CompanionAgentSummary = {
   id: string
   name: string
   description: string
-  profession_key: string
   status: string
   heartbeat_enabled: boolean
   last_heartbeat_at_unix_ms?: number

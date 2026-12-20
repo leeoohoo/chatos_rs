@@ -12,7 +12,6 @@ enum AgentGroupChatSchema {
             role_prompt TEXT NOT NULL,
             model_config_id TEXT NOT NULL,
             thinking_level TEXT,
-            profession_key TEXT NOT NULL DEFAULT 'general_member',
             default_plugin_ids_json TEXT NOT NULL,
             default_skill_ids_json TEXT NOT NULL,
             heartbeat_enabled INTEGER NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),

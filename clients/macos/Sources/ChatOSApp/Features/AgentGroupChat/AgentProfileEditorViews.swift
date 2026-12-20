@@ -9,7 +9,6 @@ struct AgentProfileEditorSheet: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
     let target: AgentProfileEditorTarget
-    let professions: [LocalAgentProfessionDefinition]
     let onSaved: (LocalAgentProfile) -> Void
 
     @State private var name: String
@@ -18,7 +17,6 @@ struct AgentProfileEditorSheet: View {
     @State private var rolePrompt: String
     @State private var modelConfigID: String
     @State private var thinkingLevel: String
-    @State private var professionKey: String
     @State private var canManageStaff: Bool
     @State private var canAccessLocalProjects: Bool
     @State private var heartbeatEnabled: Bool
@@ -28,12 +26,10 @@ struct AgentProfileEditorSheet: View {
     init(
         viewModel: AgentGroupChatWorkspaceViewModel,
         target: AgentProfileEditorTarget,
-        professions: [LocalAgentProfessionDefinition],
         onSaved: @escaping (LocalAgentProfile) -> Void = { _ in }
     ) {
         self.viewModel = viewModel
         self.target = target
-        self.professions = professions
         self.onSaved = onSaved
         let profile: LocalAgentProfile?
         switch target {
@@ -49,8 +45,6 @@ struct AgentProfileEditorSheet: View {
             ?? LocalAgentPromptCatalog.render(.agentDefaultRole))
         _modelConfigID = State(initialValue: profile?.draft.modelConfigID ?? "")
         _thinkingLevel = State(initialValue: profile?.draft.thinkingLevel ?? "")
-        _professionKey = State(initialValue: profile?.draft.professionKey
-            ?? LocalAgentSkillCatalog.legacyProfessionKey)
         _canManageStaff = State(initialValue: profile.map {
             LocalAgentPermission.canManageStaff($0.draft.defaultSkillIDs)
         } ?? false)
@@ -124,22 +118,6 @@ struct AgentProfileEditorSheet: View {
                                     .foregroundStyle(.secondary)
                             } else if selectedModel?.supportsReasoning != true {
                                 Text("当前模型未启用思考能力")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    editorField("职业") {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Picker("", selection: $professionKey) {
-                                ForEach(professions) { profession in
-                                    Text("\(profession.categoryLabel) · \(profession.label)")
-                                        .tag(profession.key)
-                                }
-                            }
-                            .labelsHidden()
-                            if let selected = professions.first(where: { $0.key == professionKey }) {
-                                Text(selected.description)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -219,7 +197,6 @@ struct AgentProfileEditorSheet: View {
                             rolePrompt: rolePrompt,
                             modelConfigID: modelConfigID,
                             thinkingLevel: thinkingLevel,
-                            professionKey: professionKey,
                             canManageStaff: canManageStaff,
                             canAccessLocalProjects: canAccessLocalProjects,
                             heartbeatEnabled: heartbeatEnabled,
@@ -284,11 +261,12 @@ struct CreateAgentTeamSheet: View {
     @Environment(\.dismiss) private var dismiss
     let projects: [ResourceItem]
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
-    let create: (String, String, String, String?) async -> Bool
+    let create: (String, String, String, String?, String?) async -> Bool
 
     @State private var useTemplate = true
     @State private var modelID = ""
     @State private var selectedProjectID = ""
+    @State private var managerID = ""
     @State private var name = ""
     @State private var goal = ""
 
@@ -322,6 +300,13 @@ struct CreateAgentTeamSheet: View {
                 } else {
                     AgentModelPicker(selection: $modelID, models: viewModel.availableModels)
                 }
+            } else if viewModel.agents.contains(where: { $0.status == .active }) {
+                Picker("项目经理", selection: $managerID) {
+                    Text("暂不指定").tag("")
+                    ForEach(viewModel.agents.filter { $0.status == .active }) { agent in
+                        Text(agent.draft.name).tag(agent.id)
+                    }
+                }
             }
 
             TextField("团队名称", text: $name)
@@ -338,6 +323,7 @@ struct CreateAgentTeamSheet: View {
                 Button("创建团队") {
                     Task {
                         if await create(selectedProjectID, resolvedName, goal,
+                                        useTemplate || managerID.isEmpty ? nil : managerID,
                                         useTemplate ? modelID : nil) {
                             dismiss()
                         }

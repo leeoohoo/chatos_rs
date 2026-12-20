@@ -74,12 +74,12 @@ pub(super) fn resolve_creation(
                 r#"
                 INSERT INTO local_agent_profiles (
                     owner_user_id, id, name, description, role_prompt, model_config_id,
-                    thinking_level, profession_key, default_plugin_ids_json,
+                    thinking_level, default_plugin_ids_json,
                     default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds,
                     heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                     avatar_data, status, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', '[]', 0, 900, '',
-                          NULL, NULL, NULL, 'active', ?9, ?9)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', '[]', 0, 900, '',
+                          NULL, NULL, NULL, 'active', ?8, ?8)
                 "#,
                 params![
                     owner_user_id,
@@ -89,7 +89,6 @@ pub(super) fn resolve_creation(
                     draft.role_prompt,
                     draft.model_config_id,
                     draft.thinking_level,
-                    draft.profession_key,
                     now_unix_ms,
                 ],
             )
@@ -191,16 +190,16 @@ pub(super) fn resolve_membership(
         serde_json::from_str(&draft_json).map_err(|_| proposal_store_error())?;
     validate_membership_draft(&draft)?;
     if approved {
-        let (status, profession): (Option<String>, String) = transaction
+        let status: Option<String> = transaction
             .query_row(
-                "SELECT member.status, profile.profession_key FROM local_agent_profiles profile \
+                "SELECT member.status FROM local_agent_profiles profile \
                  LEFT JOIN project_agent_room_members member ON member.owner_user_id = profile.owner_user_id \
                    AND member.agent_id = profile.id AND member.room_id = ?2 \
                  WHERE profile.owner_user_id = ?1 AND profile.id = ?3 AND profile.status = 'active' \
                    AND EXISTS(SELECT 1 FROM project_agent_rooms room WHERE room.owner_user_id = ?1 \
                      AND room.id = ?2 AND room.status = 'active' AND room.conversation_kind = 'project_team')",
                 params![owner_user_id, draft.target_team_room_id, draft.target_agent_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()
             .map_err(|_| proposal_store_error())?
@@ -247,17 +246,14 @@ pub(super) fn resolve_membership(
             }
             _ => return Err(proposal_store_error()),
         }
-        let assign_manager = profession == "project_manager";
         transaction
             .execute(
                 "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, ?1), \
-                 project_manager_agent_id = CASE WHEN project_manager_agent_id IS NULL AND ?2 = 1 \
-                   THEN ?1 ELSE project_manager_agent_id END, updated_at_unix_ms = max(updated_at_unix_ms, ?3) \
-                 WHERE owner_user_id = ?4 AND id = ?5 AND status = 'active' \
+                 updated_at_unix_ms = max(updated_at_unix_ms, ?2) \
+                 WHERE owner_user_id = ?3 AND id = ?4 AND status = 'active' \
                    AND conversation_kind = 'project_team'",
                 params![
                     draft.target_agent_id,
-                    i64::from(assign_manager),
                     now_unix_ms,
                     owner_user_id,
                     draft.target_team_room_id

@@ -92,7 +92,7 @@ impl AgentConversationStore {
                 r#"
                 SELECT room.id, profile.id, profile.name, profile.role_prompt,
                        profile.model_config_id, profile.thinking_level,
-                       profile.profession_key, profile.default_plugin_ids_json,
+                       profile.default_plugin_ids_json,
                        profile.default_skill_ids_json
                 FROM project_agent_rooms room
                 JOIN project_agent_room_members member
@@ -117,7 +117,6 @@ impl AgentConversationStore {
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, String>(6)?,
                         row.get::<_, String>(7)?,
-                        row.get::<_, String>(8)?,
                     ))
                 },
             )
@@ -130,7 +129,6 @@ impl AgentConversationStore {
             role_prompt,
             model_config_id,
             thinking_level,
-            profession_key,
             plugin_ids_json,
             skill_ids_json,
         )) = binding
@@ -152,7 +150,6 @@ impl AgentConversationStore {
         validate_text(&name, 120, false)?;
         validate_text(&role_prompt, 32_000, false)?;
         validate_identifier(&model_config_id)?;
-        validate_identifier(&profession_key)?;
         if thinking_level.as_deref().is_some_and(|level| {
             !matches!(
                 level,
@@ -168,7 +165,6 @@ impl AgentConversationStore {
             role_prompt,
             model_config_id,
             thinking_level,
-            profession_key,
             default_plugin_ids: parse_identifier_array(&plugin_ids_json)?,
             default_skill_ids: parse_identifier_array(&skill_ids_json)?,
         })
@@ -189,7 +185,7 @@ impl AgentConversationStore {
                        delivery.trigger_kind, room.conversation_kind, room.name,
                        room.id, profile.id, profile.name, profile.role_prompt,
                        profile.model_config_id, profile.thinking_level,
-                       profile.profession_key, profile.default_plugin_ids_json,
+                       profile.default_plugin_ids_json,
                        profile.default_skill_ids_json
                 FROM project_agent_deliveries delivery
                 JOIN project_agent_messages message
@@ -239,10 +235,9 @@ impl AgentConversationStore {
                             role_prompt: row.get(9)?,
                             model_config_id: row.get(10)?,
                             thinking_level: row.get(11)?,
-                            profession_key: row.get(12)?,
-                            default_plugin_ids: parse_identifier_array(&row.get::<_, String>(13)?)
+                            default_plugin_ids: parse_identifier_array(&row.get::<_, String>(12)?)
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                            default_skill_ids: parse_identifier_array(&row.get::<_, String>(14)?)
+                            default_skill_ids: parse_identifier_array(&row.get::<_, String>(13)?)
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
                         },
                     })

@@ -105,7 +105,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let projectRunService: NativeProjectRunService
     let agentGroupChatService: NativeAgentGroupChatService
     let agentServices: any AgentServiceProviding
-    let agentSkillLibrary: LocalAgentSkillLibrary
     let agentGroupChatScheduler: LocalAgentGroupChatScheduler
     let machineResourceSnapshotProvider: NativeClientMachineResourceSnapshotProvider
     let machineResourcePressureMonitor: ClientMachineResourcePressureMonitor
@@ -367,12 +366,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 }
             }
         )
-        let agentSkillLibrary = LocalAgentSkillLibrary(
-            fileURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                .appendingPathComponent("AgentSkillOverrides.json")
-        )
         self.agentGroupChatService = agentGroupChatService
-        self.agentSkillLibrary = agentSkillLibrary
         let agentGroupChatScheduler = LocalAgentGroupChatScheduler(
             service: agentGroupChatService,
             services: agentServices,
@@ -383,21 +377,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             progressiveCommunication: true,
             maximumConcurrentExecutions: RuntimeConfiguration.swiftAgentMaximumConcurrentRuns,
             machineResourceGovernor: .shared,
-            projectTypeKeyProvider: { ownerUserID, projectID in
-                try await localProjectsService.registry().get(
-                    ownerUserID: ownerUserID,
-                    id: projectID
-                )?.draft.projectTypeKey
-            },
-            professionProvider: { ownerUserID, key in
-                agentSkillLibrary.profession(ownerUserID: ownerUserID, key: key)
-            },
-            projectTypeProvider: { ownerUserID, key in
-                agentSkillLibrary.projectType(ownerUserID: ownerUserID, key: key)
-            },
-            professionCatalogProvider: { ownerUserID in
-                agentSkillLibrary.professions(ownerUserID: ownerUserID)
-            },
             todoPluginCatalogProvider: { ownerUserID in
                 try await localConnectorService.installedAgentPlugins(
                     ownerUserID: ownerUserID
@@ -470,9 +449,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     providers.append(LocalAgentProjectToolProvider(
                         store: store,
                         projects: projects,
-                        projectTypes: agentSkillLibrary.projectTypes(
-                            ownerUserID: runContext.ownerUserID
-                        ),
                         projectsService: localProjectsService,
                         context: runContext,
                         productSkillSession: productSkillSession,
@@ -539,8 +515,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             groupChatService: agentGroupChatService,
             projectsService: localProjectsService,
             connectorService: localConnectorService,
-            agentServices: agentServices,
-            skillLibrary: agentSkillLibrary
+            agentServices: agentServices
         )
         let remoteFileService = NativeRemoteFileService(runtime: remoteConnectionService)
         self.remoteConnectionMetadataService = remoteConnectionMetadataService

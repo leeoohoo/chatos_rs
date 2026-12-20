@@ -278,7 +278,7 @@ mod tests {
                 .execute(
                     "INSERT INTO local_project_records VALUES \
                      (?1, ?2, 'Project', '', 'workspace', '', \
-                      'software_development', 1, ?3, 1, 1)",
+                      1, ?3, 1, 1)",
                     params![owner, id, status],
                 )
                 .unwrap();

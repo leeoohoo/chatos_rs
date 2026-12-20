@@ -4,7 +4,7 @@ import { resolveWorkspaceIndex } from "./workspaceIndex";
 describe("workspace index projection", () => {
   it("never invents a project from an orphan Host conversation", () => {
     const snapshot = resolveWorkspaceIndex(
-      [{ id: "local", name: "Local", revision: 1, projectTypeKey: "software_development" }],
+      [{ id: "local", name: "Local", revision: 1 }],
       {
         contacts: [],
         conversations: [

@@ -8,7 +8,7 @@ Bad: create duplicates because an Agent is not in the current room, or invite by
 
 ## New Agent draft
 
-Choose one valid profession. Write a durable role prompt describing responsibilities and boundaries, not the one immediate task. Let the client inherit model configuration unless the schema explicitly offers a current option.
+Write a durable role prompt describing responsibilities and boundaries, not the one immediate task. Let the client inherit model configuration unless the schema explicitly offers a current option.
 
 ## Removal
 

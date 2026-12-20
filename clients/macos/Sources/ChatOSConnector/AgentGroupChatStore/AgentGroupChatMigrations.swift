@@ -22,11 +22,6 @@ enum AgentGroupChatMigrations {
         if !hasColumn("direct_key") {
             try execute("ALTER TABLE project_agent_rooms ADD COLUMN direct_key TEXT")
         }
-        if !hasColumn("profession_key", table: "local_agent_profiles") {
-            try execute(
-                "ALTER TABLE local_agent_profiles ADD COLUMN profession_key TEXT NOT NULL DEFAULT 'general_member'"
-            )
-        }
         if !hasColumn("thinking_level", table: "local_agent_profiles") {
             try execute("ALTER TABLE local_agent_profiles ADD COLUMN thinking_level TEXT")
         }
@@ -423,41 +418,6 @@ enum AgentGroupChatMigrations {
                 }
                 try execute("PRAGMA foreign_keys = ON")
             }
-            // Existing teams are migrated only when there is exactly one active member whose
-            // explicit profession is Project Manager. Join order and default routing are never
-            // used to infer management authority.
-            try execute(
-                """
-                UPDATE project_agent_rooms AS room
-                SET project_manager_agent_id = (
-                    SELECT member.agent_id
-                    FROM project_agent_room_members member
-                    JOIN local_agent_profiles profile
-                      ON profile.owner_user_id = member.owner_user_id
-                     AND profile.id = member.agent_id
-                    WHERE member.owner_user_id = room.owner_user_id
-                      AND member.room_id = room.id
-                      AND member.status = 'active'
-                      AND profile.status = 'active'
-                      AND profile.profession_key = 'project_manager'
-                    LIMIT 1
-                )
-                WHERE room.conversation_kind = 'project_team'
-                  AND room.project_manager_agent_id IS NULL
-                  AND 1 = (
-                    SELECT COUNT(*)
-                    FROM project_agent_room_members member
-                    JOIN local_agent_profiles profile
-                      ON profile.owner_user_id = member.owner_user_id
-                     AND profile.id = member.agent_id
-                    WHERE member.owner_user_id = room.owner_user_id
-                      AND member.room_id = room.id
-                      AND member.status = 'active'
-                      AND profile.status = 'active'
-                      AND profile.profession_key = 'project_manager'
-                  )
-                """
-            )
             try execute(
                 "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (17)"
             )

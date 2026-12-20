@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  agentProfessionLabels,
   type AgentConversationActivitySnapshot,
   type AgentProfileActivitySnapshot,
   type AgentProfileSummary,
@@ -230,9 +229,6 @@ export function AgentStaffingProposalPanel({
               {proposal.rationale && <p><b>理由</b>{proposal.rationale}</p>}
               {proposal.reason && <p><b>移出理由</b>{proposal.reason}</p>}
               {proposal.handoffPlan && <p><b>交接计划</b>{proposal.handoffPlan}</p>}
-              {proposal.professionKey && (
-                <p><b>职业</b>{agentProfessionLabels[proposal.professionKey]}</p>
-              )}
               {proposal.thinkingLevel && <p><b>思考等级</b>{proposal.thinkingLevel}</p>}
               {proposal.rolePrompt && (
                 <details>

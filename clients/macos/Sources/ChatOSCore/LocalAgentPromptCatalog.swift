@@ -20,8 +20,6 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
     case heartbeatDirective = "AgentPrompt.Cycle.HeartbeatDirective"
     case executorCycle = "AgentPrompt.Cycle.Executor"
     case todoStatusCycle = "AgentPrompt.Cycle.TodoStatus"
-    case professionSkill = "AgentPrompt.Skill.Profession"
-    case projectSkill = "AgentPrompt.Skill.Project"
     case groupChatSystem = "AgentPrompt.GroupChat.System"
     case managerSystem = "AgentPrompt.Manager.System"
     case managerWakeUser = "AgentPrompt.Manager.WakeUser"
@@ -46,17 +44,13 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
             ["heartbeat_directive"]
         case .heartbeatDirective:
             ["heartbeat_prompt"]
-        case .professionSkill:
-            ["skill_name", "profession_key", "skill_markdown"]
-        case .projectSkill:
-            ["skill_name", "project_type_key", "rule_markdown"]
         case .groupChatSystem:
             [
                 "conversation_role", "agent_name", "member_role", "responsibility",
                 "role_prompt", "conversation_context", "capability_discovery_skill",
                 "staffing_instructions", "project_instructions", "manager_instructions",
-                "executor_instructions", "todo_status_instructions", "profession_skill",
-                "project_skill", "compact_communication_skill",
+                "executor_instructions", "todo_status_instructions",
+                "compact_communication_skill",
             ]
         case .managerSystem:
             [
@@ -64,13 +58,13 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
                 "capability_discovery_skill", "staffing_instructions",
                 "project_instructions",
                 "manager_instructions", "compact_communication_skill",
-                "profession_skill", "todo_status_instructions",
+                "todo_status_instructions",
             ]
         case .executorSystem:
             [
                 "agent_name", "role_prompt", "capability_discovery_skill",
                 "executor_instructions",
-                "compact_communication_skill", "profession_skill",
+                "compact_communication_skill",
             ]
         case .deliveryUser:
             ["trigger_kind", "attachment_count", "trigger_payload", "requested_action"]
@@ -100,10 +94,6 @@ public enum LocalAgentPromptCatalog {
         var result: [LocalAgentPromptTemplate: String] = [:]
         for template in LocalAgentPromptTemplate.allCases {
             guard let url = ChatOSCoreResourceBundle.bundle.url(
-                forResource: template.rawValue,
-                withExtension: "md",
-                subdirectory: template.rawValue.contains(".Skill.") ? "Prompts" : nil
-            ) ?? ChatOSCoreResourceBundle.bundle.url(
                 forResource: template.rawValue,
                 withExtension: "md"
             ), let text = try? String(contentsOf: url, encoding: .utf8) else {

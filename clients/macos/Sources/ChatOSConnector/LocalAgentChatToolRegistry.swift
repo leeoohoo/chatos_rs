@@ -172,12 +172,12 @@ extension LocalAgentChatToolProvider {
         ),
         .init(
             name: agentSkillActivateToolName,
-            description: "激活系统提示或产品工具目录返回的当前 Run Skill，返回完整主说明和按需参考目录。只能使用当次返回的 skill_ref；身份 Skill 不能切换，产品 Skill 不能扩大权限。 Activate one run-scoped identity or product Skill returned by its Router; unlisted Skills are rejected.",
+            description: "激活本轮产品工具目录中列出的 Skill，返回主说明和参考目录。只能使用当次返回的 skill_ref，激活不会扩大权限。 Activate a listed product Skill for this run. Activation does not grant permissions.",
             schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
         ),
         .init(
             name: agentSkillReadResourceToolName,
-            description: "分页读取已激活身份或产品 Skill 的一项参考资料，只在当前决策需要时读取。 Read one activated Skill reference on demand with character pagination.",
+            description: "分页读取已激活产品 Skill 的一项参考资料，只在当前决策需要时读取。 Read one activated Skill reference on demand with character pagination.",
             schema: Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"relative_path":{"type":"string","minLength":1,"maxLength":1000},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":160000,"default":160000}},"required":["skill_ref","relative_path"],"additionalProperties":false}"#.utf8)
         ),
         .init(

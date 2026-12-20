@@ -17,7 +17,6 @@ use std::{
 use tauri::{http, State};
 
 use crate::{
-    agent_professions::PROFESSION_KEYS,
     authentication::{AuthenticationManager, GatewayModelConfig},
     connector_storage,
     host_lifecycle::validate_owner,
@@ -30,8 +29,6 @@ const STAFF_HIRE: &str = "agent.staff.hire";
 const STAFF_TERMINATE: &str = "agent.staff.terminate";
 const LOCAL_PROJECT_LIST: &str = "local.project.list";
 const LEGACY_PROJECT_STEWARD: &str = "builtin.project-steward";
-const SKILL_CATALOG: &str =
-    include_str!("../../../macos/Sources/ChatOSCore/AgentSkills/Catalog/ChatOSSkillCatalog.json");
 const MODEL_REASONING_CAPABILITIES: &str = include_str!(
     "../../../macos/Sources/ChatOSModelCapabilities/Resources/ModelReasoningCapabilities.json"
 );
@@ -49,7 +46,6 @@ CREATE TABLE IF NOT EXISTS local_agent_profiles (
     role_prompt TEXT NOT NULL,
     model_config_id TEXT NOT NULL,
     thinking_level TEXT,
-    profession_key TEXT NOT NULL DEFAULT 'general_member',
     default_plugin_ids_json TEXT NOT NULL,
     default_skill_ids_json TEXT NOT NULL,
     heartbeat_enabled INTEGER NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),
@@ -68,7 +64,7 @@ CREATE TABLE IF NOT EXISTS local_agent_profiles (
 
 const PROFILE_COLUMNS: &str = r#"
 id, name, description, role_prompt, model_config_id, thinking_level,
-profession_key, default_plugin_ids_json, default_skill_ids_json,
+default_plugin_ids_json, default_skill_ids_json,
 heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
 last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
 length(avatar_data), created_at_unix_ms, updated_at_unix_ms
@@ -95,7 +91,6 @@ pub(crate) struct AgentProfileSummary {
     description: String,
     model_config_id: String,
     thinking_level: Option<String>,
-    profession_key: String,
     heartbeat_enabled: bool,
     heartbeat_interval_seconds: i64,
     last_heartbeat_at_unix_ms: Option<i64>,
@@ -112,7 +107,6 @@ pub(crate) struct AgentProfileSummary {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentProfileEditorCatalog {
     models: Vec<AgentModelOption>,
-    professions: Vec<AgentProfessionOption>,
     default_role_prompt: String,
 }
 
@@ -147,23 +141,6 @@ struct ModelReasoningCatalog {
     models: Vec<ModelReasoningCapability>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentProfessionOption {
-    key: String,
-    label: String,
-    description: String,
-    #[serde(rename(deserialize = "category_key", serialize = "categoryKey"))]
-    category_key: String,
-    #[serde(rename(deserialize = "category_label", serialize = "categoryLabel"))]
-    category_label: String,
-}
-
-#[derive(Deserialize)]
-struct SkillCatalogPayload {
-    professions: Vec<AgentProfessionOption>,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum AgentAvatarMutationInput {
@@ -195,7 +172,6 @@ pub(crate) struct AgentProfileMutationInput {
     role_prompt: String,
     model_config_id: String,
     thinking_level: Option<String>,
-    profession_key: String,
     can_manage_staff: bool,
     can_access_local_projects: bool,
     heartbeat_enabled: bool,
@@ -333,7 +309,7 @@ impl AgentProfileStore {
             .prepare(
                 r#"
                 SELECT id, name, description, role_prompt, model_config_id, thinking_level,
-                       profession_key, default_plugin_ids_json, default_skill_ids_json,
+                       default_plugin_ids_json, default_skill_ids_json,
                        heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
                        last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                        length(avatar_data), created_at_unix_ms, updated_at_unix_ms
@@ -405,14 +381,14 @@ impl AgentProfileStore {
                     r#"
                 UPDATE local_agent_profiles
                 SET name = ?1, description = ?2, role_prompt = ?3, model_config_id = ?4,
-                    thinking_level = ?5, profession_key = ?6,
-                    default_skill_ids_json = ?7, heartbeat_enabled = ?8,
-                    heartbeat_interval_seconds = ?9, heartbeat_prompt = ?10,
-                    next_heartbeat_at_unix_ms = ?11,
-                    avatar_data = CASE WHEN ?12 = 0 THEN avatar_data ELSE ?13 END,
-                    updated_at_unix_ms = ?14
-                WHERE owner_user_id = ?15 AND id = ?16 AND status = 'active'
-                  AND updated_at_unix_ms = ?17
+                    thinking_level = ?5,
+                    default_skill_ids_json = ?6, heartbeat_enabled = ?7,
+                    heartbeat_interval_seconds = ?8, heartbeat_prompt = ?9,
+                    next_heartbeat_at_unix_ms = ?10,
+                    avatar_data = CASE WHEN ?11 = 0 THEN avatar_data ELSE ?12 END,
+                    updated_at_unix_ms = ?13
+                WHERE owner_user_id = ?14 AND id = ?15 AND status = 'active'
+                  AND updated_at_unix_ms = ?16
                 "#,
                     params![
                         input.name.trim(),
@@ -420,7 +396,6 @@ impl AgentProfileStore {
                         input.role_prompt.trim(),
                         input.model_config_id.trim(),
                         normalized_optional(input.thinking_level.as_deref()),
-                        input.profession_key,
                         serde_json::to_string(&skills).map_err(|_| store_error())?,
                         input.heartbeat_enabled,
                         input.heartbeat_interval_seconds,
@@ -464,12 +439,12 @@ impl AgentProfileStore {
                     r#"
                 INSERT INTO local_agent_profiles (
                     owner_user_id, id, name, description, role_prompt, model_config_id,
-                    thinking_level, profession_key, default_plugin_ids_json, default_skill_ids_json,
+                    thinking_level, default_plugin_ids_json, default_skill_ids_json,
                     heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
                     last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, avatar_data,
                     status, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?11, ?12,
-                          NULL, ?13, ?14, 'active', ?15, ?15)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, ?10, ?11,
+                          NULL, ?12, ?13, 'active', ?14, ?14)
                 "#,
                     params![
                         owner_user_id,
@@ -479,7 +454,6 @@ impl AgentProfileStore {
                         input.role_prompt.trim(),
                         input.model_config_id.trim(),
                         normalized_optional(input.thinking_level.as_deref()),
-                        input.profession_key,
                         serde_json::to_string(&skills).map_err(|_| store_error())?,
                         input.heartbeat_enabled,
                         input.heartbeat_interval_seconds,
@@ -522,7 +496,7 @@ impl AgentProfileStore {
                 params![owner_user_id, agent_id],
                 |row| {
                     let role_prompt: String = row.get(3)?;
-                    let heartbeat_prompt: String = row.get(11)?;
+                    let heartbeat_prompt: String = row.get(10)?;
                     validate_text(&role_prompt, 32_000, false)?;
                     validate_text(&heartbeat_prompt, 8_000, true)?;
                     Ok(AgentProfileEditorData {
@@ -601,14 +575,8 @@ pub(crate) async fn load_agent_profile_editor_catalog(
     authentication
         .require_session_generation(&owner_user_id, generation)
         .await?;
-    let payload: SkillCatalogPayload =
-        serde_json::from_str(SKILL_CATALOG).map_err(|_| "Agent 职业目录不可用。".to_owned())?;
-    if payload.professions.len() != PROFESSION_KEYS.len() {
-        return Err("Agent 职业目录不可用。".into());
-    }
     Ok(AgentProfileEditorCatalog {
         models,
-        professions: payload.professions,
         default_role_prompt: DEFAULT_AGENT_ROLE_PROMPT.trim().to_owned(),
     })
 }

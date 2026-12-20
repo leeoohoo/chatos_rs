@@ -134,6 +134,3 @@ public enum ProgressiveSkillFileLoader {
         )
     }
 }
-
-/// Namespace for run-bound profession and project-type Skill projections.
-public enum LocalAgentProgressiveSkillCatalog {}

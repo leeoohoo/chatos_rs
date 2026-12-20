@@ -5,14 +5,6 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "manager", "active");
     insert_agent(&store, "alice", "worker", "active");
-    Connection::open(store.database())
-        .unwrap()
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
     let team = store
         .create_project_team("alice", "project-1", "计划团队", "完成可靠交付")
         .unwrap();

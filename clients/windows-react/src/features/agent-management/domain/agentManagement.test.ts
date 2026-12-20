@@ -26,7 +26,7 @@ describe("agent management domain", () => {
 
   it("accepts the exact safe native projection", () => {
     const parsed = agentProfileListSchema.parse([fixture()]);
-    expect(parsed[0]?.professionKey).toBe("general_member");
+    expect(parsed[0]).not.toHaveProperty("professionKey");
     expect(heartbeatIntervalLabel(parsed[0]!.heartbeatIntervalSeconds)).toBe("每 15 分钟");
   });
 
@@ -212,7 +212,6 @@ describe("agent management domain", () => {
       responsibility: "负责服务端交付",
       rolePrompt: "严格按项目目标完成服务端工作",
       thinkingLevel: "high" as const,
-      professionKey: "backend_engineer" as const,
       rationale: "团队存在长期后端职责缺口",
       targetTeamId: null,
       targetAgentId: null,
@@ -315,7 +314,6 @@ function fixture() {
     description: "负责界面体验",
     modelConfigId: "model-1",
     thinkingLevel: "high" as const,
-    professionKey: "general_member" as const,
     heartbeatEnabled: true,
     heartbeatIntervalSeconds: 900,
     lastHeartbeatAtUnixMs: 100,

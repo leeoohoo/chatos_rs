@@ -82,32 +82,7 @@ extension LocalAgentGroupChatScheduler {
             let scope = LocalAgentGroupChatRun.runtimeScope(for: context)
             let policy = try settings.load().global
             try policy.validate()
-            let selectedProfession = try await professionProvider(
-                ownerUserID,
-                profile.draft.professionKey
-            )
-            let fallbackProfession = try await professionProvider(
-                ownerUserID,
-                LocalAgentSkillCatalog.legacyProfessionKey
-            )
-            let profession = selectedProfession ?? fallbackProfession
-                ?? LocalAgentSkillCatalog.profession(
-                key: LocalAgentSkillCatalog.legacyProfessionKey
-            )!
-            let projectType: LocalProjectTypeDefinition?
-            if delivery.lane == .executor, room.conversationKind == .projectTeam {
-                let projectTypeKey = try await projectTypeKeyProvider(ownerUserID, projectID)
-                    ?? LocalAgentSkillCatalog.legacyProjectTypeKey
-                projectType = try await projectTypeProvider(ownerUserID, projectTypeKey)
-            } else {
-                projectType = nil
-            }
             let contextLanguage = await contextLanguageProvider(ownerUserID)
-            let progressiveSkillSnapshot = LocalAgentProgressiveSkillCatalog.boundSnapshot(
-                profession: profession,
-                projectType: projectType,
-                language: contextLanguage
-            )
             let communicationSkill = LocalAgentCompactCommunicationSkill.snapshot(
                 language: contextLanguage,
                 audience: delivery.lane == .manager ? .manager : .executor
@@ -155,8 +130,6 @@ extension LocalAgentGroupChatScheduler {
             var initialMessages = try Self.initialMessages(
                 profile: profile,
                 delivery: delivery,
-                profession: profession,
-                progressiveSkillSnapshot: progressiveSkillSnapshot,
                 communicationSkill: communicationSkill,
                 builtinCapabilities: builtinCapabilities,
                 attachments: inputAttachments,
@@ -189,15 +162,7 @@ extension LocalAgentGroupChatScheduler {
                     language: communicationSkill.language.rawValue,
                     audience: communicationSkill.audience.rawValue
                 ),
-            ] + progressiveSkillSnapshot.skills.map { skill in
-                .init(
-                    name: skill.name,
-                    version: progressiveSkillSnapshot.schemaVersion,
-                    contentSHA256: skill.instructionsSHA256,
-                    language: progressiveSkillSnapshot.language.rawValue,
-                    audience: delivery.lane.rawValue
-                )
-            }
+            ]
             let createdAt = now()
             run = try LocalAgentGroupChatRun(
                 id: runID,
@@ -205,7 +170,6 @@ extension LocalAgentGroupChatScheduler {
                 modelConfigID: profile.draft.modelConfigID,
                 policy: policy,
                 profileUpdatedAtUnixMs: profile.updatedAtUnixMs,
-                progressiveSkillSnapshot: progressiveSkillSnapshot,
                 checkpoint: initial,
                 createdAtUnixMs: createdAt,
                 updatedAtUnixMs: createdAt
@@ -432,8 +396,6 @@ extension LocalAgentGroupChatScheduler {
         let productSkillSession = ProductToolSkillSession()
         let chatProvider = try await relayMCP.connect(
             context: context,
-            professions: try await professionCatalogProvider(ownerUserID),
-            progressiveSkillSnapshot: run.progressiveSkillSnapshot,
             progressiveCommunication: checkpoint.toolVisibility != nil,
             todoPluginOptions: context.lane == .manager
                 ? try await todoPluginCatalogProvider(ownerUserID)

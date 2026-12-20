@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentProfessionKeySchema, agentThinkingLevelSchema } from "./agentProfiles";
+import { agentThinkingLevelSchema } from "./agentProfiles";
 
 export const agentTeamSummarySchema = z
   .object({
@@ -103,7 +103,6 @@ export const agentStaffingProposalSchema = z
     responsibility: z.string().trim().max(8_000).nullable(),
     rolePrompt: z.string().trim().min(1).max(32_000).nullable(),
     thinkingLevel: agentThinkingLevelSchema.nullable(),
-    professionKey: agentProfessionKeySchema.nullable(),
     rationale: z.string().trim().max(4_000).nullable(),
     targetTeamId: z.string().uuid().nullable(),
     targetAgentId: z.string().trim().min(1).max(512).nullable(),
@@ -118,7 +117,6 @@ export const agentStaffingProposalSchema = z
         ? proposal.name != null &&
           proposal.role != null &&
           proposal.rolePrompt != null &&
-          proposal.professionKey != null &&
           proposal.targetTeamId == null &&
           proposal.targetAgentId == null &&
           proposal.reason == null

@@ -13,11 +13,9 @@ final class CreateProjectViewModel: ObservableObject {
     private(set) var selectedWorkspaceID: String
     @Published var projectName = ""
     @Published var projectDescription = ""
-    @Published var selectedProjectTypeKey = LocalAgentSkillCatalog.legacyProjectTypeKey
     @Published var errorMessage: String?
 
     let workspaces: [LocalConnectorWorkspace]
-    let projectTypes: [LocalProjectTypeDefinition]
 
     private let filesystemService: any ProjectFilesystemServicing
     private let creationService: any LocalProjectCreating
@@ -28,14 +26,12 @@ final class CreateProjectViewModel: ObservableObject {
         connectorStatus: LocalConnectorStatus?,
         filesystemService: any ProjectFilesystemServicing,
         creationService: any LocalProjectCreating,
-        projectTypes: [LocalProjectTypeDefinition] = LocalAgentSkillCatalog.projectTypes,
         suggestedName: String = "",
         suggestedDescription: String = ""
     ) {
         workspaces = connectorStatus?.workspaces ?? []
         self.filesystemService = filesystemService
         self.creationService = creationService
-        self.projectTypes = projectTypes
         projectName = suggestedName
         projectDescription = suggestedDescription
         userEditedProjectName = !suggestedName.isEmpty
@@ -127,8 +123,7 @@ final class CreateProjectViewModel: ObservableObject {
             name: normalizedProjectName,
             description: projectDescription.trimmingCharacters(in: .whitespacesAndNewlines),
             workspaceID: workspace.id,
-            relativeRoot: currentRelativePath ?? "",
-            projectTypeKey: selectedProjectTypeKey
+            relativeRoot: currentRelativePath ?? ""
         )
         isSaving = true
         defer { isSaving = false }

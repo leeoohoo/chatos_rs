@@ -243,7 +243,7 @@ final class AgentModelSelectionTests: XCTestCase {
         await viewModel.saveAgent(
             existing: agent, name: agent.draft.name, avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: modelID, thinkingLevel: "low",
-            professionKey: agent.draft.professionKey, canManageStaff: false,
+            canManageStaff: false,
             canAccessLocalProjects: false, heartbeatEnabled: false,
             heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         ) != nil

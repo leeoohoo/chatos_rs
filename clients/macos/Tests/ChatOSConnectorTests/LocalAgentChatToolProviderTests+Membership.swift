@@ -166,7 +166,7 @@ extension LocalAgentChatToolProviderTests {
         }
     }
 
-    func testBoundProgressiveSkillsRequireActivationAndRejectIdentitySwitching() async throws {
+    func testProductSkillsRequireActivationAndRejectLegacyIdentitySkills() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let service = NativeAgentGroupChatService(databaseURL: url)
@@ -176,8 +176,7 @@ extension LocalAgentChatToolProviderTests {
             draft: .init(
                 name: "后端工程师",
                 rolePrompt: "实现服务。",
-                modelConfigID: "model",
-                professionKey: "backend_engineer"
+                modelConfigID: "model"
             )
         )
         let room = try await store.createRoom(
@@ -208,17 +207,6 @@ extension LocalAgentChatToolProviderTests {
             nowUnixMs: posted.createdAtUnixMs + 1
         )
         let delivery = try XCTUnwrap(claimedDelivery)
-        let profession = try XCTUnwrap(
-            LocalAgentSkillCatalog.profession(key: "backend_engineer")
-        )
-        let project = try XCTUnwrap(
-            LocalAgentSkillCatalog.projectType(key: "backend_service")
-        )
-        let snapshot = LocalAgentProgressiveSkillCatalog.boundSnapshot(
-            profession: profession,
-            projectType: project,
-            language: .simplifiedChinese
-        )
         let productSkillSession = ProductToolSkillSession()
         try await productSkillSession.register(
             providerID: ProductToolProviderID.localProjectTeam,
@@ -236,7 +224,6 @@ extension LocalAgentChatToolProviderTests {
                 runID: "progressive-skill-run",
                 hopCount: 0
             ),
-            progressiveSkillSnapshot: snapshot,
             productSkillSession: productSkillSession
         )
         let definitions = Set(try await provider.definitions().map(\.name))
@@ -270,38 +257,22 @@ extension LocalAgentChatToolProviderTests {
         XCTAssertTrue(coverage.isComplete)
         XCTAssertEqual(coverage.coveredTools, liveDefinitions.count)
 
-        let professionRef = snapshot.skills[0].skillRef
-        let activation = try await provider.execute(.init(
-            id: "activate",
-            name: "agent_skill_activate",
-            arguments: try toolArguments(["skill_ref": professionRef])
-        ))
-        XCTAssertTrue(activation.content.contains("工具与插件"))
-        XCTAssertTrue(activation.content.contains("references/workflow.md"))
-
-        let page = try await provider.execute(.init(
-            id: "read-page",
-            name: "agent_skill_read_resource",
-            arguments: try toolArguments([
-                "skill_ref": professionRef,
-                "relative_path": "references/workflow.md",
-                "max_chars": 100,
-            ])
-        ))
-        XCTAssertTrue(page.content.contains(#""truncated":true"#))
-        XCTAssertTrue(page.content.contains(#""next_offset":100"#))
-
-        let unbound = LocalAgentProgressiveSkillCatalog.boundProfessionSkill(
-            try XCTUnwrap(LocalAgentSkillCatalog.profession(key: "security_engineer")),
-            language: .simplifiedChinese
-        )
-        let identitySwitch = try await provider.execute(.init(
-            id: "identity-switch",
-            name: "agent_skill_activate",
-            arguments: try toolArguments(["skill_ref": unbound.skillRef])
-        ))
-        XCTAssertTrue(identitySwitch.isError)
-        XCTAssertTrue(identitySwitch.content.contains("skill_ref"))
+        for ref in ["AS-profession-backend_engineer", "AS-project_type-backend_service"] {
+            let activation = try await provider.execute(.init(
+                id: "legacy-activation",
+                name: "agent_skill_activate",
+                arguments: try toolArguments(["skill_ref": ref])
+            ))
+            XCTAssertTrue(activation.isError)
+            let page = try await provider.execute(.init(
+                id: "legacy-resource",
+                name: "agent_skill_read_resource",
+                arguments: try toolArguments([
+                    "skill_ref": ref, "relative_path": "references/workflow.md",
+                ])
+            ))
+            XCTAssertTrue(page.isError)
+        }
 
         let productRef = "product-skill:chatos-project-team-setup"
         let productActivation = try await provider.execute(.init(

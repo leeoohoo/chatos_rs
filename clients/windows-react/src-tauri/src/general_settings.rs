@@ -92,14 +92,6 @@ impl GeneralSettingsStore {
         Ok(snapshot)
     }
 
-    pub(crate) fn context_language(&self, owner_user_id: &str) -> Result<String, String> {
-        let _guard = self.lock.lock().map_err(|_| settings_error())?;
-        let file = self.load()?;
-        let snapshot = file.owners.get(owner_user_id).cloned().unwrap_or_default();
-        validate_snapshot(&snapshot)?;
-        Ok(snapshot.context_language)
-    }
-
     pub(crate) fn interface_language(&self, owner_user_id: &str) -> Result<String, String> {
         let _guard = self.lock.lock().map_err(|_| settings_error())?;
         let file = self.load()?;
@@ -380,8 +372,8 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(store.context_language("alice").unwrap(), "en-US");
-        assert_eq!(store.context_language("bob").unwrap(), "zh-CN");
+        assert_eq!(store.snapshot("alice").unwrap().context_language, "en-US");
+        assert_eq!(store.snapshot("bob").unwrap().context_language, "zh-CN");
         assert_eq!(store.interface_language("alice").unwrap(), "en-US");
         assert_eq!(store.interface_language("bob").unwrap(), "zh-CN");
     }

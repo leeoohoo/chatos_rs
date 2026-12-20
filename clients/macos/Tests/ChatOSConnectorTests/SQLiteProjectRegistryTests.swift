@@ -10,6 +10,15 @@ final class SQLiteProjectRegistryTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("project-registry-\(UUID().uuidString)/projects.db")
     }
 
+    func testOldProjectTypeIsIgnoredAndNotReencoded() throws {
+        let legacy = Data(#"{"name":"项目","workspaceID":"workspace-1","relativeRoot":"apps/example","projectTypeKey":"retired"}"#.utf8)
+        let decoded = try JSONDecoder().decode(LocalProjectDraft.self, from: legacy)
+        XCTAssertEqual(decoded, draft)
+        try decoded.validate()
+        let encoded = try JSONEncoder().encode(decoded)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("projectTypeKey"))
+    }
+
     func testOfflineCreateSurvivesReopenAndIsAccountScoped() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

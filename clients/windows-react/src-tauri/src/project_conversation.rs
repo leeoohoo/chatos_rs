@@ -24,7 +24,6 @@ struct LocalProjectContext {
     description: String,
     workspace_id: String,
     relative_root: String,
-    project_type_key: String,
     revision: i64,
 }
 
@@ -95,7 +94,7 @@ fn load_project_context(
     let connection = open_project_registry(database_path)?;
     let mut statement = connection
         .prepare(
-            "SELECT id, name, description, workspace_id, relative_root, project_type_key, revision \
+            "SELECT id, name, description, workspace_id, relative_root, revision \
              FROM local_project_records WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
         )
         .map_err(|_| "无法读取项目注册表。".to_owned())?;
@@ -107,8 +106,7 @@ fn load_project_context(
                 description: row.get(2)?,
                 workspace_id: row.get(3)?,
                 relative_root: row.get(4)?,
-                project_type_key: row.get(5)?,
-                revision: row.get(6)?,
+                revision: row.get(5)?,
             })
         })
         .map_err(|error| match error {
@@ -132,7 +130,7 @@ fn project_conversation_id(
 }
 
 fn validate_project_context(project: &LocalProjectContext) -> Result<(), String> {
-    for value in [&project.id, &project.name, &project.project_type_key] {
+    for value in [&project.id, &project.name] {
         validate_identifier(value)?;
     }
     validate_route_identifier(&project.workspace_id)?;
@@ -189,7 +187,7 @@ mod tests {
             .execute(
                 "INSERT INTO local_project_records VALUES \
                  ('alice', 'p1', 'Alpha', 'Description', 'workspace-1', 'src', \
-                  'software_development', 3, 'active', 1, 1)",
+                  3, 'active', 1, 1)",
                 [],
             )
             .unwrap();
@@ -197,7 +195,7 @@ mod tests {
             .execute(
                 "INSERT INTO local_project_records VALUES \
                  ('alice', 'removed', 'Removed', '', 'workspace-1', '', \
-                  'software_development', 1, 'removed', 1, 1)",
+                  1, 'removed', 1, 1)",
                 [],
             )
             .unwrap();

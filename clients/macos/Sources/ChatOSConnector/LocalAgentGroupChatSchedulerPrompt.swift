@@ -6,8 +6,6 @@ extension LocalAgentGroupChatScheduler {
     static func initialMessages(
         profile: LocalAgentProfile,
         delivery: ProjectAgentDelivery,
-        profession: LocalAgentProfessionDefinition,
-        progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot,
         communicationSkill: LocalAgentCommunicationSkillSnapshot,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>,
         attachments: [AgentMessageAttachment] = [],
@@ -44,14 +42,6 @@ extension LocalAgentGroupChatScheduler {
         let todoStatusInstructions = delivery.triggerKind == .todoStatus
             ? LocalAgentPromptCatalog.render(.todoStatusCycle)
             : ""
-        let professionSkill = LocalAgentPromptCatalog.render(
-            .professionSkill,
-            values: [
-                "skill_name": profession.chatOSSkillName,
-                "profession_key": profession.key,
-                "skill_markdown": progressiveSkillSnapshot.routerMarkdown,
-            ]
-        )
         let inboxGuidance = """
         收件箱的 wake_context.trigger 是本轮触发消息。recent_history 和 quoted_message 是按原发送者和时间记录的会话资料。
         用它们理解本轮消息引用的需求和交接。判断当前角色配置时以本轮角色指令为准；旧回复和已结束任务中的范围限制只说明当时的情况。
@@ -79,7 +69,6 @@ extension LocalAgentGroupChatScheduler {
                     用 agent_cycle_complete 结束本轮。之后到达的消息各有自己的项目范围。
 
                     \(staffingInstructions)
-                    \(professionSkill)
                     """),
                 .init(role: .user, content: "请处理本次私聊消息。", attachments: attachments),
             ]
@@ -101,7 +90,6 @@ extension LocalAgentGroupChatScheduler {
                     "manager_instructions": heartbeatInstructions,
                     "todo_status_instructions": todoStatusInstructions,
                     "compact_communication_skill": communicationSkill.promptBlock,
-                    "profession_skill": professionSkill,
                 ]
             )
             return [
@@ -123,7 +111,6 @@ extension LocalAgentGroupChatScheduler {
                 ).instructions,
                 "executor_instructions": todoInstructions,
                 "compact_communication_skill": communicationSkill.promptBlock,
-                "profession_skill": professionSkill,
             ]
         )
         let authorizedCapabilities = builtinCapabilities.map(\.rawValue).sorted()

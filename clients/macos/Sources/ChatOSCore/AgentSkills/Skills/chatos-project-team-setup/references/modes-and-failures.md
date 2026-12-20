@@ -8,7 +8,7 @@ Bad: invent an option, reuse one from another run, or propose a second active te
 
 ## New managed project
 
-Good: use `team_propose_new_project` only when the Human asked ChatOS to create a new project. Choose a valid project type and describe the team goal separately from the project description.
+Good: use `team_propose_new_project` only when the Human asked ChatOS to create a new project. Describe the team goal separately from the project description.
 
 Bad: use the new-project mode merely because a named project was not found without checking spelling or clarifying the Human's intent.
 

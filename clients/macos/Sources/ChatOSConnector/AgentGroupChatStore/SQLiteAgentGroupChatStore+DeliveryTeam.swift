@@ -10,16 +10,13 @@ extension SQLiteAgentGroupChatStore {
         try AgentGroupChatValidation.identifier(projectID, field: "projectID")
         try draft.validate()
         return try transaction {
-            func create(
-                _ name: String, _ responsibility: String,
-                profession: String = LocalAgentSkillCatalog.legacyProfessionKey
-            ) throws -> LocalAgentProfile {
+            func create(_ name: String, _ responsibility: String) throws -> LocalAgentProfile {
                 try createAgent(ownerUserID: ownerUserID, draft: .init(
                     name: name, description: responsibility, rolePrompt: responsibility,
-                    modelConfigID: modelConfigID, professionKey: profession
+                    modelConfigID: modelConfigID
                 ))
             }
-            let manager = try create("项目经理", "澄清范围和验收标准，按交付物分派任务并维护依赖。简单问题直接回答。要求改变时检查受影响的任务及文档，重新安排核验，列明未验证项。", profession: "project_manager")
+            let manager = try create("项目经理", "澄清范围和验收标准，按交付物分派任务并维护依赖。简单问题直接回答。要求改变时检查受影响的任务及文档，重新安排核验，列明未验证项。")
             let room = try insertManagedRoom(
                 ownerUserID: ownerUserID, projectID: projectID, draft: draft, projectManagerAgentID: manager.id
             )

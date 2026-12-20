@@ -175,9 +175,8 @@ extension SQLiteAgentGroupChatStore {
         guard let manager = try readAgent(
             ownerUserID: ownerUserID,
             agentID: projectManagerAgentID
-        ), manager.status == .active,
-        manager.draft.professionKey == "project_manager" else {
-            throw AgentGroupChatError.invalidField("projectManagerProfession")
+        ), manager.status == .active else {
+            throw AgentGroupChatError.notMember
         }
         let timestamp = Self.now()
         let room = ProjectAgentRoom(
@@ -560,8 +559,8 @@ extension SQLiteAgentGroupChatStore {
             guard try readAgent(
                 ownerUserID: ownerUserID,
                 agentID: agentID
-            )?.draft.professionKey == "project_manager" else {
-                throw AgentGroupChatError.invalidField("projectManagerProfession")
+            )?.status == .active else {
+                throw AgentGroupChatError.notMember
             }
             let now = max(Self.now(), room.updatedAtUnixMs)
             try execute(

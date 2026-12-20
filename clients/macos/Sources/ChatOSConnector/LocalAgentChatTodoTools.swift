@@ -115,7 +115,6 @@ extension LocalAgentChatToolProvider {
                         teamRoomID: room.id
                     ),
                     name: profile.draft.name,
-                    profession: profile.draft.professionKey,
                     role: member.draft.role,
                     responsibility: member.draft.responsibility,
                     allowedPluginReferences: allowedPluginReferences,

@@ -9,7 +9,6 @@ struct CreateProjectSheetHost: View {
         connectorStatus: LocalConnectorStatus?,
         filesystemService: any ProjectFilesystemServicing,
         creationService: any LocalProjectCreating,
-        projectTypes: [LocalProjectTypeDefinition] = LocalAgentSkillCatalog.projectTypes,
         suggestedName: String = "",
         suggestedDescription: String = "",
         onCreated: @escaping (WorkspaceProject) -> Void
@@ -18,7 +17,6 @@ struct CreateProjectSheetHost: View {
             connectorStatus: connectorStatus,
             filesystemService: filesystemService,
             creationService: creationService,
-            projectTypes: projectTypes,
             suggestedName: suggestedName,
             suggestedDescription: suggestedDescription
         ))
@@ -148,26 +146,6 @@ struct CreateProjectSheet: View {
                     TextField("项目说明", text: $viewModel.projectDescription, axis: .vertical)
                         .lineLimit(2...4)
                         .textFieldStyle(.roundedBorder)
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("项目类型")
-                        .appFont(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("项目类型", selection: $viewModel.selectedProjectTypeKey) {
-                        ForEach(viewModel.projectTypes) { type in
-                            Text("\(type.categoryLabel) · \(type.label)").tag(type.key)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if let selected = viewModel.projectTypes.first(where: {
-                        $0.key == viewModel.selectedProjectTypeKey
-                    }) {
-                        Text(selected.description)
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
 
                 Label("不会上传代码或创建托管仓库，也不要求 Git remote 或默认联系人。", systemImage: "internaldrive")

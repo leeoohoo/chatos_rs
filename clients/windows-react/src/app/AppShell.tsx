@@ -114,9 +114,6 @@ export function AppShell({
   const activateGlobalUtilities = useGlobalUtilityPreferencesStore((state) => state.activate);
   const resetGlobalUtilities = useGlobalUtilityPreferencesStore((state) => state.reset);
   const interfaceLanguage = useGeneralSettingsStore((state) => state.settings.interfaceLanguage);
-  const contextLanguage = useGeneralSettingsStore((state) => state.settings.contextLanguage);
-  const updateGeneralSettingsDraft = useGeneralSettingsStore((state) => state.updateDraft);
-  const saveGeneralSettings = useGeneralSettingsStore((state) => state.save);
   const diagnostics = useHostLifecycleStore((state) => state.diagnostics);
   const start = useHostLifecycleStore((state) => state.start);
   const retry = useHostLifecycleStore((state) => state.retry);
@@ -411,11 +408,6 @@ export function AppShell({
             attachmentPort={conversationAttachments}
             historyPort={conversationHistory}
             ownerUserId={session.user.id}
-            contextLanguage={contextLanguage}
-            onContextLanguageChange={async (language) => {
-              updateGeneralSettingsDraft({ contextLanguage: language });
-              await saveGeneralSettings(generalSettings);
-            }}
             onOpenRequirementSurveys={() => selectWorkspace({ kind: "requirementSurveys" })}
             onNavigationHandled={(requestId) => {
               setAgentTeamNavigationTarget((current) => (

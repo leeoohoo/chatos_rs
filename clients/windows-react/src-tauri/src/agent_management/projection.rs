@@ -104,17 +104,16 @@ pub(super) fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProf
     let role_prompt: String = row.get(3)?;
     let model_config_id: String = row.get(4)?;
     let thinking_level: Option<String> = row.get(5)?;
-    let profession_key: String = row.get(6)?;
-    let plugin_ids = parse_identifiers(row.get::<_, String>(7)?)?;
-    let skill_ids = parse_identifiers(row.get::<_, String>(8)?)?;
-    let heartbeat_enabled = integer_bool(row.get(9)?)?;
-    let heartbeat_interval_seconds: i64 = row.get(10)?;
-    let heartbeat_prompt: String = row.get(11)?;
-    let last_heartbeat_at_unix_ms: Option<i64> = row.get(12)?;
-    let next_heartbeat_at_unix_ms: Option<i64> = row.get(13)?;
-    let avatar_bytes: Option<i64> = row.get(14)?;
-    let created_at_unix_ms: i64 = row.get(15)?;
-    let updated_at_unix_ms: i64 = row.get(16)?;
+    let plugin_ids = parse_identifiers(row.get::<_, String>(6)?)?;
+    let skill_ids = parse_identifiers(row.get::<_, String>(7)?)?;
+    let heartbeat_enabled = integer_bool(row.get(8)?)?;
+    let heartbeat_interval_seconds: i64 = row.get(9)?;
+    let heartbeat_prompt: String = row.get(10)?;
+    let last_heartbeat_at_unix_ms: Option<i64> = row.get(11)?;
+    let next_heartbeat_at_unix_ms: Option<i64> = row.get(12)?;
+    let avatar_bytes: Option<i64> = row.get(13)?;
+    let created_at_unix_ms: i64 = row.get(14)?;
+    let updated_at_unix_ms: i64 = row.get(15)?;
 
     validate_agent_identifier(&id)?;
     validate_text(&name, 120, false)?;
@@ -127,9 +126,6 @@ pub(super) fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProf
             "auto" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
         )
     }) {
-        return Err(invalid_row());
-    }
-    if !PROFESSION_KEYS.contains(&profession_key.as_str()) {
         return Err(invalid_row());
     }
     if plugin_ids.len() > 100 || skill_ids.len() > 100 {
@@ -161,7 +157,6 @@ pub(super) fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProf
         description,
         model_config_id,
         thinking_level,
-        profession_key,
         heartbeat_enabled,
         heartbeat_interval_seconds,
         last_heartbeat_at_unix_ms,

@@ -18,7 +18,6 @@
 .agent-row { position: relative; display: flex; min-height: 112rpx; padding: 20rpx 17rpx 20rpx 20rpx; align-items: center; }
 .agent-heading { display: flex; min-width: 0; align-items: center; }
 .agent-heading .conversation-title { min-width: 0; }
-.profession-pill { overflow: hidden; max-width: 190rpx; margin-left: 10rpx; padding: 4rpx 9rpx; border-radius: 999rpx; background: #f0edff; color: #6c50c7; font-size: 17rpx; text-overflow: ellipsis; white-space: nowrap; }
 .error-card { margin-bottom: 18rpx; padding: 20rpx; border-radius: 18rpx; background: #fff; font-size: 23rpx; }
 .skeleton { height: 106rpx; background: linear-gradient(90deg,#fff,#f0f0f3,#fff); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }

@@ -219,8 +219,7 @@ extension AgentGroupChatViewModel {
         responsibility: String,
         rolePrompt: String,
         modelConfigID: String,
-        thinkingLevel: String?,
-        professionKey: String
+        thinkingLevel: String?
     ) async -> Bool {
         guard let room else {
             errorMessage = AgentGroupChatError.notFound.localizedDescription
@@ -251,7 +250,6 @@ extension AgentGroupChatViewModel {
                     rolePrompt: rolePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
                     modelConfigID: normalizedModelConfigID,
                     thinkingLevel: normalizedThinkingLevel,
-                    professionKey: professionKey,
                     defaultPluginIDs: []
                 )
             )
@@ -356,7 +354,6 @@ extension AgentGroupChatViewModel {
                     rolePrompt: rolePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
                     modelConfigID: normalizedModelConfigID,
                     thinkingLevel: normalizedThinkingLevel,
-                    professionKey: existingProfile.draft.professionKey,
                     defaultPluginIDs: [],
                     defaultSkillIDs: existingProfile.draft.defaultSkillIDs
                 ),
@@ -376,12 +373,9 @@ extension AgentGroupChatViewModel {
 
     func setProjectManager(agentID: String) async -> Bool {
         guard let room,
-              let profile = profilesByID[agentID],
-              profile.draft.professionKey == "project_manager",
+              profilesByID[agentID]?.status == .active,
               members.contains(where: { $0.agentID == agentID && $0.status == .active }) else {
-            errorMessage = AgentGroupChatError.invalidField(
-                "projectManagerProfession"
-            ).localizedDescription
+            errorMessage = AgentGroupChatError.notMember.localizedDescription
             return false
         }
         do {

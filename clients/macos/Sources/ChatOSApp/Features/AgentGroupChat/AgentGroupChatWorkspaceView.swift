@@ -5,7 +5,6 @@ import SwiftUI
 
 extension Notification.Name {
     static let agentGroupChatRoomsDidChange = Notification.Name("ChatOS.AgentGroupChatRoomsDidChange")
-    static let agentSkillLibraryDidChange = Notification.Name("ChatOS.AgentSkillLibraryDidChange")
     static let agentHeartbeatConfigurationDidChange = Notification.Name(
         "ChatOS.AgentHeartbeatConfigurationDidChange"
     )
@@ -26,7 +25,6 @@ struct AgentGroupChatWorkspaceView: View {
     @State private var destination: AgentGroupChatWorkspaceDestination = .empty
     @State private var showsCreateAgent = false
     @State private var isPreparingCreateAgent = false
-    @State private var showsSkillManager = false
     @State private var directChatLoadFailedAgentID: String?
     @State private var roomPendingDeletion: ProjectAgentRoom?
     @State private var activityNavigation: AgentTeamNavigationTarget?
@@ -35,21 +33,18 @@ struct AgentGroupChatWorkspaceView: View {
     private let service: NativeAgentGroupChatService
     private let scheduler: LocalAgentGroupChatScheduler
     private let builderService: LocalAgentBuilderService
-    private let skillLibrary: LocalAgentSkillLibrary
 
     init(
         ownerUserID: String,
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
-        skillLibrary: LocalAgentSkillLibrary,
         viewModel: AgentGroupChatWorkspaceViewModel
     ) {
         self.ownerUserID = ownerUserID
         self.service = service
         self.scheduler = scheduler
         self.builderService = builderService
-        self.skillLibrary = skillLibrary
         _viewModel = ObservedObject(wrappedValue: viewModel)
     }
 
@@ -80,27 +75,18 @@ struct AgentGroupChatWorkspaceView: View {
         .sheet(isPresented: $showsCreateAgent) {
             AgentProfileEditorSheet(
                 viewModel: viewModel,
-                target: .create,
-                professions: skillLibrary.professions(ownerUserID: ownerUserID)
+                target: .create
             ) { profile in
                 destination = .agent(profile.id)
             }
-        }
-        .sheet(isPresented: $showsSkillManager) {
-            AgentSkillManagementSheet(
-                ownerUserID: ownerUserID,
-                skillLibrary: skillLibrary,
-                initialLanguage: model.languages.contextLanguage,
-                onLanguageChange: model.languages.selectContextLanguage
-            )
         }
         .sheet(isPresented: $showsCreateTeam) {
             CreateAgentTeamSheet(
                 projects: availableProjects,
                 viewModel: viewModel
-            ) { projectID, name, goal, deliveryModelID in
+            ) { projectID, name, goal, managerID, deliveryModelID in
                 let created = await viewModel.createRoom(
-                    projectID: projectID, name: name, goal: goal,
+                    projectID: projectID, name: name, goal: goal, projectManagerAgentID: managerID,
                     deliveryModelID: deliveryModelID
                 )
                 if created, let roomID = viewModel.selectedRoomID {
@@ -191,7 +177,6 @@ struct AgentGroupChatWorkspaceView: View {
                         .disabled(isPreparingCreateAgent)
                     Button("创建 Agent 团队", systemImage: "person.3") { showsCreateTeam = true }
                         .disabled(availableProjects.isEmpty)
-                    Button("Skill 管理", systemImage: "books.vertical") { showsSkillManager = true }
                 } label: {
                     if isPreparingCreateAgent {
                         ProgressView().controlSize(.small)
@@ -368,8 +353,7 @@ struct AgentGroupChatWorkspaceView: View {
             AgentManagementView(
                 viewModel: viewModel,
                 agent: agent,
-                ownerUserID: ownerUserID,
-                skillLibrary: skillLibrary
+                ownerUserID: ownerUserID
             ) { directTasks in
                 if let conversation = humanConversation(for: agent) {
                     AgentDirectChatView(

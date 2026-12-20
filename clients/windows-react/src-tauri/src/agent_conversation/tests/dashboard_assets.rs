@@ -5,15 +5,6 @@ fn project_dashboard_is_revisioned_and_only_the_active_manager_can_write() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "manager", "active");
     insert_agent(&store, "alice", "member", "active");
-    let connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
     let team = store
         .create_project_team("alice", "project-1", "Alpha 团队", "交付 Alpha")
         .unwrap();
@@ -181,15 +172,6 @@ fn only_the_active_project_manager_agent_can_mutate_team_assets() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "manager", "active");
     insert_agent(&store, "alice", "member", "active");
-    let connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
     let team = store
         .create_project_team("alice", "project-1", "Alpha 团队", "交付 Alpha")
         .unwrap();

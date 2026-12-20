@@ -93,7 +93,6 @@ extension LocalAgentChatToolProvider {
                 memberResponses.append(.init(
                     agentReference: await references.agentReference(agentID: member.agentID),
                     name: profile?.draft.name ?? "Agent",
-                    profession: profile?.draft.professionKey ?? LocalAgentSkillCatalog.legacyProfessionKey,
                     role: member.draft.role,
                     responsibility: member.draft.responsibility,
                     isProjectManager: room.projectManagerAgentID == member.agentID
@@ -116,7 +115,6 @@ extension LocalAgentChatToolProvider {
             agentResponses.append(.init(
                 agentReference: await references.agentReference(agentID: profile.id),
                 name: profile.draft.name,
-                profession: profile.draft.professionKey,
                 isCurrentAgent: profile.id == context.agentID,
                 teams: (teamNamesByAgentID[profile.id] ?? []).sorted()
             ))

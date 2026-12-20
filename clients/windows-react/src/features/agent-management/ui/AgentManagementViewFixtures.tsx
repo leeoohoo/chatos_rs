@@ -1,7 +1,6 @@
 import { render } from "@testing-library/react";
 import { vi } from "vitest";
 import {
-  agentProfessionLabels,
   type AgentProfileEditorCatalog,
   type AgentProfileActivitySnapshot,
   type AgentProfileSummary,
@@ -40,30 +39,6 @@ export function deferred<T>() {
   return { promise, resolve };
 }
 
-export function skillProjection(kind: "profession" | "projectType", key: string) {
-  const resources = [
-    "workflow",
-    "deliverables",
-    "quality",
-    "collaboration",
-    "worked-examples-and-counterexamples",
-  ].map((name) => ({
-    relativePath: `references/${name}.md`,
-    title: name,
-    summary: `${name} summary`,
-    markdown: "body",
-    sizeBytes: 4,
-  }));
-  return {
-    skillRef: `AS-${kind === "projectType" ? "project_type" : "profession"}-${key}-aaaaaaaaaaaa`,
-    skillRefEn: `AS-${kind === "projectType" ? "project_type" : "profession"}-${key}-bbbbbbbbbbbb`,
-    instructionsSha256: "a".repeat(64),
-    instructionsSha256En: "b".repeat(64),
-    resources,
-    resourcesEn: resources,
-  };
-}
-
 export function stubPort(overrides: Partial<AgentManagementPort> = {}): AgentManagementPort {
   return {
     listProfiles: vi.fn(async () => [profile()]),
@@ -80,7 +55,6 @@ export function stubPort(overrides: Partial<AgentManagementPort> = {}): AgentMan
       description: input.description,
       modelConfigId: input.modelConfigId,
       thinkingLevel: input.thinkingLevel,
-      professionKey: input.professionKey,
       heartbeatEnabled: input.heartbeatEnabled,
       heartbeatIntervalSeconds: input.heartbeatIntervalSeconds,
       canManageStaff: input.canManageStaff,
@@ -108,13 +82,6 @@ export function catalog(): AgentProfileEditorCatalog {
         thinkingLevels: ["auto", "high"],
       },
     ],
-    professions: Object.entries(agentProfessionLabels).map(([key, label]) => ({
-      key,
-      label,
-      description: `${label}职责`,
-      categoryKey: "general",
-      categoryLabel: "通用",
-    })) as AgentProfileEditorCatalog["professions"],
     defaultRolePrompt: "默认角色 Prompt",
   };
 }
@@ -126,7 +93,6 @@ export function profile(): AgentProfileSummary {
     description: "负责产品界面与视觉规范",
     modelConfigId: "model-1",
     thinkingLevel: "high",
-    professionKey: "ui_designer",
     heartbeatEnabled: true,
     heartbeatIntervalSeconds: 900,
     lastHeartbeatAtUnixMs: 100,

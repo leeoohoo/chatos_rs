@@ -5,8 +5,6 @@ pub(crate) async fn send_agent_conversation_draft(
     input: SendAgentConversationDraftInput,
     authentication: State<'_, AuthenticationManager>,
     conversations: State<'_, AgentConversationStore>,
-    skills: State<'_, AgentSkillStore>,
-    general_settings: State<'_, GeneralSettingsStore>,
     manager: State<'_, HostManager>,
     attachment_manager: State<'_, AttachmentManager>,
     attachment_worker: State<'_, AttachmentToolWorker>,
@@ -28,19 +26,6 @@ pub(crate) async fn send_agent_conversation_draft(
         tauri::async_runtime::spawn_blocking(move || store.load_execution_binding(&owner, &room))
             .await
             .map_err(|_| "Agent 执行身份读取任务异常退出。".to_owned())??;
-    authentication
-        .require_session_generation(&input.owner_user_id, generation)
-        .await?;
-    let skill_store = skills.inner().clone();
-    let settings_store = general_settings.inner().clone();
-    let skill_owner = input.owner_user_id.clone();
-    let profession_key = binding.profession_key.clone();
-    let profession = tauri::async_runtime::spawn_blocking(move || {
-        let language = settings_store.context_language(&skill_owner)?;
-        skill_store.profession_runtime_snapshot(&skill_owner, &profession_key, &language)
-    })
-    .await
-    .map_err(|_| "Agent Skill 快照任务异常退出。".to_owned())??;
     authentication
         .require_session_generation(&input.owner_user_id, generation)
         .await?;
@@ -108,7 +93,7 @@ pub(crate) async fn send_agent_conversation_draft(
         message_id: message_id.clone(),
         run_id: run_id.clone(),
         message: content.clone(),
-        message_metadata: agent_execution_metadata(&binding, &profession),
+        message_metadata: agent_execution_metadata(&binding),
         attachments,
         model_config_ref: settings.selected_model_config_ref,
         model_config_revision: settings.selected_model_config_revision,

@@ -11,18 +11,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                 ["heartbeat_directive": "巡检"]
             case .heartbeatDirective:
                 ["heartbeat_prompt": "处理未读"]
-            case .professionSkill:
-                [
-                    "skill_name": "profession",
-                    "profession_key": "project_manager",
-                    "skill_markdown": "profession body",
-                ]
-            case .projectSkill:
-                [
-                    "skill_name": "project",
-                    "project_type_key": "software_development",
-                    "rule_markdown": "project body",
-                ]
             case .groupChatSystem:
                 [
                     "conversation_role": "team",
@@ -38,8 +26,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                     "executor_instructions": "executor",
                     "todo_status_instructions": "todo status",
                     "compact_communication_skill": "compact communication skill",
-                    "profession_skill": "profession skill",
-                    "project_skill": "project skill",
                 ]
             case .managerSystem:
                 [
@@ -52,7 +38,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                     "manager_instructions": "manager",
                     "todo_status_instructions": "todo status",
                     "compact_communication_skill": "compact communication skill",
-                    "profession_skill": "profession skill",
                 ]
             case .executorSystem:
                 [
@@ -61,7 +46,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                     "capability_discovery_skill": "capability skill",
                     "executor_instructions": "executor",
                     "compact_communication_skill": "compact communication skill",
-                    "profession_skill": "profession skill",
                 ]
             case .deliveryUser:
                 [
@@ -102,7 +86,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
     func testLocalProjectPermissionIsAnExplicitNonManagerSkillWithExclusiveToolRoutes() {
         let rendered = LocalAgentPromptCatalog.render(.permissionLocalProjects)
         XCTAssertTrue(rendered.contains(#"<skill name="chatos-local-project-team-management""#))
-        XCTAssertTrue(rendered.contains("即使你不是 project_manager"))
+        XCTAssertTrue(rendered.contains("即使没有担任团队项目经理"))
         XCTAssertTrue(rendered.contains("project_catalog"))
         XCTAssertTrue(rendered.contains("team_propose_existing"))
         XCTAssertTrue(rendered.contains("team_propose_new_project"))
@@ -120,7 +104,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         XCTAssertTrue(rendered.contains("chat_read_all_unread"))
         XCTAssertTrue(rendered.contains("统一调用 chat_send_message"))
         XCTAssertTrue(rendered.contains("禁止索要或编排 conversation_ref"))
-        XCTAssertTrue(rendered.contains("只有团队明确绑定且职业为 project_manager"))
+        XCTAssertTrue(rendered.contains("只有团队明确指定的项目经理"))
         XCTAssertTrue(rendered.contains("requirement_survey_write"))
         XCTAssertTrue(rendered.contains("普通 blocked Todo 不是 Human 待办"))
 
@@ -144,7 +128,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                 "manager_instructions": "manager",
                 "todo_status_instructions": "",
                 "compact_communication_skill": "communication",
-                "profession_skill": "profession",
             ]
         )
         XCTAssertTrue(manager.contains("通讯 Run 属于你这个 Agent"))
@@ -160,7 +143,6 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                 "capability_discovery_skill": "capability",
                 "executor_instructions": "executor",
                 "compact_communication_skill": "communication",
-                "profession_skill": "profession",
             ]
         )
         XCTAssertTrue(executor.contains("本轮只绑定一个 Todo"))

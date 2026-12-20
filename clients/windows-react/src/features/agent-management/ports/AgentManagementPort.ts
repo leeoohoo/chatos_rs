@@ -33,11 +33,6 @@ import type {
   RequirementSurveyAnswers,
 } from "../../requirement-surveys/domain/requirementSurvey";
 import type { ConversationSendAck } from "../../conversation-composer/domain/conversationComposer";
-import type {
-  AgentSkillDefinition,
-  AgentSkillKind,
-  AgentSkillMutationInput,
-} from "../domain/agentSkillManagement";
 import type { AgentArtifactPage, AgentArtifactPreview } from "../domain/agentArtifact";
 
 import type { AgentMemoryReviewInput, AgentMemoryReviewObservation } from "../domain/agentMemoryReview";
@@ -70,9 +65,6 @@ export interface AgentManagementPort {
     expectedSize: number,
     expectedSha256: string,
   ): Promise<boolean>;
-  loadSkillCatalog?(ownerUserId: string): Promise<AgentSkillDefinition[]>;
-  saveSkillOverride?(ownerUserId: string, input: AgentSkillMutationInput): Promise<AgentSkillDefinition>;
-  resetSkillOverride?(ownerUserId: string, kind: AgentSkillKind, key: string): Promise<AgentSkillDefinition>;
   prepareConversation?(ownerUserId: string, agentId: string): Promise<PreparedAgentConversation>;
   loadConversationActivity?(
     ownerUserId: string,

@@ -129,9 +129,9 @@ pub(super) fn prepare(claim: &LocalAgentRunClaim, items: &mut Vec<Value>, tools:
         .unwrap_or_default();
     let mut repeated = !calls.is_empty()
         && continuation["type"] == "tool_results"
-        && !continuation["guidance"]
+        && continuation["guidance"]
             .as_array()
-            .is_some_and(|v| !v.is_empty());
+            .is_none_or(Vec::is_empty);
     let mut reset_queries = !repeated;
     for call in calls {
         repeated &= state.observe(call, items);

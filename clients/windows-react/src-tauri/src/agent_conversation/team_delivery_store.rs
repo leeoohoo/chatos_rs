@@ -16,7 +16,7 @@ impl AgentConversationStore {
                        delivery.trigger_kind, todo.id, todo.execution_plan_json,
                        room.id, profile.id, profile.name, profile.role_prompt,
                        profile.model_config_id, profile.thinking_level,
-                       profile.profession_key, profile.default_plugin_ids_json,
+                       profile.default_plugin_ids_json,
                        profile.default_skill_ids_json, room.project_id, room.name, room.goal,
                        member.role, member.responsibility,
                        CASE WHEN room.project_manager_agent_id = profile.id THEN 1 ELSE 0 END
@@ -78,22 +78,21 @@ impl AgentConversationStore {
                                 role_prompt: row.get(9)?,
                                 model_config_id: row.get(10)?,
                                 thinking_level: row.get(11)?,
-                                profession_key: row.get(12)?,
                                 default_plugin_ids: parse_identifier_array(
-                                    &row.get::<_, String>(13)?,
+                                    &row.get::<_, String>(12)?,
                                 )
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
                                 default_skill_ids: parse_identifier_array(
-                                    &row.get::<_, String>(14)?,
+                                    &row.get::<_, String>(13)?,
                                 )
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
                             },
-                            project_id: row.get(15)?,
-                            team_name: row.get(16)?,
-                            team_goal: row.get(17)?,
-                            team_role: row.get(18)?,
-                            team_responsibility: row.get(19)?,
-                            is_project_manager: row.get::<_, i64>(20)? == 1,
+                            project_id: row.get(14)?,
+                            team_name: row.get(15)?,
+                            team_goal: row.get(16)?,
+                            team_role: row.get(17)?,
+                            team_responsibility: row.get(18)?,
+                            is_project_manager: row.get::<_, i64>(19)? == 1,
                         },
                     })
                 },
@@ -158,7 +157,7 @@ impl AgentConversationStore {
                 r#"
                 SELECT room.id, profile.id, profile.name, profile.role_prompt,
                        profile.model_config_id, profile.thinking_level,
-                       profile.profession_key, profile.default_plugin_ids_json,
+                       profile.default_plugin_ids_json,
                        profile.default_skill_ids_json, room.project_id, room.name, room.goal,
                        member.role, member.responsibility,
                        CASE WHEN room.project_manager_agent_id = profile.id THEN 1 ELSE 0 END
@@ -181,18 +180,17 @@ impl AgentConversationStore {
                             role_prompt: row.get(3)?,
                             model_config_id: row.get(4)?,
                             thinking_level: row.get(5)?,
-                            profession_key: row.get(6)?,
-                            default_plugin_ids: parse_identifier_array(&row.get::<_, String>(7)?)
+                            default_plugin_ids: parse_identifier_array(&row.get::<_, String>(6)?)
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                            default_skill_ids: parse_identifier_array(&row.get::<_, String>(8)?)
+                            default_skill_ids: parse_identifier_array(&row.get::<_, String>(7)?)
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?,
                         },
-                        project_id: row.get(9)?,
-                        team_name: row.get(10)?,
-                        team_goal: row.get(11)?,
-                        team_role: row.get(12)?,
-                        team_responsibility: row.get(13)?,
-                        is_project_manager: row.get::<_, i64>(14)? == 1,
+                        project_id: row.get(8)?,
+                        team_name: row.get(9)?,
+                        team_goal: row.get(10)?,
+                        team_role: row.get(11)?,
+                        team_responsibility: row.get(12)?,
+                        is_project_manager: row.get::<_, i64>(13)? == 1,
                     })
                 },
             )

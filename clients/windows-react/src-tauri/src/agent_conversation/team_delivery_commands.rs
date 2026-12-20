@@ -52,8 +52,6 @@ pub(crate) async fn dispatch_next_agent_team_delivery(
     team_id: String,
     authentication: State<'_, AuthenticationManager>,
     conversations: State<'_, AgentConversationStore>,
-    skills: State<'_, AgentSkillStore>,
-    general_settings: State<'_, GeneralSettingsStore>,
     manager: State<'_, HostManager>,
     attachment_manager: State<'_, AttachmentManager>,
     attachment_worker: State<'_, AttachmentToolWorker>,
@@ -87,16 +85,6 @@ pub(crate) async fn dispatch_next_agent_team_delivery(
     authentication
         .require_session_generation(&owner_user_id, generation)
         .await?;
-    let skill_store = skills.inner().clone();
-    let settings_store = general_settings.inner().clone();
-    let skill_owner = owner_user_id.clone();
-    let profession_key = pending.binding.agent.profession_key.clone();
-    let profession = tauri::async_runtime::spawn_blocking(move || {
-        let language = settings_store.context_language(&skill_owner)?;
-        skill_store.profession_runtime_snapshot(&skill_owner, &profession_key, &language)
-    })
-    .await
-    .map_err(|_| "Agent Skill 快照任务异常退出。".to_owned())??;
     let conversation_id = if pending.trigger_kind == "todo" {
         format!("agent-team-executor-{}", pending.delivery_id)
     } else {
@@ -175,7 +163,7 @@ pub(crate) async fn dispatch_next_agent_team_delivery(
         message_id: host_message_id.clone(),
         run_id: run_id.clone(),
         message: pending.content.clone(),
-        message_metadata: team_agent_execution_metadata(&pending, &profession)?,
+        message_metadata: team_agent_execution_metadata(&pending)?,
         attachments: delivery_attachments,
         model_config_ref: settings.selected_model_config_ref,
         model_config_revision: settings.selected_model_config_revision,

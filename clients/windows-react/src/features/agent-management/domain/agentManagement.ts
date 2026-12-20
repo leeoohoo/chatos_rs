@@ -1,5 +1,4 @@
 import { z } from "zod";
-export { agentProfessionLabels } from "./agentProfiles";
 import {
   agentTeamSummarySchema,
   agentTeamDetailSchema,
@@ -23,13 +22,11 @@ import {
   agentProjectDashboardSnapshotSchema,
 } from "./agentTeamWork";
 export {
-  agentProfessionKeySchema,
   agentThinkingLevelSchema,
   agentProfileSummarySchema,
   agentProfileListSchema,
   type AgentProfileSummary,
   agentModelOptionSchema,
-  agentProfessionOptionSchema,
   agentProfileEditorCatalogSchema,
   agentProfileEditorDataSchema,
   agentAvatarDraftSchema,

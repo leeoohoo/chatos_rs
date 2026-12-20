@@ -12,23 +12,21 @@ final class AgentProfileDetailsTests: XCTestCase {
         XCTAssertEqual(changed, ["agent-5"])
     }
 
-    func testMeaningfulModelSelectionAndProfessionChangesStillInvalidateCard() {
+    func testMeaningfulModelChangesStillInvalidateCard() {
         let baseline = card(id: "agent")
         XCTAssertNotEqual(baseline, card(id: "agent", availability: .unavailable))
-        XCTAssertNotEqual(baseline, card(id: "agent", profession: "Backend Engineer"))
         XCTAssertEqual(baseline, card(id: "agent"), "Recreated action closures must not redraw unchanged cards")
     }
 
     private func card(
         id: String, preparingID: String? = nil,
-        availability: AgentModelAvailability = .unchecked,
-        profession: String = "General"
+        availability: AgentModelAvailability = .unchecked
     ) -> AgentProfileDetails {
         .init(
             agent: .init(id: id, ownerUserID: "alice", draft: .init(
                 name: id, rolePrompt: "Test", modelConfigID: "model"
             ), createdAtUnixMs: 1, updatedAtUnixMs: 1),
-            modelAvailability: availability, professionLabel: profession,
+            modelAvailability: availability,
             isPreparingEditor: preparingID == id,
             isDeleting: false,
             onEdit: {}, onDelete: {}
