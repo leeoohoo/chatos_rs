@@ -1110,3 +1110,8 @@
   .wordmark-twin, .wordmark-twins::before, .wordmark-twins::after, .twin-bubble { animation: none !important; }
   .twin-bubble-left { opacity: 1 !important; transform: rotate(-2deg); }
 }
+
+.mac-releases { display: grid; gap: 12px; margin-bottom: 24px; color: #565950; font-size: 14px; line-height: 1.6; }
+.mac-releases .trial-register { display: inline-flex; align-items: center; gap: 6px; color: var(--j-ink); font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
+.download-panel .coming-soon { font-size: 12px; color: #64665d; }
+.download-panel .install-list li span { flex-shrink: 0; }

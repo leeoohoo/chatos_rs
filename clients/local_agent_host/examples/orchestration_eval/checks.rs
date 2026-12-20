@@ -70,6 +70,20 @@ impl Dataset {
             {
                 return Err("invalid_eval_scenario".into());
             }
+            if let Some(seed) = &case.seed {
+                if case.initial_prompt().trim().is_empty()
+                    || !seed["requirements"].as_array().is_some_and(|rs| {
+                        !rs.is_empty()
+                            && rs.iter().all(|r| {
+                                r["source_quote"].as_str().is_some_and(|q| {
+                                    !q.trim().is_empty() && case.initial_prompt().contains(q)
+                                })
+                            })
+                    })
+                {
+                    return Err(format!("invalid_seed_requirements_{}", case.id));
+                }
+            }
             let (min, max, _) = case.bounds();
             if min > max || max > 50 {
                 return Err("invalid_eval_expectation".into());
@@ -99,6 +113,12 @@ impl Dataset {
     }
 }
 impl Scenario {
+    pub fn initial_prompt(&self) -> &str {
+        self.seed.as_ref().map_or(&self.prompt, |seed| {
+            seed["objective"].as_str().unwrap_or_default()
+        })
+    }
+
     pub fn bounds(&self) -> (usize, usize, usize) {
         let defaults = match self.category.as_str() {
             "answer" => (0, 0, 0),
