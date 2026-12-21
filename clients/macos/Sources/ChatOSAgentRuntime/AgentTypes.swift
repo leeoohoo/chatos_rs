@@ -121,6 +121,10 @@ public struct AgentToolDefinition: Codable, Equatable, Sendable {
     /// Immutable Plugin-declared `_meta.chatos/skillGate` JSON. This metadata is retained for
     /// runtime enforcement and is never serialized into the model tool schema.
     public var pluginSkillGate: Data?
+    /// Discovery hints only. The provider rechecks authorization before every operation.
+    public var discoveryKeywords: [String]?
+    public var unavailableReason: String?
+    public var unavailableAction: String?
     public init(
         name: String,
         description: String,
@@ -147,6 +151,8 @@ public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var openedNames: [String]
     public var hasSkillResources: Bool
     public var requiredName: String?
+    /// Persist the privacy boundary across worker restarts in this run.
+    public var containsPrivateNotes: Bool?
 
     public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
         self.names = names

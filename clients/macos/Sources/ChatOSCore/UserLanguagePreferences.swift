@@ -10,6 +10,14 @@ public enum ChatOSLanguage: String, Codable, CaseIterable, Identifiable, Sendabl
         Locale(identifier: rawValue)
     }
 
+    public init(promptLanguage value: String?) {
+        self = value == Self.simplifiedChinese.rawValue ? .simplifiedChinese : .english
+    }
+
+    public static func promptLanguage(for owner: String, defaults: UserDefaults = .standard) -> Self {
+        .init(promptLanguage: defaults.string(forKey: "ChatOS.user.\(owner).internalContextLanguage"))
+    }
+
     public init(normalizing value: String?) {
         self = value == Self.english.rawValue ? .english : .simplifiedChinese
     }

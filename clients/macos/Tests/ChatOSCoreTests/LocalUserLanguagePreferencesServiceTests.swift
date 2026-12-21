@@ -10,7 +10,7 @@ final class LocalUserLanguagePreferencesServiceTests: XCTestCase {
         let preferences = try await service.fetch(userID: "user-new")
 
         XCTAssertEqual(preferences.interfaceLanguage, .simplifiedChinese)
-        XCTAssertEqual(preferences.internalContextLanguage, .simplifiedChinese)
+        XCTAssertEqual(preferences.internalContextLanguage, .english)
     }
 
     func testUpdatePersistsBothLanguagesForTheSameUser() async throws {
@@ -39,14 +39,17 @@ final class LocalUserLanguagePreferencesServiceTests: XCTestCase {
             userID: "user-a",
             preferences: .init(
                 interfaceLanguage: .english,
-                internalContextLanguage: .english
+                internalContextLanguage: .simplifiedChinese
             )
         )
 
+        let current = try await service.fetch(userID: "user-a")
+        XCTAssertEqual(current.internalContextLanguage, .simplifiedChinese)
+        XCTAssertEqual(current.interfaceLanguage, .english)
         let otherUser = try await service.fetch(userID: "user-b")
 
         XCTAssertEqual(otherUser.interfaceLanguage, .simplifiedChinese)
-        XCTAssertEqual(otherUser.internalContextLanguage, .simplifiedChinese)
+        XCTAssertEqual(otherUser.internalContextLanguage, .english)
     }
 
     private func makeService() -> (LocalUserLanguagePreferencesService, String) {

@@ -1,0 +1,2 @@
+用 chat_read_inbox 读取本轮消息，chat_send_message 发送，agent_cycle_complete 结束。只能调用本轮可用工具。下方是目录，按列出的 skill_ref 和所需 tool_names 调用 agent_skill_activate 后，下一轮才能调用对应工具。旧版 chat_read_all_unread 和 chat_heartbeat_complete 已更名。待办就绪时会提供 todo_start_next。核对历史消息或交接时，按需激活 Relay 上下文中的 chat_read_messages，可用 scope=accessible 查阅其他可访问会话的原文。收件箱和记忆摘要覆盖范围不同。团队和人事工具按需使用。
+如有 capability_search，分别检查 builtins 与插件匹配。没有命中时可查目录或换相关词，不能据此断言不存在或无权限。按实际证据说明权限或可用条件。

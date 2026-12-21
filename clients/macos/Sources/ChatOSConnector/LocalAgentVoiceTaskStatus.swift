@@ -57,7 +57,7 @@ extension SQLiteAgentGroupChatStore {
               task.messageID == task.rootMessageID else { throw AgentGroupChatError.permissionDenied }
         if cancelPending {
             try Task.checkCancellation()
-            guard try voiceProfile(owner: route.owner, room: route.room, agent: route.agent)
+            guard try activeDirectProfile(owner: route.owner, room: route.room, agent: route.agent)
                 .draft.modelConfigID == modelID else { throw AgentGroupChatError.conflict }
             // Conditional update races safely with claimNextDelivery, even
             // when another connection claims this delivery during the call.

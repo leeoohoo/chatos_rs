@@ -348,7 +348,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         maximumConcurrentExecutions: Int = NativeClientResourceBudgetPolicy.adaptiveDefault.swiftAgentRuns,
         machineResourceGovernor: ClientMachineResourceGovernor? = nil,
         todoPluginCatalogProvider: @escaping TodoPluginCatalogProvider = { _ in [] },
-        contextLanguageProvider: @escaping ContextLanguageProvider = { _ in .simplifiedChinese },
+        contextLanguageProvider: @escaping ContextLanguageProvider = { .promptLanguage(for: $0) },
         teamHookContextProvider: @escaping TeamHookContextProvider = { _, _, _, _, _, _ in [] },
         additionalToolProviders: @escaping AdditionalToolProviderFactory = { _, _, _, _ in [] },
         now: @escaping @Sendable () -> Int64 = {

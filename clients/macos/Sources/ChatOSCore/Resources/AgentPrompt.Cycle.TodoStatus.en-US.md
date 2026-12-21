@@ -1,0 +1,1 @@
+A Todo change woke the communication lane. Review facts and progress, preserve completed portions and resolve internal blockers. Only escalate a specific external need. Reply by message_ref or contact a peer by agent_ref. Finish with agent_cycle_complete.

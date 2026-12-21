@@ -249,8 +249,10 @@ extension LocalAgentGroupChatScheduler {
             savedRun.checkpoint.stopReason = nil
             savedRun.checkpoint.elapsedSeconds = 0
             if historyRetry {
-                savedRun.checkpoint.messages.append(.init(role: .system, content:
-                    "请刷新工作区并从第一页重新读取原请求指定的会话。当前会话只传 {}，其他会话只传新取得的 conversation_ref。不要复用旧翻页参数或轮询收件箱。"
+                let language = ChatOSLanguage(promptLanguage: savedRun.checkpoint.instructionBundles?.first?.language)
+                savedRun.checkpoint.messages.append(.init(role: .system, content: language == .english
+                    ? "Refresh the workspace and read the requested conversation from page one. Use {} for this chat or only the fresh conversation_ref for another chat. Do not reuse pagination parameters or poll the inbox."
+                    : "请刷新工作区并从第一页重新读取原请求指定的会话。当前会话只传 {}，其他会话只传新取得的 conversation_ref。不要复用旧翻页参数或轮询收件箱。"
                 ))
             }
             savedRun.events.append(.init(

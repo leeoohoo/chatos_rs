@@ -429,6 +429,8 @@ extension LocalAgentGroupChatScheduler {
                member: member, catalog: chatProvider.todoPluginOptions
            ) {
             extraProviders.append(broker)
+        } else if checkpoint.toolVisibility != nil, delivery.lane == .manager {
+            extraProviders.append(LocalAgentBuiltinSearchProvider())
         }
         let toolRegistry = try await AgentToolProviderRegistry(
             providers: [chatProvider] + extraProviders
@@ -446,7 +448,9 @@ extension LocalAgentGroupChatScheduler {
             checkpoint.toolVisibility = try await session.restore(
                 refreshHistory: run.events.last?.kind == "history_retry_authorized"
             )
-            productSkillRouter = await session.directory()
+            productSkillRouter = await session.directory(
+                language: .init(promptLanguage: checkpoint.instructionBundles?.first?.language)
+            )
             disclosure = session
         } else {
             productSkillRouter = await productSkillSession.routerMarkdown()

@@ -33,6 +33,7 @@ pub(in crate::application) fn task_runtime_settings(
 }
 
 pub(in crate::application) fn task_prompt(
+    prompt_language: &str,
     objective: &str,
     description: &str,
     context_summary: Option<&str>,
@@ -44,7 +45,7 @@ pub(in crate::application) fn task_prompt(
     if objective.is_empty() {
         return Err("task objective cannot be empty".to_string());
     }
-    let english = !contains_cjk(objective) && !contains_cjk(description);
+    let english = prompt_language != "zh-CN";
     let mut prompt = if english {
         format!("Task Objective:\n{objective}")
     } else {
@@ -235,13 +236,6 @@ pub(in crate::application) fn validate_plugin_hints(
         }
     }
     Ok(())
-}
-
-fn contains_cjk(value: &str) -> bool {
-    value.chars().any(|character| {
-        ('\u{3400}'..='\u{4dbf}').contains(&character)
-            || ('\u{4e00}'..='\u{9fff}').contains(&character)
-    })
 }
 
 pub(in crate::application) fn contact_async_schedule(

@@ -25,6 +25,7 @@ pub const MAIN_CHAT_PROFILE_KEY: &str = "main_chat";
 pub const TASK_EXECUTION_PROFILE_KEY: &str = "task_execution";
 
 mod discovery;
+mod work_guidance;
 
 include!("planner/context.rs");
 include!("planner/contracts.rs");

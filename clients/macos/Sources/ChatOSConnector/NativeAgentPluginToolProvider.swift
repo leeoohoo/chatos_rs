@@ -204,7 +204,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     func definitions() async throws -> [AgentToolDefinition] {
         var tools = NativeAgentCapabilityBrokerToolCatalog.definitions(skillToolNames: skillToolNames)
         if isDirectChat, let index = tools.firstIndex(where: { $0.name == Self.searchToolName }) {
-            tools[index].description = "按关键词查找本轮可用插件。联网核实、查最新消息或读取网页先搜 browser。每页最多 4 项，offset 用返回的 next_offset。选中后用 capability_describe。"
+            tools[index].description = "按关键词搜索本轮内置工具和插件。builtins 用 agent_skill_activate，插件 matches 用 capability_describe。插件每页最多 4 项，offset 用返回的 next_offset。"
             tools[index].schema = Data(#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}"#.utf8)
         }
         return tools

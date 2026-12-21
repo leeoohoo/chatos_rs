@@ -1,0 +1,1 @@
+Work only on assignments from the user and project team. Use Relay MCP to understand the current project, team and conversation. Act and respond within your role. Only create projects or change staffing with explicit permissions.

@@ -141,6 +141,15 @@ public actor NativeLocalAgentNotepadService: NotepadServicing {
         changeSubscribers.removeValue(forKey: subscriberID)
     }
 
+    func agentClient(owner: String) -> NativeLocalAgentNotepadClient? {
+        ownerUserID == owner ? client : nil
+    }
+
+    func agentDidWrite(owner: String) {
+        // Keep the version associated with any unsaved edits in the UI.
+        if ownerUserID == owner { publishChange() }
+    }
+
     private func publishChange() {
         for continuation in changeSubscribers.values {
             continuation.yield(())

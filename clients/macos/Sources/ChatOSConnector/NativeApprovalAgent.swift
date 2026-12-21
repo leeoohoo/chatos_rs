@@ -61,7 +61,8 @@ struct NativeApprovalAgentModelConfiguration: Sendable, Equatable {
 struct NativeApprovalAgentRuntimeConfiguration: Sendable, Equatable {
     let ownerUserID: String
     let model: NativeApprovalAgentModelConfiguration
-    let systemPrompt: String
+    var language: ChatOSLanguage { .promptLanguage(for: ownerUserID) }
+    var systemPrompt: String { LocalAgentPromptCatalog.render(.approvalSystem, language: language) }
     let thinkingLevel: String?
 }
 
@@ -76,6 +77,7 @@ struct NativeApprovalAgent: Sendable {
         request: NativeApprovalAgentRequest,
         model: NativeApprovalAgentModelConfiguration,
         systemPrompt: String,
+        language: ChatOSLanguage = .english,
         thinkingLevel: String?,
         runID: UUID = UUID(),
         runtimeScope: String? = nil,
@@ -85,7 +87,7 @@ struct NativeApprovalAgent: Sendable {
             let policy = try settingsStore.load().effective(.approval)
             let client = try Self.makeModelClient(model: model, policy: policy, thinkingLevel: thinkingLevel)
             return await evaluate(
-                request: request, modelClient: client, systemPrompt: systemPrompt, policy: policy,
+                request: request, modelClient: client, systemPrompt: systemPrompt, language: language, policy: policy,
                 runID: runID, runtimeScope: runtimeScope, contextProvider: contextProvider
             )
         } catch {
@@ -114,7 +116,7 @@ struct NativeApprovalAgent: Sendable {
     /// a Memory Engine context so prompts, tool calls, and tool results share the
     /// same durable audit contract as the story and server Agents.
     func evaluate(request: NativeApprovalAgentRequest, modelClient: any AgentModelClient,
-                  systemPrompt: String,
+                  systemPrompt: String, language: ChatOSLanguage = .english,
                   policy: AgentRunPolicy, runID: UUID = UUID(), runtimeScope: String? = nil,
                   contextProvider: AgentMemoryContextProvider? = nil) async -> NativeApprovalDecision {
         do {
@@ -131,7 +133,7 @@ struct NativeApprovalAgent: Sendable {
                     role: .system,
                     content: systemPrompt + "\n\n" + operationSkill.instructions
                 ),
-                .init(role: .user, content: prompt(for: request)),
+                .init(role: .user, content: prompt(for: request, language: language)),
             ])
             checkpoint.id = runID
             if let contextProvider {
@@ -181,9 +183,9 @@ struct NativeApprovalAgent: Sendable {
         }
     }
 
-    private func prompt(for request: NativeApprovalAgentRequest) -> String {
+    private func prompt(for request: NativeApprovalAgentRequest, language: ChatOSLanguage) -> String {
         LocalAgentPromptCatalog.render(
-            .approvalUser,
+            .approvalUser, language: language,
             values: [
                 "source": request.source,
                 "cwd": request.cwd,
@@ -191,7 +193,7 @@ struct NativeApprovalAgent: Sendable {
                 "purpose": request.purpose ?? "null",
                 "requested_permissions": request.requestedPermissionsDescription ?? "null",
                 "risk_level": request.riskLevel,
-                "risk_reason": request.riskReason ?? "无",
+                "risk_reason": request.riskReason ?? (language == .english ? "none" : "无"),
             ]
         )
     }

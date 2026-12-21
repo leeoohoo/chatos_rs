@@ -37,6 +37,9 @@ pub fn graph_recovery(
         .iter()
         .filter_map(|item| Some((item.get("task_id")?.as_str()?, item)))
         .collect();
+    // Share a finite context budget among tasks. Never shorten a path, ID or
+    // acceptance item into a different requirement. Full inputs remain available via get_task.
+    let per_task_bytes = 16_384 / graph.tasks.len().max(1);
     let tasks = graph
         .tasks
         .iter()
@@ -55,7 +58,7 @@ pub fn graph_recovery(
                     .and_then(|value| value.get("classification"))
                     .and_then(Value::as_str),
             );
-            json!({
+            let mut item = json!({
                 "task_id": task.task_id,
                 "title": task.title,
                 "objective": fields.objective,
@@ -67,7 +70,24 @@ pub fn graph_recovery(
                 "blocker": blocker,
                 "version": task.version,
                 "retry_allowed": retry_allowed,
-            })
+            });
+            let mut remaining = per_task_bytes;
+            for key in [
+                "prerequisite_task_ids",
+                "expected_outputs",
+                "acceptance_criteria",
+            ] {
+                if let Some(value) = task.input.get(key).filter(|v| !v.is_null()) {
+                    let size = value.to_string().len();
+                    if size <= remaining {
+                        item[key] = value.clone();
+                        remaining -= size;
+                    } else {
+                        item["additional_input_omitted"] = Value::Bool(true);
+                    }
+                }
+            }
+            item
         })
         .collect::<Vec<_>>();
     json!({

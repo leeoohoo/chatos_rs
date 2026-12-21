@@ -106,6 +106,7 @@ public actor NativeLocalAgentConversationService:
                     ? "native_plugin_installer_chat"
                     : "native_main_chat"
             ),
+            "prompt_language": .string(ChatOSLanguage.promptLanguage(for: context.ownerUserID).rawValue),
             "reasoning_enabled": .bool(command.reasoningEnabled ?? false),
             "agent_id": .string(agentIdentity.id),
         ]

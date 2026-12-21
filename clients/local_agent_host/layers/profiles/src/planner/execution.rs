@@ -60,6 +60,18 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .prefixed_input_items
                 .extend(self.local_prefixed_input_items.clone());
         }
+        if matches!(
+            self.profile_key,
+            MAIN_CHAT_PROFILE_KEY | TASK_EXECUTION_PROFILE_KEY
+        ) {
+            let guidance = work_guidance::guidance(
+                &claim.run.input,
+                self.profile_key == MAIN_CHAT_PROFILE_KEY,
+            );
+            capabilities
+                .prefixed_input_items
+                .push(message_item("system", Value::String(guidance.to_string())));
+        }
         // Refresh even for resumed Tasks; page text is not the runtime clock.
         capabilities
             .prefixed_input_items

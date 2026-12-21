@@ -259,7 +259,6 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             localApprovalAgentRuntime = try .init(
                 ownerUserID: ownerUserID,
                 model: .init(snapshot: snapshot, apiKey: credential),
-                systemPrompt: LocalAgentPromptCatalog.render(.approvalSystem),
                 thinkingLevel: try? deviceModels().read().settings.commandApprovalThinkingLevel
             )
             localApprovalAgentUnavailableReason = ""

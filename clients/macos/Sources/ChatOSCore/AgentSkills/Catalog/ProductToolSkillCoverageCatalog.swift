@@ -8,6 +8,7 @@ public enum ProductToolProviderID {
     public static let mainChatTask = "chatos.local.main-chat-task"
     public static let requirementSurvey = "chatos.local.requirement-survey"
     public static let localProjectTeam = "chatos.local.project-team"
+    public static let notepad = "chatos.builtin.notepad"
     public static let projectRead = "chatos.builtin.project-read"
     public static let projectWrite = "chatos.builtin.project-write"
     public static let remoteConnection = "chatos.builtin.remote-connection"
@@ -24,6 +25,7 @@ public enum ProductToolSkillBindingID {
     public static let agentStaffing = "agent-chat.staffing"
     public static let todoPlanning = "agent-chat.todo-planning"
     public static let todoExecution = "agent-chat.todo-execution"
+    public static let privateNotepad = "agent-chat.private-notepad"
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
     public static let taskOrchestration = "main-chat.task-orchestration"
@@ -180,6 +182,16 @@ public extension ToolSkillCoverageCatalog {
                     routerSkillName: "chatos-todo-execution",
                     specialistSkillName: "chatos-todo-execution",
                     activationPolicy: .runBound
+                ),
+                .init(
+                    id: ProductToolSkillBindingID.privateNotepad,
+                    providerID: ProductToolProviderID.notepad,
+                    toolNames: [
+                        "notepad_list_folders", "notepad_list_notes", "notepad_read_note",
+                        "notepad_create_note", "notepad_update_note",
+                    ],
+                    routerSkillName: "chatos-notepad",
+                    specialistSkillName: "chatos-notepad"
                 ),
                 .init(
                     id: ProductToolSkillBindingID.teamKnowledge,

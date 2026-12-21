@@ -402,7 +402,7 @@ actor ActiveCancellationSchedulerTestModel: MemoryCapableTestModel {
         timeout: TimeInterval
     ) async throws -> AgentMessage {
         let isExecutorLane = messages.contains {
-            $0.role == .user && $0.content.contains("执行当前绑定的 Todo")
+            $0.role == .user && $0.content.contains(LocalAgentPromptCatalog.render(.executorWakeUser, language: .english))
         }
         if isExecutorLane {
             try await Task.sleep(for: .seconds(30))

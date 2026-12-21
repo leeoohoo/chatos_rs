@@ -131,7 +131,7 @@ public struct LocalAgentBuilderService: Sendable {
         let scope = "account:\(ownerUserID):project:\(projectID):agent-builder:\(runID.uuidString.lowercased())"
         var checkpoint = AgentRunCheckpoint(
             scope: scope,
-            messages: try Self.initialMessages(brief: trimmedBrief)
+            messages: try Self.initialMessages(brief: trimmedBrief, language: .promptLanguage(for: ownerUserID))
         )
         checkpoint.id = runID
 
@@ -313,18 +313,18 @@ public struct LocalAgentBuilderService: Sendable {
         }
     }
 
-    private static func initialMessages(brief: String) throws -> [AgentMessage] {
+    private static func initialMessages(brief: String, language: ChatOSLanguage) throws -> [AgentMessage] {
         let skill = try BundledAgentSkillLoader.load(named: "chatos-agent-builder")
         return [
             .init(
                 role: .system,
-                content: LocalAgentPromptCatalog.render(.builderSystem)
+                content: LocalAgentPromptCatalog.render(.builderSystem, language: language)
                     + "\n\n" + skill.instructions
             ),
             .init(
                 role: .user,
                 content: LocalAgentPromptCatalog.render(
-                    .builderUser,
+                    .builderUser, language: language,
                     values: ["brief": brief]
                 )
             ),

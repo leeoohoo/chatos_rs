@@ -70,7 +70,11 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
                 [:]
             }
             let rendered = LocalAgentPromptCatalog.render(template, values: values)
+            let chinese = LocalAgentPromptCatalog.render(template, language: .simplifiedChinese, values: values)
             XCTAssertFalse(rendered.isEmpty, template.rawValue)
+            XCTAssertFalse(chinese.isEmpty, template.rawValue)
+            XCTAssertNotEqual(rendered, chinese, template.rawValue)
+            XCTAssertEqual(rendered, LocalAgentPromptCatalog.render(template, language: .english, values: values))
         }
     }
 
@@ -84,7 +88,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
     }
 
     func testLocalProjectPermissionIsAnExplicitNonManagerSkillWithExclusiveToolRoutes() {
-        let rendered = LocalAgentPromptCatalog.render(.permissionLocalProjects)
+        let rendered = LocalAgentPromptCatalog.render(.permissionLocalProjects, language: .simplifiedChinese)
         XCTAssertTrue(rendered.contains(#"<skill name="chatos-local-project-team-management""#))
         XCTAssertTrue(rendered.contains("即使没有担任团队项目经理"))
         XCTAssertTrue(rendered.contains("project_catalog"))
@@ -97,7 +101,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
 
     func testCommunicationCycleSeparatesProjectPermissionFromTodoManagerRouting() {
         let rendered = LocalAgentPromptCatalog.render(
-            .managerCycle,
+            .managerCycle, language: .simplifiedChinese,
             values: ["heartbeat_directive": ""]
         )
         XCTAssertTrue(rendered.contains("不属于任何群聊、私聊或项目"))
@@ -108,7 +112,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         XCTAssertTrue(rendered.contains("requirement_survey_write"))
         XCTAssertTrue(rendered.contains("普通 blocked Todo 不是 Human 待办"))
 
-        let todoStatus = LocalAgentPromptCatalog.render(.todoStatusCycle)
+        let todoStatus = LocalAgentPromptCatalog.render(.todoStatusCycle, language: .simplifiedChinese)
         XCTAssertTrue(todoStatus.contains("Agent 通讯层唤醒"))
         XCTAssertTrue(todoStatus.contains("不是 Todo 执行层继续运行"))
         XCTAssertTrue(todoStatus.contains("chat_read_all_unread"))
@@ -117,7 +121,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
 
     func testManagerAndExecutorPromptsUseDifferentRuntimeIdentities() {
         let manager = LocalAgentPromptCatalog.render(
-            .managerSystem,
+            .managerSystem, language: .simplifiedChinese,
             values: [
                 "agent_name": "丹青",
                 "responsibility": "负责设计",
@@ -136,7 +140,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         XCTAssertFalse(manager.contains("当前群目标"))
 
         let executor = LocalAgentPromptCatalog.render(
-            .executorSystem,
+            .executorSystem, language: .simplifiedChinese,
             values: [
                 "agent_name": "丹青",
                 "role_prompt": "完成任务",

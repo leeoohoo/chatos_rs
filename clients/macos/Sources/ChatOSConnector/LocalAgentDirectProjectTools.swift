@@ -25,6 +25,12 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         self.startTask = startTask
     }
 
+    static let taskCapabilities = [
+        "project_read": "CodeMaintainerRead",
+        "project_write": "CodeMaintainerWrite",
+        "terminal": "TerminalController",
+    ]
+
     public func definitions() async throws -> [AgentToolDefinition] {
         guard context.selectedProjects?.isEmpty == false else { return [] }
         try await productSkills.register(providerID: ProductToolProviderID.projectRead,
@@ -49,10 +55,11 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         if startTask != nil {
             try await productSkills.register(providerID: ProductToolProviderID.localAgentChat,
                                              skillBindingID: ProductToolSkillBindingID.directProjectTask)
+            let options = try JSONEncoder().encode(Self.taskCapabilities.keys.sorted())
             tools.append(.init(
                 name: Self.startTaskName,
                 description: "按用户本轮委托发起当前私聊所选项目的一个后台任务。多选时按项目编号选择唯一目标；工具自行关联来源消息。仅要求解释或查看时先用只读工具。",
-                schema: Data(#"{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"objective":{"type":"string","minLength":1,"maxLength":8000},"project_slot":{"type":"integer","minimum":1,"maximum":32},"capabilities":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","enum":["project_read","project_write","terminal"]}}},"required":["title","objective","capabilities"],"additionalProperties":false}"#.utf8),
+                schema: Data(#"{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"objective":{"type":"string","minLength":1,"maxLength":8000},"project_slot":{"type":"integer","minimum":1,"maximum":32},"capabilities":{"type":"array","minItems":1,"maxItems":\#(Self.taskCapabilities.count),"uniqueItems":true,"items":{"type":"string","enum":\#(String(decoding: options, as: UTF8.self))}}},"required":["title","objective","capabilities"],"additionalProperties":false}"#.utf8),
                 effect: .write,
                 providerID: ProductToolProviderID.localAgentChat,
                 skillBindingID: ProductToolSkillBindingID.directProjectTask

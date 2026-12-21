@@ -61,6 +61,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     @Published private(set) var hasLoadedInitialSnapshot = false
     @Published var errorMessage: String?
 
+    var promptLanguage: ChatOSLanguage { .promptLanguage(for: ownerUserID) }
     private let ownerUserID: String
     private let service: NativeAgentGroupChatService
     private let scheduler: LocalAgentGroupChatScheduler
@@ -238,6 +239,8 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         thinkingLevel: String?,
         canManageStaff: Bool,
         canAccessLocalProjects: Bool,
+        canReadNotes: Bool? = nil,
+        canWriteNotes: Bool? = nil,
         heartbeatEnabled: Bool,
         heartbeatIntervalSeconds: Int,
         heartbeatPrompt: String
@@ -263,7 +266,9 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         let permissions = LocalAgentPermission.normalized(
             preserving: existing?.draft.defaultSkillIDs ?? [],
             canManageStaff: canManageStaff,
-            canAccessLocalProjects: canAccessLocalProjects
+            canAccessLocalProjects: canAccessLocalProjects,
+            canReadNotes: canReadNotes,
+            canWriteNotes: canWriteNotes
         )
         let draft = LocalAgentProfileDraft(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),

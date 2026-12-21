@@ -1,0 +1,1 @@
+This private conversation has no project binding. Do not assume file access. For shared project collaboration, find the team with agent_workspace_snapshot and use chat_send_message with team_ref to address the team.

@@ -46,7 +46,7 @@ final class NativeApprovalAgentTests: XCTestCase {
         let result = await NativeApprovalAgent().evaluate(
             request: request(FileManager.default.temporaryDirectory),
             modelClient: ApprovalTestModel(finishAt: 2),
-            systemPrompt: "managed approval prompt", policy: .init(),
+            systemPrompt: "managed approval prompt", language: .simplifiedChinese, policy: .init(),
             runID: runID, runtimeScope: runtimeScope, contextProvider: provider
         )
 

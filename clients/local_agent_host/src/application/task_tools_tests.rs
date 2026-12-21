@@ -494,6 +494,7 @@ async fn optional_notepad_uses_selected_capabilities_without_a_quote() {
 #[test]
 fn project_inspection_task_prompt_does_not_append_a_fixed_checklist() {
     let prompt = task_prompt(
+        "zh-CN",
         "检查当前项目",
         "给出项目概览",
         Some("无需额外历史信息；以当前项目源码与测试作为依据。"),

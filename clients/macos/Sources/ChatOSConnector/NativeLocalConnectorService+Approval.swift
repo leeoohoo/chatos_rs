@@ -157,7 +157,7 @@ extension NativeLocalConnectorService {
                         requestedPermissionsDescription: requestedPermissionsDescription
                     ),
                     model: runtime.model,
-                    systemPrompt: runtime.systemPrompt,
+                    systemPrompt: runtime.systemPrompt, language: runtime.language,
                     thinkingLevel: runtime.thinkingLevel,
                     runID: runID,
                     runtimeScope: runtimeScope,

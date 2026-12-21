@@ -192,11 +192,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         let title = try LocalAgentChatToolProvider.requiredString(arguments, key: "title")
         let objective = try LocalAgentChatToolProvider.requiredString(arguments, key: "objective")
         let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
-        let supported = [
-            "project_read": "CodeMaintainerRead",
-            "project_write": "CodeMaintainerWrite",
-            "terminal": "TerminalController",
-        ]
+        let supported = LocalAgentDirectProjectTools.taskCapabilities
         guard !capabilities.isEmpty, capabilities.allSatisfy({ supported[$0] != nil }) else {
             return .failure("项目任务需要选择本轮工作所需的受支持能力。")
         }
@@ -218,18 +214,12 @@ public actor NativeLocalAgentDirectProjectTasks {
             "plugin_hints": .array([]),
             "plugin_release_snapshots": .array([]),
         ])
+        let language = ChatOSLanguage.promptLanguage(for: context.ownerUserID)
         let input: LocalAgentJSONValue = .object([
             "objective": .string(objective),
-            "prompt": .string("""
-                Work in the bound project. Your progress and final answer appear directly in the user's chat.
-                Use their language. Give each meaningful update a short, concrete heading about what changed
-                or what you found. Put technical evidence in the details. The app adds the title, status and time.
-                In the final reply, answer the request first. Say what the user can try and what remains uncertain
-                when relevant. Preserve requested deliverables, links and verification. Skip routine tool narration.
-
-                \(objective)
-                """),
+            "prompt": .string(AgentWorkPrompt.directTask.text(language) + "\n\n" + objective),
             "description": .string(objective),
+            "prompt_language": .string(language.rawValue),
             "source_user_message": .string(trigger.content),
             "source_conversation_id": .string(conversationID),
             "agent_direct_room_id": .string(context.roomID),

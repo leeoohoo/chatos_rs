@@ -45,7 +45,8 @@ pub(super) async fn write_back_terminal_task_run(
     // are active avoid loading their inputs, checkpoints and prior deliveries.
     if graph_is_active(connection, &source.graph_id).await? {
         // A different graph may have blocked an external prerequisite.
-        let blocked_changed = write_missing_blocked_callbacks(connection, &source, now_unix_ms).await?;
+        let blocked_changed =
+            write_missing_blocked_callbacks(connection, &source, now_unix_ms).await?;
         return Ok(changed || blocked_changed);
     }
     let Some(graph) = fetch_graph(connection, &source.graph_id).await? else {
@@ -166,7 +167,8 @@ async fn schedule_graph_recovery(
     if latest_turn_id.as_deref() != Some(turn_id.as_str()) {
         return Ok(false);
     }
-    let Some(mut source_run) = SqliteClientStorage::fetch_run_on(connection, &source_run_id).await?
+    let Some(mut source_run) =
+        SqliteClientStorage::fetch_run_on(connection, &source_run_id).await?
     else {
         return Ok(false);
     };
@@ -205,24 +207,29 @@ async fn schedule_graph_recovery(
     }
     let source_message_content: String = source.try_get("source_message_content").db()?;
     let source_message_content: Value = serde_json::from_str(&source_message_content)?;
-    let summaries = graph_task_summaries(connection, graph_id, !contains_cjk(&source_message_content))
-        .await?;
+    let summaries =
+        graph_task_summaries(connection, graph_id, !contains_cjk(&source_message_content)).await?;
     let recovery_generation = source_run
         .input
         .pointer("/task_graph_recovery/recovery_generation")
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .saturating_add(1);
-    let recovery = chatos_local_agent_domain::recovery::graph_recovery(
-        graph, &summaries, &terminal_signature, recovery_generation,
+    let mut recovery = chatos_local_agent_domain::recovery::graph_recovery(
+        graph,
+        &summaries,
+        &terminal_signature,
+        recovery_generation,
     );
+    // One bounded reminder across the whole graph. The conversation remains
+    // authoritative for later corrections, attachments and longer requests.
+    if let Some(text) = source_run.input.get("message").and_then(Value::as_str) {
+        recovery["original_request_excerpt"] = Value::String(text.chars().take(2000).collect());
+        recovery["request_truncated"] = Value::Bool(text.chars().nth(2000).is_some());
+    }
     source_run.input["task_graph_recovery"] = recovery.clone();
-    let continuation = crate::run_continuation::for_resume(
-        connection,
-        &source_run,
-        &recovery,
-    )
-    .await?;
+    let continuation =
+        crate::run_continuation::for_resume(connection, &source_run, &recovery).await?;
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET input_json = ?, status = 'continuation_ready', \
          version = version + 1, continuation_input_json = ?, \

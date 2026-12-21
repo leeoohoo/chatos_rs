@@ -91,44 +91,48 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
 }
 
 public enum LocalAgentPromptCatalog {
-    private static let templates: [LocalAgentPromptTemplate: String] = {
-        var result: [LocalAgentPromptTemplate: String] = [:]
-        for template in LocalAgentPromptTemplate.allCases {
-            guard let url = ChatOSCoreResourceBundle.bundle.url(
-                forResource: template.rawValue,
-                withExtension: "md"
-            ), let text = try? String(contentsOf: url, encoding: .utf8) else {
-                fatalError("Bundled Agent prompt template is missing: \(template.rawValue)")
+    private static let templates: [ChatOSLanguage: [LocalAgentPromptTemplate: String]] = {
+        var result: [ChatOSLanguage: [LocalAgentPromptTemplate: String]] = [:]
+        for language in ChatOSLanguage.allCases {
+            for template in LocalAgentPromptTemplate.allCases {
+                let name = template.rawValue + (language == .english ? ".en-US" : "")
+                guard let url = ChatOSCoreResourceBundle.bundle.url(forResource: name, withExtension: "md"),
+                      let text = try? String(contentsOf: url, encoding: .utf8),
+                      placeholders(in: text) == template.requiredPlaceholders else {
+                    fatalError("Missing or invalid Agent prompt: \(name)")
+                }
+                result[language, default: [:]][template] = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard placeholders(in: normalized) == template.requiredPlaceholders else {
-                fatalError("Bundled Agent prompt placeholders are invalid: \(template.rawValue)")
-            }
-            result[template] = normalized
         }
         return result
     }()
 
     public static func render(
         _ template: LocalAgentPromptTemplate,
+        language: ChatOSLanguage = .english,
         values: [String: String] = [:]
     ) -> String {
         guard values.keys.allSatisfy(template.requiredPlaceholders.contains),
               Set(values.keys) == template.requiredPlaceholders,
-              var output = templates[template] else {
+              let source = templates[language]?[template] else {
             fatalError("Agent prompt values do not match template: \(template.rawValue)")
         }
-        for (key, value) in values {
-            output = output.replacingOccurrences(of: "{{\(key)}}", with: value)
+        // Substitute only original placeholders. User-provided text can contain literal braces.
+        var output = source
+        let matches = placeholder.matches(in: source, range: NSRange(source.startIndex..., in: source))
+        for match in matches.reversed() {
+            guard let key = Range(match.range(at: 1), in: source),
+                  let range = Range(match.range, in: output), let value = values[String(source[key])] else { continue }
+            output.replaceSubrange(range, with: value)
         }
         return output
     }
 
+    private static let placeholder = try! NSRegularExpression(pattern: #"\{\{([a-z0-9_]+)\}\}"#)
+
     private static func placeholders(in template: String) -> Set<String> {
-        let pattern = #"\{\{([a-z0-9_]+)\}\}"#
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(template.startIndex..., in: template)
-        return Set(expression.matches(in: template, range: range).compactMap { match in
+        return Set(placeholder.matches(in: template, range: range).compactMap { match in
             guard let swiftRange = Range(match.range(at: 1), in: template) else { return nil }
             return String(template[swiftRange])
         })

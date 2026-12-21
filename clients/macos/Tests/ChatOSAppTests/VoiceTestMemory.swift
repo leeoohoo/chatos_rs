@@ -70,11 +70,11 @@ actor VoiceModel: AgentServiceProviding, AgentModelClient {
                 onEvent: @escaping @Sendable (AgentModelStreamEvent) async -> Void) async throws -> AgentMessage {
         XCTAssertTrue(tools.isEmpty)
         requests.append(messages)
-        if messages.first?.content.contains("整理简短摘要") == true {
+        if messages.last?.content.contains(#""previous_summary":"#) == true {
             if failOnce { failOnce = false; throw AgentRuntimeError.timeout }
             return .init(role: .assistant, content: summary)
         }
-        if messages.first?.content.contains("把工具回复转述") == true {
+        if messages.last?.content.contains(#""result":"#) == true && messages.last?.content.contains(#""question":"#) == true {
             return .init(role: .assistant, content: "上海有雨，记得带伞。")
         }
         if messages.last?.content == "现在怎么样" {

@@ -367,6 +367,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             }
         )
         self.agentGroupChatService = agentGroupChatService
+        let notepadService = NativeLocalAgentNotepadService(host: localAgentHost)
         let agentGroupChatScheduler = LocalAgentGroupChatScheduler(
             service: agentGroupChatService,
             services: agentServices,
@@ -393,11 +394,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     )
                 }
             },
-            contextLanguageProvider: { _ in
-                ChatOSLanguage(normalizing: UserDefaults.standard.string(
-                    forKey: LanguagePreferencesStore.contextKey
-                ))
-            },
+            contextLanguageProvider: { .promptLanguage(for: $0) },
             teamHookContextProvider: { ownerUserID, projectID, roomID, runID, lane, prompt in
                 guard let localAgentHost else { return [] }
                 let projectContext = try await localProjectsService.pluginContext(
@@ -437,7 +434,13 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                         }
                     ))
                 }
-                if runContext.selectedProjects != nil { return providers }
+                if runContext.selectedProjects != nil {
+                    providers.append(LocalAgentDirectNotepadTools(
+                        context: runContext, store: try await agentGroupChatService.store(),
+                        service: notepadService, productSkills: productSkillSession
+                    ))
+                    return providers
+                }
                 if runContext.lane == .manager,
                    LocalAgentPermission.canAccessLocalProjects(profile.draft.defaultSkillIDs) {
                     let store = try await agentGroupChatService.store()
@@ -528,7 +531,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         self.projectFilesystemService = NativeProjectFilesystemService(connector: localConnectorService)
         self.projectCodeNavigationService = NativeProjectCodeNavigationService(connector: localConnectorService)
         self.projectGitService = NativeProjectGitService(connector: localConnectorService)
-        self.notepadService = NativeLocalAgentNotepadService(host: localAgentHost)
+        self.notepadService = notepadService
         self.wechatCompanionService = ChatOSWeChatCompanionService(client: apiClient)
         self.projectRunService = NativeProjectRunService(
             connector: localConnectorService,

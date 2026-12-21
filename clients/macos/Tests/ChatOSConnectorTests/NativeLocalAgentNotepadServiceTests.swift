@@ -73,7 +73,7 @@ final class NativeLocalAgentNotepadServiceTests: XCTestCase {
     }
 }
 
-private actor NotepadHostStub: LocalAgentHostClientServicing {
+actor NotepadHostStub: LocalAgentHostClientServicing {
     private var commands: [Data] = []
     private var version: UInt64 = 1
 
@@ -92,10 +92,15 @@ private actor NotepadHostStub: LocalAgentHostClientServicing {
                 "folder": "work/ideas",
                 "affected_notes": 0,
             ])
+        case "get_notepad_note":
+            return try noteResult(title: "Local", content: "body")
         case "create_notepad_note":
             version = 1
             return try noteResult(title: "Local", content: "body")
         case "update_notepad_note":
+            guard (object?["expected_version"] as? NSNumber)?.uint64Value == version else {
+                throw NativeLocalAgentHostError.hostError(code: "conflict", message: "changed", retryable: false)
+            }
             version += 1
             return try noteResult(title: "Updated", content: "body")
         case "delete_notepad_note":
@@ -155,7 +160,7 @@ private actor NotepadHostStub: LocalAgentHostClientServicing {
     }
 }
 
-private struct NotepadCommandSnapshot: Sendable {
+struct NotepadCommandSnapshot: Sendable {
     let type: String?
     let ownerUserID: String?
     let expectedVersion: UInt64?

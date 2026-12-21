@@ -413,6 +413,7 @@ public actor NativeLocalAgentTeamExecutor {
       ])
     }
     return .object([
+      "prompt_language": .string(ChatOSLanguage.promptLanguage(for: profile.ownerUserID).rawValue),
       "source": .string("native_agent_team"),
       "agent_execution_context": .object([
         "schema_version": .number(2),

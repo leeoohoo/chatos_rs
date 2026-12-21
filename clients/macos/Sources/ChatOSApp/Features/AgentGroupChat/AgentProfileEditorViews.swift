@@ -19,6 +19,8 @@ struct AgentProfileEditorSheet: View {
     @State private var thinkingLevel: String
     @State private var canManageStaff: Bool
     @State private var canAccessLocalProjects: Bool
+    @State private var canReadNotes: Bool
+    @State private var canWriteNotes: Bool
     @State private var heartbeatEnabled: Bool
     @State private var heartbeatIntervalSeconds: Int
     @State private var heartbeatPrompt: String
@@ -42,7 +44,7 @@ struct AgentProfileEditorSheet: View {
         _avatarData = State(initialValue: profile?.draft.avatarData)
         _description = State(initialValue: profile?.draft.description ?? "")
         _rolePrompt = State(initialValue: profile?.draft.rolePrompt
-            ?? LocalAgentPromptCatalog.render(.agentDefaultRole))
+            ?? LocalAgentPromptCatalog.render(.agentDefaultRole, language: viewModel.promptLanguage))
         _modelConfigID = State(initialValue: profile?.draft.modelConfigID ?? "")
         _thinkingLevel = State(initialValue: profile?.draft.thinkingLevel ?? "")
         _canManageStaff = State(initialValue: profile.map {
@@ -51,6 +53,9 @@ struct AgentProfileEditorSheet: View {
         _canAccessLocalProjects = State(initialValue: profile.map {
             LocalAgentPermission.canAccessLocalProjects($0.draft.defaultSkillIDs)
         } ?? false)
+        let grants = profile?.draft.defaultSkillIDs ?? []
+        _canReadNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteRead))
+        _canWriteNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteWrite))
         _heartbeatEnabled = State(initialValue: profile?.draft.heartbeatEnabled ?? false)
         _heartbeatIntervalSeconds = State(
             initialValue: profile?.draft.heartbeatIntervalSeconds ?? 900
@@ -146,6 +151,15 @@ struct AgentProfileEditorSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Toggle("允许私聊读取记事本", isOn: $canReadNotes)
+                        .onChange(of: canReadNotes) { _, enabled in
+                            if !enabled { canWriteNotes = false }
+                        }
+                    Toggle("允许私聊新建和修改笔记", isOn: $canWriteNotes)
+                        .disabled(!canReadNotes)
+                    Text("仅供此 Agent 在你发起的私聊中按要求使用。相关笔记会发送给所选模型。不能删除笔记。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Divider()
                     Toggle(isOn: $heartbeatEnabled) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -199,6 +213,8 @@ struct AgentProfileEditorSheet: View {
                             thinkingLevel: thinkingLevel,
                             canManageStaff: canManageStaff,
                             canAccessLocalProjects: canAccessLocalProjects,
+                            canReadNotes: canReadNotes,
+                            canWriteNotes: canWriteNotes,
                             heartbeatEnabled: heartbeatEnabled,
                             heartbeatIntervalSeconds: heartbeatIntervalSeconds,
                             heartbeatPrompt: heartbeatPrompt

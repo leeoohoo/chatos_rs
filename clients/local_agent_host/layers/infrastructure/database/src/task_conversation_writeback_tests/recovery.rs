@@ -125,6 +125,8 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
         "graph-auto-recovery"
     );
     let recovery = &source.input["task_graph_recovery"];
+    assert_eq!(recovery["original_request_excerpt"], "Complete the work");
+    assert_eq!(recovery["request_truncated"], false);
     let tasks = recovery["tasks"].as_array().expect("recovery tasks");
     let replanned = tasks
         .iter()
@@ -270,6 +272,8 @@ async fn blocked_write_task_finishing_before_handoff_is_returned_to_main_chat() 
         "plugin_hints": []
     });
     task.input["owned_paths"] = json!(["artifacts"]);
+    task.input["expected_outputs"] = json!(["Report changes"]);
+    task.input["acceptance_criteria"] = json!(["x".repeat(20_000)]);
     storage
         .create_task_graph(
             &command("create-blocked-write-graph"),
@@ -314,6 +318,9 @@ async fn blocked_write_task_finishing_before_handoff_is_returned_to_main_chat() 
     assert_eq!(source.status, LocalAgentRunStatus::ContinuationReady);
     assert_eq!(task["enabled_builtin_kinds"], json!(["TerminalController"]));
     assert_eq!(task["owned_paths"], json!(["artifacts"]));
+    assert_eq!(task["expected_outputs"], json!(["Report changes"]));
+    assert_eq!(task["additional_input_omitted"], true);
+    assert!(task.get("acceptance_criteria").is_none());
     assert_eq!(task["blocker"]["classification"], "user_action_required");
     assert_eq!(task["retry_allowed"], false);
 }

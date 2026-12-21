@@ -92,7 +92,7 @@ final class VoiceConversationTests: XCTestCase {
         XCTAssertTrue(summary.content.hasSuffix("聊了天空的颜色。"))
         let outstanding = try await f.store.hasOutstandingDeliveries(ownerUserID: "user")
         XCTAssertFalse(outstanding)
-        let profile = try await f.store.voiceProfile(owner: "user", room: f.room.id, agent: f.agent.id)
+        let profile = try await f.store.activeDirectProfile(owner: "user", room: f.room.id, agent: f.agent.id)
         XCTAssertEqual(profile.draft.thinkingLevel, "high")
     }
 
@@ -633,7 +633,7 @@ final class VoiceConversationTests: XCTestCase {
             try await waitFor { f.log.events.last == .thinking(false) }
         }
         let requests = await f.model.requests
-        XCTAssertTrue(requests.contains { $0.first?.content.contains("更新短期记忆") == true })
+        XCTAssertTrue(requests.contains { $0.first?.content.contains("Update the call digest") == true })
         XCTAssertTrue(requests.last?.dropFirst().first?.content.contains("call_context") == true)
         f.call.submit("我第一句说了什么", id: UUID())
         XCTAssertEqual(f.log.events.last, .speech("你说的是，聊聊第0个话题"))

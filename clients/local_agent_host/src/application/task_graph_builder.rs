@@ -39,7 +39,9 @@ pub(in crate::application::task_tools) fn create_single_graph(
     let external_mcp_config_ids = validate_external_mcp_ids(&args.external_mcp_config_ids)?;
     validate_plugin_hints(&args.plugin_hints)?;
     let acceptance_criteria = args.acceptance_criteria;
+    let prompt_language = prompt_language(parent);
     let prompt = task_prompt(
+        prompt_language,
         &args.objective,
         &args.description,
         args.context_summary.as_deref(),
@@ -111,6 +113,7 @@ pub(in crate::application::task_tools) fn create_single_graph(
                 "agent_id": source_agent_id,
                 "agent_name": source_agent_name,
                 "project_id": source_project_id,
+                "prompt_language": prompt_language,
                 "runtime_settings": runtime_settings,
                 "attachments": args.selected_attachments,
                 "prerequisite_task_ids": args.prerequisite_task_ids,
@@ -180,6 +183,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
     let request_sha256 = source_task_request_sha256(invocation);
     let source_context = source_conversation_context(parent);
     let source_user_message = source_user_message(parent);
+    let prompt_language = prompt_language(parent);
     let (source_agent_id, source_agent_name, source_project_id) = source_memory_identity(parent)?;
     let mut tasks = Vec::with_capacity(items.len());
     let mut dependencies = Vec::new();
@@ -205,6 +209,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
         );
         let acceptance_criteria = item.acceptance_criteria;
         let prompt = task_prompt(
+            prompt_language,
             &item.objective,
             &item.description,
             Some(&item.context_summary),
@@ -273,6 +278,7 @@ pub(in crate::application::task_tools) fn create_batch_graph(
                 "agent_id": source_agent_id.clone(),
                 "agent_name": source_agent_name.clone(),
                 "project_id": source_project_id.clone(),
+                "prompt_language": prompt_language,
                 "runtime_settings": runtime_settings,
                 "attachments": item.selected_attachments,
                 "prerequisite_task_ids": item.prerequisite_task_ids,
@@ -297,6 +303,17 @@ pub(in crate::application::task_tools) fn create_batch_graph(
         bindings,
         diagnostics,
     })
+}
+
+fn prompt_language(parent: &LocalAgentRunRecord) -> &'static str {
+    match parent
+        .input
+        .pointer("/ui_message_metadata/prompt_language")
+        .and_then(|v| v.as_str())
+    {
+        Some("zh-CN") => "zh-CN",
+        _ => "en-US",
+    }
 }
 
 fn source_memory_identity(

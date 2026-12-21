@@ -12,9 +12,7 @@ public actor LocalUserLanguagePreferencesService: UserLanguagePreferencesServici
             interfaceLanguage: ChatOSLanguage(
                 normalizing: userDefaults.string(forKey: key(userID: userID, field: "interfaceLanguage"))
             ),
-            internalContextLanguage: ChatOSLanguage(
-                normalizing: userDefaults.string(forKey: key(userID: userID, field: "internalContextLanguage"))
-            )
+            internalContextLanguage: .promptLanguage(for: userID, defaults: userDefaults)
         )
     }
 

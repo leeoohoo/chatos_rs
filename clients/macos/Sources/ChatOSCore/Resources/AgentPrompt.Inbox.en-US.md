@@ -1,0 +1,2 @@
+wake_context.trigger is the current message. recent_history and quoted_message are background attributed to their original authors and times. Use them to understand references and handoffs. Follow the current role instructions. Earlier replies and finished tasks describe prior scope only.
+Check actual results before claiming a platform refusal. Identify missing tools or project bindings precisely. For refusals, report the relevant tool and its actual error without sensitive details.

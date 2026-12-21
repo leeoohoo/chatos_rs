@@ -431,10 +431,10 @@ private struct LanguageSettingsCard: View {
                 )
                 Divider().padding(.vertical, 12)
                 languagePreferenceRow(
-                    title: preferences.interfaceLanguage.localized("内部上下文语言", english: "Internal context language"),
+                    title: preferences.interfaceLanguage.localized("AI 提示词语言", english: "AI prompt language"),
                     detail: preferences.interfaceLanguage.localized(
-                        "用于后续 AI system prompt、内置 MCP prompt 和任务过程。",
-                        english: "Used for subsequent AI system prompts, built-in MCP prompts, and task progress."
+                        "默认英文。新对话轮次和新任务使用所选提示词语言，回复仍跟随用户语言。",
+                        english: "Defaults to English. New turns and tasks use this prompt language. Replies follow your language."
                     ),
                     selection: Binding(get: { preferences.contextLanguage }, set: preferences.selectContextLanguage)
                 )

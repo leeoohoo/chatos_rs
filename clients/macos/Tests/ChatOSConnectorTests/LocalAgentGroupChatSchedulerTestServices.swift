@@ -180,7 +180,7 @@ actor SchedulerTestModel: MemoryCapableTestModel {
                 $0.role == .system && $0.content.contains("chatos-capability-discovery")
             })
             XCTAssertTrue(messages.contains {
-                $0.role == .user && $0.content.contains("读取全部未读")
+                $0.role == .user && $0.content.contains(LocalAgentPromptCatalog.render(.managerWakeUser, language: .english))
             })
         }
         XCTAssertFalse(messages.contains {

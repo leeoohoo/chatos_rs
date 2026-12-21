@@ -974,3 +974,6 @@
 "读取聊天记录时指定了两个不同的翻页位置，已暂停。" = "Chat history paused because the request specified two page positions.";
 "聊天记录的翻页位置已失效或与查询不匹配，已暂停。" = "Chat history paused because the page position expired or no longer matches the query.";
 "无法确认会话位置或访问权限，读取聊天记录已暂停。" = "Chat history paused because the conversation or access permission could not be verified.";
+"允许私聊读取记事本" = "Allow reading Notepad in private chat";
+"允许私聊新建和修改笔记" = "Allow creating and editing notes in private chat";
+"仅供此 Agent 在你发起的私聊中按要求使用。相关笔记会发送给所选模型。不能删除笔记。" = "Only for requests in your private chat with this Agent. Relevant notes are sent to the selected model. Deletion is unavailable.";

@@ -63,7 +63,7 @@ extension SQLiteAgentGroupChatStore {
     func pendingDirectMemory(owner: String, room: String, agent: String,
                              projects: [ProjectAgentMessageProject], before trigger: String?,
                              rootMessageID: String? = nil) throws -> [DirectMemoryBatchItem] {
-        _ = try voiceProfile(owner: owner, room: room, agent: agent)
+        _ = try activeDirectProfile(owner: owner, room: room, agent: agent)
         let projectIDs = projects.map(\.id)
         let ids = try encodeStrings(projectIDs)
         let partition = DirectMemoryPartition.projectID(Set(projectIDs))

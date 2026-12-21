@@ -32,7 +32,7 @@ final class LanguagePreferencesStore {
         self.coordinator = coordinator
         let initial = ChatOSLanguage(normalizing: defaults.string(forKey: Self.interfaceKey))
         interfaceLanguage = initial
-        contextLanguage = ChatOSLanguage(normalizing: defaults.string(forKey: Self.contextKey))
+        contextLanguage = ChatOSLanguage(promptLanguage: defaults.string(forKey: Self.contextKey))
         interfaceChanges = CurrentValueSubject(initial)
     }
 

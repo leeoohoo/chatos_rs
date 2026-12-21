@@ -86,6 +86,8 @@ public struct LocalAgentProposalApproval: Codable, Sendable, Equatable {
 public enum LocalAgentPermission {
     public static let staffHire = "agent.staff.hire"
     public static let staffTerminate = "agent.staff.terminate"
+    public static let privateNoteRead = "private.notepad.read"
+    public static let privateNoteWrite = "private.notepad.write"
     public static let localProjectList = "local.project.list"
 
     /// Profiles created by the first 3.0.3 preview used this role-like capability. Keep it only
@@ -106,7 +108,9 @@ public enum LocalAgentPermission {
     public static func normalized(
         preserving permissions: [String],
         canManageStaff: Bool,
-        canAccessLocalProjects: Bool = false
+        canAccessLocalProjects: Bool = false,
+        canReadNotes: Bool? = nil,
+        canWriteNotes: Bool? = nil
     ) -> [String] {
         var values = Set(permissions)
         values.remove(legacyProjectSteward)
@@ -118,6 +122,15 @@ public enum LocalAgentPermission {
             values.insert(staffTerminate)
         }
         if canAccessLocalProjects { values.insert(localProjectList) }
+        if let canReadNotes {
+            values.remove(privateNoteRead)
+            if canReadNotes { values.insert(privateNoteRead) }
+        }
+        if let canWriteNotes {
+            values.remove(privateNoteWrite)
+            if canWriteNotes { values.insert(privateNoteWrite) }
+        }
+        if !values.contains(privateNoteRead) { values.remove(privateNoteWrite) }
         return values.sorted()
     }
 }

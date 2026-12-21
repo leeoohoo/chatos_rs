@@ -18,7 +18,8 @@ actor LocalAgentCommunicationToolDisclosure {
     private let skillsByTool: [String: [String]]
     private let isReadyWakeup: Bool
     private typealias Broker = NativeAgentCapabilityBrokerToolCatalog
-    private let hasPluginSearch: Bool
+    private let index: CommunicationCapabilityIndex
+    private let hasSearch: Bool
     private var pluginTools: Set<String> = []
     private var visibility: AgentToolVisibility
     private var rejectedHistoryReads = 0
@@ -32,7 +33,8 @@ actor LocalAgentCommunicationToolDisclosure {
         self.registry = registry
         self.chat = chat
         self.isReadyWakeup = isReadyWakeup
-        self.hasPluginSearch = chat.context.selectedProjects != nil && registry.definitions.contains {
+        self.index = .init(registry.definitions)
+        self.hasSearch = registry.definitions.contains {
             $0.providerID == ProductToolProviderID.capabilityBroker && $0.name == Broker.searchToolName
         }
         var toolsBySkill: [String: [String]] = [:]
@@ -59,14 +61,14 @@ actor LocalAgentCommunicationToolDisclosure {
         self.visibility = saved
     }
 
-    func directory() -> String {
+    func directory(language: ChatOSLanguage = .english) -> String {
         let lines = skills.keys.sorted().compactMap { ref -> String? in
             guard let skill = skills[ref], let names = toolsBySkill[ref] else { return nil }
-            return "- \(ref) · \(skill.description) · \(names.sorted().joined(separator: ", "))"
+            return "- \(ref) · \(skill.description) · \(names.sorted().map(index.label).joined(separator: ", "))"
         }
         return """
         <!-- chatos-product-skill-router -->
-        Use chat_read_inbox to read the current communication scope, chat_send_message to send, and agent_cycle_complete to finish. Use only tools present in the current request. The directory below gives names, not callable schemas. Call agent_skill_activate with the listed skill_ref and the exact tool_names you need to make those tools available on the next model request. If an older Skill mentions chat_read_all_unread or chat_heartbeat_complete, the current communication tools are chat_read_inbox and agent_cycle_complete. Task readiness is reflected by the presence of todo_start_next. When a message refers to earlier conversation or a handoff, activate chat_read_messages under the Relay context Skill. Use scope=accessible to look beyond the current chat and inspect the original messages before answering whether something was received. The unread inbox and Memory summaries cover different parts of the record. Team work and personnel tools should be opened only for the relevant request.
+        \(AgentWorkPrompt.directory.text(language))
         \(lines.joined(separator: "\n"))
         """
     }
@@ -81,7 +83,7 @@ actor LocalAgentCommunicationToolDisclosure {
                 visibility.hasSkillResources = false
             } else {
                 let allowed = toolsBySkill[ref] ?? []
-                visibility.openedNames = visibility.openedNames.filter { allowed.contains($0) }
+                visibility.openedNames = visibility.openedNames.filter { allowed.contains($0) && index.tools[$0]?.unavailableReason == nil }
                 try await activateRequiredSkills(for: visibility.openedNames)
                 visibility.hasSkillResources = answer.hasSkillResources == true
             }
@@ -98,7 +100,9 @@ actor LocalAgentCommunicationToolDisclosure {
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         var outcome: AgentToolOutcome
-        if let required = visibility.requiredName, call.name != required {
+        if visibility.containsPrivateNotes == true, try await !permittedWithPrivateNotes(call) {
+            outcome = .failure("Private Notepad data is limited to this chat. Reply without selecting another target.")
+        } else if let required = visibility.requiredName, call.name != required {
             outcome = .failure("当前先完成待办调度，请调用 \(required)。")
         } else if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
             outcome = try await open(call)
@@ -117,7 +121,15 @@ actor LocalAgentCommunicationToolDisclosure {
             } else if call.name == LocalAgentChatToolProvider.workspaceSnapshotToolName, !outcome.isError {
                 rejectedHistoryReads = 0
             }
-            if hasPluginSearch, !outcome.isError {
+            if index.tools[call.name]?.providerID == ProductToolProviderID.notepad, !outcome.isError {
+                visibility.containsPrivateNotes = true
+                pluginTools.removeAll()
+            }
+            if hasSearch, !outcome.isError {
+                if call.name == Broker.searchToolName {
+                    outcome = try index.search(call, plugins: outcome, visible: visibility.names,
+                                               skills: skills, bySkill: toolsBySkill)
+                }
                 updatePluginTools(after: call, outcome: outcome)
             }
         }
@@ -174,6 +186,25 @@ actor LocalAgentCommunicationToolDisclosure {
         }
     }
 
+    private func permittedWithPrivateNotes(_ call: AgentToolCall) async throws -> Bool {
+        if call.name == LocalAgentChatToolProvider.sendMessageToolName {
+            let args = try LocalAgentChatToolProvider.arguments(call)
+            guard args["team_ref"] == nil, args["target_agent_ref"] == nil else { return false }
+            if let ref = args["reply_to_message_ref"] as? String {
+                return await chat.references.messageAuthority(reference: ref)?.roomID == chat.context.roomID
+            }
+            return true
+        }
+        return availableWithPrivateNotes(call.name)
+    }
+
+    private func availableWithPrivateNotes(_ name: String) -> Bool {
+        guard let tool = index.tools[name] else { return false }
+        return Self.coreNames.contains(name) || tool.providerID == ProductToolProviderID.notepad
+            || (tool.effect == .readOnly && tool.providerID == ProductToolProviderID.localAgentChat)
+            || name == Broker.searchToolName
+    }
+
     private func open(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let args = try LocalAgentChatToolProvider.arguments(call)
         let ref = try LocalAgentChatToolProvider.requiredString(args, key: "skill_ref")
@@ -185,6 +216,12 @@ actor LocalAgentCommunicationToolDisclosure {
         let outcome = try await registry.execute(call)
         if !outcome.isError {
             let opening = requested.isEmpty && allowed.count == 1 ? allowed : requested
+            if let denied = opening.first(where: { index.tools[$0]?.unavailableReason != nil }) {
+                return .failure(index.label(denied))
+            }
+            if visibility.containsPrivateNotes == true, !opening.allSatisfy(availableWithPrivateNotes) {
+                return .failure("Private Notepad data is limited to this chat.")
+            }
             try await activateRequiredSkills(for: opening)
             visibility.skillRef = ref
             visibility.openedNames = opening
@@ -214,7 +251,7 @@ actor LocalAgentCommunicationToolDisclosure {
             current.remove(LocalAgentChatToolProvider.readMessagesToolName)
             current.insert(LocalAgentChatToolProvider.workspaceSnapshotToolName)
         }
-        if hasPluginSearch {
+        if hasSearch {
             current.insert(Broker.searchToolName)
             current.formUnion(pluginTools)
         }
@@ -244,6 +281,7 @@ actor LocalAgentCommunicationToolDisclosure {
                 current.insert(reviews)
             }
         }
+        if visibility.containsPrivateNotes == true { current = current.filter(availableWithPrivateNotes) }
         visibility.names = registry.definitions.map(\.name).filter(current.contains)
     }
 }

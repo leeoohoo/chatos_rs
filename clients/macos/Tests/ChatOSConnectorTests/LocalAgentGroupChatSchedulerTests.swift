@@ -357,7 +357,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertTrue(system.contains(#"name="chatos-compact-communication""#))
         XCTAssertEqual(savedRun?.checkpoint.instructionBundleItems.first?.audience, "manager")
         let wakeMessage = savedRun?.checkpoint.messages.dropFirst().first?.content ?? ""
-        XCTAssertTrue(wakeMessage.contains("读取全部未读"))
+        XCTAssertTrue(wakeMessage.contains(LocalAgentPromptCatalog.render(.managerWakeUser, language: .english)))
         XCTAssertFalse(wakeMessage.contains("开始实现"))
     }
 
