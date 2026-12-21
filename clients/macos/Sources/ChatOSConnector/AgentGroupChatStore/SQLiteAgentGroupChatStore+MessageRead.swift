@@ -99,7 +99,16 @@ extension SQLiteAgentGroupChatStore {
         onlyMessageID: String? = nil,
         limit: Int
     ) throws -> [LocalAgentHistoryEntry] {
-        let projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
+        // Only an explicitly addressed team may contribute its own project to an unlinked
+        // chat. An untargeted search and all direct-message provenance remain unchanged.
+        let projects: String?
+        if context.selectedProjects?.isEmpty == true, let roomID,
+           let team = try readRoom(ownerUserID: context.ownerUserID, roomID: roomID),
+           team.conversationKind == .projectTeam {
+            projects = try encodeStrings([team.projectID])
+        } else {
+            projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
+        }
         let selectedNames = Dictionary(uniqueKeysWithValues: (context.selectedProjects ?? []).map { ($0.id, $0.name) })
         let rows: [(ProjectAgentMessage, String, [AgentHistoryProject])] = try query(
             """
@@ -186,11 +195,14 @@ extension SQLiteAgentGroupChatStore {
               try readMember(ownerUserID: context.ownerUserID, roomID: roomID, agentID: context.agentID)?.status == .active
         else { return false }
         return room.conversationKind != .projectTeam
+            || context.selectedProjects?.isEmpty == true
             || (context.selectedProjects?.contains { $0.id == room.projectID } ?? true)
     }
 
     func agentHistoryConversations(context: LocalAgentChatRunContext) throws -> [(id: String, name: String)] {
-        let projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
+        let projects = try context.selectedProjects.flatMap { selected in
+            selected.isEmpty ? nil : try encodeStrings(selected.map(\.id))
+        }
         return try query(
             """
             SELECT room.id, room.name

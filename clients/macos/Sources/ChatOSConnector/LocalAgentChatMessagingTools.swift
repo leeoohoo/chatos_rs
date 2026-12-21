@@ -11,7 +11,8 @@ extension LocalAgentChatToolProvider {
         guard let store = store as? SQLiteAgentGroupChatStore else {
             return .failure("聊天历史暂时不可用。")
         }
-        let conversationRef = try Self.optionalString(arguments, key: "conversation_ref")
+        let conversationRef = try Self.optionalString(arguments, key: "conversation_ref")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let scope = try Self.optionalString(arguments, key: "scope")
             ?? (conversationRef == nil ? "current" : "accessible")
         guard ["current", "accessible"].contains(scope) else { throw AgentGroupChatError.invalidField("scope") }
@@ -22,7 +23,14 @@ extension LocalAgentChatToolProvider {
             guard let id = await references.roomID(conversationReference: conversationRef),
                   scope != "current" || id == context.roomID,
                   try await store.canReadAgentHistory(context: context, roomID: id) else {
-                return .failure("当前会话引用不可用。请重新查询可读取的会话。")
+                let available = try await historyDirectory(store)
+                var failure = StructuredToolFailure(error: .init(
+                    code: "invalid_conversation_ref", field: "conversation_ref",
+                    message: "引用无效或无权访问。请从 conversations 复制目标群的 conversation_ref，首次只传该参数。不要填占位符、群名、team_ref 或旧游标。",
+                    retryable: true, nextTool: Self.workspaceSnapshotToolName
+                ))
+                failure.conversations = available
+                return .failure(try Self.outcome(failure).content)
             }
             roomID = id
         } else {
@@ -30,8 +38,12 @@ extension LocalAgentChatToolProvider {
         }
         let includeUnassigned = conversationRef != nil
             || (roomID != nil && context.selectedProjects?.isEmpty == true)
-        let cursor = try Self.optionalString(arguments, key: "cursor")
-        let legacy = try Self.optionalString(arguments, key: "before_message_ref")
+        func optionalCursor(_ key: String) throws -> String? {
+            let value = try Self.optionalString(arguments, key: key)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value?.isEmpty == false ? value : nil
+        }
+        let cursor = try optionalCursor("cursor")
+        let legacy = try optionalCursor("before_message_ref")
         guard cursor == nil || legacy == nil else {
             return Self.structuredFailure(
                 code: "invalid_argument", field: "cursor",
@@ -94,13 +106,17 @@ extension LocalAgentChatToolProvider {
             readThroughReference: nil, nextCursor: nextCursor
         )
         if roomID == nil, cursor == nil, search == nil || page.isEmpty {
-            var conversations: [HistoryConversation] = []
-            for room in try await store.agentHistoryConversations(context: context) {
-                conversations.append(.init(name: room.name, reference: await references.conversationReference(roomID: room.id)))
-            }
-            response.conversations = conversations
+            response.conversations = try await historyDirectory(store)
         }
         return try Self.outcome(response)
+    }
+
+    private func historyDirectory(_ store: SQLiteAgentGroupChatStore) async throws -> [HistoryConversation] {
+        var conversations: [HistoryConversation] = []
+        for room in try await store.agentHistoryConversations(context: context) {
+            conversations.append(.init(name: room.name, reference: await references.conversationReference(roomID: room.id)))
+        }
+        return conversations
     }
 
     private static func invalidHistoryCursor(field: String) -> AgentToolOutcome {

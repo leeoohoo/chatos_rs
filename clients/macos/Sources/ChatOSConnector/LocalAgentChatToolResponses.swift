@@ -193,6 +193,12 @@ extension LocalAgentChatToolProvider {
     struct WorkspaceSnapshotResponse: Encodable {
         let agents: [WorkspaceAgentResponse]
         let teams: [WorkspaceTeamResponse]
+        let teamScope: String
+
+        enum CodingKeys: String, CodingKey {
+            case agents, teams
+            case teamScope = "team_scope"
+        }
     }
 
     struct WorkspaceAgentResponse: Encodable {
@@ -211,6 +217,8 @@ extension LocalAgentChatToolProvider {
 
     struct WorkspaceTeamResponse: Encodable {
         let teamReference: String
+        let conversationReference: String?
+        let isCurrentAgentMember: Bool
         let projectReference: String
         let name: String
         let goal: String
@@ -220,6 +228,8 @@ extension LocalAgentChatToolProvider {
 
         enum CodingKeys: String, CodingKey {
             case teamReference = "team_ref"
+            case conversationReference = "conversation_ref"
+            case isCurrentAgentMember = "is_current_agent_member"
             case projectReference = "project_ref"
             case name, goal
             case hasProjectManager = "has_project_manager"
@@ -559,6 +569,7 @@ extension LocalAgentChatToolProvider {
 
         let ok = false
         let error: Detail
+        var conversations: [HistoryConversation]? = nil
     }
 
     struct ProposalAcknowledgement: Encodable {

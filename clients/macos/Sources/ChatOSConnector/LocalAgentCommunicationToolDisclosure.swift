@@ -21,6 +21,7 @@ actor LocalAgentCommunicationToolDisclosure {
     private let hasPluginSearch: Bool
     private var pluginTools: Set<String> = []
     private var visibility: AgentToolVisibility
+    private var rejectedHistoryReads = 0
 
     init(
         registry: AgentToolProviderRegistry, chat: LocalAgentChatToolProvider,
@@ -68,7 +69,7 @@ actor LocalAgentCommunicationToolDisclosure {
         """
     }
 
-    func restore() async throws -> AgentToolVisibility {
+    func restore(refreshHistory: Bool = false) async throws -> AgentToolVisibility {
         if let ref = visibility.skillRef {
             let call = try activationCall(id: "restore-visibility", ref: ref)
             let answer = try await registry.execute(call)
@@ -84,6 +85,12 @@ actor LocalAgentCommunicationToolDisclosure {
             }
         }
         try await refresh()
+        if refreshHistory, visibility.names.contains(LocalAgentChatToolProvider.readMessagesToolName),
+           let ref = visibility.skillRef,
+           toolsBySkill[ref]?.contains(LocalAgentChatToolProvider.workspaceSnapshotToolName) == true {
+            // The next call obtains current-run references; successful execution restores the normal tools.
+            visibility.names = [LocalAgentChatToolProvider.workspaceSnapshotToolName]
+        }
         return visibility
     }
 
@@ -96,6 +103,11 @@ actor LocalAgentCommunicationToolDisclosure {
             if !outcome.isError { pluginTools.removeAll() }
         } else {
             outcome = try await registry.execute(call)
+            if call.name == LocalAgentChatToolProvider.readMessagesToolName {
+                rejectedHistoryReads = outcome.isError ? rejectedHistoryReads + 1 : 0
+            } else if call.name == LocalAgentChatToolProvider.workspaceSnapshotToolName, !outcome.isError {
+                rejectedHistoryReads = 0
+            }
             if hasPluginSearch, !outcome.isError {
                 updatePluginTools(after: call, outcome: outcome)
             }
@@ -158,6 +170,12 @@ actor LocalAgentCommunicationToolDisclosure {
     private func refresh() async throws {
         visibility.requiredName = nil
         var current = Set(Self.coreNames + visibility.openedNames)
+        // Repeated bad references cannot be fixed by retrying the same read.
+        // Offer a fresh directory before allowing another history request.
+        if rejectedHistoryReads >= 2, current.contains(LocalAgentChatToolProvider.readMessagesToolName) {
+            current.remove(LocalAgentChatToolProvider.readMessagesToolName)
+            current.insert(LocalAgentChatToolProvider.workspaceSnapshotToolName)
+        }
         if hasPluginSearch {
             current.insert(Broker.searchToolName)
             current.formUnion(pluginTools)

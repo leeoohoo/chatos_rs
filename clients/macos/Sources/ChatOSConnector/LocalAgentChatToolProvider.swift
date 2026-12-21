@@ -171,7 +171,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             }
             definitions.append(.init(
                 name: Self.readMessagesToolName,
-                description: "读取聊天历史，包括已读消息。默认当前会话。scope=accessible 可发现和搜索自己有权读取的会话，包括 Agent 私聊。可用 conversation_ref 打开具体会话。query 只用于搜索消息正文。首次省略 cursor 和 before_message_ref。翻页时只传上一页返回的 next_cursor 作为 cursor，并保持同一查询。",
+                description: "读取聊天历史，包括已读消息。默认当前会话。scope=accessible 可发现和搜索自己有权读取的会话，包括 Agent 私聊。读指定群先从 agent_workspace_snapshot 复制该群的 conversation_ref。首次发现会话只传 scope=accessible，无需填占位符。query 只搜索正文，不匹配群名。首次省略 cursor 和 before_message_ref。翻页时只传上一页返回的 next_cursor 作为 cursor，并保持同一查询。",
                 schema: Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500},"before_message_ref":{"type":"string","minLength":1,"maxLength":600},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
             ))
         }

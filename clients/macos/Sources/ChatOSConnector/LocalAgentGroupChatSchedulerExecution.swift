@@ -443,7 +443,9 @@ extension LocalAgentGroupChatScheduler {
                 registry: toolRegistry, chat: chatProvider, saved: savedVisibility,
                 isReadyWakeup: wakeupRoom != nil
             )
-            checkpoint.toolVisibility = try await session.restore()
+            checkpoint.toolVisibility = try await session.restore(
+                refreshHistory: run.events.last?.kind == "history_retry_authorized"
+            )
             productSkillRouter = await session.directory()
             disclosure = session
         } else {

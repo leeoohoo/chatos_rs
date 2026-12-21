@@ -387,16 +387,21 @@ struct AgentManagementView<Chat: View>: View {
                         .textSelection(.enabled)
                 }
             }
+            let historyRetry = details.run.canRetryHistoryLookup
             if let reason = displayedStopReason(item) {
-                Label(userFacingStopReason(reason), systemImage: "exclamationmark.circle")
+                Label(historyRetry
+                      ? model.localized("读取群聊时引用失效，已暂停。", english: "Paused because the conversation reference expired.")
+                      : userFacingStopReason(reason), systemImage: "exclamationmark.circle")
                     .font(.callout)
                     .foregroundStyle(triggerColor(item.summary.status))
                     .textSelection(.enabled)
             }
-            if item.delivery?.status == .failed, details.run.canRetryUnavailableModel,
+            if item.delivery?.status == .failed, details.run.canRetryUnavailableModel || historyRetry,
                item.room?.status == .active, let deliveryID = item.delivery?.id {
                 HStack {
-                    Button(model.localized("重试模型请求", english: "Retry model request")) {
+                    Button(historyRetry
+                           ? model.localized("刷新群聊并继续", english: "Refresh chats and resume")
+                           : model.localized("重试模型请求", english: "Retry model request")) {
                         Task {
                             await viewModel.retryInterruptedRun(deliveryID: deliveryID, projectID: item.summary.projectID)
                         }
@@ -577,6 +582,7 @@ struct AgentManagementView<Chat: View>: View {
         case "model_request": "请求模型"
         case "model_retry": "正在等待重试模型请求"
         case "model_service_unavailable": "模型请求暂时失败"
+        case "history_retry_authorized": "已确认刷新群聊"
         case "model_retry_authorized": "已确认继续模型请求"
         case "model_response": "模型已响应"
         case "tool_started": "开始使用工具"

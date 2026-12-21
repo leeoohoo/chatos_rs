@@ -68,6 +68,29 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
             && failure.detail.hasSuffix(stopped.detail)
     }
 
+    /// Older unlinked chats could exhaust the progress budget with stale references.
+    /// Only resume the read-only prefix, never a previously sent reply or an uncertain call.
+    public var canRetryHistoryLookup: Bool {
+        guard context.lane == .manager, context.selectedProjects?.isEmpty == true,
+              checkpoint.status == .paused, checkpoint.contextFailure == nil,
+              checkpoint.inFlightCallID == nil, checkpoint.pendingCalls.isEmpty,
+              checkpoint.completionResult == nil, checkpoint.result == nil,
+              checkpoint.modelCalls < policy.maximumModelCalls,
+              checkpoint.toolVisibility?.openedNames.contains(LocalAgentChatToolProvider.readMessagesToolName) == true,
+              events.last?.kind == "no_progress" else { return false }
+        let readOnly: Set<String> = [
+            LocalAgentChatToolProvider.inboxToolName, LocalAgentChatToolProvider.workspaceSnapshotToolName,
+            LocalAgentChatToolProvider.agentSkillActivateToolName, LocalAgentChatToolProvider.agentSkillReadResourceToolName,
+            LocalAgentChatToolProvider.readMessagesToolName,
+        ]
+        let calls = checkpoint.messages.flatMap(\.toolCalls)
+        guard calls.allSatisfy({ readOnly.contains($0.name) }), let last = calls.last,
+              last.name == LocalAgentChatToolProvider.readMessagesToolName,
+              let receipt = checkpoint.receipts[last.id], receipt.isError else { return false }
+        return receipt.content.hasPrefix("当前会话引用不可用。")
+            || receipt.content.contains(#""code":"invalid_conversation_ref""#)
+    }
+
     // Older builds persisted only the localized error. Recognize the exact pre-model
     // timeout shape for explicit retries of old, failed Todo notifications.
     var canRetryTodoWakeup: Bool {

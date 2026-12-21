@@ -77,15 +77,19 @@ extension LocalAgentChatToolProvider {
         let rooms = try await store.listRooms(
             ownerUserID: context.ownerUserID,
             includeArchived: false
-        ).filter { room in
-            allowedProjects?.contains(room.projectID) ?? true
-        }
+        )
         let activeMembers = try await store.listActiveMembers(ownerUserID: context.ownerUserID)
         let membersByRoomID = Dictionary(grouping: activeMembers, by: \.roomID)
         var teamResponses: [WorkspaceTeamResponse] = []
         var teamNamesByAgentID: [String: [String]] = [:]
         for room in rooms {
             let members = membersByRoomID[room.id] ?? []
+            let isMember = members.contains { $0.agentID == context.agentID }
+            // An unlinked direct message has no project file grant. Its sender can still
+            // address teams they belong to. A nonempty selection remains an explicit filter.
+            if let allowedProjects {
+                guard allowedProjects.isEmpty ? isMember : allowedProjects.contains(room.projectID) else { continue }
+            }
             var memberResponses: [WorkspaceTeamMemberResponse] = []
             for member in members {
                 let profile = profilesByID[member.agentID]
@@ -100,6 +104,8 @@ extension LocalAgentChatToolProvider {
             }
             teamResponses.append(.init(
                 teamReference: await references.teamReference(teamID: room.id),
+                conversationReference: isMember ? await references.conversationReference(roomID: room.id) : nil,
+                isCurrentAgentMember: isMember,
                 projectReference: await references.projectReference(projectID: room.projectID),
                 name: room.draft.name,
                 goal: room.draft.goal,
@@ -121,7 +127,8 @@ extension LocalAgentChatToolProvider {
         }
         return try Self.outcome(WorkspaceSnapshotResponse(
             agents: agentResponses,
-            teams: teamResponses
+            teams: teamResponses,
+            teamScope: allowedProjects.map { $0.isEmpty ? "joined_teams" : "selected_projects" } ?? "account"
         ))
     }
 

@@ -243,18 +243,19 @@ extension LocalAgentGroupChatScheduler {
             deliveryID: deliveryID
            ) else { throw AgentGroupChatError.conflict }
 
-        if savedRun.canRetryUnavailableModel, delivery.status == .failed, delivery.lane == .manager {
+        let historyRetry = savedRun.canRetryHistoryLookup
+        if savedRun.canRetryUnavailableModel || historyRetry, delivery.status == .failed, delivery.lane == .manager {
             savedRun.checkpoint.status = .paused
             savedRun.checkpoint.stopReason = nil
             savedRun.checkpoint.elapsedSeconds = 0
             savedRun.events.append(.init(
-                kind: "model_retry_authorized",
-                detail: "用户已选择从失败的模型请求继续，沿用已完成的工具结果。",
+                kind: historyRetry ? "history_retry_authorized" : "model_retry_authorized",
+                detail: historyRetry ? "用户已选择刷新团队目录并继续读取聊天记录。" : "用户已选择从失败的模型请求继续，沿用已完成的工具结果。",
                 modelCalls: savedRun.checkpoint.modelCalls
             ))
             savedRun.updatedAtUnixMs = max(now(), savedRun.updatedAtUnixMs)
             _ = try await store.reactivateManagerDeliveryForReview(
-                ownerUserID: ownerUserID, deliveryID: deliveryID, nowUnixMs: now(), modelRetry: savedRun
+                ownerUserID: ownerUserID, deliveryID: deliveryID, nowUnixMs: now(), retryRun: savedRun
             )
             return try await resumeRegisteredDelivery(
                 ownerUserID: ownerUserID, projectID: projectID, deliveryID: deliveryID
