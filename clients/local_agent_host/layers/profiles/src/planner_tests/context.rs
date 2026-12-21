@@ -232,8 +232,11 @@ async fn task_acceptance_contract_is_reasserted_once_after_provider_compaction()
         })
         .count();
     assert_eq!(reasserted, 1);
-    assert_eq!(prepared.request.current_input_items.len(), 2);
+    assert_eq!(prepared.request.current_input_items.len(), 3);
     assert_eq!(prepared.request.current_input_items[0], compacted_prefix);
+    let guidance = prepared.request.current_input_items[1].clone();
+    assert_eq!(guidance["role"], "system");
+    assert!(message_has_json_type(&guidance, "work_guidance"));
 
     let contract = task_acceptance_contract_item(&contract_input, TASK_EXECUTION_PROFILE_KEY)
         .expect("frozen contract");
@@ -241,6 +244,7 @@ async fn task_acceptance_contract_is_reasserted_once_after_provider_compaction()
         "response": {
             "request_input_items": [
                 compacted_prefix.clone(),
+                guidance.clone(),
                 contract.clone()
             ],
             "response_output_items": []
@@ -267,7 +271,7 @@ async fn task_acceptance_contract_is_reasserted_once_after_provider_compaction()
     );
     assert_eq!(
         prepared.request.current_input_items,
-        vec![compacted_prefix, contract],
+        vec![compacted_prefix, guidance, contract],
         "the immutable cache prefix must remain byte-for-byte unchanged"
     );
 }

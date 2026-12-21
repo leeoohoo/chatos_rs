@@ -17,7 +17,38 @@ macro_rules! prompt {
     };
 }
 
-pub(super) fn guidance(input: &Value, coordinator: bool) -> Value {
+pub(super) fn attach(
+    input: &Value,
+    coordinator: bool,
+    prefix: &mut Vec<Value>,
+    current: &mut Vec<Value>,
+) {
+    let item = super::message_item(
+        "system",
+        Value::String(guidance(input, coordinator).to_string()),
+    );
+    // Durable Responses history already includes the initial prefix. A fresh graph
+    // report arrives later, so place its instructions alongside that exact report.
+    // Keep tool output pairs intact and later human corrections in their original order.
+    if coordinator {
+        if let Some(recovery) = input
+            .get("task_graph_recovery")
+            .filter(|v| v["type"] == "task_graph_recovery")
+        {
+            let report = super::message_item("system", Value::String(recovery.to_string()));
+            if let Some(index) = current.iter().rposition(|value| value == &report) {
+                if index == 0 || current[index - 1] != item {
+                    current.insert(index, item);
+                }
+                return;
+            }
+        }
+    }
+    super::reassert_after_latest_compaction(current, &item, "work_guidance");
+    prefix.push(item);
+}
+
+fn guidance(input: &Value, coordinator: bool) -> Value {
     let chinese = input
         .get("prompt_language")
         .or_else(|| input.pointer("/ui_message_metadata/prompt_language"))

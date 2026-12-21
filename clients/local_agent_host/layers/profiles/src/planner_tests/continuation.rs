@@ -115,6 +115,58 @@ fn recovered_tool_results_keep_program_guidance_after_outputs() {
     assert_eq!(items[3]["content"], "{\"type\":\"task_graph_recovery\"}");
 }
 
+#[tokio::test]
+async fn recovery_guidance_survives_durable_tool_history_in_the_final_model_input() {
+    let planner = ControlPlaneLocalAiStepPlanner::main_chat(
+        OwnerCheckingModelResolver,
+        OwnerCheckingCapabilityResolver,
+    );
+    let recovery =
+        json!({"type":"task_graph_recovery","graph_id":"graph-1","recovery_generation":1});
+    let mut current = claim(
+        json!({"response":{
+            "request_input_items":[{"role":"user","content":"finish this"}],
+            "response_output_items":[{"type":"function_call","name":"wait_for_task_completion",
+                "call_id":"wait","arguments":"{}"}]
+        }}),
+        Some(json!({
+            "type":"tool_results",
+            "invocations":[{"call_id":"wait","tool_name":"wait_for_task_completion",
+                "status":"succeeded","result":{"accepted":true}}],
+            "guidance":[
+                {"role":"system","message":recovery.to_string(),"attachments":[]},
+                {"message":"Keep the existing files","attachments":[]}
+            ]
+        })),
+    );
+    current.run.input["task_graph_recovery"] = recovery;
+    current.run.input["ui_message_metadata"] = json!({"prompt_language":"zh-CN"});
+    let request = planner.prepare_ai_step(&current).await.unwrap().request;
+    let input = build_contextual_input(
+        None,
+        None,
+        &request.prefixed_input_items,
+        &request.current_input_items,
+        request.model_request.input,
+        None,
+    )
+    .await
+    .unwrap();
+    let items = input.as_array().unwrap();
+    assert_eq!(items[2]["type"], "function_call_output");
+    assert_eq!(items.last().unwrap()["content"], "Keep the existing files");
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["role"] == "system"
+                && item["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("接续原来的委托")))
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn ask_user_resume_becomes_function_call_output_instead_of_a_new_user_message() {
     let checkpoint = json!({
