@@ -957,6 +957,7 @@
 "创建方式" = "Creation Method";
 "刷新模型" = "Refresh Models";
 "加载更早的会话任务" = "Load Earlier Conversation Tasks";
+"加载更早的团队任务" = "Load Earlier Team Tasks";
 "变更要求" = "Change Requirements";
 "手动组建" = "Build Manually";
 "新建项目经理、开发、文档、验收四位成员。经理负责分工，成员共用所选模型。默认关闭主动巡检，不授予额外插件或人员管理权限。" = "Create a project manager, developer, technical writer, and reviewer. The manager assigns tasks. All four members use the selected model. Automatic checks are off by default. No additional plugin or team management permissions are granted.";
