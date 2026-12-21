@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ChatOSCore
 import ImageIO
 import SwiftUI
 
@@ -20,6 +21,7 @@ struct MarkdownDocumentView: View {
     private let viewport: MarkdownViewport
 
     @State private var loadedDocument: LoadedDocument?
+    @State private var preview: MarkdownDiagram?
 
     init(
         markdown: String,
@@ -63,6 +65,7 @@ struct MarkdownDocumentView: View {
                     MarkdownNativeScrollView(
                         source: loadedDocument.source,
                         blocks: loadedDocument.blocks,
+                        showDiagram: { preview = $0 },
                         allowsTextSelection: allowsTextSelection,
                         widthBehavior: widthBehavior,
                         viewport: viewport
@@ -76,6 +79,7 @@ struct MarkdownDocumentView: View {
                     MarkdownNativeTextView(
                         source: loadedDocument.source,
                         blocks: loadedDocument.blocks,
+                        showDiagram: { preview = $0 },
                         allowsTextSelection: allowsTextSelection,
                         widthBehavior: widthBehavior
                     )
@@ -88,6 +92,7 @@ struct MarkdownDocumentView: View {
                 markdownLoadingPlaceholder
             }
         }
+        .sheet(item: $preview) { MarkdownMermaidPreview(diagram: $0) }
         .task(id: markdown) {
             guard loadedDocument?.source != markdown else { return }
             let source = markdown
@@ -192,8 +197,11 @@ struct MarkdownReaderView: View {
 /// NSTextView owns selection and wrapping without involving those overlays.
 private struct MarkdownNativeTextView: NSViewRepresentable {
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.chatLanguage) private var language
     let source: String
     let blocks: [MarkdownBlock]
+    let showDiagram: (MarkdownDiagram) -> Void
     let allowsTextSelection: Bool
     let widthBehavior: MarkdownDocumentView.WidthBehavior
 
@@ -203,10 +211,13 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
 
     func updateNSView(_ textView: MarkdownLayoutTextView, context: Context) {
         textView.linkHandler = { openURL($0) }
+        textView.showDiagram = showDiagram
         textView.setDocument(
             source: source,
             blocks: blocks,
-            allowsTextSelection: allowsTextSelection
+            allowsTextSelection: allowsTextSelection,
+            dark: colorScheme == .dark,
+            language: language
         )
     }
 
@@ -230,8 +241,11 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
 
 private struct MarkdownNativeScrollView: NSViewRepresentable {
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.chatLanguage) private var language
     let source: String
     let blocks: [MarkdownBlock]
+    let showDiagram: (MarkdownDiagram) -> Void
     let allowsTextSelection: Bool
     let widthBehavior: MarkdownDocumentView.WidthBehavior
     let viewport: MarkdownViewport
@@ -242,10 +256,13 @@ private struct MarkdownNativeScrollView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: MarkdownScrollContainerView, context: Context) {
         scrollView.linkHandler = { openURL($0) }
+        scrollView.markdownTextView.showDiagram = showDiagram
         scrollView.setDocument(
             source: source,
             blocks: blocks,
-            allowsTextSelection: allowsTextSelection
+            allowsTextSelection: allowsTextSelection,
+            dark: colorScheme == .dark,
+            language: language
         )
     }
 
@@ -304,7 +321,7 @@ enum MarkdownLayoutGeometry {
 
 @MainActor
 private final class MarkdownScrollContainerView: NSScrollView {
-    private let markdownTextView = MarkdownLayoutTextView()
+    let markdownTextView = MarkdownLayoutTextView()
     var linkHandler: ((URL) -> Void)? {
         get { markdownTextView.linkHandler }
         set { markdownTextView.linkHandler = newValue }
@@ -353,12 +370,16 @@ private final class MarkdownScrollContainerView: NSScrollView {
     func setDocument(
         source: String,
         blocks: [MarkdownBlock],
-        allowsTextSelection: Bool
+        allowsTextSelection: Bool,
+        dark: Bool,
+        language: ChatOSLanguage
     ) {
         markdownTextView.setDocument(
             source: source,
             blocks: blocks,
-            allowsTextSelection: allowsTextSelection
+            allowsTextSelection: allowsTextSelection,
+            dark: dark,
+            language: language
         )
         needsLayout = true
     }
@@ -385,6 +406,10 @@ final class MarkdownLayoutTextView: NSTextView {
     private var measuredHeights: [UInt64: CGFloat] = [:]
     private var measuredWidths: [UInt64: CGFloat] = [:]
     private var imageLoadTask: Task<Void, Never>?
+    private var diagramTask: Task<Void, Never>?
+    private var diagramDark = false
+    private var diagramLanguage = ChatOSLanguage.simplifiedChinese
+    var showDiagram: ((MarkdownDiagram) -> Void)?
 
     init() {
         let storage = NSTextStorage()
@@ -418,20 +443,48 @@ final class MarkdownLayoutTextView: NSTextView {
     }
 
     deinit {
+        diagramTask?.cancel()
         imageLoadTask?.cancel()
     }
 
     func setDocument(
         source nextSource: String,
         blocks: [MarkdownBlock],
-        allowsTextSelection: Bool
+        allowsTextSelection: Bool,
+        dark: Bool = false,
+        language: ChatOSLanguage = .simplifiedChinese
     ) {
         isSelectable = allowsTextSelection
-        guard source != nextSource else { return }
+        guard source != nextSource || (diagramTask != nil && (diagramDark != dark || diagramLanguage != language))
+        else { return }
+        diagramTask?.cancel()
+        diagramTask = nil
+        diagramDark = dark
+        diagramLanguage = language
         imageLoadTask?.cancel()
         source = nextSource
         textStorage?.setAttributedString(MarkdownAttributedRenderer.render(blocks))
         invalidateMeasurements(notifyContainer: false)
+
+        var seen = Set<String>()
+        let diagrams = blocks.compactMap { block -> String? in
+            guard seen.count < MarkdownMermaidRenderer.maximumDiagrams,
+                  case .mermaid(let text) = block, seen.insert(text).inserted else { return nil }
+            return text
+        }
+        if !diagrams.isEmpty {
+            diagramTask = Task { [weak self] in
+                for text in diagrams {
+                    guard !Task.isCancelled, self != nil else { return }
+                    let output = await MarkdownMermaidRenderer.shared.render(text, dark: dark)
+                    guard !Task.isCancelled, let self, source == nextSource else { return }
+                    replacePlaceholders(
+                        key: MarkdownAttributedRenderer.mermaidSource, value: text,
+                        with: MarkdownAttributedRenderer.diagram(output, source: text, language: language)
+                    )
+                }
+            }
+        }
 
         let imageBlocks = MarkdownRemoteImageLoader.requests(from: blocks)
         guard !imageBlocks.isEmpty else { return }
@@ -504,18 +557,23 @@ final class MarkdownLayoutTextView: NSTextView {
         sourceURL: String,
         documentSource: String
     ) {
-        guard source == documentSource, let textStorage else { return }
+        guard source == documentSource else { return }
+        replacePlaceholders(
+            key: MarkdownAttributedRenderer.imageSourceURLKey, value: sourceURL,
+            with: MarkdownAttributedRenderer.imageAttachment(image)
+        )
+    }
+
+    private func replacePlaceholders(
+        key: NSAttributedString.Key, value: String, with replacement: NSAttributedString
+    ) {
+        guard let textStorage else { return }
         var matchingRanges: [NSRange] = []
         let fullRange = NSRange(location: 0, length: textStorage.length)
-        textStorage.enumerateAttribute(
-            MarkdownAttributedRenderer.imageSourceURLKey,
-            in: fullRange
-        ) { value, range, _ in
-            guard value as? String == sourceURL else { return }
-            matchingRanges.append(range)
+        textStorage.enumerateAttribute(key, in: fullRange) { candidate, range, _ in
+            if candidate as? String == value { matchingRanges.append(range) }
         }
         guard !matchingRanges.isEmpty else { return }
-        let replacement = MarkdownAttributedRenderer.imageAttachment(image)
         textStorage.beginEditing()
         for range in matchingRanges.reversed() {
             textStorage.replaceCharacters(in: range, with: replacement)

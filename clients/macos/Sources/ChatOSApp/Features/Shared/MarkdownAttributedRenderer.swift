@@ -108,6 +108,13 @@ enum MarkdownAttributedRenderer {
                 result.append(placeholder)
             }
 
+        case let .mermaid(source):
+            let start = result.length
+            append(.code(language: "mermaid", content: source), loadedImages: loadedImages, to: result)
+            result.addAttribute(
+                mermaidSource, value: source, range: NSRange(location: start, length: result.length - start)
+            )
+
         case let .svg(content):
             if let image = MarkdownInlineSVGRenderer.image(from: content) {
                 result.append(imageAttachment(image))

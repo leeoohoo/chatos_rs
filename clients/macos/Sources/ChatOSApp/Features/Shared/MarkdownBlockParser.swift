@@ -7,6 +7,7 @@ enum MarkdownBlock: Equatable, Sendable {
     case quote(String)
     case image(altText: String, url: String)
     case svg(String)
+    case mermaid(String)
     case code(language: String?, content: String)
     case divider
     case table(headers: [String], rows: [[String]])
@@ -80,10 +81,14 @@ enum MarkdownBlockParser {
                     codeLines.append(lines[index])
                     index += 1
                 }
-                if index < lines.count { index += 1 }
+                let closed = index < lines.count
+                if closed { index += 1 }
                 let content = codeLines.joined(separator: "\n")
                 if language?.lowercased() == "svg" {
                     blocks.append(.svg(content))
+                } else if closed && language?.lowercased() == "mermaid" {
+                    // Streaming replies can contain incomplete diagrams. Keep them as code until closed.
+                    blocks.append(.mermaid(content))
                 } else {
                     blocks.append(.code(language: language, content: content))
                 }

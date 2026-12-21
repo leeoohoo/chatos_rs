@@ -27,3 +27,10 @@ Harness's `NOTICE` file also identifies software developed by Harbor, Distributi
 The complete SwiftTerm license text is preserved at:
 
 - `clients/macos/Support/ThirdParty/SwiftTerm/LICENSE`
+
+## Mermaid
+
+The macOS Markdown reader uses [Mermaid 11.17.2](https://www.npmjs.com/package/mermaid/v/11.17.2)
+for offline diagram rendering. The unmodified browser distribution and its MIT license
+are included in `clients/macos/Sources/ChatOSApp/vendor/Mermaid/`.
+The SHA-256 of `dist/mermaid.min.js` is `581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8`.

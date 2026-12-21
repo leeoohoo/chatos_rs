@@ -17,3 +17,6 @@
 *.yml text eol=lf
 *.lock text eol=lf
 *.md text eol=lf
+
+# Preserve the upstream minified browser distribution byte-for-byte.
+clients/macos/Sources/ChatOSApp/vendor/Mermaid/mermaid.min.js -text -diff linguist-vendored

@@ -239,6 +239,7 @@ copy_swift_resource_bundle() {
   cp -R "$source_bundle" "$RESOURCES_DIR/"
 }
 
+copy_swift_resource_bundle "ChatOSSwift_ChatOSApp.bundle"
 copy_swift_resource_bundle "ChatOSSwift_ChatOSCore.bundle"
 copy_swift_resource_bundle "ChatOSSwift_ChatOSModelCapabilities.bundle"
 cp "$PROJECT_DIR/Support/ChatOSSwift-Info.plist" "$CONTENTS_DIR/Info.plist"

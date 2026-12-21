@@ -122,6 +122,7 @@ let package = Package(
         .executableTarget(
             name: "ChatOSApp",
             dependencies: [
+                "ChatOSModelCapabilities",
                 "ChatOSCore",
                 "ChatOSAPI",
                 "ChatOSConnector",
@@ -134,6 +135,7 @@ let package = Package(
                 "ChatOSWorkerRuntime",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
+            resources: [.copy("vendor/Mermaid")],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),

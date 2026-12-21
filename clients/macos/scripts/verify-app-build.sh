@@ -85,6 +85,12 @@ if [[ "$DISPLAY_NAME" != "ChatOS" || "$ICON_FILE" != "ChatOS.icns" ]]; then
   exit 1
 fi
 
+MERMAID="$APP_PATH/Contents/Resources/ChatOSSwift_ChatOSApp.bundle/Mermaid"
+if [[ ! -s "$MERMAID/mermaid.min.js" || ! -s "$MERMAID/LICENSE" ]]; then
+  echo "Missing offline Mermaid runtime or license" >&2
+  exit 1
+fi
+
 for RESOURCE_BUNDLE in \
   ChatOSSwift_ChatOSCore.bundle \
   ChatOSSwift_ChatOSModelCapabilities.bundle
