@@ -17,6 +17,19 @@ use crate::stream_parse::FinalizedStreamState;
 fn responses_effort_respects_model_contract_for_every_provider_and_preserves_max() {
     for provider in ["gpt", "openai", "openai_compatible", "my_api"] {
         for model in ["gpt-5.6-sol", "gpt-6.1-sol"] {
+            let automatic = build_request_payload(
+                json!([{"role": "user", "content": "你好"}]),
+                model.into(),
+                None,
+                None,
+                None,
+                None,
+                Some(provider.into()),
+                Some("auto".into()),
+                &AiRequestOptions::default(),
+            );
+            assert!(automatic.get("reasoning").is_none());
+            assert!(automatic.get("include").is_none());
             for (selected, expected) in [
                 ("none", "low"),
                 ("minimal", "low"),
