@@ -51,14 +51,14 @@ class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, obj):
+    def send(self, obj, status=200):
         if isinstance(obj, list):
             data = "".join(f"data: {json.dumps(e)}\n\n" for e in obj).encode()
             mime = "text/event-stream"
         else:
             data = json.dumps(obj).encode()
             mime = "application/json"
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("content-type", mime)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -68,6 +68,10 @@ class Provider(BaseHTTPRequestHandler):
         profile = self.path.split("/")[1]
         endpoint = self.path[len(profile)+1:]
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if profile in {"error-429", "error-503"}:
+            status = int(profile[-3:])
+            code = "rate_limit_exceeded" if status == 429 else "upstream"
+            return self.send(dict(error=dict(message="private-provider-detail", code=code)), status)
         key = "mock-secret-" + profile
         wire = json.dumps(body)
         assert "_meta" not in wire and "chatos_native" not in wire
@@ -207,7 +211,7 @@ def main():
                                                capture_output=True, text=True).stdout.strip() == "1"
                 launcher = ["arch", "-arm64"] if apple_silicon else []
                 subprocess.run([*launcher, "swift", "test", "--disable-automatic-resolution", "--filter",
-                                "testNativeWorkerResumesSignedToolCallsThroughRust"],
+                                "AgentChatModelClientTests.testNativeWorker"],
                                cwd="clients/macos", env=env, check=True)
         finally:
             server.shutdown()

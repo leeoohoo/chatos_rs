@@ -41,6 +41,30 @@ final class AgentChatModelClientTests: XCTestCase {
         }
     }
 
+    func testNativeWorkerPreservesSafeRetryCategoryInsteadOfInventingHTTPStatus() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"],
+              let number = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
+        let budget = try AgentModelCapabilitySnapshot(revision: "device-v2-3000", contextWindowTokens: 3000,
+            outputReserveTokens: 0, protocolOverheadEstimatorID: "json", tokenizerID: nil)
+        for (status, category) in [(429, "上游限流"), (503, "上游服务暂不可用")] {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(number)/error-\(status)"))
+            let config = try AgentWorkerModelTransportConfiguration.responses(.init(
+                baseURL: url, model: "demo", apiKey: "mock-secret", thinking: nil,
+                maximumOutputTokens: nil, temperature: nil, provider: "openai_responses", capability: budget))
+            do {
+                _ = try await config.makeModelClient().complete(
+                    messages: [.init(role: .user, content: "test")], tools: [], timeout: 5
+                )
+                XCTFail("Expected a transient model error")
+            } catch let error as AgentRuntimeError {
+                guard case .retryableModelRequest(let reason) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(reason, category)
+                XCTAssertTrue(AgentRuntimeError.isTransient(error))
+                XCTAssertFalse(error.localizedDescription.contains("private-provider-detail"))
+            }
+        }
+    }
+
     func testToolFreeRequestsDoNotAdvertiseToolCalling() async throws {
         let responses = try AgentResponsesModelClient(
             baseURL: URL(string: "https://api.openai.com/v1")!,

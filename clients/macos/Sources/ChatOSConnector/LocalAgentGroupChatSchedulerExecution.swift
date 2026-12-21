@@ -405,7 +405,7 @@ extension LocalAgentGroupChatScheduler {
         if deviceHistory {
             await chatProvider.managerInboxSession.useDeviceHistory()
         }
-        if checkpoint.toolVisibility != nil {
+        if context.lane == .manager, savedRun != nil {
             try await chatProvider.restoreManagerInbox(from: checkpoint)
         }
         if context.lane == .manager, let base = memoryProvider {

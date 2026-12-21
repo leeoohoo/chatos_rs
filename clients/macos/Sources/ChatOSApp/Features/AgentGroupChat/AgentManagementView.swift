@@ -393,6 +393,26 @@ struct AgentManagementView<Chat: View>: View {
                     .foregroundStyle(triggerColor(item.summary.status))
                     .textSelection(.enabled)
             }
+            if item.delivery?.status == .failed, details.run.canRetryUnavailableModel,
+               item.room?.status == .active, let deliveryID = item.delivery?.id {
+                HStack {
+                    Button(model.localized("重试模型请求", english: "Retry model request")) {
+                        Task {
+                            await viewModel.retryInterruptedRun(deliveryID: deliveryID, projectID: item.summary.projectID)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(viewModel.runActionDeliveryIDs.contains(deliveryID))
+                    if viewModel.runActionDeliveryIDs.contains(deliveryID) {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(model.localized("从上次中断处继续，保留已完成的工具结果。",
+                                         english: "Resume with completed tool results."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let result = details.run.checkpoint.result
                 ?? details.run.checkpoint.completionResult,
                !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -521,6 +541,10 @@ struct AgentManagementView<Chat: View>: View {
     }
 
     private func userFacingStopReason(_ reason: String) -> String {
+        if reason.hasPrefix("模型请求失败（HTTP 503）") {
+            return model.localized("这次模型请求未完成，记录的错误码为 503。",
+                                   english: "The model request did not finish. Recorded error code: 503.")
+        }
         if reason.localizedCaseInsensitiveContains("no such column") {
             return "当时本地数据升级未完成，运行已中断；现在可以重试。"
         }
@@ -551,6 +575,9 @@ struct AgentManagementView<Chat: View>: View {
         case "memory_syncing": "保存运行记录"
         case "memory_synced": "运行记录已保存"
         case "model_request": "请求模型"
+        case "model_retry": "正在等待重试模型请求"
+        case "model_service_unavailable": "模型请求暂时失败"
+        case "model_retry_authorized": "已确认继续模型请求"
         case "model_response": "模型已响应"
         case "tool_started": "开始使用工具"
         case "tool_completed": "工具执行完成"

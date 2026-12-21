@@ -97,7 +97,10 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
             AiSingleStepOutcome::Final(response)
             | AiSingleStepOutcome::ToolCommand { response, .. },
         )) => response,
-        Ok(Ok(AiSingleStepOutcome::Retry { .. })) => return Ok(json!({"error":"retryable"})),
+        // Only forward the policy category. Raw provider errors can contain private data.
+        Ok(Ok(AiSingleStepOutcome::Retry { retry_kind, .. })) => {
+            return Ok(json!({"error":"retryable","retry_kind":retry_kind}))
+        }
         Ok(Ok(AiSingleStepOutcome::Failed { error }))
             if chatos_ai_runtime::is_context_length_exceeded_error(&error) =>
         {

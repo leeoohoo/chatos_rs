@@ -48,6 +48,26 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
         }
     }
 
+    /// Resume only at a failed model request. The checkpoint retains the completed tool
+    /// receipts. An interrupted write or a partially executed batch needs separate review.
+    public var canRetryUnavailableModel: Bool {
+        guard context.lane == .manager, checkpoint.status == .failed,
+              checkpoint.inFlightCallID == nil, checkpoint.pendingCalls.isEmpty,
+              checkpoint.completionResult == nil, checkpoint.result == nil,
+              checkpoint.modelCalls > 0, checkpoint.modelCalls < policy.maximumModelCalls,
+              let stopped = events.last, stopped.kind == "stopped",
+              stopped.modelCalls == checkpoint.modelCalls,
+              let failure = events.dropLast().last, failure.modelCalls == checkpoint.modelCalls else {
+            return false
+        }
+        if failure.kind == "model_service_unavailable" { return true }
+        // Backward compatibility for checkpoints recorded before the typed failure event.
+        return failure.kind == "model_request_failed"
+            && stopped.detail == checkpoint.stopReason
+            && stopped.detail.hasPrefix("模型请求失败（HTTP 503）")
+            && failure.detail.hasSuffix(stopped.detail)
+    }
+
     // Older builds persisted only the localized error. Recognize the exact pre-model
     // timeout shape for explicit retries of old, failed Todo notifications.
     var canRetryTodoWakeup: Bool {

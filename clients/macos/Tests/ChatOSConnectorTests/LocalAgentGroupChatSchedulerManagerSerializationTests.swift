@@ -24,6 +24,62 @@ extension LocalAgentGroupChatSchedulerTests {
         return (service, agent, team, direct)
     }
 
+    func testUnavailableManagerResumesFailedModelRequestWithOriginalReceipts() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-unavailable-\(UUID())")
+        let suite = "manager-retry-\(UUID())"
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let (service, _, _, direct) = try await managerFixture(folder)
+        let store = try await service.store()
+        let post = try await store.postMessage(
+            ownerUserID: "alice", roomID: direct.id,
+            draft: .init(senderKind: .human, senderID: "alice", content: "继续沟通"), limits: .init()
+        )
+        let deliveryID = try XCTUnwrap(post.deliveries.first?.id)
+        let services = UnavailableManagerServices()
+        let scheduler = LocalAgentGroupChatScheduler(
+            service: service, services: services, settings: .init(suiteName: suite),
+            runtime: AgentRuntime(retrySleeper: { _ in })
+        )
+        let initial = try await scheduler.drainCommunication(ownerUserID: "alice", roomID: direct.id, maximumRuns: 1)
+        XCTAssertEqual(initial.first?.outcome, .failed)
+        let persisted = try await store.run(ownerUserID: "alice", deliveryID: deliveryID)
+        var saved = try XCTUnwrap(persisted)
+        XCTAssertTrue(saved.canRetryUnavailableModel)
+        XCTAssertEqual(saved.checkpoint.modelCalls, 4)
+        let receipt = try XCTUnwrap(saved.checkpoint.receipts["read-once"])
+        saved.events[saved.events.count - 2].kind = "model_request_failed"
+        XCTAssertTrue(saved.canRetryUnavailableModel, "Older HTTP 503 history must also be recoverable")
+        var unsafe = saved
+        unsafe.checkpoint.inFlightCallID = "uncertain"
+        XCTAssertFalse(unsafe.canRetryUnavailableModel)
+        unsafe = saved
+        unsafe.checkpoint.pendingCalls = [.init(id: "pending", name: "send", arguments: "{}")]
+        XCTAssertFalse(unsafe.canRetryUnavailableModel)
+        unsafe = saved
+        unsafe.checkpoint.stopReason = AgentRuntimeError.provider(403).localizedDescription
+        XCTAssertFalse(unsafe.canRetryUnavailableModel)
+        try await store.saveRun(saved)
+        let resumed = try await scheduler.retryInterruptedDelivery(
+            ownerUserID: "alice", projectID: direct.projectID, deliveryID: deliveryID
+        )
+        XCTAssertEqual(resumed.outcome, .completed, resumed.detail ?? "")
+        let completed = try await store.run(ownerUserID: "alice", deliveryID: deliveryID)
+        XCTAssertEqual(completed?.id, saved.id)
+        XCTAssertEqual(completed?.checkpoint.receipts["read-once"], receipt)
+        XCTAssertEqual(completed?.events.filter { $0.kind == "model_retry_authorized" }.count, 1)
+        XCTAssertEqual(completed?.events.filter { $0.kind == "tool_started" &&
+            $0.detail == LocalAgentChatToolProvider.readAllUnreadToolName }.count, 1)
+        do {
+            _ = try await scheduler.retryInterruptedDelivery(
+                ownerUserID: "alice", projectID: direct.projectID, deliveryID: deliveryID
+            )
+            XCTFail("A completed run must never be restarted")
+        } catch AgentGroupChatError.conflict {}
+    }
+
     func testRunningManagerReceivesCrossRoomMessagesWithoutStartingAnotherManager() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-inbox-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -299,5 +355,39 @@ private struct PausedManagerRuntime: AgentRuntimeExecuting {
         paused.status = .paused
         paused.stopReason = AgentRuntimeError.timeout.localizedDescription
         return paused
+    }
+}
+
+private struct UnavailableManagerServices: AgentServiceProviding {
+    let model = UnavailableManagerModel()
+    let registry = SchedulerTestMemoryRegistry()
+    func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient { model }
+    func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
+        await registry.memory(for: scope)
+    }
+}
+
+private actor UnavailableManagerModel: MemoryCapableTestModel {
+    private var count = 0
+
+    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) throws -> AgentMessage {
+        count += 1
+        switch count {
+        case 1:
+            return .init(role: .assistant, toolCalls: [.init(
+                id: "read-once", name: LocalAgentChatToolProvider.readAllUnreadToolName, arguments: "{}"
+            )])
+        case 2...4:
+            throw AgentRuntimeError.provider(503)
+        case 5:
+            return .init(role: .assistant, toolCalls: [.init(
+                id: "send-once", name: LocalAgentChatToolProvider.sendMessageToolName,
+                arguments: #"{"content":"继续处理完成。"}"#
+            )])
+        default:
+            return .init(role: .assistant, toolCalls: [.init(
+                id: "done", name: LocalAgentChatToolProvider.completeManagerCycleToolName, arguments: "{}"
+            )])
+        }
     }
 }

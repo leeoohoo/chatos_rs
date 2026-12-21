@@ -390,6 +390,7 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
     case responsesStreamError(String)
     case invalidResponsesEnvelope
     case invalidResponsesFunctionCall
+    case retryableModelRequest(String?)
     case provider(Int)
     case providerDetail(Int, String)
     public var errorDescription: String? {
@@ -417,6 +418,8 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
             "模型返回的 OpenAI Responses 终态缺少必需字段，本轮已按协议错误停止。"
         case .invalidResponsesFunctionCall:
             "模型返回的 function_call 缺少 call_id、name 或 arguments，本轮未执行该工具。"
+        case .retryableModelRequest(let category):
+            "模型请求暂时失败" + (category.map { "（\($0)）" } ?? "") + "。"
         case .provider(let code): "模型请求失败（HTTP \(code)）。"
         case .providerDetail(let code, let detail): "模型请求失败（HTTP \(code)）：\(detail)"
         }
@@ -428,6 +431,7 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
         if case .providerDetail(let code, _) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
         if let error = error as? AgentRuntimeError {
             switch error {
+            case .retryableModelRequest: return true
             case .responsesFailed(let code), .responsesStreamError(let code):
                 return [
                     "server_error", "internal_server_error", "engine_overloaded_error",

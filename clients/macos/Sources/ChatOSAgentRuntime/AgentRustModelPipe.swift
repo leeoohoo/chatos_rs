@@ -92,7 +92,8 @@ struct AgentRustModelPipe: Sendable {
                     switch error {
                     case "timeout": throw AgentRuntimeError.timeout
                     case "context_overflow": throw AgentRuntimeError.contextOverflow
-                    case "retryable": throw AgentRuntimeError.provider(503)
+                    case "retryable":
+                        throw AgentRuntimeError.retryableModelRequest(object["retry_kind"] as? String)
                     default: throw AgentRuntimeError.responsesFailed(error)
                     }
                 }

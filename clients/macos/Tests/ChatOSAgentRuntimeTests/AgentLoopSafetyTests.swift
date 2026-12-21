@@ -143,7 +143,7 @@ final class AgentLoopSafetyTests: XCTestCase {
         XCTAssertEqual(result.status, .limitReached)
     }
 
-    func testTransientFailuresUseTwoVisibleExponentiallySpacedRetries() async throws {
+    func testUnavailableServiceUsesLongerVisibleRetriesWithinBudget() async throws {
         let delays = DelayRecorder()
         let eventRecorder = EventRecorder()
         let model = FailingModel()
@@ -157,12 +157,13 @@ final class AgentLoopSafetyTests: XCTestCase {
         XCTAssertEqual(result.modelCalls, 3, "Initial request plus two retries")
         XCTAssertEqual(result.status, .failed)
         let recordedDelays = await delays.values
-        XCTAssertEqual(recordedDelays, [.seconds(1), .seconds(2)])
+        XCTAssertEqual(recordedDelays, [.seconds(4), .seconds(8)])
         let events = await eventRecorder.values
         let retryEvents = events.filter { $0.kind == "model_retry" }
         XCTAssertEqual(retryEvents.count, 2)
         XCTAssertTrue(retryEvents.last?.detail.contains("2 / 2") == true)
-        XCTAssertTrue(retryEvents.last?.detail.contains("2 秒") == true)
+        XCTAssertTrue(retryEvents.last?.detail.contains("8 秒") == true)
+        XCTAssertEqual(events.suffix(2).map(\.kind), ["model_service_unavailable", "stopped"])
     }
 
     func testRequestTimeoutIsRetriedWithinTheSameRun() async throws {

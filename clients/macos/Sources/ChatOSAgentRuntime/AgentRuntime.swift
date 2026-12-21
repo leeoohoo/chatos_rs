@@ -343,13 +343,18 @@ public struct AgentRuntime: Sendable {
                         }
                         guard attempt < policy.maximumRequestRetries, transient || retryUnknownStreamError else {
                             try await emit(
-                                "model_request_failed",
+                                Self.serviceUnavailable(error) ? "model_service_unavailable" : "model_request_failed",
                                 "模型请求失败（\(telemetryDetail)）：\(error.localizedDescription)"
                             )
                             throw error
                         }
                         let retryNumber = attempt + 1
-                        let delaySeconds = Self.retryDelaySeconds(forRetry: retryNumber)
+                        let normalDelay = Self.retryDelaySeconds(forRetry: retryNumber)
+                        // A pair of immediate retries often hits the same outage. Respect the
+                        // configured attempt count and keep short runs within their deadline.
+                        let delaySeconds = Self.serviceUnavailable(error)
+                            ? min(30, normalDelay * 4, max(normalDelay, Int(remainingTime() / 3)))
+                            : normalDelay
                         guard remainingTime() > Double(delaySeconds) else { throw AgentRuntimeError.timeout }
                         let reason = transient ? "暂时性模型请求失败" : "模型响应流返回未分类错误"
                         try await emit(
@@ -408,6 +413,18 @@ public struct AgentRuntime: Sendable {
             return call.name + ":" + String(decoding: normalized, as: UTF8.self)
         }
         return call.name + ":" + call.arguments
+    }
+
+    private static func serviceUnavailable(_ error: Error) -> Bool {
+        if let remote = error as? AgentRemoteCallbackError {
+            // Older workers only carry a transient flag and the localized provider error.
+            return remote.transient && (remote.detail.hasPrefix("模型请求失败（HTTP 503）")
+                || remote.detail.hasPrefix("模型请求暂时失败"))
+        }
+        switch error as? AgentRuntimeError {
+        case .provider(503), .providerDetail(503, _), .retryableModelRequest: return true
+        default: return false
+        }
     }
 
     static func retryDelaySeconds(forRetry retryNumber: Int) -> Int {

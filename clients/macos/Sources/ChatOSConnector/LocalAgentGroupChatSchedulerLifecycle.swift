@@ -241,10 +241,27 @@ extension LocalAgentGroupChatScheduler {
            var savedRun = try await store.run(
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
-           ), savedRun.checkpoint.status == .needsReview else {
-            throw AgentGroupChatError.conflict
+           ) else { throw AgentGroupChatError.conflict }
+
+        if savedRun.canRetryUnavailableModel, delivery.status == .failed, delivery.lane == .manager {
+            savedRun.checkpoint.status = .paused
+            savedRun.checkpoint.stopReason = nil
+            savedRun.checkpoint.elapsedSeconds = 0
+            savedRun.events.append(.init(
+                kind: "model_retry_authorized",
+                detail: "用户已选择从失败的模型请求继续，沿用已完成的工具结果。",
+                modelCalls: savedRun.checkpoint.modelCalls
+            ))
+            savedRun.updatedAtUnixMs = max(now(), savedRun.updatedAtUnixMs)
+            _ = try await store.reactivateManagerDeliveryForReview(
+                ownerUserID: ownerUserID, deliveryID: deliveryID, nowUnixMs: now(), modelRetry: savedRun
+            )
+            return try await resumeRegisteredDelivery(
+                ownerUserID: ownerUserID, projectID: projectID, deliveryID: deliveryID
+            )
         }
 
+        guard savedRun.checkpoint.status == .needsReview else { throw AgentGroupChatError.conflict }
         let nativeReview = delivery.lane == .executor && nativeExecutor != nil
         let inFlightCallID = savedRun.checkpoint.inFlightCallID
         guard nativeReview || (inFlightCallID != nil && savedRun.checkpoint.pendingCalls.contains(

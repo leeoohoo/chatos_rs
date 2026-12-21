@@ -492,7 +492,8 @@ extension SQLiteAgentGroupChatStore {
     func reactivateManagerDeliveryForReview(
         ownerUserID: String,
         deliveryID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        modelRetry: LocalAgentGroupChatRun? = nil
     ) throws -> ProjectAgentDelivery {
         try validateDeliveryMutation(
             ownerUserID: ownerUserID,
@@ -520,6 +521,16 @@ extension SQLiteAgentGroupChatStore {
                     ownerUserID: ownerUserID,
                     deliveryID: deliveryID
                   ) else { throw AgentGroupChatError.conflict }
+            if let modelRetry {
+                guard let previous = try readRun(ownerUserID: ownerUserID, deliveryID: deliveryID),
+                      previous.canRetryUnavailableModel, previous.id == modelRetry.id,
+                      previous.context == modelRetry.context,
+                      previous.checkpoint.modelCalls == modelRetry.checkpoint.modelCalls,
+                      previous.events.last?.id == modelRetry.events.dropLast().last?.id else {
+                    throw AgentGroupChatError.conflict
+                }
+                try saveRunInTransaction(modelRetry)
+            }
             return updated
         }
     }
