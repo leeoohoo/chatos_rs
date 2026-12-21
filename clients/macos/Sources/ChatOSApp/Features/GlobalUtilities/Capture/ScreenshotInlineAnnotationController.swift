@@ -6,9 +6,13 @@ final class ScreenshotInlineAnnotationController {
     var onComplete: ((CGImage) -> Void)?
     var onSendToTranslation: ((CGImage) -> Void)?
     var onCancel: (() -> Void)?
-    var onRequestLongCapture: (() -> Void)?
+    var onRequestLongCapture: ((ScreenSelection) -> Void)?
 
     private let annotationView: ScreenshotAnnotationView
+    private let handles: ScreenshotSelectionHandles
+    private var currentRect: CGRect {
+        annotationView.selectionRect.offsetBy(dx: selection.screen.frame.minX, dy: selection.screen.frame.minY)
+    }
     private let selection: ScreenSelection
     private let isEnglish: Bool
     private var backdropWindows: [NSPanel] = []
@@ -23,8 +27,12 @@ final class ScreenshotInlineAnnotationController {
     private weak var clearButton: NSButton?
     private weak var longCaptureButton: NSButton?
 
-    init(image: CGImage, selection: ScreenSelection, isEnglish: Bool) {
-        annotationView = ScreenshotAnnotationView(image: image)
+    init(selection: ScreenSelection, isEnglish: Bool) {
+        let canvas = ScreenshotAnnotationView(image: selection.frozenImage)
+        canvas.frame = CGRect(origin: .zero, size: selection.screen.frame.size)
+        canvas.selectionRect = selection.localRect
+        annotationView = canvas
+        handles = ScreenshotSelectionHandles(canvas: canvas)
         self.selection = selection
         self.isEnglish = isEnglish
     }
@@ -42,7 +50,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     private func presentBackdrops() {
-        for screen in NSScreen.screens {
+        for screen in NSScreen.screens where screen != selection.screen {
             let panel = ScreenshotOverlayPanel(
                 contentRect: screen.frame,
                 styleMask: [.borderless, .nonactivatingPanel],
@@ -50,9 +58,9 @@ final class ScreenshotInlineAnnotationController {
                 defer: false,
                 screen: screen
             )
+            panel.setFrame(screen.frame, display: false)
             let view = ScreenshotBackdropView(
-                frame: NSRect(origin: .zero, size: screen.frame.size),
-                clearRect: localClearRect(on: screen)
+                frame: NSRect(origin: .zero, size: screen.frame.size)
             )
             view.autoresizingMask = [.width, .height]
             view.onCancel = { [weak self] in self?.cancel() }
@@ -63,27 +71,32 @@ final class ScreenshotInlineAnnotationController {
         }
     }
 
-    private func localClearRect(on screen: NSScreen) -> NSRect? {
-        let intersection = selection.globalRect.intersection(screen.frame)
-        guard !intersection.isNull, !intersection.isEmpty else { return nil }
-        return NSRect(
-            x: intersection.minX - screen.frame.minX,
-            y: intersection.minY - screen.frame.minY,
-            width: intersection.width,
-            height: intersection.height
-        )
-    }
-
     private func presentCanvas() {
         let panel = ScreenshotOverlayPanel(
-            contentRect: selection.globalRect,
+            contentRect: selection.screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false,
             screen: selection.screen
         )
-        annotationView.frame = NSRect(origin: .zero, size: selection.globalRect.size)
-        annotationView.autoresizingMask = [.width, .height]
+        panel.setFrame(selection.screen.frame, display: false)
+        let content = NSView(frame: annotationView.frame)
+        content.wantsLayer = true
+        content.addSubview(annotationView)
+        content.addSubview(handles)
+        handles.onCancel = { [weak self] in self?.cancel() }
+        handles.canAdjust = { [weak self] in self?.recognition == nil }
+        handles.onDragStateChanged = { [weak self] dragging in
+            guard let self, let toolbar = self.toolbarWindow else { return }
+            if dragging {
+                toolbar.orderOut(nil)
+            } else {
+                toolbar.setFrameOrigin(self.toolbarOrigin(for: toolbar.frame.size))
+                toolbar.orderFrontRegardless()
+                toolbar.makeKey()
+                self.showMoveHint()
+            }
+        }
         annotationView.onAnnotationsChanged = { [weak self] in
             guard let self else { return }
             self.undoButton?.isEnabled = self.annotationView.canUndo
@@ -91,16 +104,16 @@ final class ScreenshotInlineAnnotationController {
             self.clearButton?.isEnabled = self.annotationView.hasAnnotations
             self.longCaptureButton?.isEnabled = !self.annotationView.hasAnnotations
         }
-        panel.contentView = annotationView
+        panel.contentView = content
         configureOverlayPanel(panel, levelOffset: 1)
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.onCancel = { [weak self] in self?.cancel() }
         panel.orderFrontRegardless()
         canvasWindow = panel
     }
 
     private func presentToolbar() {
-        let toolbarSize = NSSize(width: 866, height: 72)
+        let toolbarSize = NSSize(width: 900, height: 72)
         let panel = ScreenshotOverlayPanel(
             contentRect: NSRect(origin: toolbarOrigin(for: toolbarSize), size: toolbarSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -108,6 +121,7 @@ final class ScreenshotInlineAnnotationController {
             defer: false,
             screen: selection.screen
         )
+        panel.setFrameOrigin(toolbarOrigin(for: toolbarSize))
         configureOverlayPanel(panel, levelOffset: 2)
         panel.hasShadow = true
         panel.contentView = makeToolbarView(size: toolbarSize)
@@ -115,6 +129,16 @@ final class ScreenshotInlineAnnotationController {
         panel.orderFrontRegardless()
         panel.makeKey()
         toolbarWindow = panel
+        showMoveHint()
+    }
+
+    private func showMoveHint() {
+        if handles.moveMode {
+            show(localized("拖动内部移动选区，拖动边框或四角调整大小",
+                           "Drag inside to move. Drag an edge or corner to resize."))
+        } else {
+            message.removeFromSuperview()
+        }
     }
 
     private func makeToolbarView(size: NSSize) -> NSView {
@@ -127,22 +151,24 @@ final class ScreenshotInlineAnnotationController {
         material.layer?.masksToBounds = true
 
         let tools = NSSegmentedControl(
-            labels: Array(repeating: "", count: 9),
+            labels: Array(repeating: "", count: 10),
             trackingMode: .selectOne,
             target: self,
             action: #selector(toolChanged(_:))
         )
         tools.selectedSegment = 0
-        tools.setImage(symbol("pencil.tip", description: localized("画笔", "Pen")), forSegment: 0)
-        tools.setImage(symbol("line.diagonal", description: localized("直线", "Line")), forSegment: 1)
-        tools.setImage(symbol("rectangle", description: localized("矩形", "Rectangle")), forSegment: 2)
-        tools.setImage(symbol("circle", description: localized("圆形或椭圆", "Circle or ellipse")), forSegment: 3)
-        tools.setImage(symbol("arrow.up.right", description: localized("箭头", "Arrow")), forSegment: 4)
-        tools.setImage(symbol("highlighter", description: localized("高亮", "Highlight")), forSegment: 5)
-        tools.setImage(symbol("square.grid.3x3", description: localized("马赛克", "Mosaic")), forSegment: 6)
-        tools.setImage(symbol("textformat", description: localized("文字", "Text")), forSegment: 7)
-        tools.setImage(symbol("1.circle", description: localized("序号", "Number")), forSegment: 8)
+        tools.setImage(symbol("arrow.up.and.down.and.arrow.left.and.right", description: localized("移动选区", "Move selection")), forSegment: 0)
+        tools.setImage(symbol("pencil.tip", description: localized("画笔", "Pen")), forSegment: 1)
+        tools.setImage(symbol("line.diagonal", description: localized("直线", "Line")), forSegment: 2)
+        tools.setImage(symbol("rectangle", description: localized("矩形", "Rectangle")), forSegment: 3)
+        tools.setImage(symbol("circle", description: localized("圆形或椭圆", "Circle or ellipse")), forSegment: 4)
+        tools.setImage(symbol("arrow.up.right", description: localized("箭头", "Arrow")), forSegment: 5)
+        tools.setImage(symbol("highlighter", description: localized("高亮", "Highlight")), forSegment: 6)
+        tools.setImage(symbol("square.grid.3x3", description: localized("马赛克", "Mosaic")), forSegment: 7)
+        tools.setImage(symbol("textformat", description: localized("文字", "Text")), forSegment: 8)
+        tools.setImage(symbol("1.circle", description: localized("序号", "Number")), forSegment: 9)
         let toolTips = [
+            localized("移动选区 (V)，标注时可按住 Option 拖动", "Move selection (V), or Option-drag while drawing"),
             localized("画笔 (P / 1)", "Pen (P / 1)"),
             localized("直线 (L / 2)", "Line (L / 2)"),
             localized("矩形 (R / 3)", "Rectangle (R / 3)"),
@@ -153,7 +179,7 @@ final class ScreenshotInlineAnnotationController {
             localized("文字 (T / 8)", "Text (T / 8)"),
             localized("序号 (N / 9)", "Number (N / 9)"),
         ]
-        for index in 0..<9 {
+        for index in toolTips.indices {
             tools.setWidth(32, forSegment: index)
             tools.setToolTip(toolTips[index], forSegment: index)
         }
@@ -296,7 +322,7 @@ final class ScreenshotInlineAnnotationController {
 
     @objc private func pin() {
         guard let image = annotationView.renderedImage() else { return }
-        ScreenshotPin.show(image, at: selection.globalRect)
+        ScreenshotPin.show(image, at: currentRect)
         cancel()
     }
 
@@ -363,6 +389,7 @@ final class ScreenshotInlineAnnotationController {
                 self.cancel()
                 return nil
             }
+            if self.handles.isDragging { return nil }
             if event.keyCode == 36 || event.keyCode == 76 {
                 self.complete()
                 return nil
@@ -376,6 +403,11 @@ final class ScreenshotInlineAnnotationController {
                 return nil
             }
             let blockedModifiers: NSEvent.ModifierFlags = [.command, .control, .option]
+            if event.modifierFlags.intersection(blockedModifiers).isEmpty,
+               event.charactersIgnoringModifiers?.lowercased() == "v" {
+                self.selectTool(nil)
+                return nil
+            }
             if event.modifierFlags.intersection(blockedModifiers).isEmpty,
                let value = event.charactersIgnoringModifiers,
                let tool = ScreenshotAnnotationTool.shortcut(value) {
@@ -393,14 +425,14 @@ final class ScreenshotInlineAnnotationController {
     private func toolbarOrigin(for size: NSSize) -> NSPoint {
         let visible = selection.screen.visibleFrame
         let horizontal = min(
-            max(selection.globalRect.midX - size.width / 2, visible.minX + 8),
+            max(currentRect.midX - size.width / 2, visible.minX + 8),
             visible.maxX - size.width - 8
         )
-        let below = selection.globalRect.minY - size.height - 10
+        let below = currentRect.minY - size.height - 10
         if below >= visible.minY + 8 {
             return NSPoint(x: horizontal, y: below)
         }
-        let above = selection.globalRect.maxY + 10
+        let above = currentRect.maxY + 10
         return NSPoint(
             x: horizontal,
             y: min(above, visible.maxY - size.height - 8)
@@ -408,7 +440,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     @objc private func toolChanged(_ sender: NSSegmentedControl) {
-        selectTool(ScreenshotAnnotationTool(rawValue: sender.selectedSegment) ?? .pen)
+        selectTool(ScreenshotAnnotationTool(rawValue: sender.selectedSegment - 1))
     }
 
     @objc private func colorChanged(_ sender: NSColorWell) {
@@ -444,10 +476,11 @@ final class ScreenshotInlineAnnotationController {
     }
 
     @objc private func longCapturePressed() {
-        guard recognition == nil, !hasFinished, !annotationView.hasAnnotations else { return }
+        guard recognition == nil, !hasFinished, !annotationView.hasAnnotations,
+              let adjusted = selection.adjusted(to: annotationView.selectionRect) else { return }
         hasFinished = true
         dismissWindows()
-        onRequestLongCapture?()
+        onRequestLongCapture?(adjusted)
         onComplete = nil
         onSendToTranslation = nil
         onCancel = nil
@@ -505,10 +538,14 @@ final class ScreenshotInlineAnnotationController {
         backdropWindows.removeAll()
     }
 
-    private func selectTool(_ tool: ScreenshotAnnotationTool) {
-        annotationView.tool = tool
-        toolControl?.selectedSegment = tool.rawValue
+    private func selectTool(_ tool: ScreenshotAnnotationTool?) {
+        annotationView.commitActiveTextEditing()
+        annotationView.pickPoint = nil
+        handles.moveMode = tool == nil
+        if let tool { annotationView.tool = tool }
+        toolControl?.selectedSegment = tool.map { $0.rawValue + 1 } ?? 0
         annotationView.window?.invalidateCursorRects(for: annotationView)
+        showMoveHint()
     }
 
     private func iconButton(_ symbolName: String, help: String, action: Selector) -> NSButton {
@@ -544,26 +581,9 @@ private final class ScreenshotOverlayPanel: NSPanel {
 
 private final class ScreenshotBackdropView: NSView {
     var onCancel: (() -> Void)?
-    private let clearRect: NSRect?
-
-    init(frame: NSRect, clearRect: NSRect?) {
-        self.clearRect = clearRect
-        super.init(frame: frame)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        nil
-    }
-
     override func draw(_ dirtyRect: NSRect) {
-        let mask = NSBezierPath(rect: bounds)
-        if let clearRect, !clearRect.isEmpty {
-            mask.appendRect(clearRect)
-            mask.windingRule = .evenOdd
-        }
         NSColor.black.withAlphaComponent(0.38).setFill()
-        mask.fill()
+        bounds.fill()
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {

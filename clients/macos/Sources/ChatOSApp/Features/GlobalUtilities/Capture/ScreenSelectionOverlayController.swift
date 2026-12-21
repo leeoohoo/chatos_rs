@@ -43,6 +43,34 @@ struct ScreenSelection {
     let globalRect: CGRect
     let captureRegion: NativeScreenCaptureRegion
     let image: CGImage
+    let frozenImage: CGImage
+
+    @MainActor var localRect: CGRect {
+        globalRect.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+    }
+
+    @MainActor
+    func adjusted(to localRect: CGRect) -> ScreenSelection? {
+        Self.make(screen: screen, displayID: captureRegion.displayID, frozenImage: frozenImage,
+                  globalRect: localRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
+    }
+
+    @MainActor
+    static func make(screen: NSScreen, displayID: CGDirectDisplayID,
+                     frozenImage: CGImage, globalRect: CGRect) -> ScreenSelection? {
+        let source = CGRect(x: globalRect.minX - screen.frame.minX, y: screen.frame.maxY - globalRect.maxY,
+                            width: globalRect.width, height: globalRect.height)
+        guard let image = ScreenSelectionOverlayController.crop(
+            frozenImage, to: source, displaySize: screen.frame.size
+        ) else { return nil }
+        let region = NativeScreenCaptureRegion(
+            displayID: displayID, sourceRect: source,
+            outputSize: CGSize(width: globalRect.width * screen.backingScaleFactor,
+                               height: globalRect.height * screen.backingScaleFactor)
+        )
+        return ScreenSelection(screen: screen, globalRect: globalRect, captureRegion: region,
+                               image: image, frozenImage: frozenImage)
+    }
 }
 
 /// Applies the common behavior for windows that must stay above every normal
@@ -106,6 +134,7 @@ final class ScreenSelectionOverlayController {
                 defer: false,
                 screen: screen
             )
+            window.setFrame(screen.frame, display: false)
             let view = ScreenSelectionOverlayView(
                 frozenImage: frozenImage,
                 isEnglish: isEnglish
@@ -202,35 +231,11 @@ final class ScreenSelectionOverlayController {
             return
         }
 
-        let sourceRect = CGRect(
-            x: globalRect.minX - screen.frame.minX,
-            y: screen.frame.maxY - globalRect.maxY,
-            width: globalRect.width,
-            height: globalRect.height
-        )
-        let scale = screen.backingScaleFactor
-        let captureRegion = NativeScreenCaptureRegion(
-            displayID: displayID,
-            sourceRect: sourceRect,
-            outputSize: CGSize(
-                width: globalRect.width * scale,
-                height: globalRect.height * scale
-            )
-        )
-        guard let image = Self.crop(
-            frozenImage,
-            to: captureRegion.sourceRect,
-            displaySize: screen.frame.size
-        ) else {
+        guard let result = ScreenSelection.make(screen: screen, displayID: displayID,
+                                                frozenImage: frozenImage, globalRect: globalRect) else {
             cancel()
             return
         }
-        let result = ScreenSelection(
-            screen: screen,
-            globalRect: globalRect,
-            captureRegion: captureRegion,
-            image: image
-        )
 
         isFinishing = true
         dismissWindows()

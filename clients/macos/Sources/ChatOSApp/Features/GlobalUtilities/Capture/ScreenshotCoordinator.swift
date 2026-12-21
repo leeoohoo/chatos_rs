@@ -124,7 +124,7 @@ final class ScreenshotCoordinator {
         )
         controller.onComplete = { [weak self] selection in
             self?.selectionController = nil
-            self?.presentInlineAnnotation(image: selection.image, selection: selection)
+            self?.presentInlineAnnotation(selection: selection)
         }
         controller.onCancel = { [weak self] in
             self?.selectionController = nil
@@ -159,13 +159,9 @@ final class ScreenshotCoordinator {
         finishWorkflow()
     }
 
-    private func presentInlineAnnotation(
-        image: CGImage,
-        selection: ScreenSelection
-    ) {
+    private func presentInlineAnnotation(selection: ScreenSelection) {
         selectedScreen = selection.screen
         let controller = ScreenshotInlineAnnotationController(
-            image: image,
             selection: selection,
             isEnglish: context?.globalUtilityIsEnglish == true
         )
@@ -184,10 +180,10 @@ final class ScreenshotCoordinator {
             self?.annotationController = nil
             self?.finishWorkflow()
         }
-        controller.onRequestLongCapture = { [weak self] in
+        controller.onRequestLongCapture = { [weak self] adjusted in
             guard let self else { return }
             self.annotationController = nil
-            self.presentLongCapture(initialImage: image, selection: selection)
+            self.presentLongCapture(initialImage: adjusted.image, selection: adjusted)
         }
         annotationController = controller
         controller.present()
