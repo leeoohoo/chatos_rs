@@ -393,10 +393,13 @@ extension LocalAgentChatToolProvider {
         } else {
             hasMore = progressiveCommunication ? false : nil
         }
-        return try Self.outcome(InboxResponse(
-            conversations: response, messageCount: response.reduce(0) { $0 + $1.messages.count },
+        let count = response.reduce(0) { $0 + $1.messages.count }
+        var result = try Self.outcome(InboxResponse(
+            conversations: response, messageCount: count,
             markedRead: false, hasMore: hasMore, wakeContext: wakeContext
         ))
+        if receipt.didRead, count == 0, hasMore == false { result.madeProgress = false }
+        return result
     }
 
     private func inboxWakeContext(

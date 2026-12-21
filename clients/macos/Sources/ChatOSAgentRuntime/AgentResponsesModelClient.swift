@@ -326,12 +326,15 @@ public actor AgentResponsesModelClient: AgentModelClient {
     }
 
     private static func responseTool(_ tool: AgentToolDefinition) throws -> [String: Any] {
-        [
+        var result: [String: Any] = [
             "type": "function",
             "name": tool.name,
             "description": tool.description,
-            "parameters": try JSONSerialization.jsonObject(with: tool.schema),
+            "parameters": try JSONSerialization.jsonObject(with: tool.modelSchema ?? tool.schema),
         ]
+        // Responses can otherwise normalize optional pagination fields to required ones.
+        if tool.modelSchema != nil { result["strict"] = false }
+        return result
     }
 
     private static func decodeResponse(_ data: Data) throws -> ParsedResponse {

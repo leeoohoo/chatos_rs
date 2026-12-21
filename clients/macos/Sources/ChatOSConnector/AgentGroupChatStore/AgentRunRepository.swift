@@ -346,7 +346,13 @@ enum AgentRunRepository {
                        json_extract(run.run_json, '$.checkpoint.result'),
                        json_extract(run.run_json, '$.checkpoint.completionResult'), ''
                    ))) > 0 THEN 1 ELSE 0 END,
-                   run.updated_at_unix_ms
+                   run.updated_at_unix_ms,
+                   CASE WHEN run.status = 'paused' AND json_extract(run.run_json, '$.events[#-1].kind') = 'no_progress'
+                        THEN (SELECT CASE WHEN json_extract(e.value, '$.kind') = 'tool_rejected'
+                                          THEN json_extract(e.value, '$.detail') END
+                              FROM json_each(run.run_json, '$.events') e
+                              WHERE json_extract(e.value, '$.kind') IN ('tool_rejected', 'tool_completed')
+                              ORDER BY CAST(e.key AS INTEGER) DESC LIMIT 1) END
             FROM local_agent_group_chat_runs run
             JOIN project_agent_deliveries delivery
               ON delivery.owner_user_id = run.owner_user_id
@@ -496,7 +502,8 @@ enum AgentRunRepository {
             eventCount: Int(sqlite3_column_int64(statement, 8)),
             modelCalls: Int(sqlite3_column_int64(statement, 9)),
             memoryThreadID: optionalString(statement, 10),
-            stopReason: optionalString(statement, 11),
+            stopReason: optionalString(statement, 16).flatMap(HistoryReadFailure.reason(forRejectedTool:))
+                ?? optionalString(statement, 11),
             diagnosticReason: optionalString(statement, 12),
             elapsedSeconds: sqlite3_column_double(statement, 13),
             hasResult: sqlite3_column_int(statement, 14) != 0,

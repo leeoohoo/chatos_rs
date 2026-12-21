@@ -38,7 +38,12 @@ public struct AgentRuntime: Sendable {
               !tools.contains(where: { $0.name == Self.toolResultReadToolName }) else {
             throw AgentRuntimeError.invalidResponse
         }
-        let allTools = tools + [Self.toolResultReadDefinition]
+        let registeredTools = tools + [Self.toolResultReadDefinition]
+        let allTools = registeredTools.map { tool in
+            var projected = tool
+            projected.schema = tool.modelSchema ?? tool.schema
+            return projected
+        }
         func visibleTools(_ checkpoint: AgentRunCheckpoint) -> [AgentToolDefinition] {
             guard let visibility = checkpoint.toolVisibility else { return allTools }
             var names = Set(visibility.names)
@@ -54,7 +59,7 @@ public struct AgentRuntime: Sendable {
         if state.status == .completed { return state }
         let started = Date()
         let elapsedBefore = state.elapsedSeconds
-        let registry = Dictionary(uniqueKeysWithValues: allTools.map { ($0.name, $0) })
+        let registry = Dictionary(uniqueKeysWithValues: registeredTools.map { ($0.name, $0) })
         let modelCapability = model.memoryCapabilitySnapshot
         if contextProvider != nil, modelCapability == nil {
             throw AgentRuntimeError.modelConfigurationUnavailable

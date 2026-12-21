@@ -22,6 +22,8 @@ actor LocalAgentCommunicationToolDisclosure {
     private var pluginTools: Set<String> = []
     private var visibility: AgentToolVisibility
     private var rejectedHistoryReads = 0
+    private var failedPageQuery: Data?
+    private var didResetPage = false
 
     init(
         registry: AgentToolProviderRegistry, chat: LocalAgentChatToolProvider,
@@ -104,7 +106,14 @@ actor LocalAgentCommunicationToolDisclosure {
         } else {
             outcome = try await registry.execute(call)
             if call.name == LocalAgentChatToolProvider.readMessagesToolName {
-                rejectedHistoryReads = outcome.isError ? rejectedHistoryReads + 1 : 0
+                // A bad page token needs a fresh first page, not a new team directory.
+                let failure = outcome.isError ? HistoryReadFailure(outcome.content) : nil
+                rejectedHistoryReads = failure == .conversation ? rejectedHistoryReads + 1 : 0
+                if failure == .pagination || failure == .conflict, !didResetPage {
+                    if let reset = try await recoverRepeatedPageError(call) { outcome = reset }
+                } else {
+                    failedPageQuery = nil
+                }
             } else if call.name == LocalAgentChatToolProvider.workspaceSnapshotToolName, !outcome.isError {
                 rejectedHistoryReads = 0
             }
@@ -113,8 +122,37 @@ actor LocalAgentCommunicationToolDisclosure {
             }
         }
         try await refresh()
+        // Suppress only the next poll of a drained inbox. Any other operation
+        // rebuilds visibility, and paginated or mandatory reads stay available.
+        if call.name == LocalAgentChatToolProvider.inboxToolName, !outcome.isError,
+           visibility.requiredName == nil, !outcome.madeProgress {
+            visibility.names.removeAll { $0 == LocalAgentChatToolProvider.inboxToolName }
+        }
         outcome.toolVisibility = visibility
         return outcome
+    }
+
+    /// Retry once from page one, retaining every filter and rechecking authorization.
+    /// Never interpret a failed continuation as proof that all messages were read.
+    private func recoverRepeatedPageError(_ call: AgentToolCall) async throws -> AgentToolOutcome? {
+        var args = try LocalAgentChatToolProvider.arguments(call)
+        args.removeValue(forKey: "cursor")
+        args.removeValue(forKey: "before_message_ref")
+        let page = try JSONSerialization.data(withJSONObject: args, options: .sortedKeys)
+        guard page == failedPageQuery else {
+            failedPageQuery = page
+            return nil
+        }
+        didResetPage = true
+        var request = call
+        request.arguments = String(decoding: page, as: UTF8.self)
+        var result = try await registry.execute(request)
+        if !result.isError, var body = try JSONSerialization.jsonObject(with: Data(result.content.utf8)) as? [String: Any] {
+            body["pagination_reset"] = "翻页失败，已按原查询重新读取第一页。如有更多记录，只使用本页的 next_cursor 继续。"
+            let data = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+            result.content = String(decoding: data, as: UTF8.self)
+        }
+        return result
     }
 
     private func updatePluginTools(after call: AgentToolCall, outcome: AgentToolOutcome) {

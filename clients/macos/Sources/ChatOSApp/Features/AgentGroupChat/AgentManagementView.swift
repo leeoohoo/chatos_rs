@@ -389,9 +389,8 @@ struct AgentManagementView<Chat: View>: View {
             }
             let historyRetry = details.run.canRetryHistoryLookup
             if let reason = displayedStopReason(item) {
-                Label(historyRetry
-                      ? model.localized("读取群聊时引用失效，已暂停。", english: "Paused because the conversation reference expired.")
-                      : userFacingStopReason(reason), systemImage: "exclamationmark.circle")
+                Label(details.run.historyPauseReason ?? userFacingStopReason(reason),
+                      systemImage: "exclamationmark.circle")
                     .font(.callout)
                     .foregroundStyle(triggerColor(item.summary.status))
                     .textSelection(.enabled)

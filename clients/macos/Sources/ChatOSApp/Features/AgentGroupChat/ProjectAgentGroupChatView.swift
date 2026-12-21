@@ -103,6 +103,8 @@ struct ProjectAgentGroupChatView: View {
             TeamAssetHistorySheet(viewModel: viewModel, asset: asset)
         }
         .sheet(item: $inspectingRun) { run in
+            let retryHistory = run.canRetryHistoryLookup && viewModel.room?.status == .active
+                && viewModel.recentRunDeliveries[run.id]?.status == .failed
             TeamRunInspectorSheet(
                 run: run,
                 delivery: viewModel.recentRunDeliveries[run.id],
@@ -110,12 +112,12 @@ struct ProjectAgentGroupChatView: View {
                 isActionPending: viewModel.recentRunDeliveries[run.id].map {
                     viewModel.runActionDeliveryIDs.contains($0.id)
                 } ?? false,
-                onRecovery: [.needsReview, .paused].contains(run.checkpoint.status)
+                onRecovery: retryHistory || ([.needsReview, .paused].contains(run.checkpoint.status)
                     && run.checkpoint.waitingForUser != true
-                    && viewModel.recentRunDeliveries[run.id]?.status == .running
+                    && viewModel.recentRunDeliveries[run.id]?.status == .running)
                     ? {
                         guard let deliveryID = viewModel.recentRunDeliveries[run.id]?.id else { return }
-                        if run.checkpoint.status == .needsReview {
+                        if retryHistory || run.checkpoint.status == .needsReview {
                             await viewModel.retryInterruptedRun(deliveryID: deliveryID)
                         } else {
                             await viewModel.resumeRun(deliveryID: deliveryID)

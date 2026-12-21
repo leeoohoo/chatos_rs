@@ -3,8 +3,62 @@ import ChatOSCore
 import CryptoKit
 import Foundation
 
+enum HistoryReadFailure {
+    case conversation, conflict, pagination
+
+    init?(_ content: String) {
+        if content.hasPrefix("当前会话引用不可用。") {
+            self = .conversation
+            return
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any],
+              let error = root["error"] as? [String: Any] else { return nil }
+        switch (error["code"] as? String, error["field"] as? String) {
+        case ("invalid_conversation_ref", _): self = .conversation
+        case ("invalid_argument", "cursor"): self = .conflict
+        case ("invalid_message_ref", "cursor"),
+             ("invalid_message_ref", "before_message_ref"): self = .pagination
+        default: return nil
+        }
+    }
+
+    var reason: String {
+        switch self {
+        case .conversation: "无法确认会话位置或访问权限，读取聊天记录已暂停。"
+        case .conflict: "读取聊天记录时指定了两个不同的翻页位置，已暂停。"
+        case .pagination: "聊天记录的翻页位置已失效或与查询不匹配，已暂停。"
+        }
+    }
+
+    static func reason(forRejectedTool detail: String) -> String? {
+        let prefix = LocalAgentChatToolProvider.readMessagesToolName + "："
+        guard detail.hasPrefix(prefix) else { return nil }
+        let body = detail.dropFirst(prefix.count)
+        // Events store only the first 400 characters, including a possibly truncated directory.
+        if body.hasPrefix(#"{"error":{"code":"invalid_conversation_ref","#) { return Self.conversation.reason }
+        return HistoryReadFailure(String(body))?.reason
+    }
+}
+
 extension LocalAgentChatToolProvider {
     static let maximumReadableAttachmentBytes = 20 * 1_024 * 1_024
+
+    static func historyDefinition() throws -> AgentToolDefinition {
+        let schema = Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":"仅限上一页返回的 next_cursor。第一页省略。"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
+        guard var accepted = try JSONSerialization.jsonObject(with: schema) as? [String: Any],
+              var properties = accepted["properties"] as? [String: Any] else {
+            throw AgentRuntimeError.invalidResponse
+        }
+        properties["before_message_ref"] = ["type": "string", "minLength": 1, "maxLength": 600]
+        accepted["properties"] = properties
+        var definition = AgentToolDefinition(
+            name: readMessagesToolName,
+            description: "读取已读及未读聊天原文。读当前群的第一页只传 {}。读其他群只传工作区返回的 conversation_ref。scope=accessible 可搜索有权读取的会话，包括 Agent 私聊。query 仅筛选正文，通读历史时省略。翻页保持相同查询并传入上一页的 next_cursor 作为 cursor。不要填写占位符。",
+            schema: try JSONSerialization.data(withJSONObject: accepted, options: .sortedKeys)
+        )
+        definition.modelSchema = schema
+        return definition
+    }
 
     func readMessages(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
@@ -40,7 +94,10 @@ extension LocalAgentChatToolProvider {
             || (roomID != nil && context.selectedProjects?.isEmpty == true)
         func optionalCursor(_ key: String) throws -> String? {
             let value = try Self.optionalString(arguments, key: key)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value?.isEmpty == false ? value : nil
+            // Some models fill the unused slot with "skip". Preserve any real
+            // cursor or message boundary and still validate it against this room.
+            guard let value, !value.isEmpty, value.lowercased() != "skip" else { return nil }
+            return value
         }
         let cursor = try optionalCursor("cursor")
         let legacy = try optionalCursor("before_message_ref")
@@ -97,7 +154,7 @@ extension LocalAgentChatToolProvider {
                 roomID: roomID, query: search, includeUnassigned: includeUnassigned,
                 messageID: last.id, createdAtUnixMs: last.createdAtUnixMs
             ))
-            if roomID != nil {
+            if legacy != nil {
                 legacyCursor = await references.messageReference(roomID: last.roomID, messageID: last.id)
             }
         }
@@ -122,7 +179,7 @@ extension LocalAgentChatToolProvider {
     private static func invalidHistoryCursor(field: String) -> AgentToolOutcome {
         structuredFailure(
             code: "invalid_message_ref", field: field,
-            message: "消息游标无效、已过期或与当前查询不匹配。省略 cursor 和 before_message_ref 可重新读取第一页。",
+            message: "翻页位置已失效或与当前查询不匹配。请保留原会话和查询，去掉分页参数从第一页重新读取。",
             retryable: true, nextTool: readMessagesToolName
         )
     }

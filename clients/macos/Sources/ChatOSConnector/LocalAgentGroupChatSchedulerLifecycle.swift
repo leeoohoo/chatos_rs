@@ -248,6 +248,11 @@ extension LocalAgentGroupChatScheduler {
             savedRun.checkpoint.status = .paused
             savedRun.checkpoint.stopReason = nil
             savedRun.checkpoint.elapsedSeconds = 0
+            if historyRetry {
+                savedRun.checkpoint.messages.append(.init(role: .system, content:
+                    "请刷新工作区并从第一页重新读取原请求指定的会话。当前会话只传 {}，其他会话只传新取得的 conversation_ref。不要复用旧翻页参数或轮询收件箱。"
+                ))
+            }
             savedRun.events.append(.init(
                 kind: historyRetry ? "history_retry_authorized" : "model_retry_authorized",
                 detail: historyRetry ? "用户已选择刷新团队目录并继续读取聊天记录。" : "用户已选择从失败的模型请求继续，沿用已完成的工具结果。",

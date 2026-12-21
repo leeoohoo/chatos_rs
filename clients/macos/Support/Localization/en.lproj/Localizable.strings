@@ -968,3 +968,9 @@
 "这里汇总本项目的会话任务和团队任务。" = "Conversation and team tasks for this project appear here.";
 "项目交付中心" = "Project Delivery Center";
 "项目交付团队" = "Project Delivery Team";
+"记忆调试信息" = "Memory Diagnostics";
+"刷新群聊并继续" = "Refresh Chats and Resume";
+"刷新会话列表，从第一页重新读取历史" = "Refresh the conversation list and restart history from the first page";
+"读取聊天记录时指定了两个不同的翻页位置，已暂停。" = "Chat history paused because the request specified two page positions.";
+"聊天记录的翻页位置已失效或与查询不匹配，已暂停。" = "Chat history paused because the page position expired or no longer matches the query.";
+"无法确认会话位置或访问权限，读取聊天记录已暂停。" = "Chat history paused because the conversation or access permission could not be verified.";

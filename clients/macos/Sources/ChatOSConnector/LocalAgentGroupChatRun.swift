@@ -68,27 +68,31 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
             && failure.detail.hasSuffix(stopped.detail)
     }
 
-    /// Older unlinked chats could exhaust the progress budget with stale references.
-    /// Only resume the read-only prefix, never a previously sent reply or an uncertain call.
+    public var historyPauseReason: String? {
+        guard checkpoint.status == .paused, events.last?.kind == "no_progress",
+              let last = checkpoint.messages.reversed().lazy.compactMap({ $0.toolCalls.last }).first,
+              last.name == LocalAgentChatToolProvider.readMessagesToolName,
+              let receipt = checkpoint.receipts[last.id], receipt.isError else { return nil }
+        return HistoryReadFailure(receipt.content)?.reason
+    }
+
+    /// Only resume a read-only prefix, never a previously sent reply or an uncertain call.
     public var canRetryHistoryLookup: Bool {
-        guard context.lane == .manager, context.selectedProjects?.isEmpty == true,
-              checkpoint.status == .paused, checkpoint.contextFailure == nil,
+        guard context.lane == .manager, historyPauseReason != nil,
+              checkpoint.contextFailure == nil, checkpoint.waitingForUser != true,
               checkpoint.inFlightCallID == nil, checkpoint.pendingCalls.isEmpty,
               checkpoint.completionResult == nil, checkpoint.result == nil,
               checkpoint.modelCalls < policy.maximumModelCalls,
-              checkpoint.toolVisibility?.openedNames.contains(LocalAgentChatToolProvider.readMessagesToolName) == true,
-              events.last?.kind == "no_progress" else { return false }
+              checkpoint.toolVisibility?.openedNames.contains(LocalAgentChatToolProvider.readMessagesToolName) == true
+        else { return false }
         let readOnly: Set<String> = [
             LocalAgentChatToolProvider.inboxToolName, LocalAgentChatToolProvider.workspaceSnapshotToolName,
             LocalAgentChatToolProvider.agentSkillActivateToolName, LocalAgentChatToolProvider.agentSkillReadResourceToolName,
-            LocalAgentChatToolProvider.readMessagesToolName,
+            LocalAgentChatToolProvider.readMessagesToolName, LocalAgentChatToolProvider.todoListToolName,
         ]
-        let calls = checkpoint.messages.flatMap(\.toolCalls)
-        guard calls.allSatisfy({ readOnly.contains($0.name) }), let last = calls.last,
-              last.name == LocalAgentChatToolProvider.readMessagesToolName,
-              let receipt = checkpoint.receipts[last.id], receipt.isError else { return false }
-        return receipt.content.hasPrefix("当前会话引用不可用。")
-            || receipt.content.contains(#""code":"invalid_conversation_ref""#)
+        return checkpoint.messages.allSatisfy { message in
+            message.toolCalls.allSatisfy { readOnly.contains($0.name) && checkpoint.receipts[$0.id] != nil }
+        }
     }
 
     // Older builds persisted only the localized error. Recognize the exact pre-model
@@ -225,7 +229,7 @@ public struct LocalAgentRunHistorySummary: Sendable, Equatable, Identifiable {
             eventCount: run.events.count,
             modelCalls: run.checkpoint.modelCalls,
             memoryThreadID: run.checkpoint.memory?.scope.threadID,
-            stopReason: run.checkpoint.stopReason,
+            stopReason: run.historyPauseReason ?? run.checkpoint.stopReason,
             diagnosticReason: run.events.last(where: {
                 $0.kind == "needs_review" || $0.kind == "resume_failed"
             })?.detail,

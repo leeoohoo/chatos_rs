@@ -92,18 +92,9 @@ struct TeamRunsView: View {
                             Text("\(run.triggerKind.displayName) · \(run.eventCount) 条事件 · \(run.modelCalls) 次模型调用")
                                 .appFont(.caption)
                                 .foregroundStyle(.secondary)
-                            HStack(spacing: 12) {
-                                Text(Self.timestamp(run.updatedAtUnixMs))
-                                    .appFont(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                if let threadID = run.memoryThreadID {
-                                    Text("Memory \(threadID)")
-                                        .appFont(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                            }
+                            Text(Self.timestamp(run.updatedAtUnixMs))
+                                .appFont(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
                             if let reason = run.stopReason, !reason.isEmpty {
                                 Text(reason).appFont(.caption).foregroundStyle(.secondary)
                             }
@@ -254,12 +245,13 @@ struct TeamRunInspectorSheet: View {
                 if isActionPending {
                     ProgressView().controlSize(.small)
                 } else if let onRecovery {
-                    Button(run.checkpoint.status == .needsReview ? "重试中断步骤" : "继续运行") {
+                    Button(run.canRetryHistoryLookup ? "刷新群聊并继续" :
+                           (run.checkpoint.status == .needsReview ? "重试中断步骤" : "继续运行")) {
                         Task { await onRecovery() }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
-                    .help("仅在确认工具调用可以安全重试后执行")
+                    .help(run.canRetryHistoryLookup ? "刷新会话列表，从第一页重新读取历史" : "仅在确认工具调用可以安全重试后执行")
                 }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -344,7 +336,12 @@ struct TeamRunInspectorSheet: View {
                 summaryRow("开始时间", Self.timestamp(run.createdAtUnixMs))
                 summaryRow("更新时间", Self.timestamp(run.updatedAtUnixMs))
             }
-            if let reason = run.checkpoint.stopReason, !reason.isEmpty {
+            if let threadID = run.checkpoint.memory?.scope.threadID {
+                DisclosureGroup("记忆调试信息") {
+                    Text(threadID).appFont(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            if let reason = run.historyPauseReason ?? run.checkpoint.stopReason, !reason.isEmpty {
                 Divider()
                 LabeledContent("停止原因") {
                     Text(reason).textSelection(.enabled)

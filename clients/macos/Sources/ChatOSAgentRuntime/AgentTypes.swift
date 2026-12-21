@@ -109,6 +109,8 @@ public struct AgentToolDefinition: Codable, Equatable, Sendable {
     public var name: String
     public var description: String
     public var schema: Data
+    /// A narrower schema can hide deprecated arguments while old checkpoints still validate.
+    public var modelSchema: Data?
     public var effect: Effect
     /// Stable product-owned provider identity used only for Skill coverage and diagnostics.
     /// It is never serialized into the model tool schema.

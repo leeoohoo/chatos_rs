@@ -40,7 +40,7 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
             checkpoint.messages.append(.init(role: .system, content: """
             \(AgentRuntime.runtimeStateMarker)
             \(state)
-            Latest Agent-wide inbox snapshot. If true or unavailable, call \(readToolName) before continuing. Reading does not confirm processing.
+            Latest Agent-wide inbox snapshot. If true or unavailable, call \(readToolName) before continuing. If false, do not poll again. For earlier discussion use chat_read_messages, not the unread inbox. Reading does not confirm processing.
             """))
         }
         return try await base.prepare(
