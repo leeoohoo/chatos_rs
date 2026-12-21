@@ -81,6 +81,7 @@ public enum LocalConnectorPluginSource: String, Codable, Sendable, Equatable {
 public enum LocalConnectorPluginRuntimeStatus: String, Codable, Sendable, Equatable {
     case notChecked = "not_checked"
     case ready
+    case partial
     case unavailable
     case disabled
 }
@@ -316,6 +317,7 @@ public struct LocalConnectorPlugin: Codable, Identifiable, Sendable, Equatable {
     public var source: LocalConnectorPluginSource
     public var runtimeStatus: LocalConnectorPluginRuntimeStatus?
     public var runtimeToolCount: Int?
+    public var runtimeRestrictedTools: [String]?
     public var runtimeLastCheckedAt: Date?
     public var runtimeError: String?
 
@@ -342,6 +344,7 @@ public struct LocalConnectorPlugin: Codable, Identifiable, Sendable, Equatable {
         source: LocalConnectorPluginSource = .marketplace,
         runtimeStatus: LocalConnectorPluginRuntimeStatus? = nil,
         runtimeToolCount: Int? = nil,
+        runtimeRestrictedTools: [String]? = nil,
         runtimeLastCheckedAt: Date? = nil,
         runtimeError: String? = nil
     ) {
@@ -364,6 +367,7 @@ public struct LocalConnectorPlugin: Codable, Identifiable, Sendable, Equatable {
         self.source = source
         self.runtimeStatus = runtimeStatus
         self.runtimeToolCount = runtimeToolCount
+        self.runtimeRestrictedTools = runtimeRestrictedTools
         self.runtimeLastCheckedAt = runtimeLastCheckedAt
         self.runtimeError = runtimeError
     }

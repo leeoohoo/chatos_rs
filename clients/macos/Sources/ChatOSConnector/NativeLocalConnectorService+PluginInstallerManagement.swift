@@ -48,6 +48,14 @@ extension NativeLocalConnectorService {
             "enabled": .bool(state.pluginPreferences[record.pluginID] ?? true),
             "component_keys": .array((manifest?.mcpServers.keys.sorted() ?? []).map(LocalAgentJSONValue.string)),
         ]
+        if let health = customPluginRuntimeHealth[record.pluginID] {
+            result["last_runtime_status"] = .string(health.status.rawValue)
+            result["last_runtime_check"] = .string(ISO8601DateFormatter().string(from: health.checkedAt))
+            if !health.restrictedTools.isEmpty {
+                result["restricted_tools"] = .array(health.restrictedTools.map(LocalAgentJSONValue.string))
+                if let reason = health.error { result["dependency_issue"] = .string(reason) }
+            }
+        }
         if let source = Self.installerSourceDraft(record) {
             result["resolved_source"] = NativePluginInstallerMetadata.source(source)
             if let version = source.exactVersion { result["package_version"] = .string(version) }

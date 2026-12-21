@@ -6,6 +6,7 @@ struct NativeCustomPluginRuntimeHealth: Sendable, Equatable {
     var toolCount: Int?
     var checkedAt: Date
     var error: String?
+    var restrictedTools: [String] = []
 }
 
 extension NativeLocalConnectorService {
@@ -123,14 +124,18 @@ extension NativeLocalConnectorService {
     ) async throws -> LocalConnectorPluginInspection {
         try await inspectCustomPlugin(
             record: prepared.record,
-            sourceSummary: prepared.sourceSummary
-        )
+            sourceSummary: prepared.sourceSummary,
+            checkDependencies: false
+        ).inspection
     }
 
     private func inspectCustomPlugin(
         record: NativeInstalledPluginRecord,
-        sourceSummary: String
-    ) async throws -> LocalConnectorPluginInspection {
+        sourceSummary: String,
+        checkDependencies: Bool
+    ) async throws -> (inspection: LocalConnectorPluginInspection, restricted: [String], issue: String?) {
+        var restricted: [String] = []
+        var dependencyIssue: String?
         let manifest = try Self.loadCustomPluginManifest(record: record)
         var permissionSnapshot = Set(manifest.permissions.map(\.permission))
         if !manifest.mcpServers.isEmpty || !manifest.hooks.isEmpty {
@@ -155,13 +160,22 @@ extension NativeLocalConnectorService {
             do {
                 try await client.start()
                 let initialized = try await client.initialize()
-                await client.terminate()
                 let tools = try Self.validatedAgentPluginTools(initialized.tools)
                 let toolNames = tools.compactMap { $0.jsonObject?["name"]?.jsonString }.sorted()
                 guard toolNames.count == tools.count,
                       Set(toolNames).count == toolNames.count else {
                     throw NativePluginRuntimeError.invalidMCPResponse("MCP 工具名称缺失或重复")
                 }
+                if checkDependencies, let requirements = NativeREARequirements(launch: launch),
+                   let issue = try await requirements.healthIssue(tools: Set(toolNames), inspectClient: {
+                       try await client.callTool(
+                           name: "inspect_jeb_client", arguments: .object([:]), timeout: .seconds(3)
+                       )
+                   }) {
+                    restricted += toolNames.filter(NativeREARequirements.jebTools.contains)
+                    dependencyIssue = issue
+                }
+                await client.terminate()
                 components.append(.init(
                     componentKey: componentKey,
                     displayName: launch.displayName,
@@ -229,7 +243,7 @@ extension NativeLocalConnectorService {
         let fingerprint = NativePluginInstaller.sha256Hex(
             fingerprintParts.joined(separator: "\n")
         )
-        return .init(
+        let inspection = LocalConnectorPluginInspection(
             fingerprint: fingerprint,
             displayName: manifest.interface?.displayName ?? manifest.name,
             version: manifest.version,
@@ -237,6 +251,7 @@ extension NativeLocalConnectorService {
             components: components,
             requestedPermissions: Array(permissionSnapshot).sorted()
         )
+        return (inspection, restricted, dependencyIssue)
     }
 
     func commitPreparedPlugin(
@@ -298,6 +313,7 @@ extension NativeLocalConnectorService {
         }
         try customPluginStateSaver(nextState, stateStore)
         state = nextState
+        customPluginRuntimeHealth[record.pluginID] = nil
         do {
             try pluginInstaller.finalizeCustomPluginCommit(commit)
         } catch {
@@ -587,17 +603,21 @@ extension NativeLocalConnectorService {
                 )
             } else if forceRefresh {
                 do {
-                    let inspection = try await inspectCustomPlugin(
+                    let result = try await inspectCustomPlugin(
                         record: record,
-                        sourceSummary: record.sourceSummary ?? "installed custom plugin"
+                        sourceSummary: record.sourceSummary ?? "installed custom plugin",
+                        checkDependencies: true
                     )
+                    guard !Task.isCancelled, state.installedPluginRecords?[record.pluginID] == record,
+                          state.pluginPreferences[record.pluginID] ?? true else { continue }
+                    let total = result.inspection.components.reduce(0) { $0 + $1.toolNames.count }
                     customPluginRuntimeHealth[record.pluginID] = .init(
-                        status: .ready,
-                        toolCount: inspection.components.reduce(0) { $0 + $1.toolNames.count },
-                        checkedAt: Date(),
-                        error: nil
+                        status: result.restricted.isEmpty ? .ready : (result.restricted.count == total ? .unavailable : .partial),
+                        toolCount: total, checkedAt: Date(), error: result.issue, restrictedTools: result.restricted
                     )
                 } catch {
+                    guard !Task.isCancelled, state.installedPluginRecords?[record.pluginID] == record,
+                          state.pluginPreferences[record.pluginID] ?? true else { continue }
                     customPluginRuntimeHealth[record.pluginID] = .init(
                         status: .unavailable, toolCount: nil, checkedAt: Date(),
                         error: error.localizedDescription
@@ -643,6 +663,7 @@ extension NativeLocalConnectorService {
                 source: record.source ?? .localPlugin,
                 runtimeStatus: hasMCP ? (runtimeHealth?.status ?? .notChecked) : nil,
                 runtimeToolCount: runtimeHealth?.toolCount,
+                runtimeRestrictedTools: runtimeHealth?.restrictedTools,
                 runtimeLastCheckedAt: runtimeHealth?.checkedAt,
                 runtimeError: runtimeHealth?.error
             ))

@@ -534,6 +534,7 @@ extension NativeLocalConnectorService {
                 enabled: enabled
             )
         }
+        customPluginRuntimeHealth[id] = nil
         state.pluginPreferences[id] = enabled
         if !enabled {
             await browserExtensionPairingRuntime.stop()

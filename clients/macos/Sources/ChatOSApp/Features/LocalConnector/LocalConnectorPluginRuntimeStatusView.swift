@@ -12,8 +12,13 @@ struct LocalConnectorPluginRuntimeBadge: View {
             .green,
             "checkmark.circle.fill"
         )
+        case .partial: (
+            model.localized("MCP 部分可用", english: "MCP Partially Available"),
+            .orange,
+            "exclamationmark.triangle.fill"
+        )
         case .unavailable: (
-            model.localized("MCP 启动失败", english: "MCP Unavailable"),
+            model.localized("MCP 不可用", english: "MCP Unavailable"),
             .red,
             "xmark.octagon.fill"
         )
@@ -77,6 +82,26 @@ struct LocalConnectorPluginRuntimeSummary: View {
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
+        case .partial:
+            let restricted = plugin.runtimeRestrictedTools ?? []
+            let count = plugin.runtimeToolCount ?? 0
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.localized(
+                    "共 \(count) 个工具，\(restricted.count) 个受限",
+                    english: "\(restricted.count) of \(count) tools are restricted"
+                ))
+                if let reason = plugin.runtimeError {
+                    Text(reason).textSelection(.enabled)
+                }
+                if !restricted.isEmpty {
+                    Text(restricted.joined(separator: ", "))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .appFont(.caption)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
         case .notChecked:
             Text(model.localized(
                 "点击“检查更新”以启动 MCP 并验证工具清单",

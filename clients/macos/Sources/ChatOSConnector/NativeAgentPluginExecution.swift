@@ -7,6 +7,7 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
     private let runtimeStore: NativePluginRuntimeStore
     private let identity: NativePluginRuntimeStore.Identity
     private let displayName: String
+    private let reaRequirements: NativeREARequirements?
     private let isSkillsOnly: Bool
     private let ownerUserID: String
     private let projectRootURL: URL
@@ -29,7 +30,8 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         permissionSnapshot: Set<String>,
         executionPresentation: NativeAgentPluginExecutionPresentation = .agentGroupChat,
         pluginSkillSnapshot: PluginSkillSnapshot,
-        pluginSkillSession: PluginToolSkillSession
+        pluginSkillSession: PluginToolSkillSession,
+        reaRequirements: NativeREARequirements? = nil
     ) throws {
         self.service = service
         self.runtimeStore = runtimeStore
@@ -40,6 +42,7 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         self.permissionSnapshot = permissionSnapshot
         self.executionPresentation = executionPresentation
         self.displayName = displayName
+        self.reaRequirements = reaRequirements
         self.isSkillsOnly = tools.isEmpty
         self.pluginSkillSnapshot = pluginSkillSnapshot
         self.pluginSkillSession = pluginSkillSession
@@ -113,6 +116,11 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             guard requiredPermissions.isSubset(of: permissionSnapshot) else {
                 return .failure("Plugin 工具请求了尚未授权的本机权限。")
             }
+            if let issue = await reaRequirements?.preflight(tool: call.name, arguments: arguments) {
+                try Task.checkCancellation()
+                return .failure(issue)
+            }
+            try Task.checkCancellation()
             guard await service.approveAgentPluginTool(
                 callID: call.id,
                 componentKey: identity.componentKey,
@@ -382,7 +390,8 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         return (
             .init(
                 name: name,
-                description: "[\(displayName)] " + (description?.isEmpty == false
+                description: "[\(displayName)] " + (reaRequirements?.hint(for: name).map { $0 + " " } ?? "")
+                    + (description?.isEmpty == false
                     ? description!
                     : "本地已安装 Plugin 提供的工具"),
                 schema: schema,

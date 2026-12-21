@@ -289,6 +289,11 @@ extension NativeLocalConnectorService {
                         adapterSessionID: adapterSessionID
                     )
                     do {
+                        var requirements = NativeREARequirements(launch: launch)
+                        if requirements != nil {
+                            await requirements?.checkDiscovery(tools: Set(tools.compactMap { $0.jsonObject?["name"]?.jsonString }))
+                            try Task.checkCancellation()
+                        }
                         providers.append(try NativeAgentPluginToolProvider(
                             service: self,
                             runtimeStore: pluginRuntimeStore,
@@ -301,7 +306,8 @@ extension NativeLocalConnectorService {
                             permissionSnapshot: permissionSnapshot,
                             executionPresentation: executionPresentation,
                             pluginSkillSnapshot: skillSnapshot,
-                            pluginSkillSession: skillSession
+                            pluginSkillSession: skillSession,
+                            reaRequirements: requirements
                         ))
                     } catch {
                         _ = await pluginRuntimeStore.cancel(

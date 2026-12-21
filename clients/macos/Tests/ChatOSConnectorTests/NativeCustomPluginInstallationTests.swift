@@ -374,6 +374,44 @@ struct NativeCustomPluginInstallationTests {
         ]))
     }
 
+    @Test("optional JEB dependencies affect only advertised tools and never the installation fingerprint")
+    func partialREAInstallation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stateURL = root.appendingPathComponent("state.json")
+        try Self.writeInitialState(to: stateURL, ownerUserID: "owner-rea")
+        let service = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "https://connector.example.test")!, stateURL: stateURL),
+            ticketProvider: CustomPluginRejectingTicketProvider(),
+            pluginInstallerFactory: { NativePluginInstaller(rootURL: $0, npmInstall: Self.installOfflineREAFixture(in:)) }
+        )
+        let draft = LocalConnectorCustomMCPDraft(
+            displayName: "Test", componentKey: "custom-rea", packageName: "rea-agents",
+            packageVersion: "6.5.0", binaryName: "rea", arguments: ["mcp", "--test-jeb"], accessProfile: .restricted
+        )
+        let inspection = try await service.inspectCustomMCP(draft)
+        try await service.installCustomMCP(draft, expectedFingerprint: inspection.fingerprint)
+        let untouched = await service.customInstalledPlugins(forceRefresh: false)
+        #expect(untouched.first?.runtimeStatus == .notChecked)
+        let catalog = try await refreshedOfflineCatalog(service)
+        let plugin = try #require(catalog.first)
+        #expect(plugin.runtimeStatus == .partial)
+        #expect(plugin.runtimeError == NativeREARequirements.permissionHint)
+        #expect(plugin.runtimeToolCount == 5)
+        #expect(plugin.runtimeRestrictedTools == ["inspect_jeb_client", "open_jeb_project"])
+        let info = await service.installerInstalledPlugins(query: nil)
+        guard case let .object(fields) = info.first else { Issue.record("Missing installation"); return }
+        #expect(fields["last_runtime_status"] == .string("partial"))
+        #expect(fields["restricted_tools"] == .array([.string("inspect_jeb_client"), .string("open_jeb_project")]))
+        try await service.updatePluginEnabled(id: plugin.pluginID, enabled: false)
+        let disabled = await service.customInstalledPlugins(forceRefresh: true)
+        #expect(disabled.first?.runtimeStatus == .disabled)
+        #expect(disabled.first?.runtimeError == nil)
+        try await service.updatePluginEnabled(id: plugin.pluginID, enabled: true)
+        let reenabled = await service.customInstalledPlugins(forceRefresh: false)
+        #expect(reenabled.first?.runtimeStatus == .notChecked)
+    }
+
     private func runNPMFixture(
         arguments: [String],
         timeout: TimeInterval,
@@ -529,6 +567,11 @@ struct NativeCustomPluginInstallationTests {
               { name: "runtime_snapshot", description: "Inspect a runtime", inputSchema: { type: "object", properties: {} } },
               { name: "web_session", description: "Inspect a browser session", inputSchema: { type: "object", properties: {} } }
             ] };
+            if (process.argv.includes("--test-jeb")) {
+              for (const name of ["inspect_jeb_client", "open_jeb_project"]) {
+                result.tools.push({name, inputSchema: { type: "object", properties: {} }});
+              }
+            }
           }
           process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");
         });
